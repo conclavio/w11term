@@ -12,6 +12,10 @@ w11term tracks completed analysis requests on this Windows account. Every follow
 
 Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded once to that precision. Invalid amounts, overflow and positive values that would round to zero remain unpriced.
 
+## Conversation and device totals
+
+**Current conversation** sums the replies on the current branch. You can also check individual reply prices in Earlier replies, the second-opinion comparison, Recent analyses and Saved analyses. Choosing fewer replies changes the conversation subtotal. The device totals still include every recorded completion, including the unchosen second opinion. Resetting device totals leaves saved replies intact.
+
 ## OpenAI estimates
 
 The [local rate table](../src/openrouter/cost.rs) uses [standard text prices](https://developers.openai.com/api/docs/pricing.md) and individual model pages such as [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini). A missing or null service tier assumes standard rates. Any explicit tier other than `default`, an unlisted model or snapshot, missing input or output counts, or inconsistent cache counts leaves the price unknown.

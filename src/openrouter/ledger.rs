@@ -52,6 +52,17 @@ pub struct Totals {
 }
 
 impl Totals {
+    /// A projection of the current path, including replies from an older
+    /// saved analysis. Reading or editing the path never updates the ledger.
+    pub fn conversation<'a>(replies: impl IntoIterator<Item = &'a super::Reply>) -> Result<Self> {
+        replies
+            .into_iter()
+            .try_fold(Self::default(), |total, reply| {
+                let usage = reply.usage.as_ref();
+                total.add(Self::from_usage(usage.and_then(|u| u.provider), usage))
+            })
+    }
+
     pub fn unpriced_replies(self) -> u64 {
         self.replies
             .saturating_sub(self.priced_replies)
@@ -63,6 +74,10 @@ impl Totals {
     }
 
     fn one(provider: Provider, usage: Option<&Usage>) -> Self {
+        Self::from_usage(Some(provider), usage)
+    }
+
+    fn from_usage(provider: Option<Provider>, usage: Option<&Usage>) -> Self {
         let mut row = Self {
             replies: 1,
             ..Self::default()
@@ -77,7 +92,8 @@ impl Totals {
             row.token_replies = 1;
             row.total_tokens = tokens;
         }
-        if usage.provider == Some(provider)
+        if let Some(provider) = provider
+            && usage.provider == Some(provider)
             && let Some(cost) = usage.cost_usd_nanos
         {
             match provider {

@@ -23,6 +23,15 @@ pub(super) fn price(reply: &Reply) -> String {
     }
 }
 
+pub(super) fn conversation(turns: &[Turn]) -> Option<String> {
+    if turns.len() < 2 {
+        return None;
+    }
+    let totals = Totals::conversation(turns.iter().map(|t| &t.reply)).ok()?;
+    (totals.priced_replies + totals.estimated_replies > 0)
+        .then(|| caption("Current conversation", totals))
+}
+
 fn caption(label: &str, totals: Totals) -> String {
     let count = totals.replies;
     let mut pieces = vec![
@@ -190,6 +199,41 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_totals_exclude_dropped_replies_and_keep_old_token_only_records_unpriced() {
+        let turn = |provider, amount| Turn {
+            question: String::new(),
+            attachment: None,
+            output: None,
+            formatted: Default::default(),
+            reply: Reply {
+                text: String::new(),
+                model: None,
+                truncated: false,
+                usage: Some(openrouter::Usage {
+                    provider,
+                    cost_usd_nanos: amount,
+                    total_tokens: Some(40),
+                    ..Default::default()
+                }),
+            },
+        };
+        let turns = [
+            turn(Some(Provider::OpenRouter), Some(20_000_000)),
+            turn(None, None),
+            turn(Some(Provider::OpenAI), Some(150_000)),
+        ];
+        let full = conversation(&turns).unwrap();
+        assert_eq!(
+            full,
+            "Current conversation · 3 replies · 120 tokens · Charged $0.02 · Estimated $0.00015 · 1 unpriced"
+        );
+        let shortened = conversation(&turns[1..]).unwrap();
+        assert!(!shortened.contains("Charged"));
+        assert!(shortened.contains("80 tokens"));
+        assert!(conversation(&turns[2..]).is_none());
+    }
 
     #[test]
     fn show_billed_and_estimated_separately_without_rounding_small_prices_to_zero() {

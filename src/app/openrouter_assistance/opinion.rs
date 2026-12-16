@@ -302,6 +302,9 @@ impl Panel {
                             .text(heading)
                             .text_wrapping(TextWrapping::Wrap)
                             .font_weight(FontWeight::SEMI_BOLD),
+                        TextBlock::new()
+                            .text(billing::price(answer))
+                            .text_wrapping(TextWrapping::Wrap),
                     )),
                     ScrollViewer::new().grid_row(1).content(
                         Border::new()

@@ -122,6 +122,7 @@ impl Panel {
                                     .clone(),
                             ),
                     ));
+                    fields.push(line("price", billing::price(&turn.reply)));
                 }
                 button("Back to recent analyses", Change::List)
             }

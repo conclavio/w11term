@@ -3039,6 +3039,9 @@ impl PageState {
                                         ctx,
                                     )),
                                     turn.answer(id, ctx, ssh, checks),
+                                    TextBlock::new()
+                                        .text(billing::price(&turn.reply))
+                                        .text_wrapping(TextWrapping::Wrap),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .is_enabled(idle)
@@ -3116,6 +3119,9 @@ impl PageState {
                 }
             }
             fields.push(line("price", billing::price(reply)));
+            if let Some(total) = billing::conversation(&self.turns) {
+                fields.push(line("path-cost", total));
+            }
             fields.push(KeyedView::new(
                 "copy",
                 StackPanel::new()

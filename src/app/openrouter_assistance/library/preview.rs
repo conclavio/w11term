@@ -225,6 +225,7 @@ pub(super) fn fields(
             .background(Color::rgb(35, 37, 41))
             .content(response.clone()),
     ));
+    fields.push(line("price", billing::price(&turn.reply)));
     if turn.reply.truncated {
         fields.push(line(
             "limit",

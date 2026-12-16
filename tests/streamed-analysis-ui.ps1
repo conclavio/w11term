@@ -77,6 +77,9 @@ try {
         Click 'Send reviewed request'
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
         if ($index -eq 2) {
+            $null = Wait-Until 'conversation cost includes both completed replies' {
+                (Get-NativeTextLabels) -like 'Current conversation*2 replies*100 tokens*Charged $0.022345'
+            }
             Click 'Model settings'
             Assert-DeviceUsage 2
             Click 'Hide model settings'
@@ -94,6 +97,9 @@ try {
     $null = Wait-CheckBox 'Keep reply 2' On
     $null = Wait-CheckBox 'Keep reply 13' On
     Click 'Keep selected replies'
+    $null = Wait-Until 'the shorter path excludes the first charge without rewriting local usage' {
+        (Get-NativeTextLabels) -like 'Current conversation*12 replies*Charged $0.01 *10 unpriced'
+    }
     $null = Wait-Until 'the draft survived fitting the recent replies' {
         (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'next check' -and
             !(Find-Element 'Send reviewed request' $button)
