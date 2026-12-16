@@ -258,16 +258,9 @@ struct ModelPicker {
 }
 
 impl ModelPicker {
-    fn new(mut catalog: Vec<Model>) -> Self {
-        for model in &mut catalog {
-            model.name = approval_text_preview(&model.name, 120);
-        }
-        Self::from_catalog(catalog.into())
-    }
-
-    fn from_catalog(catalog: Arc<[Model]>) -> Self {
+    fn from_catalog(catalog: impl Into<Arc<[Model]>>) -> Self {
         let mut picker = Self {
-            catalog,
+            catalog: catalog.into(),
             order: models::Order::Best,
             minimum_context: 0,
             filter: String::new(),
@@ -2502,7 +2495,7 @@ impl PageState {
                 );
             }
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
-            Ok(Outcome::Models(catalog)) => {
+            Ok(Outcome::Models(mut catalog)) => {
                 let count = catalog.models.len();
                 let provider = self.server().map_or("OpenRouter", |s| s.provider());
                 self.status = Some(if catalog.shortened {
@@ -2510,24 +2503,18 @@ impl PageState {
                 } else {
                     format!("Loaded {count} {provider} models")
                 });
-                let mut picker = ModelPicker::new(catalog.models);
+                for model in &mut catalog.models {
+                    model.name = approval_text_preview(&model.name, 120);
+                }
+                let models: Arc<[Model]> = catalog.models.into();
                 let current = self
                     .web_model
                     .as_mut()
                     .map_or(&mut self.model_picker, |active| &mut active.picker);
                 if let Some(panel) = &mut self.opinion {
-                    panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
-                    if let Some(previous) = current.as_ref() {
-                        if picker.has_context_sizes() {
-                            picker.minimum_context = previous.minimum_context;
-                        }
-                        if previous.order.available(&picker.catalog) {
-                            picker.order = previous.order;
-                        }
-                        picker.filter(previous.filter.clone());
-                    }
+                    ModelPicker::refresh(&mut panel.picker, models.clone());
                 }
-                *current = Some(picker);
+                ModelPicker::refresh(current, models);
             }
             Ok(Outcome::Captured(Ok(Attachment::CpuProfile { cpu_profile }))) => {
                 let rows = cpu::Rows::capture(&cpu_profile);
@@ -4346,7 +4333,7 @@ mod model_picker_tests {
 
     #[test]
     fn model_search_matches_abbreviated_names_and_ids_and_ignores_stale_positions() {
-        let mut picker = ModelPicker::new(vec![
+        let mut picker = ModelPicker::from_catalog(vec![
             model("alpha/base"),
             Model {
                 id: "beta/large".into(),
@@ -4374,8 +4361,8 @@ mod model_picker_tests {
 
     #[test]
     fn model_picker_preserves_manual_ids_and_ignores_choices_from_an_old_catalog() {
-        let picker = ModelPicker::new(vec![model("alpha/first"), model("beta/second")]);
-        let previous = ModelPicker::new(vec![model("older/removed")]);
+        let picker = ModelPicker::from_catalog(vec![model("alpha/first"), model("beta/second")]);
+        let previous = ModelPicker::from_catalog(vec![model("older/removed")]);
 
         assert_eq!(picker.index_of("beta/second"), Some(1));
         assert_eq!(picker.index_of("manual/model"), None);

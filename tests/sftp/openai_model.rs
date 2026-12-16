@@ -47,23 +47,30 @@ fn accept_request(listener: &TcpListener) -> TcpStream {
 
 fn serve_catalog_and_request(listener: TcpListener, root: &Path) -> TcpListener {
     listener.set_nonblocking(true).unwrap();
-    let mut catalog = accept_request(&listener);
-    assert!(
-        root.join("catalog").is_file(),
-        "catalog fetched before refresh"
-    );
-    let (method, headers, body) = receive(&mut catalog);
-    assert_eq!(method, "GET /api/v1/models HTTP/1.1");
-    assert!(!headers.contains("authorization:") && body.is_empty());
-    let data = json!({"data":[
+    let mut data = json!({"data":[
         {"id":"fixture/router","name":"Lab","context_length":1048576,
          "pricing":{"prompt":"2.5e-6","completion":"0.00001","overrides":[{"min_prompt_tokens":200000}]}},
         {"id":"fixture/other","name":"Other"},
         {"id":"fixture/value","name":"Value","context_length":131072,
          "pricing":{"prompt":"0.00000025","completion":"0.00002"}}
-    ]}).to_string();
-    write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
-    drop(catalog);
+    ]});
+    for marker in ["catalog", "refresh"] {
+        let mut catalog = accept_request(&listener);
+        assert!(
+            root.join(marker).is_file(),
+            "catalog fetched before {marker}"
+        );
+        let (method, headers, body) = receive(&mut catalog);
+        assert_eq!(method, "GET /api/v1/models HTTP/1.1");
+        assert!(!headers.contains("authorization:") && body.is_empty());
+        if marker == "refresh" {
+            data["data"].as_array_mut().unwrap().push(json!({
+                "id":"fixture/nightly","name":"Nightly","context_length":1048576
+            }));
+        }
+        let payload = data.to_string();
+        write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).unwrap();
+    }
     let mut client = accept_request(&listener);
     assert!(root.join("approved").is_file(), "contact before review");
     let (method, headers, body) = receive(&mut client);

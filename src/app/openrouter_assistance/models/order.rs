@@ -125,7 +125,7 @@ mod tests {
     fn order_combines_with_context_and_fuzzy_filters_and_preserves_manual_selection() {
         let mut page = PageState::default();
         page.prefs.model = "lab/manual".into();
-        page.model_picker = Some(ModelPicker::new(fixture()));
+        page.model_picker = Some(ModelPicker::from_catalog(fixture()));
         let picker = page.model_picker.as_ref().unwrap();
         let original = picker.ids.clone();
         let catalog = picker.catalog.clone();
@@ -154,7 +154,7 @@ mod tests {
             &*set_order(&mut page, Order::Input),
             ["lab/free-input", "lab/paid"]
         );
-        page.model_picker = Some(ModelPicker::new(fixture()));
+        page.model_picker = Some(ModelPicker::from_catalog(fixture()));
         assert_eq!(set_order(&mut page, Order::Input), original);
     }
 

@@ -36,7 +36,7 @@ In OpenRouter settings, choose **Refresh model catalog**. Select a model or ente
 
 When the catalog includes context sizes, **Any context** beside model search lets you narrow the list. Select **1M+ tokens** to show models that advertise at least 1,000,000 tokens. The other choices start at 64,000, 128,000, 256,000 and 512,000 tokens. Combine this with a name or ID search. Models with unknown sizes reappear when you return to **Any context**.
 
-Filtering leaves your model ID and the local input limit unchanged. Pick a model from the list to change which one receives the request. The second opinion picker has its own filter.
+Filtering leaves your model ID and the local input limit unchanged. Pick a model from the list to change which one receives the request. A second opinion starts with the full catalog and has its own filter. Refreshing the catalog keeps each picker's search, context minimum and sort order. If the new catalog omits the data needed for a control, that control returns to its default.
 
 Choose **Best match** beside the model list to change its order. **Lowest input rate** helps compare large prompts, **Lowest output rate** helps compare long replies, and **Largest context** puts the widest windows first. Each row shows the selected rate in USD per million tokens or the context size in tokens. Models with missing values come last. The list only offers an order when the catalog includes that information.
 

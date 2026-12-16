@@ -74,6 +74,16 @@ try {
     }
     $null = Select-NativeComboItem 'Sort OpenRouter models' 'Lowest output rate' -Close
     if ((Read-AnalysisField 'OpenRouter model ID') -cne 'fixture/value') { throw 'Sort changed model ID' }
+    Set-Field 'Filter OpenRouter models' '^fixture !nightly'
+    $null = Select-NativeComboItem 'Minimum model context' '1M+ tokens' -Close
+    $null = Wait-Until 'search and context exclude the selected model' { Find-Element '1 of 3 models' }
+    [IO.File]::WriteAllText((Join-Path $State 'refresh'), '')
+    Click 'Refresh model catalog'
+    $null = Wait-Until 'refresh respects the search, token floor and manual model ID' {
+        (Find-Element '1 of 4 models') -and
+            (Read-AnalysisField 'Filter OpenRouter models') -ceq '^fixture !nightly' -and
+            (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/value'
+    }
     $null = Select-NativeComboItem 'OpenRouter model catalog' ('$10.00/1M' + $dot + 'Lab' + $dot + 'fixture/router') -Close
     $null = Wait-Until 'output rate sort selects the intended model' {
         (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/router'

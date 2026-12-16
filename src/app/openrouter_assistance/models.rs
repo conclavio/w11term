@@ -22,6 +22,23 @@ const CONTEXTS: [(u64, &str); 6] = [
 ];
 
 impl ModelPicker {
+    /// Share the new catalog, never another editor's search or selection.
+    pub(super) fn refresh(slot: &mut Option<Self>, catalog: Arc<[Model]>) {
+        let Some(picker) = slot else {
+            *slot = Some(Self::from_catalog(catalog));
+            return;
+        };
+        picker.catalog = catalog;
+        if !picker.has_context_sizes() {
+            picker.minimum_context = 0;
+        }
+        if !picker.order.available(&picker.catalog) {
+            picker.order = Order::Best;
+        }
+        // Rebuild the row identities even if the same IDs are still visible.
+        picker.filter(picker.filter.clone());
+    }
+
     pub(super) fn has_context_sizes(&self) -> bool {
         self.catalog
             .iter()
@@ -271,6 +288,58 @@ impl PageState {
 mod tests {
     use super::*;
 
+    fn receive_models(page: &mut PageState, models: Vec<Model>) {
+        let (ticket, _) = page.begin("Loading catalog", true);
+        page.finish(
+            ticket,
+            Ok(Outcome::Models(ModelCatalog {
+                models,
+                shortened: false,
+            })),
+        );
+    }
+
+    #[test]
+    fn refresh_reapplies_supported_controls_and_ignores_old_rows_and_metadata() {
+        let mut page = PageState::default();
+        page.prefs.model = "my/manual".into();
+        let rows = ["lab/a", "lab/b", "other/a"].map(|id| Model {
+            id: id.into(),
+            name: String::new(),
+            facts: openrouter::ModelFacts {
+                context_tokens: Some(128_000),
+                input_per_million_nanos: Some(1),
+                ..Default::default()
+            },
+        });
+        receive_models(&mut page, rows.to_vec());
+        let original = page.model_picker.as_ref().unwrap().catalog.clone();
+        page.catalog_change(None, Change::Filter("^lab".into()));
+        page.catalog_change(None, Change::Minimum(original.clone(), 2));
+        page.catalog_change(None, Change::Order(original.clone(), Order::Input));
+        let old_ids = page.model_picker.as_ref().unwrap().ids.clone();
+        let mut changed = rows.to_vec();
+        changed[1].facts.input_per_million_nanos = Some(0);
+        receive_models(&mut page, changed);
+        page.catalog_change(None, Change::Pick(old_ids, 0));
+        page.catalog_change(None, Change::Order(original.clone(), Order::Best));
+        page.catalog_change(None, Change::Minimum(original, 0));
+        let picker = page.model_picker.as_ref().unwrap();
+        assert_eq!(picker.minimum_context, 128_000);
+        assert_eq!(&*picker.ids, ["lab/b", "lab/a"]);
+        assert_eq!(page.prefs.model, "my/manual");
+        let mut missing = rows.to_vec();
+        for row in &mut missing {
+            row.facts = Default::default();
+        }
+        receive_models(&mut page, missing);
+        let picker = page.model_picker.as_ref().unwrap();
+        assert_eq!(picker.minimum_context, 0);
+        assert!(picker.order == Order::Best);
+        assert_eq!(picker.filter, "^lab");
+        assert_eq!(&*picker.ids, ["lab/a", "lab/b"]);
+    }
+
     #[test]
     fn model_facts_show_exact_context_and_distinguish_missing_rates_from_zero() {
         let mut facts = openrouter::ModelFacts::default();
@@ -311,7 +380,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        page.model_picker = Some(ModelPicker::new(catalog.to_vec()));
+        page.model_picker = Some(ModelPicker::from_catalog(catalog.clone()));
         let original = page.model_picker.as_ref().unwrap();
         let stale = original.ids.clone();
         let models = original.catalog.clone();
@@ -329,7 +398,7 @@ mod tests {
             &*page.model_picker.as_ref().unwrap().ids,
             ["lab/unknown", "lab/long"]
         );
-        page.model_picker = Some(ModelPicker::new(catalog.to_vec()));
+        page.model_picker = Some(ModelPicker::from_catalog(catalog));
         page.catalog_change(None, Change::Minimum(models, 5));
         assert_eq!(page.model_picker.as_ref().unwrap().ids.len(), 4);
     }
@@ -360,7 +429,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        page.model_picker = Some(ModelPicker::new(models.to_vec()));
+        page.model_picker = Some(ModelPicker::from_catalog(models.clone()));
         page.catalog_change(None, Change::Filter("first".into()));
         assert!(page.catalog_description("first").is_none());
         assert!(
@@ -383,6 +452,13 @@ mod tests {
         assert!(page.model_picker.as_ref().unwrap().order == Order::Best);
         assert!(page.catalog_change(None, Change::Refresh).is_none());
         page.catalog_change(owner.clone(), Change::Filter("other".into()));
+        receive_models(&mut page, models.to_vec());
+        let panel = page.opinion.as_ref().unwrap().picker.as_ref().unwrap();
+        let primary = page.model_picker.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&panel.catalog, &primary.catalog));
+        assert!(panel.order == Order::Context && primary.order == Order::Best);
+        assert_eq!(&*panel.ids, ["other/name"]);
+        assert_eq!(&*primary.ids, ["first/name"]);
         page.catalog_change(owner.clone(), Change::Pick(ids, 1));
         assert!(page.review.is_some());
         let ids = page
