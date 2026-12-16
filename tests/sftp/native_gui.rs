@@ -1569,6 +1569,62 @@ pub(super) fn process_browser_sample(step: u64) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds a selected terminal PID in SSH Health without inspecting or capturing it"]
+async fn native_selected_pid_filters_ssh_health_processes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    for (name, value) in [
+        ("keyboard-input.bin", ""),
+        ("quiet-resize", ""),
+        ("session-channel-trace", ""),
+        ("copy-history.vt", "worker PID 42\r\nselected-pid-ready\r\n"),
+        (
+            "health-process-sample",
+            concat!(
+                "process-units\t100.50\t100\t4096\n",
+                "process-linked\t42\t0\t7\t20\t10\t256\tworker\n",
+                "process-linked\t142\t0\t8\t10\t5\t512\tworker\n",
+                "process-linked\t222\t0\t9\t10\t5\t300\thelper\n",
+                "process-end\tcomplete\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("selected-process-health-ui.ps1", &ssh, state.path());
+
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let health = fs::read_to_string(root.join("health-trace")).unwrap();
+    assert!(
+        health
+            .lines()
+            .any(|line| line.starts_with("process-probe "))
+    );
+    let channels = fs::read_to_string(root.join("session-channel-trace")).unwrap();
+    assert!(channels.lines().any(|line| line.starts_with("exec ")));
+    for id in channels
+        .lines()
+        .filter_map(|line| line.strip_prefix("exec "))
+    {
+        assert!(
+            health
+                .lines()
+                .any(|line| line.strip_prefix("probe ") == Some(id)),
+            "unexpected command on channel {id}: {channels}, health probes: {health}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let accepted = Arc::new(AtomicUsize::new(0));

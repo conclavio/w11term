@@ -2800,6 +2800,8 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 Open **More → SSH Health** or find **SSH Health** in the command palette while using a connected Linux SSH pane. The sidebar shows the verified endpoint, load averages, and uptime. Expand **CPU** for per-logical-CPU utilization, **Memory** for usage and swap, and **Disk** for the SSH session's mountpoints. CPU utilization appears after two readings. Local filesystem capacity appears when the host can report it.
 
+Select a single numeric PID in a Linux SSH terminal and choose **Find selected PID in SSH Health** in the command palette. The **Processes** view filters the current sample to that exact number. Clear the filter to see other processes. A number can be reused after a process exits, so check the row before choosing **Inspect**. The lookup sends no terminal input and starts no trace.
+
 Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
 
 From process details, **Open process service journal** checks the process start time while resolving its owning systemd system service and opens that unit’s journal. **Back to process details** restores the inspector, including after a failed lookup. If you arrived through **Inspect main process** in a service, return to that service to see its journal.

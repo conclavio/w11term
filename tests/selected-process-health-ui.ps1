@@ -1,0 +1,37 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile','palette-ssh','--cols','160') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Text $remote 'selected-pid-ready'
+    Wait-Focus $remote
+    Select-NativeTerminalText 'palette-ssh' '42'
+    Run-Palette 'Find selected PID in SSH Health'
+
+    $null = Wait-Until 'only the exact selected PID appears in the process list' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and
+            (Find-Element '1 of 3 processes') -and (Find-Element 'PID 42') -and
+            (Find-Element 'Inspect PID 42' $button) -and !(Find-Element 'Back to processes' $button) -and
+            !(Find-Element 'PID 142') -and !(Find-Element 'PID 222')
+    }
+
+    $null = Wait-Until 'clearing the PID filter restores the other processes from the sample' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne '') {
+            $entry.SetValue('')
+            return
+        }
+        (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
+            (Find-Element 'PID 142') -and (Find-Element 'PID 222')
+    }
+} finally {
+    Close-FixtureApp $app
+}

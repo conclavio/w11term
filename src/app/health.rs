@@ -34,6 +34,7 @@ mod resource_history;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;
+mod selected_pid;
 mod width;
 pub(super) use inventory::LogDestination;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
@@ -1324,6 +1325,19 @@ impl TerminalApp {
         }
     }
 
+    fn select_health_connection(&mut self, connection: Option<Connection>) {
+        let endpoint = connection.and_then(|connection| {
+            let session = self.triage_session()?;
+            if session.pane_id != connection.pane {
+                return None;
+            }
+            let link = session.ssh_connection_at(connection.generation)?;
+            let (host, user, port, _) = link.verified_endpoint();
+            Some(diagnostics::ssh_endpoint(user, host, port))
+        });
+        self.health.select(connection, endpoint);
+    }
+
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
         self.release_stale_capture();
         // The local SFTP index belongs to one analysis. Hide the sidebar on
@@ -1435,14 +1449,7 @@ impl TerminalApp {
             if self.return_from_saved_health_logs() {
                 return;
             }
-            let endpoint = connection.and_then(|connection| {
-                let link = self
-                    .triage_session()?
-                    .ssh_connection_at(connection.generation)?;
-                let (host, user, port, _) = link.verified_endpoint();
-                Some(diagnostics::ssh_endpoint(user, host, port))
-            });
-            self.health.select(connection, endpoint);
+            self.select_health_connection(connection);
         }
         if self.health.trace_draft.is_some() {
             // Keep the inspected sample intact until the user returns or
