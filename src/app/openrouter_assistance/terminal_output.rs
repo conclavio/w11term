@@ -7,6 +7,7 @@ use openrouter::webui::terminal::{Connection, Output, Process};
 mod browser;
 mod budget;
 mod collection;
+mod comparison;
 mod finder;
 mod refresh;
 mod view;
@@ -80,6 +81,8 @@ pub enum Edit {
     UseKept(Arc<()>),
     KeepRun(Arc<()>),
     ReviewOutputs,
+    CompareOutputs(Arc<()>),
+    UseChanges(Arc<()>),
     SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),
     UseOutputs(Arc<()>),

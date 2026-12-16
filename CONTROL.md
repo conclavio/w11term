@@ -5479,6 +5479,8 @@ To compare different runs in this session, choose **Keep and browse** to save th
 
 Choose **Review kept outputs** to inspect or remove individual runs. Use the up and down arrows to put a baseline before a later reading. Each output moves with its header and any command you included, without contacting the server. Choose **Use kept outputs** to stage the collection in the order shown.
 
+With exactly two runs, choose **Compare outputs** to preview changed lines in the kept text. Minus lines come from the first run and plus lines from the second. Line numbers include headers and any commands you chose to keep. Large differences mark omissions and can include unchanged lines in sections that could not be aligned. **Back** restores both copies so you can change their order. **Use changes** stages only the displayed comparison for editing and review.
+
 The input limit covers all headers, selected commands and the blank line between runs. Closing the importer discards the collection. Staging leaves the draft ready to review before you send it.
 
 The command list accepts up to 256 commands in 1 MiB. Each read or refresh accepts up to 100 chunks and 256 KiB of decoded output by default. For a larger run, choose **512 KiB** or **1024 KiB** under **Input limit for this analysis** on the command list or preview. Changing the limit makes no request. Read or refresh the output again when ready. Smaller limits still allow a 256 KiB local preview so you can use **Fit to limit**. The entire status response including JSON can be up to four times the decoded output allowance. An incompatible or oversized response stops the import.

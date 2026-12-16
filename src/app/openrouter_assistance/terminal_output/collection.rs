@@ -8,6 +8,7 @@ const SEPARATOR: &str = "\n\n";
 pub(super) struct Collection<K = RunId> {
     entries: Vec<(K, String)>,
     pub(super) reviewing: bool,
+    pub(super) comparison: Option<comparison::Preview>,
 }
 
 impl<K> Default for Collection<K> {
@@ -15,6 +16,7 @@ impl<K> Default for Collection<K> {
         Self {
             entries: Vec::new(),
             reviewing: false,
+            comparison: None,
         }
     }
 }
@@ -82,6 +84,13 @@ impl<K: Eq> Collection<K> {
         }
         Some(text)
     }
+
+    fn comparison_preview(&self) -> Option<comparison::Preview> {
+        let [(_, first), (_, second)] = self.entries.as_slice() else {
+            return None;
+        };
+        Some(comparison::Preview::new(first, second))
+    }
 }
 
 impl Panel {
@@ -94,8 +103,30 @@ impl Panel {
     }
 
     pub(super) fn collection_edit(&mut self, edit: Edit, limit: InputLimit) -> Option<String> {
+        if let Some(preview) = &self.collection.comparison {
+            match edit {
+                Edit::Back => {
+                    self.collection.comparison = None;
+                    self.ticket = Arc::new(());
+                    self.reset_staging();
+                }
+                Edit::UseChanges(version) if Arc::ptr_eq(&version, &self.staging) => {
+                    return preview.attachment(limit).map(str::to_owned);
+                }
+                _ => {}
+            }
+            return None;
+        }
         match edit {
             Edit::Back => self.return_to_list(),
+            Edit::CompareOutputs(version)
+                if Arc::ptr_eq(&version, &self.staging)
+                    && let Some(preview) = self.collection.comparison_preview() =>
+            {
+                self.collection.comparison = Some(preview);
+                self.ticket = Arc::new(());
+                self.reset_staging();
+            }
             Edit::SwapOutputs(version, first)
                 if Arc::ptr_eq(&version, &self.staging)
                     && self.collection.swap_neighbors(first) =>
@@ -132,6 +163,21 @@ impl Panel {
         if count == 0 {
             return;
         }
+        if let Some(preview) = &kept.comparison {
+            header.push(KeyedView::new(
+                "input-limit",
+                page.input_limit_control(id, ctx, idle),
+            ));
+            header.push(KeyedView::new(
+                "review-changes",
+                preview.controls(self, id, page.input_limit, idle, ctx),
+            ));
+            fields.push(KeyedView::new(
+                "changed-lines",
+                selectable_text(&preview.text, "open-terminal-changes"),
+            ));
+            return;
+        }
         let limit = page.input_limit.bytes();
         let bytes = kept.bytes();
         let ticket = self.ticket.clone();
@@ -147,18 +193,32 @@ impl Panel {
             ));
             return;
         }
+        let compare = if kept.reviewing && count == 2 {
+            let ticket = ticket.clone();
+            let version = version.clone();
+            Button::new()
+                .grid_column(1)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| {
+                    event(id, ticket.clone(), Edit::CompareOutputs(version.clone()))
+                }))
+                .content("Compare outputs")
+        } else {
+            View::empty()
+        };
         header.push(KeyedView::new(
             "collection",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
                     TextBlock::new()
                         .text(summary)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
+                    compare,
                     Button::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .is_enabled(idle && (!kept.reviewing || bytes <= limit))
                         .on_click(ctx.callback({
                             let reviewing = kept.reviewing;

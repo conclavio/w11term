@@ -7,6 +7,39 @@ fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
 }
 
 #[test]
+#[ignore = "compares two edited Open Terminal results without rereading or sending them"]
+fn native_open_terminal_compares_only_kept_text_before_staging() {
+    run_output_ui("open-terminal-compare-ui.ps1", |listener, root| {
+        let first = json!({"id":"a","command":"private-first","status":"completed","exit_code":0});
+        let second =
+            json!({"id":"b","command":"private-second","status":"completed","exit_code":0});
+        let output = |mut row: Value| {
+            row["output"] = json!([{"type":"stdout","data":"private-original"}]);
+            row["next_offset"] = json!(1);
+            row["truncated"] = json!(false);
+            row
+        };
+        serve_requests(
+            listener,
+            root,
+            [
+                ("list", "/lab/execute", json!([first, second])),
+                (
+                    "first",
+                    "/lab/execute/a/status?wait=0&tail=100",
+                    output(first),
+                ),
+                (
+                    "second",
+                    "/lab/execute/b/status?wait=0&tail=100",
+                    output(second),
+                ),
+            ],
+        )
+    });
+}
+
+#[test]
 #[ignore = "finds edited Open Terminal lines and stages just the preview without a model request"]
 fn native_open_terminal_find_stages_only_matching_edited_lines() {
     run_output_ui("open-terminal-find-ui.ps1", |listener, root| {

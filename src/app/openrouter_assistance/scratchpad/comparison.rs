@@ -1,7 +1,8 @@
 //! Compare selected edits locally. The exact preview is the only
 //! material that can become an attachment. Never recover a command or stream.
+use super::super::difference::{append_changes, normalized};
 use super::*;
-use crate::app::text_diff::{Difference, Edit as Change};
+use crate::app::text_diff::Difference;
 use std::fmt::Write;
 
 mod filter;
@@ -69,24 +70,6 @@ impl results::Results {
         }
         Some(pairs)
     }
-}
-
-fn normalized(text: &str) -> Result<String, &'static str> {
-    // A user can paste much more text than SSH can supply. Bound both the
-    // UTF-8 conversion and the diff engine's vector of borrowed lines.
-    if text.len() > 3 * openrouter::HARD_INPUT {
-        return Err("Shorten each result to 3 MiB to compare them.");
-    }
-    if text.trim().is_empty() {
-        return Err("A selected result is empty. Edit it or choose another result.");
-    }
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    if text.matches('\n').take(200_001).count() > 200_000 {
-        return Err("Shorten each result to 200,000 line breaks to compare them.");
-    }
-    // Also escape literal backslashes, so an invisible character cannot
-    // compare equal to a typed escape. The diff expects CRLF separators.
-    Ok(w11term::diagnostic_text::approval_multiline_text(&text).replace('\n', "\r\n"))
 }
 
 impl Preview {
@@ -262,29 +245,7 @@ impl Preview {
             });
             return Ok((text, false));
         }
-        if diff.unaligned {
-            text.push_str(
-                "\nLarge unmatched sections shown by source. These can include unchanged lines.",
-            );
-        }
-        if diff.limited {
-            text.push_str("\nSome changed lines were omitted.");
-        }
-        if diff.changes.iter().any(|line| line.text.contains('\\')) {
-            text.push_str(
-                "\nControls are escaped. A double backslash represents a literal backslash.",
-            );
-        }
-        for change in diff.changes {
-            let sign = match change.edit {
-                Change::Removed => '-',
-                Change::Added => '+',
-            };
-            let _ = write!(text, "\n{sign} {}: {}", change.line, change.text);
-            if change.omitted_bytes != 0 {
-                let _ = write!(text, " [{} bytes omitted]", change.omitted_bytes);
-            }
-        }
+        append_changes(&mut text, diff);
         Ok((text, true))
     }
 

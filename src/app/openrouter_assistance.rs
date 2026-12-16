@@ -21,6 +21,7 @@ mod command;
 mod context;
 mod cpu;
 pub(super) mod cpu_comparison;
+mod difference;
 mod direct;
 mod find;
 mod health_interval;

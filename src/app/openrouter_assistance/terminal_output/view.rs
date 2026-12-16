@@ -421,6 +421,8 @@ impl Panel {
         // and focused. The list and the editable preview have separate roots.
         let body = if self.connection.is_none() {
             "setup".into()
+        } else if self.collection.comparison.is_some() {
+            "review-changes".into()
         } else if reviewing {
             "review-outputs".into()
         } else if self.finder.is_some() {
