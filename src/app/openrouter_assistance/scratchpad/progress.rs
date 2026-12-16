@@ -110,6 +110,24 @@ impl Running {
         matches!(self.state, Collection::Collecting(_))
     }
 
+    pub(super) fn activity_summary(&self) -> String {
+        match self.state {
+            Collection::Keeping => "Keeping results…".to_owned(),
+            Collection::Discarding => "Discarding results…".to_owned(),
+            Collection::Collecting(_) if self.rows.len() == 1 => {
+                format!("Running · {} s", self.seconds)
+            }
+            Collection::Collecting(_) => {
+                let ended = self.rows.iter().filter(|row| row.ended).count();
+                format!(
+                    "{ended} of {} checks finished · {} s",
+                    self.rows.len(),
+                    self.seconds
+                )
+            }
+        }
+    }
+
     fn can_keep(&self) -> bool {
         // A completed check can have just an exit code. Only offer Keep once
         // the corresponding status or stream sample has reached the UI.

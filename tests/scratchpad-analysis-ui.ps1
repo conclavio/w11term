@@ -284,6 +284,29 @@ function Wait-CheckProgress([switch]$WithWarning, [switch]$Partial) {
     }
 }
 
+function Visit-ScratchpadActivity([switch]$Ready) {
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Run-Palette 'Diagnostics overview'
+    $action = 'Open SSH scratchpad activity'
+    $dot = [char]0xb7
+    $null = Wait-Until 'the overview identifies the original SSH pane and check state' {
+        if (!(Find-Element $action $button) -or !(Find-Element "SSH pane $ssh")) { return }
+        $labels = Get-NativeTextLabels
+        if ($labels -match 'vmstat-private|warning-private|uptime-result|uptime -p') {
+            throw 'The overview exposed a command or captured output'
+        }
+        if ($Ready) { return $labels -ceq "Result ready $dot exit 0" }
+        $labels -match "^Running $dot [0-9]+ s$"
+    }
+    Click $action
+    $null = Wait-Until 'return to the same analysis without attaching the check' {
+        if ((Find-Element 'Diagnostics overview panel') -or (Find-Element 'Scratchpad results' $edit)) { return }
+        if ($Ready) { return (Find-Element 'View result' $button) -and (Find-Element '1 result') }
+        (Find-Element 'Stop collecting' $button) -and ((Get-NativeTextLabels) -like '*vmstat-private*')
+    }
+}
+
 function Start-Sample([switch]$Partial) {
     $gate = if ($Partial) { 'partial-run' } else { 'sample-run' }
     $command = if ($Partial) { 'mpstat 1 5' } else { 'vmstat 1 5' }
@@ -340,6 +363,7 @@ try {
     Open-RunReview 0 'uptime'
     Click 'Cancel'
     Start-Sample
+    Visit-ScratchpadActivity
     Click 'Stop collecting'
     $null = Wait-Until 'stop releases the worker and discards provisional output' {
         (Find-Element 'Stopped collecting. The remote command may still be running.') -and
@@ -356,6 +380,7 @@ try {
         (Find-Element 'Scratchpad') -and (Find-Element '1 result') -and (Find-Element $include $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    Visit-ScratchpadActivity -Ready
     Open-RunReview 1 'df -h'
     if (([IO.File]::ReadAllLines($trace) -join ',') -cne 'vmstat 1 5,uptime -p') { throw 'Unexpected SSH command history' }
     [IO.File]::WriteAllText((Join-Path $peer 'second-run'), '')

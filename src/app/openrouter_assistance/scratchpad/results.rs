@@ -42,6 +42,15 @@ impl Entry {
         self.status == super::progress::PARTIAL
     }
 
+    // Only locally generated status metadata may leave the analysis view.
+    pub(super) fn activity_status(&self) -> &str {
+        if self.partial() {
+            "partial"
+        } else {
+            &self.status
+        }
+    }
+
     fn label(text: &str, status: &str) -> String {
         let command = text
             .split(['\r', '\n'])

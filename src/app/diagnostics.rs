@@ -26,6 +26,7 @@ pub(super) enum Drawer {
 pub enum Action {
     Open,
     Close,
+    ResumeScratchpad(TabId, u64, Arc<()>),
     Recent(Arc<Entry>, RecentAction),
     RecentReady(Result<Catalog, String>),
     ReopenComparison(Arc<SavedComparison>),
@@ -248,6 +249,13 @@ fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
         && before != after
         && before.packet_excerpt_pair().is_none()
         && after.packet_excerpt_pair().is_none()
+}
+
+pub(super) struct ScratchpadActivity {
+    pub(super) ticket: Arc<()>,
+    pub(super) pane: u64,
+    pub(super) finished: bool,
+    pub(super) summary: String,
 }
 
 pub(super) struct Activity {
@@ -859,6 +867,26 @@ impl TerminalApp {
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
             Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
+            Action::ResumeScratchpad(id, epoch, ticket)
+                if self.diagnostics_open
+                    && self.selection_epoch == epoch
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && self.can_open_window_dialog() =>
+            {
+                let Some(Page::OpenRouter(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+                    return;
+                };
+                if page
+                    .scratchpad_activity()
+                    .is_some_and(|activity| Arc::ptr_eq(&ticket, &activity.ticket))
+                {
+                    self.set_diagnostics_drawer(None);
+                    self.tabs.select(id);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+            }
             Action::ReopenComparison(comparison) if self.diagnostics_open => {
                 self.reopen_diagnostic_comparison(&comparison, ctx);
             }
@@ -1866,6 +1894,35 @@ impl TerminalApp {
             })
             .collect();
         for tab in self.tabs.entries() {
+            if let Page::OpenRouter(page) = &tab.value.page
+                && let Some(activity) = page.scratchpad_activity()
+            {
+                let id = tab.id;
+                let epoch = self.selection_epoch;
+                let ticket = activity.ticket;
+                rows.push((
+                    activity.finished,
+                    KeyedView::new(
+                        format!("activity-scratchpad-{id}"),
+                        StackPanel::new().children((
+                            overview_action(
+                                "SSH scratchpad",
+                                "Open SSH scratchpad activity",
+                                "\u{e917}",
+                                ctx.callback(move |_| {
+                                    Message::Diagnostics(Action::ResumeScratchpad(
+                                        id,
+                                        epoch,
+                                        ticket.clone(),
+                                    ))
+                                }),
+                            ),
+                            overview_row_caption(&format!("SSH pane {}", activity.pane)),
+                            overview_row_caption(&activity.summary),
+                        )),
+                    ),
+                ));
+            }
             if let Page::SyscallTrace(page) = &tab.value.page
                 && let Some(activity) = page.diagnostics_activity()
             {

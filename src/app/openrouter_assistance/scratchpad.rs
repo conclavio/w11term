@@ -6,6 +6,7 @@ use w11term::{
     ssh::{ReviewedCheck, TriageTarget},
 };
 
+mod activity;
 mod alternative;
 mod comparison;
 mod finder;
@@ -27,6 +28,7 @@ pub(super) struct State {
     results: results::Results,
     draft: Option<Draft>,
     running: Option<progress::Running>,
+    activity: Option<activity::Batch>,
     notice: Option<Notice>,
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
@@ -179,6 +181,7 @@ impl State {
     pub(super) fn dismiss(&mut self) {
         self.draft = None;
         self.notice = None;
+        self.activity = None;
         self.finder = None;
         // A restored analysis can reopen the same entry in a new native editor.
         self.editor_number += 1;
@@ -337,7 +340,9 @@ impl TerminalApp {
                     Ok(target) => target,
                     Err(reason) => return page.scratchpad.fail(reason),
                 };
+                let count = commands.len();
                 page.run_checks(id, ctx, bound, target, commands);
+                page.track_checks(bound.0, count);
             } else if let Some(page) = self.openrouter_page(id) {
                 page.edit_check_review(edit);
             }
@@ -371,6 +376,7 @@ impl TerminalApp {
                 return;
             };
             let state = &mut page.scratchpad;
+            state.activity = None;
             if state.results.is_full() {
                 return state.fail(
                     "The scratchpad holds 12 checks. Remove one before running another.".into(),
