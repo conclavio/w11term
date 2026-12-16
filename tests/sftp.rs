@@ -22,7 +22,7 @@ use w11term::{
 struct Peer {
     channels: HashMap<ChannelId, Channel<server::Msg>>,
     wire: Option<tokio::sync::mpsc::UnboundedSender<in_band_resize::Wire>>,
-    forwarded: HashSet<ChannelId>,
+    keep_after_eof: HashSet<ChannelId>,
     #[cfg(feature = "ui-smoke")]
     withheld_session_open: Option<server::ChannelOpenHandle>,
     root: PathBuf,
@@ -361,7 +361,7 @@ impl server::Handler for Peer {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
-        self.forwarded.insert(channel.id());
+        self.keep_after_eof.insert(channel.id());
         reply.accept().await;
         tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut socket).await;
@@ -3728,6 +3728,7 @@ impl server::Handler for Peer {
         #[cfg(feature = "ui-smoke")]
         if self.root.join("scratchpad-exec").is_file() {
             let (approval, output, status) = match command {
+                b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"uptime -p" => ("first-run", "uptime-result\n", 0),
                 b"df -h" => ("second-run", "disk-result\n", 7),
                 _ => {
@@ -3748,6 +3749,36 @@ impl server::Handler for Peer {
             )?;
             s.channel_success(c)?;
             s.data(c, output.as_bytes().to_vec())?;
+            if command == b"vmstat 1 5" {
+                // The client closes stdin immediately. Hold stdout open and
+                // let the UI witness each stage before the next one arrives.
+                self.keep_after_eof.insert(c);
+                let peer = s.handle();
+                let root = self.root.clone();
+                tokio::spawn(async move {
+                    let mut poll = tokio::time::interval(Duration::from_millis(20));
+                    let stages = async {
+                        while !root.join("release-stderr").is_file() {
+                            poll.tick().await;
+                        }
+                        let warning = "warning-private\u{202e}x".as_bytes().to_vec();
+                        if peer.extended_data(c, 1, warning).await.is_err() {
+                            return;
+                        }
+                        while !root.join("release-late").is_file() {
+                            poll.tick().await;
+                        }
+                        // Stop may have already closed the channel. Either
+                        // way, these bytes can never join a subsequent run.
+                        let _ = peer.data(c, b"late-private".to_vec()).await;
+                        let _ = peer.exit_status_request(c, 0).await;
+                        let _ = peer.close(c).await;
+                        let _ = fs::write(root.join("late-attempted"), []);
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(60), stages).await;
+                });
+                return Ok(());
+            }
             if status != 0 {
                 s.extended_data(c, 1, b"disk-warning\n".to_vec())?;
             }
@@ -4184,8 +4215,8 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_eof(&mut self, c: ChannelId, s: &mut server::Session) -> anyhow::Result<()> {
-        // A forwarded TCP client may still read a reply after shutting down its write half.
-        if !self.forwarded.contains(&c) {
+        // TCP forwards and streaming execs can produce output after input EOF.
+        if !self.keep_after_eof.contains(&c) {
             s.close(c)?;
         }
         Ok(())
@@ -4205,7 +4236,7 @@ impl server::Handler for Peer {
                 "close {c}"
             )?;
         }
-        self.forwarded.remove(&c);
+        self.keep_after_eof.remove(&c);
         Ok(())
     }
     #[cfg(feature = "ui-smoke")]
@@ -4991,7 +5022,7 @@ async fn fixture_with_wire(
             let peer = Peer {
                 wire: wire.clone(),
                 channels: HashMap::new(),
-                forwarded: HashSet::new(),
+                keep_after_eof: HashSet::new(),
                 #[cfg(feature = "ui-smoke")]
                 withheld_session_open: None,
                 root: root_path.clone(),

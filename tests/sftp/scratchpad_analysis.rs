@@ -35,11 +35,11 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    // Interactive shell, triage, then two separate non-PTY commands.
-    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    // Interactive shell, triage, one stopped check and two completed ones.
+    assert_eq!(channels.load(Ordering::Relaxed), 5);
     assert_eq!(
         fs::read(peer.join("scratchpad-exec")).unwrap(),
-        b"uptime -p\ndf -h\n"
+        b"vmstat 1 5\nuptime -p\ndf -h\n"
     );
     assert!(
         fs::read(peer.join("keyboard-input.bin"))
@@ -79,6 +79,10 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         let (method, headers, body) = receive(&mut client);
         assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
         assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
+        let payload = String::from_utf8_lossy(&body);
+        for omitted in ["vmstat-private", "warning-private", "late-private"] {
+            assert!(!payload.contains(omitted));
+        }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3 + 3 * index);
@@ -110,6 +114,9 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
                 assert!(evidence.contains(expected), "missing {expected}");
             }
             assert!(!evidence.contains("not a command"));
+            // The original triage report also references vmstat. Only the
+            // completed commands should be present in the new attachment.
+            assert!(!evidence.contains("vmstat 1 5"));
             assert_eq!(
                 messages[5],
                 json!({"role":"user","content":"What do both results mean?"})

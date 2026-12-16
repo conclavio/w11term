@@ -6,6 +6,7 @@ use w11term::{
     ssh::{ReviewedCheck, TriageTarget},
 };
 
+mod progress;
 mod results;
 #[cfg(test)]
 mod tests;
@@ -20,7 +21,7 @@ pub(super) struct State {
     origin: Option<Source>,
     results: results::Results,
     draft: Option<Draft>,
-    running: Option<Arc<()>>,
+    running: Option<progress::Running>,
     notice: Option<String>,
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
@@ -63,6 +64,7 @@ pub enum Edit {
     Run(Arc<()>, Arc<str>),
     Cancel(Arc<()>),
     Stop(Arc<()>),
+    Tick(Arc<()>),
     Dismiss,
     Expand(Arc<()>),
     Text(Arc<()>, u64, String),
@@ -149,15 +151,14 @@ impl State {
 
     pub(super) fn finish(&mut self, done: Completed) {
         self.running = None;
+        let summary = progress::completed(&done.check);
         if let Err(problem) = self.results.push(&done.command, done.check) {
             return self.fail(problem);
         }
         self.origin = Some(done.source);
         self.revision = Arc::new(());
         let n = self.results.entries.len();
-        self.notice = Some(format!(
-            "Check {n} added to the scratchpad below the reply."
-        ));
+        self.notice = Some(format!("Check {n} · {summary} · Added to scratchpad"));
     }
 
     fn reviewed(&self, ticket: &Arc<()>, command: &Arc<str>) -> Option<Source> {
@@ -212,6 +213,13 @@ impl TerminalApp {
         edit: Edit,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Edit::Tick(ticket) = edit {
+            // Route progress to its own analysis even while another tab is active.
+            if let Some(page) = self.openrouter_page(id) {
+                page.scratchpad.tick(&ticket);
+            }
+            return;
+        }
         if self.tabs.active_id() != Some(id) || self.picker.is_some() || self.switcher.is_some() {
             return;
         }
@@ -219,18 +227,8 @@ impl TerminalApp {
             return;
         };
         if let Edit::Stop(owner) = edit {
-            if page
-                .scratchpad
-                .running
-                .as_ref()
-                .is_some_and(|t| Arc::ptr_eq(t, &owner))
-                && let Some(page) = self.openrouter_page(id)
-                && let Some(cancel) = page.pending.take().and_then(|p| p.cancel)
-            {
-                cancel.store(true, Ordering::Release);
-                page.status = None;
-                page.scratchpad
-                    .fail("Stopped collecting. The remote command may still be running.".into());
+            if let Some(page) = self.openrouter_page(id) {
+                page.stop_check(&owner);
             }
             return;
         }
@@ -260,12 +258,19 @@ impl TerminalApp {
                 page.scratchpad.dismiss();
                 let limit = page.input_limit.bytes();
                 let (request, cancel) = page.begin("Running the reviewed SSH check…", true);
-                page.scratchpad.running = Some(request.clone());
+                page.status = None;
+                let progress = progress::Running::new(request.clone(), &command);
+                let latest = progress.latest.clone();
+                page.pending.as_mut().unwrap().preview_timer = progress.timer(id, ctx);
+                page.scratchpad.running = Some(progress);
                 run(ctx, id, request, move |stopped| {
                     let cancel = cancel.unwrap();
-                    let check = target.run_reviewed_check(&command, limit, || {
-                        stopped() || cancel.load(Ordering::Acquire)
-                    })?;
+                    let check = target.run_reviewed_check_with_progress(
+                        &command,
+                        limit,
+                        || stopped() || cancel.load(Ordering::Acquire),
+                        |sample| *latest.lock().unwrap() = Some(sample),
+                    )?;
                     Ok(Outcome::Check(Completed {
                         source: bound,
                         command,

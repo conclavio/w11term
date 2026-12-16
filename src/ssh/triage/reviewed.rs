@@ -5,7 +5,7 @@ use super::Target;
 use crate::session::ClipboardPaste;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use russh::ChannelMsg;
-use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
+use std::{collections::VecDeque, future::poll_fn, pin::pin, task::Poll, time::Duration};
 use tokio::{
     sync::watch,
     time::{self, Instant},
@@ -15,6 +15,21 @@ const DEADLINE: Duration = Duration::from_secs(180);
 // Reviewed checks are independent of the fixed automatic triage report format.
 const MIN_STREAM_BYTES: usize = 16 * 1024;
 const MAX_STREAM_BYTES: usize = 1024 * 1024;
+const TAIL_BYTES: usize = 2048;
+const PROGRESS_PERIOD: Duration = Duration::from_millis(100);
+
+/// A preview of the latest output, including bytes beyond a retained prefix.
+/// Counters and truncation flags refer to raw received bytes. Each lossy UTF-8
+/// tail is at most 2 KiB and still needs escaping before display.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewedProgress {
+    pub stdout_bytes: usize,
+    pub stderr_bytes: usize,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+}
 
 #[derive(Debug)]
 pub struct ReviewedCheck {
@@ -54,8 +69,20 @@ impl Target {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<ReviewedCheck> {
+        self.run_reviewed_check_with_progress(command, limit, cancelled, |_| {})
+    }
+
+    /// Publish changed previews on the worker at most every 100 ms, then
+    /// flush any remaining output on completion. The callback must be quick.
+    pub fn run_reviewed_check_with_progress(
+        &self,
+        command: &str,
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+        progress: impl FnMut(ReviewedProgress),
+    ) -> Result<ReviewedCheck> {
         ReviewedCheck::validate(command)?;
-        let mut capture = Capture::new(limit)?;
+        let capture = Capture::new(limit)?;
         let _busy = self.link.try_lock_diagnostic()?;
         super::super::NETWORK.block_on(async {
             let mut guard = Guard {
@@ -78,12 +105,9 @@ impl Target {
                         .eof()
                         .await
                         .context("Closing stdin for the SSH check")?;
-                    while let Some(message) = channel.wait().await {
-                        if capture.push(message)? {
-                            break;
-                        }
-                    }
-                    Ok(capture.finish())
+                    capture
+                        .collect(async || channel.wait().await, progress)
+                        .await
                 })
                 .await
                 .context("The SSH check was sent. The remote command may still be running")?
@@ -126,16 +150,63 @@ impl Guard<'_> {
     }
 }
 
+#[derive(Default)]
+struct Output {
+    received: usize,
+    prefix: Vec<u8>,
+    overflow: VecDeque<u8>,
+}
+
+impl Output {
+    fn push(&mut self, data: &[u8], limit: usize) {
+        self.received += data.len();
+        let keep = data.len().min(limit - self.prefix.len());
+        self.prefix.extend_from_slice(&data[..keep]);
+        if keep == data.len() {
+            return;
+        }
+        // Before overflow the prefix doubles as the tail. Once full, keep
+        // a fixed-size ring so single-byte packets never shift a whole tail.
+        if self.overflow.is_empty() {
+            self.overflow = VecDeque::from(self.prefix[limit - TAIL_BYTES..].to_vec());
+        }
+        let newest = &data[keep.max(data.len().saturating_sub(TAIL_BYTES))..];
+        self.overflow.drain(..newest.len());
+        self.overflow.extend(newest);
+    }
+
+    fn truncated(&self) -> bool {
+        self.received > self.prefix.len()
+    }
+
+    fn tail(&mut self) -> String {
+        let recent = if self.overflow.is_empty() {
+            &self.prefix[self.prefix.len().saturating_sub(TAIL_BYTES)..]
+        } else {
+            self.overflow.make_contiguous()
+        };
+        let decoded = String::from_utf8_lossy(recent);
+        let start = decoded.len().saturating_sub(TAIL_BYTES);
+        decoded[decoded.ceil_char_boundary(start)..].to_owned()
+    }
+
+    fn finish(self, limit: usize) -> (String, bool) {
+        let decoded = String::from_utf8_lossy(&self.prefix);
+        let truncated = self.truncated() || decoded.len() > limit;
+        (
+            decoded[..decoded.floor_char_boundary(limit)].to_owned(),
+            truncated,
+        )
+    }
+}
+
 struct Capture {
     limit: usize,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    received: usize,
+    stdout: Output,
+    stderr: Output,
     eof: bool,
     exited: bool,
     exit_status: Option<u32>,
-    stdout_truncated: bool,
-    stderr_truncated: bool,
 }
 
 impl Capture {
@@ -146,62 +217,87 @@ impl Capture {
         );
         Ok(Self {
             limit,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            received: 0,
+            stdout: Output::default(),
+            stderr: Output::default(),
             eof: false,
             exited: false,
             exit_status: None,
-            stdout_truncated: false,
-            stderr_truncated: false,
         })
     }
 
-    fn push(&mut self, message: ChannelMsg) -> Result<bool> {
-        let fragment = match message {
-            ChannelMsg::Data { data } => Some((data, &mut self.stdout, &mut self.stdout_truncated)),
-            ChannelMsg::ExtendedData { data, .. } => {
-                Some((data, &mut self.stderr, &mut self.stderr_truncated))
+    async fn collect(
+        mut self,
+        mut next: impl AsyncFnMut() -> Option<ChannelMsg>,
+        mut progress: impl FnMut(ReviewedProgress),
+    ) -> Result<ReviewedCheck> {
+        let mut timer = time::interval_at(Instant::now() + PROGRESS_PERIOD, PROGRESS_PERIOD);
+        timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut published = 0;
+        loop {
+            // Keep a pending read alive across timer ticks. A single message
+            // followed by a quiet command must still reach the preview.
+            let mut read = pin!(next());
+            let message = loop {
+                tokio::select! {
+                    biased;
+                    _ = timer.tick() => self.publish(&mut published, &mut progress),
+                    message = &mut read => break message,
+                }
+            };
+            let Some(message) = message else { break };
+            if self.push(message)? {
+                break;
             }
+        }
+        self.publish(&mut published, &mut progress);
+        Ok(self.finish())
+    }
+
+    fn received(&self) -> usize {
+        self.stdout.received + self.stderr.received
+    }
+
+    fn publish(&mut self, published: &mut usize, progress: &mut impl FnMut(ReviewedProgress)) {
+        if *published != self.received() {
+            *published = self.received();
+            progress(ReviewedProgress {
+                stdout_bytes: self.stdout.received,
+                stderr_bytes: self.stderr.received,
+                stdout_truncated: self.stdout.truncated(),
+                stderr_truncated: self.stderr.truncated(),
+                stdout_tail: self.stdout.tail(),
+                stderr_tail: self.stderr.tail(),
+            });
+        }
+    }
+
+    fn push(&mut self, message: ChannelMsg) -> Result<bool> {
+        match message {
+            ChannelMsg::Data { data } => self.stdout.push(&data, self.limit),
+            ChannelMsg::ExtendedData { data, .. } => self.stderr.push(&data, self.limit),
             ChannelMsg::Failure => bail!("The server rejected the reviewed SSH command"),
             ChannelMsg::Close => return Ok(true),
-            ChannelMsg::Eof => {
-                self.eof = true;
-                None
-            }
+            ChannelMsg::Eof => self.eof = true,
             ChannelMsg::ExitStatus { exit_status } => {
                 self.exit_status = Some(exit_status);
                 self.exited = true;
-                None
             }
-            ChannelMsg::ExitSignal { .. } => {
-                self.exited = true;
-                None
-            }
-            _ => None,
-        };
-        if let Some((data, destination, truncated)) = fragment {
-            let keep = data.len().min(self.limit - destination.len());
-            destination.extend_from_slice(&data[..keep]);
-            *truncated |= data.len() > keep;
-            self.received += data.len();
+            ChannelMsg::ExitSignal { .. } => self.exited = true,
+            _ => {}
         }
         // Allow another two streams' worth of overflow for a late error and
         // exit status, without draining an endless stream until the deadline.
-        Ok((self.eof && self.exited) || self.received > 4 * self.limit)
+        Ok((self.eof && self.exited) || self.received() > 4 * self.limit)
     }
 
-    fn finish(mut self) -> ReviewedCheck {
-        let text = |bytes: &[u8], truncated: &mut bool| {
-            let decoded = String::from_utf8_lossy(bytes);
-            *truncated |= decoded.len() > self.limit;
-            decoded[..decoded.floor_char_boundary(self.limit)].to_string()
-        };
+    fn finish(self) -> ReviewedCheck {
+        let (stdout, stdout_truncated) = self.stdout.finish(self.limit);
+        let (stderr, stderr_truncated) = self.stderr.finish(self.limit);
         ReviewedCheck {
-            stdout: text(&self.stdout, &mut self.stdout_truncated),
-            stderr: text(&self.stderr, &mut self.stderr_truncated),
-            stdout_truncated: self.stdout_truncated,
-            stderr_truncated: self.stderr_truncated,
+            stdout,
+            stderr,
+            stdout_truncated,
+            stderr_truncated,
             exit_status: self.exit_status,
         }
     }
@@ -328,9 +424,9 @@ mod tests {
             data: vec![b'x'; n].into(),
         };
         assert!(!capture.push(stdout(limit)).unwrap());
-        assert!(!capture.stdout_truncated);
+        assert!(!capture.stdout.truncated());
         assert!(!capture.push(stdout(1)).unwrap());
-        assert!(capture.stdout_truncated);
+        assert!(capture.stdout.truncated());
         assert!(
             !capture
                 .push(ChannelMsg::ExtendedData {
@@ -357,6 +453,102 @@ mod tests {
                 .push(ChannelMsg::Failure)
                 .is_err()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quiet_commands_publish_once_while_waiting_then_flush_the_last_change() {
+        let (tx, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        let (report, mut samples) = tokio::sync::mpsc::unbounded_channel();
+        let worker = Capture::new(MIN_STREAM_BYTES).unwrap().collect(
+            async || incoming.recv().await,
+            |sample| report.send(sample).unwrap(),
+        );
+        let remote = async {
+            tx.send(ChannelMsg::Data {
+                data: b"waiting".to_vec().into(),
+            })
+            .unwrap();
+            let sample = time::timeout(PROGRESS_PERIOD * 4, samples.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sample.stdout_tail, "waiting");
+            assert_eq!(sample.stdout_bytes, 7);
+            time::sleep(PROGRESS_PERIOD * 3).await;
+            assert!(samples.try_recv().is_err());
+            tx.send(ChannelMsg::ExtendedData {
+                ext: 1,
+                data: b"done".to_vec().into(),
+            })
+            .unwrap();
+            tx.send(ChannelMsg::Close).unwrap();
+        };
+        let (result, ()) = tokio::join!(worker, remote);
+        let sample = samples.try_recv().unwrap();
+        assert_eq!(sample.stdout_tail, "waiting");
+        assert_eq!(sample.stderr_tail, "done");
+        assert_eq!(sample.stderr_bytes, 4);
+        assert!(samples.try_recv().is_err());
+        assert_eq!(result.unwrap().stderr, "done");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_packets_coalesce_and_live_tails_move_past_retained_prefixes() {
+        let limit = MIN_STREAM_BYTES;
+        let text = "雪".repeat(TAIL_BYTES);
+        let mut messages = [
+            ChannelMsg::Data {
+                data: vec![b'x'; limit].into(),
+            },
+            ChannelMsg::ExtendedData {
+                ext: 1,
+                data: vec![0xff; limit + 12].into(),
+            },
+        ]
+        .into_iter()
+        .chain(text.bytes().map(|byte| ChannelMsg::Data {
+            data: vec![byte].into(),
+        }));
+        let mut samples = Vec::new();
+        let result = Capture::new(limit)
+            .unwrap()
+            .collect(async || messages.next(), |sample| samples.push(sample))
+            .await
+            .unwrap();
+        assert_eq!(samples.len(), 1);
+        let sample = &samples[0];
+        assert_eq!(sample.stdout_bytes, limit + text.len());
+        assert_eq!(sample.stderr_bytes, limit + 12);
+        assert!(sample.stdout_truncated && sample.stderr_truncated);
+        assert_eq!(sample.stdout_tail, "雪".repeat(TAIL_BYTES / 3));
+        assert_eq!(sample.stderr_tail, "�".repeat(TAIL_BYTES / 3));
+        assert_eq!(result.stdout, "x".repeat(limit));
+        assert!(result.stdout_truncated && result.stderr_truncated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn previews_never_repeat_or_outlive_the_connection_lease() {
+        let (tx, lease) = watch::channel(());
+        let mut guard = Guard {
+            lease,
+            cancelled: &|| false,
+            deadline: Instant::now() + DEADLINE,
+        };
+        let mut capture = Capture::new(MIN_STREAM_BYTES).unwrap();
+        capture
+            .push(ChannelMsg::Data {
+                data: b"one".to_vec().into(),
+            })
+            .unwrap();
+        let mut samples = Vec::new();
+        let worker =
+            guard.wait(capture.collect(async || pending().await, |sample| samples.push(sample)));
+        let (result, ()) = tokio::join!(worker, async {
+            time::sleep(PROGRESS_PERIOD * 3).await;
+            tx.send_replace(());
+        });
+        assert!(result.unwrap_err().to_string().contains("changed"));
+        assert_eq!(samples.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

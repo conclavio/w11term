@@ -43,12 +43,8 @@ impl State {
                     TextBlock::new().text_wrapping(TextWrapping::Wrap).text(reason.to_string()).into()
                 } else { View::empty() },
             ))
-        } else if let Some(owner) = self.running.clone() {
-            Grid::new().columns([GridLength::STAR,GridLength::Auto]).column_spacing(8.0).children((
-                TextBlock::new().text("Collecting output over SSH. Stopping collection may leave the command running on the server.")
-                    .text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-                Button::new().grid_column(1).on_click(ctx.callback(move |_| event(id, Edit::Stop(owner.clone())))).content("Stop collecting"),
-            ))
+        } else if let Some(running) = &self.running {
+            running.view(id, ctx)
         } else if let Some(notice) = &self.notice {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])

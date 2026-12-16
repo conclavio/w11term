@@ -2200,6 +2200,13 @@ impl PageState {
             return;
         }
         self.status = None;
+        if self.scratchpad.stopping() {
+            // The matching worker has released the SSH diagnostic lock. A
+            // completed result queued just before Stop must also be discarded.
+            self.scratchpad
+                .fail("Stopped collecting. The remote command may still be running.".into());
+            return;
+        }
         let unrecorded = matches!(result, Ok(Outcome::Unrecorded(_)));
         match result {
             Ok(Outcome::Usage(ledger)) => self.billing.loaded(ledger),
