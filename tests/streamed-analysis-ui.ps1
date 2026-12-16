@@ -67,8 +67,8 @@ function Wait-UsagePeriod([string]$Expected) {
             $reset = Find-Element ('Reset usage' + [char]0x2026) $button
             if ([bool]$reset -ne ($Expected -ceq 'Since reset')) { return }
             $labels = Get-NativeTextLabels
-            ($labels -like 'All providers*14 replies*130 tokens*Charged $0.022345*11 unpriced') -and
-                ($labels -like 'OpenRouter*14 replies*130 tokens*Charged $0.022345*11 unpriced')
+            $totals = '*14 replies*130 known tokens*11 without a token total*Charged $0.022345*11 unpriced'
+            ($labels -like ('All providers' + $totals)) -and ($labels -like ('OpenRouter' + $totals))
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
