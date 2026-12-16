@@ -58,7 +58,16 @@ function Wait-CheckProgress([switch]$WithWarning, [switch]$Partial) {
 function Start-Sample([switch]$Partial) {
     $gate = if ($Partial) { 'partial-run' } else { 'sample-run' }
     $command = if ($Partial) { 'mpstat 1 5' } else { 'vmstat 1 5' }
-    Open-RunReview 0 'uptime'
+    if ($Partial) {
+        Click 'New SSH scratchpad check'
+        $null = Wait-Until 'a custom check starts blank with execution disabled' {
+            $run = Find-Element 'Run on SSH' $button
+            $run -and !$run.Current.IsEnabled -and (Find-Element 'Scratchpad command' $edit) -and
+                (Read-AnalysisField 'Scratchpad command') -ceq ''
+        }
+    } else {
+        Open-RunReview 0 'uptime'
+    }
     Set-Field 'Scratchpad command' $command
     if (!$Partial -and [IO.File]::ReadAllText($trace)) { throw 'An unapproved command reached SSH' }
     [IO.File]::WriteAllText((Join-Path $peer $gate), '')
@@ -197,6 +206,14 @@ try {
     Click 'Review follow-up'
     Send-Reviewed 1
     $null = Wait-Until 'combined evidence reached the model' { Find-Element 'Combined results reviewed' }
+    Set-Field 'Ask a follow-up' 'Keep this question'
+    Click 'New SSH scratchpad check'
+    Set-Field 'Scratchpad command' 'never-run'
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling a custom check keeps the question and existing results' {
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+            !(Find-Element 'Scratchpad command' $edit) -and (Find-Element 'Edit scratchpad result 1' $button)
+    }
 
     foreach ($n in 1..3) {
         $null = Wait-CheckBox "Include scratchpad result $n" Off

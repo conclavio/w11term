@@ -158,6 +158,40 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
 }
 
 #[test]
+fn custom_checks_start_blank_and_are_bound_to_the_original_follow_up_and_connection() {
+    let mut page = page();
+    page.question = "keep this question".into();
+    let sequence = page.sequence;
+    let custom = || Edit::Custom {
+        source: SOURCE,
+        sequence,
+        turns: 1,
+    };
+    assert!(page.check_draft(custom()).is_none());
+    page.linked = Some(SOURCE);
+    assert!(page.check_draft(custom()).is_none());
+    page.link_commands = true;
+    let (source, draft) = page.check_draft(custom()).unwrap();
+    assert_eq!(source, SOURCE);
+    assert!(draft.is_empty() && ReviewedCheck::validate(&draft).is_err());
+    assert_eq!(page.question, "keep this question");
+    assert!(
+        page.check_draft(Edit::Review(Arc::from("uptime")))
+            .is_none()
+    );
+    page.linked = None;
+    page.scratchpad.triage = Some((SOURCE.0, SOURCE.1 + 1));
+    assert!(page.check_draft(custom()).is_none());
+    page.scratchpad.triage = Some(SOURCE);
+    assert!(page.check_draft(custom()).is_some());
+    page.turns.push(turn());
+    assert!(page.check_draft(custom()).is_none());
+    page.turns.pop();
+    page.sequence += 1;
+    assert!(page.check_draft(custom()).is_none());
+}
+
+#[test]
 fn whole_and_excerpt_callbacks_obey_the_reviewed_limit_without_mutating_the_result() {
     let mut page = page();
     let entry = capture(&mut page, SOURCE, "private argument");

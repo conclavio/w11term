@@ -68,6 +68,11 @@ pub struct Completed {
 
 pub enum Edit {
     Review(Arc<str>),
+    Custom {
+        source: Source,
+        sequence: u64,
+        turns: usize,
+    },
     Command(Arc<()>, String),
     Run(Arc<()>, Arc<str>),
     Cancel(Arc<()>),
@@ -275,7 +280,7 @@ impl TerminalApp {
         if page.pending.is_some() || page.needs_provider || page.direct.editing() {
             return;
         }
-        let source = page.scratchpad.triage.or_else(|| page.suggestion_pane());
+        let source = page.check_source();
         if let Some(draft) = &page.scratchpad.draft {
             if let Edit::Run(ticket, command) = edit {
                 let Some(bound) = page.scratchpad.reviewed(&ticket, &command) else {
@@ -340,17 +345,10 @@ impl TerminalApp {
         if !page.conversation_visible() {
             return;
         }
-        if let Edit::Review(command) = edit {
-            let Some(source) = source else { return };
-            if !page
-                .turns
-                .iter()
-                .filter_map(|turn| turn.formatted.get())
-                .flat_map(|f| &f.checks)
-                .any(|s| Arc::ptr_eq(s, &command))
-            {
+        if matches!(edit, Edit::Review(_) | Edit::Custom { .. }) {
+            let Some((source, command)) = page.check_draft(edit) else {
                 return;
-            }
+            };
             let destination = self.check_destination(source);
             let Some(page) = self.openrouter_page(id) else {
                 return;
@@ -386,6 +384,42 @@ impl TerminalApp {
 }
 
 impl PageState {
+    fn check_source(&self) -> Option<Source> {
+        self.scratchpad.triage.or_else(|| self.suggestion_pane())
+    }
+
+    fn check_draft(&self, edit: Edit) -> Option<(Source, Arc<str>)> {
+        let source = self.check_source()?;
+        let command = match edit {
+            // Custom checks never accept text from the callback. Start with a
+            // blank, disabled review even if a previous command was cancelled.
+            Edit::Custom {
+                source: expected,
+                sequence,
+                turns,
+            } if source == expected
+                && sequence == self.sequence
+                && turns > 0
+                && turns == self.turns.len()
+                && !self.redaction_pending() =>
+            {
+                Arc::from("")
+            }
+            Edit::Review(command)
+                if self
+                    .turns
+                    .iter()
+                    .filter_map(|turn| turn.formatted.get())
+                    .flat_map(|f| &f.checks)
+                    .any(|s| Arc::ptr_eq(s, &command)) =>
+            {
+                command
+            }
+            _ => return None,
+        };
+        Some((source, command))
+    }
+
     fn edit_scratchpad(&mut self, edit: Edit) {
         let can_attach = self.can_attach();
         let pad = &mut self.scratchpad;

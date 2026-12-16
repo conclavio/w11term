@@ -31,6 +31,7 @@ impl State {
                     .text("Review the entire command. It runs in a fresh shell with no input. The limit applies to each stream. Collection stops after 180 seconds."),
                 page.input_limit_control(id, ctx, true),
                 TextBox::new().automation_name("Scratchpad command")
+                    .placeholder_text("Enter a noninteractive shell command")
                     .accepts_return(true).text_wrapping(TextWrapping::Wrap)
                     .max_height(112.0)
                     .text(review.command.replace('\n', "\r"))
@@ -39,7 +40,7 @@ impl State {
                     button("Cancel", true, Box::new(move || Edit::Cancel(cancel.clone()))),
                     button("Run on SSH", check.is_ok(), Box::new(move || Edit::Run(run.clone(), command.clone()))),
                 )),
-                if let Err(reason) = check {
+                if let Err(reason) = check && !review.command.is_empty() {
                     TextBlock::new().text_wrapping(TextWrapping::Wrap).text(reason.to_string()).into()
                 } else { View::empty() },
             ))
@@ -97,6 +98,42 @@ impl State {
 }
 
 impl PageState {
+    pub(in crate::app::openrouter_assistance) fn custom_check_button(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
+        idle: bool,
+    ) -> View {
+        let turns = self.turns.len();
+        let sequence = self.sequence;
+        let Some(source) = self.check_source().filter(|&s| {
+            turns > 0
+                && app
+                    .suggestion_source(Some(s))
+                    .is_some_and(|(_, live)| !live.read_only.get())
+        }) else {
+            return View::empty();
+        };
+        title_tools::button("New SSH scratchpad check")
+            .grid_column(1)
+            .is_enabled(idle && !self.redaction_pending())
+            .on_click(ctx.callback(move |_| {
+                event(
+                    id,
+                    Edit::Custom {
+                        source,
+                        sequence,
+                        turns,
+                    },
+                )
+            }))
+            .content(FontIcon::new().glyph("\u{e756}"))
+            .tooltip_with(title_tools::below(
+                "Write your own SSH check in the scratchpad",
+            ))
+    }
+
     pub(in crate::app::openrouter_assistance) fn scratchpad_fields(
         &self,
         id: TabId,

@@ -3210,6 +3210,7 @@ impl PageState {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
@@ -3226,14 +3227,15 @@ impl PageState {
             fields.push(KeyedView::new(
                 "question-label",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .children((
                         TextBlock::new()
                             .text(label)
                             .vertical_alignment(VerticalAlignment::Center)
                             .text_wrapping(TextWrapping::Wrap),
+                        self.custom_check_button(id, ctx, app, idle),
                         title_tools::button("Reuse a question")
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
                                 message(Action::Library(
@@ -3698,7 +3700,7 @@ impl PageState {
         if let Some(target) = app.log_attachment_target() {
             fields.push(target.button(ctx));
         }
-        self.question_fields(id, ctx, idle, &mut fields);
+        self.question_fields(id, ctx, app, idle, &mut fields);
         if let Some(editor) = &self.redaction {
             fields.push(editor.view(id, self, ctx, idle, self.relative_log_time(id, app)));
         }
