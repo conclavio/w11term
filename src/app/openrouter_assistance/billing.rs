@@ -67,14 +67,31 @@ fn estimate_line(usage: &openrouter::Usage) -> Option<String> {
 }
 
 fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
-    let Some((provider, amount)) = usage.and_then(|u| u.provider.zip(u.cost_usd_nanos)) else {
-        return "Cost unavailable".into();
+    use openrouter::EstimateIssue;
+    let Some(usage) = usage else {
+        return "Cost unavailable · No usage data".into();
     };
-    match provider {
-        Provider::OpenRouter => format!("Charged {}", usd(amount)),
-        Provider::OpenAI => format!("Estimated {} · OpenAI list prices", usd(amount)),
-        _ => "Cost unavailable".into(),
-    }
+    let reason = match (usage.provider, usage.cost_usd_nanos) {
+        (Some(Provider::OpenRouter), Some(amount)) => return format!("Charged {}", usd(amount)),
+        (Some(Provider::OpenAI), Some(amount)) => {
+            return format!("Estimated {} · OpenAI list prices", usd(amount));
+        }
+        (Some(Provider::OpenRouter), None) => "OpenRouter supplied no usable charge",
+        (Some(Provider::OpenAI), None) => match usage.estimate_issue {
+            Some(EstimateIssue::ServiceTier) => "Only standard OpenAI rates are available",
+            Some(EstimateIssue::MissingModel) => "OpenAI returned no model ID",
+            Some(EstimateIssue::UnknownRate) => "No local rate for this OpenAI model",
+            Some(EstimateIssue::TokenCounts) => "Missing or invalid input or output counts",
+            Some(EstimateIssue::CacheCounts) => "Invalid usage or cache details",
+            Some(EstimateIssue::CacheWriteRate) => "No cache write rate for this model",
+            Some(EstimateIssue::Overflow) => "Estimate exceeds the supported range",
+            Some(EstimateIssue::Unknown) | None => "No OpenAI estimate recorded",
+        },
+        (Some(Provider::Compatible), _) => "No pricing for compatible servers",
+        (Some(Provider::WebUI), _) => "No pricing for Open WebUI",
+        (None, _) => "No pricing source recorded",
+    };
+    format!("Cost unavailable · {reason}")
 }
 
 pub(super) fn account_empty_answer(provider: Provider, error: anyhow::Error) -> anyhow::Error {
@@ -435,6 +452,26 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpriced_replies_explain_the_origin_without_guessing_a_charge() {
+        let mut usage = openrouter::Usage::default();
+        assert_eq!(price_for_usage(None), "Cost unavailable · No usage data");
+        assert!(price_for_usage(Some(&usage)).contains("No pricing source"));
+        usage.provider = Some(Provider::OpenRouter);
+        assert!(price_for_usage(Some(&usage)).contains("no usable charge"));
+        usage.cost_usd_nanos = Some(0);
+        assert_eq!(price_for_usage(Some(&usage)), "Charged $0.00");
+        usage.provider = Some(Provider::Compatible);
+        assert!(price_for_usage(Some(&usage)).contains("No pricing for compatible servers"));
+        usage.provider = Some(Provider::WebUI);
+        assert!(price_for_usage(Some(&usage)).contains("No pricing for Open WebUI"));
+        usage.cost_usd_nanos = None;
+        usage.provider = Some(Provider::OpenAI);
+        assert!(price_for_usage(Some(&usage)).contains("No OpenAI estimate recorded"));
+        usage.estimate_issue = Some(openrouter::EstimateIssue::UnknownRate);
+        assert!(price_for_usage(Some(&usage)).contains("No local rate"));
+    }
 
     #[test]
     fn only_show_the_original_breakdown_when_it_agrees_with_the_direct_estimate() {

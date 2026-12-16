@@ -18,6 +18,8 @@ An unusable token count leaves the completed answer available. Each incoming cou
 
 ## Conversation and device totals
 
+**Cost unavailable** explains what prevented pricing. For example, a provider can return no usage data, OpenRouter can omit the charge, or OpenAI can report a model or service tier without a matching local rate. Saved replies keep the reason available at the time of the request. Older replies can have less detail. Unpriced replies still contribute any usable token counts. An explicit zero charge appears as **Charged $0.00**.
+
 The **Reply limit** applies to each submitted request separately. The default of 4,096 tokens gives the client a 60 second deadline and up to 4 MiB of response traffic including stream framing. Choosing 8,192 or 16,384 tokens scales those bounds to 120 seconds and 8 MiB or 240 seconds and 16 MiB. The decoder still caps individual events, a single JSON response and assembled text at 256 KiB each. The usage display uses the counts returned by the provider. Raising the maximum alone adds no tokens to those counts.
 
 The latest reply shows input and output tokens when available. If the provider omits the total, w11term adds those two counts. Cached tokens are part of the input and count only once. After a follow-up, **Current conversation** shows token totals even when the service supplies no prices. A reply without counts is marked separately from a reported zero.

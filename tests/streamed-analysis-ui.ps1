@@ -251,6 +251,10 @@ try {
             Click 'Hide model settings'
         } elseif ($index -eq 3) {
             $null = Wait-Until 'an explicitly free reply shows zero cost' { Find-Element 'Charged $0.00' }
+        } elseif ($index -eq 4) {
+            $null = Wait-Until 'a reply without usage explains why there is no price' {
+                Find-Element ('Cost unavailable ' + [char]0xb7 + ' No usage data')
+            }
         }
     }
     Set-Field 'Ask a follow-up' 'next check'

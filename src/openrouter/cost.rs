@@ -19,6 +19,22 @@ pub struct Usage {
     /// Snapshot on the reply only. Device totals remain aggregated by provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Box<Estimate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_issue: Option<EstimateIssue>,
+}
+
+/// A local classification, never an error string supplied by a remote endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EstimateIssue {
+    ServiceTier,
+    MissingModel,
+    UnknownRate,
+    TokenCounts,
+    CacheCounts,
+    CacheWriteRate,
+    Overflow,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Components of a direct OpenAI estimate in billionths of USD. Keep these
@@ -200,23 +216,38 @@ pub(super) fn finalize(
         provider: Some(provider),
         cost_usd_nanos: None,
         estimate: None,
+        estimate_issue: None,
     };
-    result.cost_usd_nanos = match provider {
+    match provider {
         // https://openrouter.ai/docs/guides/guides/usage-accounting
         // Account charge, not the upstream vendor's inference cost.
-        Provider::OpenRouter => raw.cost.as_deref().and_then(|cost| nanos(cost.get())),
-        Provider::OpenAI if !nonstandard && !details.invalid && !invalid_cache => {
-            if let Some(parts) = model.and_then(|id| estimate(id, &result, writes))
-                && let Some(total) = parts.total()
-            {
-                result.estimate = Some(Box::new(parts));
-                Some(total)
+        Provider::OpenRouter => {
+            result.cost_usd_nanos = raw.cost.as_deref().and_then(|cost| nanos(cost.get()))
+        }
+        Provider::OpenAI => {
+            let parts = if nonstandard {
+                Err(EstimateIssue::ServiceTier)
+            } else if details.invalid || invalid_cache {
+                Err(EstimateIssue::CacheCounts)
+            } else if let Some(id) = model.filter(|id| !id.is_empty()) {
+                estimate(id, &result, writes)
             } else {
-                None
+                Err(EstimateIssue::MissingModel)
+            };
+            match parts.and_then(|p| {
+                p.total()
+                    .map(|total| (p, total))
+                    .ok_or(EstimateIssue::Overflow)
+            }) {
+                Ok((parts, total)) => {
+                    result.cost_usd_nanos = Some(total);
+                    result.estimate = Some(Box::new(parts));
+                }
+                Err(issue) => result.estimate_issue = Some(issue),
             }
         }
-        _ => None,
-    };
+        Provider::Compatible | Provider::WebUI => {}
+    }
     Some(result)
 }
 
@@ -259,11 +290,14 @@ fn nanos(raw: &str) -> Option<u64> {
 // https://developers.openai.com/api/docs/models/{id} for older models and snapshots.
 // Each triple is ordinary input, cached input and output in nanodollars per token.
 // Exact IDs only: a newer snapshot or similarly named fine-tune may cost differently.
-fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<Estimate> {
-    let prompt = usage.prompt_tokens?;
-    let completion = usage.completion_tokens?;
+fn estimate(model: &str, usage: &Usage, writes: u64) -> Result<Estimate, EstimateIssue> {
+    let prompt = usage.prompt_tokens.ok_or(EstimateIssue::TokenCounts)?;
+    let completion = usage.completion_tokens.ok_or(EstimateIssue::TokenCounts)?;
     let cached = usage.cached_tokens.unwrap_or(0);
-    let ordinary = prompt.checked_sub(cached)?.checked_sub(writes)?;
+    let ordinary = prompt
+        .checked_sub(cached)
+        .and_then(|n| n.checked_sub(writes))
+        .ok_or(EstimateIssue::CacheCounts)?;
     let (input, read, output) = match model {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8_000, 400, 40_000),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2_000, 100, 10_000),
@@ -296,11 +330,11 @@ fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<Estimate> {
         "o4-mini" | "o4-mini-2025-04-16" => (1_100, 275, 4_400),
         "o3-mini" | "o3-mini-2025-01-31" | "o1-mini" | "o1-mini-2024-09-12" => (1_100, 550, 4_400),
         "o1" | "o1-2024-12-17" => (15_000, 7_500, 60_000),
-        _ => return None,
+        _ => return Err(EstimateIssue::UnknownRate),
     };
     let cache_writes = model.starts_with("gpt-6") || model.starts_with("gpt-5.6-");
     if writes > 0 && !cache_writes {
-        return None;
+        return Err(EstimateIssue::CacheWriteRate);
     }
     let long = prompt > 272_000
         && (cache_writes
@@ -315,11 +349,12 @@ fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<Estimate> {
     };
     // https://developers.openai.com/api/docs/guides/prompt-caching
     // Chat uses the default 30-minute write rate. Completion already includes reasoning.
-    Some(Estimate {
-        input: ordinary.checked_mul(input)?,
-        cache_read: cached.checked_mul(read)?,
-        cache_write: writes.checked_mul(input * 5 / 4)?,
-        output: completion.checked_mul(output)?,
+    let cost = |tokens: u64, rate| tokens.checked_mul(rate).ok_or(EstimateIssue::Overflow);
+    Ok(Estimate {
+        input: cost(ordinary, input)?,
+        cache_read: cost(cached, read)?,
+        cache_write: cost(writes, input * 5 / 4)?,
+        output: cost(completion, output)?,
         long_context: long,
     })
 }
@@ -505,7 +540,44 @@ mod tests {
         let parts = estimate("gpt-5.6-sol", &usage, 1_000).unwrap();
         assert_eq!(parts.total(), Some(20_250_000));
         assert_eq!(parts.cache_write, 6_250_000);
-        assert_eq!(estimate("gpt-5.6-sol", &usage, 3_001), None);
+        assert_eq!(
+            estimate("gpt-5.6-sol", &usage, 3_001),
+            Err(EstimateIssue::CacheCounts)
+        );
+    }
+
+    #[test]
+    fn unpriced_reason_is_local_and_round_trips_without_recalculating() {
+        for (wire, reason) in [
+            (
+                r#"{"total_tokens":8,"estimate_issue":"ServiceTier"}"#,
+                EstimateIssue::TokenCounts,
+            ),
+            (
+                r#"{"prompt_tokens":5,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":9}}"#,
+                EstimateIssue::CacheCounts,
+            ),
+            (
+                r#"{"prompt_tokens":5,"completion_tokens":3,"prompt_tokens_details":{"cache_write_tokens":2}}"#,
+                EstimateIssue::CacheWriteRate,
+            ),
+        ] {
+            let usage = json(Provider::OpenAI, wire);
+            assert_eq!(usage.estimate_issue, Some(reason));
+            assert_eq!(usage.tokens(), Some(8));
+            assert!(usage.cost_usd_nanos.is_none() && usage.estimate.is_none());
+            assert_eq!(
+                serde_json::from_slice::<Usage>(&serde_json::to_vec(&usage).unwrap()).unwrap(),
+                usage
+            );
+            assert_eq!(json(Provider::OpenRouter, wire).estimate_issue, None);
+        }
+        let wire = br#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":5,"completion_tokens":3}}"#;
+        let reply = crate::openrouter::parse_reply(wire, Provider::OpenAI).unwrap();
+        assert_eq!(
+            reply.usage.unwrap().estimate_issue,
+            Some(EstimateIssue::MissingModel)
+        );
     }
 
     #[test]
@@ -526,6 +598,14 @@ mod tests {
                 .unwrap();
             assert_eq!(usage.cost_usd_nanos, None);
             assert_eq!(usage.tokens(), Some(7));
+            assert_eq!(
+                usage.estimate_issue,
+                Some(if tier == "null" {
+                    EstimateIssue::UnknownRate
+                } else {
+                    EstimateIssue::ServiceTier
+                })
+            );
         }
         for wire in [
             r#"{"total_tokens":100}"#,
