@@ -38,6 +38,7 @@ pub(super) struct State {
     notice: Option<Notice>,
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
+    selection_menu: std::cell::RefCell<Option<view::SelectionMenu>>,
     editing: Option<Arc<()>>,
     editor_number: u64,
     finder: Option<finder::Panel>,
@@ -128,6 +129,7 @@ pub enum Edit {
     LocalName(Arc<()>, u64, String),
     Text(Arc<()>, u64, String),
     Select(Arc<()>, bool),
+    SelectGroup(Arc<()>, results::Group),
     Remove(Arc<()>),
     Clear(Arc<()>),
     Include(Arc<()>, bool),
@@ -666,6 +668,9 @@ impl PageState {
                 true
             }
             Edit::Select(ticket, checked) => pad.results.include(&ticket, checked),
+            Edit::SelectGroup(version, group) if Arc::ptr_eq(&version, &pad.revision) => {
+                pad.results.select_group(group)
+            }
             Edit::Remove(ticket) => {
                 if !pad.results.remove(&ticket) {
                     return;

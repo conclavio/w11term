@@ -51,6 +51,13 @@ try {
         (Find-Element 'View result' $button) -and (Find-Element '2 results') -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    Invoke-Button (Get-ScrollableMenuAction 'Select scratchpad results' 'Select failed results')
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    Invoke-Button (Get-ScrollableMenuAction 'Select scratchpad results' 'Clear selection')
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    Invoke-Button (Get-ScrollableMenuAction 'Select scratchpad results' 'Select finished results')
     $nameField = 'Local name for scratchpad result 1'
     $localName = 'Confidential preflight sample'
     foreach ($n in 1..2) {
@@ -84,7 +91,14 @@ try {
     if ($copy.Contains($localName) -or !$copy.Contains('baseline reading 412 checked')) {
         throw 'The attachment must include the edited reading without its local name'
     }
-    Set-Field 'Scratchpad results' $copy.Replace('baseline reading 412', 'baseline reading [masked]')
+    $masked = $copy.Replace('baseline reading 412', 'baseline reading [masked]')
+    Set-Field 'Scratchpad results' $masked
+    Invoke-Button (Get-ScrollableMenuAction 'Select scratchpad results' 'Clear selection')
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    if ((Read-AnalysisField 'Scratchpad results') -cne $masked) {
+        throw 'Changing the local selection replaced the already edited attachment'
+    }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'review contains both readings with the edit applied' {
         $labels = (Get-NativeTextLabels) -join ' '

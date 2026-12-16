@@ -23,6 +23,7 @@ pub(super) struct Entry {
     // while a separate, editable copy is attached to a follow-up.
     staged: Staged,
     status: String,
+    failed: bool,
     capture_id: Option<u64>,
     pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved
@@ -38,6 +39,31 @@ enum Staged {
     // Still referenced by the attachment, but the user has since changed
     // this checkbox for a future request.
     Reselected,
+}
+
+#[derive(Clone, Copy)]
+pub enum Group {
+    Finished,
+    Failed,
+    None,
+}
+
+impl Group {
+    pub(super) const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::Finished, "Select finished results"),
+        (Self::Failed, "Select failed results"),
+        (Self::None, "Clear selection"),
+    ];
+
+    fn includes(self, entry: &Entry) -> bool {
+        !entry.partial()
+            && !entry.text.trim().is_empty()
+            && match self {
+                Self::Finished => true,
+                Self::Failed => entry.failed,
+                Self::None => false,
+            }
+    }
 }
 
 impl Entry {
@@ -72,11 +98,24 @@ impl Entry {
             included: true,
             staged: Staged::No,
             capture_id: Some(entry.id),
+            failed: entry.exit_code.is_some_and(|code| code != 0),
             status,
             truncated,
             // A terminal can report arbitrary text as a command.
             original: None,
         })
+    }
+
+    fn set_included(&mut self, included: bool) -> bool {
+        if self.included == included {
+            return false;
+        }
+        self.included = included;
+        // A new explicit selection is for the next attachment.
+        if self.staged == Staged::Yes {
+            self.staged = Staged::Reselected;
+        }
+        true
     }
 
     pub(super) fn heading(&self) -> String {
@@ -226,6 +265,7 @@ impl Results {
             included: !check.partial,
             staged: Staged::No,
             capture_id: None,
+            failed: check.exit_status.is_some_and(|code| code != 0),
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
@@ -266,15 +306,26 @@ impl Results {
     }
 
     pub(super) fn include(&mut self, ticket: &Arc<()>, included: bool) -> bool {
-        let Some(entry) = self.entry_mut(ticket).filter(|e| e.included != included) else {
-            return false;
-        };
-        entry.included = included;
-        // A new explicit selection is for the next attachment.
-        if entry.staged == Staged::Yes {
-            entry.staged = Staged::Reselected;
+        self.entry_mut(ticket)
+            .is_some_and(|entry| entry.set_included(included))
+    }
+
+    pub(super) fn can_select(&self, group: Group) -> bool {
+        match group {
+            Group::None => self.entries.iter().any(|e| e.included),
+            _ => self.entries.iter().any(|e| group.includes(e)),
         }
-        true
+    }
+
+    pub(super) fn select_group(&mut self, group: Group) -> bool {
+        if !self.can_select(group) {
+            return false;
+        }
+        let mut changed = false;
+        for entry in &mut self.entries {
+            changed |= entry.set_included(group.includes(entry));
+        }
+        changed
     }
 
     pub(super) fn stage_selection(&mut self) {
@@ -417,6 +468,32 @@ mod tests {
             partial: false,
             exit_status,
         }
+    }
+
+    #[test]
+    fn select_by_recorded_exit_code_without_reading_output_or_losing_staged_edits() {
+        let mut results = Results::default();
+        results.push("one", check("exit 42", "", Some(0))).unwrap();
+        results.push("two", check("ok", "", Some(7))).unwrap();
+        results.push("three", check("exit 7", "", None)).unwrap();
+        let mut partial = check("partial", "", None);
+        partial.partial = true;
+        results.push("four", partial).unwrap();
+        results.stage_selection();
+        let chosen = |r: &Results| r.entries.iter().map(|e| e.included).collect::<Vec<_>>();
+        assert!(results.select_group(Group::Failed));
+        assert_eq!(chosen(&results), [false, true, false, false]);
+        assert!(results.select_group(Group::Finished));
+        assert_eq!(chosen(&results), [true, true, true, false]);
+        assert!(results.finish_selection(true));
+        assert_eq!(chosen(&results), [true, false, true, false]);
+        let failed = results.entries[1].ticket.clone();
+        results.edit(&failed, "  ".into());
+        assert!(!results.select_group(Group::Failed));
+        assert_eq!(chosen(&results), [true, false, true, false]);
+        assert!(results.select_group(Group::None));
+        assert_eq!(chosen(&results), [false; 4]);
+        assert_eq!(results.entries.len(), 4);
     }
 
     #[test]

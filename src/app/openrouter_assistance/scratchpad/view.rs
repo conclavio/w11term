@@ -1,6 +1,44 @@
 use super::*;
 
+pub(super) struct SelectionMenu {
+    id: TabId,
+    version: Arc<()>,
+    menu: Menu,
+}
+
 impl State {
+    fn selection_menu(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Menu {
+        // Reactor retires a flyout if its callback changes during a redraw.
+        let mut cached = self.selection_menu.borrow_mut();
+        if let Some(previous) = &*cached
+            && previous.id == id
+            && Arc::ptr_eq(&previous.version, &self.revision)
+        {
+            return previous.menu.clone();
+        }
+        let version = self.revision.clone();
+        let menu = Menu::new(
+            results::Group::OPTIONS.map(|(group, label)| {
+                command_menu_item(label, label, self.results.can_select(group))
+            }),
+            ctx.callback(move |choice: String| {
+                let Some((group, _)) = results::Group::OPTIONS
+                    .into_iter()
+                    .find(|(_, name)| *name == choice)
+                else {
+                    return Message::ControlIdle;
+                };
+                event(id, Edit::SelectGroup(version.clone(), group))
+            }),
+        );
+        *cached = Some(SelectionMenu {
+            id,
+            version: self.revision.clone(),
+            menu: menu.clone(),
+        });
+        menu
+    }
+
     // Pin the review below the scrolling response. Run and Cancel never
     // replace the Markdown document or lose the reader's place.
     pub(in crate::app::openrouter_assistance) fn with_bar(
@@ -153,6 +191,7 @@ impl PageState {
                     GridLength::Auto,
                     GridLength::Auto,
                     GridLength::Auto,
+                    GridLength::Auto,
                 ])
                 .column_spacing(10.0)
                 .children((
@@ -168,9 +207,22 @@ impl PageState {
                         } else {
                             format!("{count} results")
                         }),
+                    if count > 1 {
+                        title_tools::button("Select scratchpad results")
+                            .grid_column(2)
+                            .is_enabled(idle)
+                            .content(FontIcon::new().glyph("\u{e762}").tooltip_with(
+                                title_tools::below(
+                                    "Select finished or failed results, or clear the selection",
+                                ),
+                            ))
+                            .menu(pad.selection_menu(id, ctx))
+                    } else {
+                        View::empty()
+                    },
                     if count > 1 && pad.finder.is_none() {
                         title_tools::button("Find across scratchpad results")
-                            .grid_column(2)
+                            .grid_column(3)
                             .is_enabled(idle)
                             .on_click(
                                 ctx.callback(move |_| event(id, Edit::FindAll(find_all.clone()))),
@@ -181,7 +233,7 @@ impl PageState {
                         View::empty()
                     },
                     Button::new()
-                        .grid_column(3)
+                        .grid_column(4)
                         .style(ButtonStyle::Subtle)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| event(id, Edit::Clear(version.clone()))))
