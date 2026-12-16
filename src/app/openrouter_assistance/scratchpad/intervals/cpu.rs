@@ -12,11 +12,7 @@ fn counts(line: &str) -> Option<(&str, [u64; 10])> {
     let name = fields.next()?;
     let mut values = [0; 10];
     for value in &mut values {
-        let field = fields.next()?;
-        if !field.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        *value = field.parse().ok()?;
+        *value = super::counter(fields.next()?)?;
     }
     fields.next().is_none().then_some((name, values))
 }

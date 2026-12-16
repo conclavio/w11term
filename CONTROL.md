@@ -5054,6 +5054,15 @@ The alternatives collect different measurements. For example, `/proc/stat` suppl
 
 The `/proc/stat` summary shows overall CPU usage and the busiest logical CPU during the interval. Busy time excludes idle, I/O wait and steal. Guest time is already included in user or nice time. A counter decrease or a changed set of CPUs suppresses the summary. See the [Linux CPU counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat) and [guest time accounting](https://github.com/torvalds/linux/blob/master/kernel/sched/cputime.c).
 
+The other paired checks show changes between the two readings. The elapsed time shown by the scratchpad includes SSH setup, so these summaries give counts over the interval.
+
+| Alternative | What the local interval shows |
+| --- | --- |
+| [`/proc/diskstats`](https://docs.kernel.org/admin-guide/iostats.html) | The device or partition with the most sectors read and written, plus completed read and write counts. Devices are kept separate because multiple layers can record the same I/O. |
+| [`/proc/vmstat`](https://github.com/torvalds/linux/blob/master/mm/vmstat.c) | Pages swapped in and out, major faults, and paging traffic in KiB. |
+| [`/proc/net/dev`](https://github.com/torvalds/linux/blob/master/net/core/net-procfs.c) | The interface with the most combined receive and transmit bytes, excluding `lo`. Both directions show byte, drop and error counts. |
+| [`/proc/net/snmp`](https://github.com/torvalds/linux/blob/master/net/ipv4/proc.c) | Incoming, outgoing and retransmitted TCP segments, plus TCP input errors. |
+
 Alternatives use the original report on the same SSH connection. Pasted output, saved reports, permission errors and timeouts cannot trigger them. The editor leaves pipelines, redirects and compound commands alone.
 
 All checks share a 180-second deadline. **Keep results so far** retains completed readings and stops collection for unfinished checks. Partial samples start unchecked. **Discard all** drops this group's results, including any that have finished. Either action can leave remote commands running. A channel failure leaves successful results intact. Results appear in review order, so you can edit, compare and include them individually.

@@ -36,7 +36,7 @@ fn alternative(command: &str) -> Option<Alternative> {
             "vmstat",
             "/proc/vmstat",
             "Sample paging and swap counters twice, two seconds apart.",
-            "grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat && sleep 2 && grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat",
+            intervals::MEMORY,
         ),
         "pidstat" | "top" => (
             if name == "pidstat" { "pidstat" } else { "top" },
@@ -60,7 +60,7 @@ fn alternative(command: &str) -> Option<Alternative> {
             "iostat",
             "/proc/diskstats",
             "Read cumulative device counters twice, two seconds apart.",
-            "cat /proc/diskstats && sleep 2 && cat /proc/diskstats",
+            intervals::DISK,
         ),
         "sar" => {
             let mut arguments = parts.skip_while(|arg| *arg != "-n");
@@ -69,13 +69,13 @@ fn alternative(command: &str) -> Option<Alternative> {
                     "sar-dev",
                     "/proc/net/dev",
                     "Read interface counters twice, two seconds apart.",
-                    "cat /proc/net/dev && sleep 2 && cat /proc/net/dev",
+                    intervals::INTERFACE,
                 ),
                 "TCP" | "TCP,ETCP" => (
                     "sar-tcp",
                     "/proc/net/snmp",
                     "Read cumulative TCP counters twice. Extended counters are omitted.",
-                    "grep '^Tcp:' /proc/net/snmp && sleep 2 && grep '^Tcp:' /proc/net/snmp",
+                    intervals::TCP,
                 ),
                 _ => return None,
             }
@@ -250,6 +250,53 @@ mod tests {
             "mpstat $(id)",
         ] {
             assert!(alternative(cmd).is_none(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn paired_alternatives_use_the_matching_local_interval_parser() {
+        for (command, snapshot, expected) in [
+            (
+                "sar -n TCP,ETCP 1 5",
+                "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 1 2 3 4\n",
+                "TCP · Segments in 0",
+            ),
+            (
+                "sar -n DEV 1 5",
+                concat!(
+                    "Inter-| Receive | Transmit\n",
+                    "face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+                    "eth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n"
+                ),
+                "eth0 · RX 0 B",
+            ),
+            (
+                "iostat -xz -y 1 5",
+                "8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n",
+                "No change in completed reads",
+            ),
+            (
+                "vmstat 1 5",
+                "pgpgin 1\npgpgout 2\npswpin 3\npswpout 4\npgmajfault 5\n",
+                "Swap in 0 pages",
+            ),
+        ] {
+            let option = alternative(command).unwrap();
+            let reading = ReviewedCheck {
+                collected_unix_ms: 0,
+                elapsed_ms: 2800,
+                stdout: snapshot.repeat(2),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                partial: false,
+                exit_status: Some(0),
+            };
+            assert!(
+                intervals::summarize(option.command, &reading)
+                    .unwrap()
+                    .contains(expected)
+            );
         }
     }
 
