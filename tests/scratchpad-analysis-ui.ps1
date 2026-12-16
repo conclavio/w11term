@@ -988,8 +988,21 @@ try {
         $disk -and $disk.Current.HelpText -ceq ('Reply 1 ' + [char]0xb7 + ' Result 2 ' + [char]0xb7 + ' exit 7') -and
             ((Get-NativeTextLabels) -contains 'Reply 1')
     }
+    $filter = 'Filter suggested checks'
+    Set-Field $filter 'exit 7'
+    $null = Wait-Until 'filtering by the prior result narrows the list to the disk check' {
+        !(Find-Element $loadCheck) -and (Find-Element $diskCheck) -and ((Get-NativeTextLabels) -contains '1 match')
+    }
     (Wait-CheckBox $diskCheck Off).Toggle()
     $null = Wait-CheckBox $diskCheck On
+    Set-Field $filter 'uptime'
+    $null = Wait-Until 'the disk selection survives filtering to a different check' {
+        !(Find-Element $diskCheck) -and (Find-Element $loadCheck) -and
+            ((Get-NativeTextLabels) -like '1 match*1 selected outside this list')
+    }
+    Set-Field $filter ''
+    $null = Wait-CheckBox $diskCheck On
+    $null = Wait-CheckBox $loadCheck Off
     Click 'Review commands'
     $null = Wait-Until 'earlier suggestion opens a new editable single-command review' {
         (Find-Element 'Run on SSH' $button) -and !(Find-Element 'Scratchpad command 2' $edit) -and

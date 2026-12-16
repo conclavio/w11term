@@ -2,6 +2,8 @@
 //! scroll position. The only exit with commands is the editable SSH review.
 use super::*;
 
+mod filter;
+
 pub(super) fn same_commands(a: &[Arc<str>], b: &[Arc<str>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y))
 }
@@ -10,6 +12,7 @@ pub(super) struct Offers {
     sequence: u64,
     turns: usize,
     pub(super) entries: Vec<(usize, Arc<str>)>,
+    filter: filter::Filter,
 }
 
 impl Offers {
@@ -92,7 +95,7 @@ impl PageState {
             return None;
         }
         let mut seen = std::collections::HashSet::new();
-        let entries = self
+        let entries: Vec<_> = self
             .offered_checks()
             .filter(|(_, code)| seen.insert(*code))
             .map(|(number, code)| (number, code.clone()))
@@ -100,11 +103,18 @@ impl PageState {
         Some(Offers {
             sequence,
             turns,
+            filter: filter::Filter::new(entries.len()),
             entries,
         })
     }
 
     pub(super) fn edit_choices(&mut self, edit: Edit) {
+        if matches!(edit, Edit::FilterChoices(..) | Edit::PageChoices(..)) {
+            if let Some(draft) = self.scratchpad.draft.as_mut() {
+                draft.filter_choices(edit, &self.scratchpad.results);
+            }
+            return;
+        }
         let capacity = self.scratchpad.capacity();
         let Some(draft) = self.scratchpad.draft.as_ref() else {
             return;
@@ -116,7 +126,10 @@ impl PageState {
             Edit::Cancel(ticket) if Arc::ptr_eq(&ticket, &draft.ticket) => {
                 self.scratchpad.dismiss()
             }
-            Edit::ToggleChoice(ticket, index, checked) if Arc::ptr_eq(&ticket, &draft.ticket) => {
+            Edit::ToggleChoice(ticket, index, checked)
+                if Arc::ptr_eq(&ticket, &draft.ticket)
+                    && options.filter.visible().contains(&index) =>
+            {
                 let Some((_, choice)) = options.entries.get(index) else {
                     return;
                 };
@@ -169,58 +182,56 @@ impl Draft {
         let capacity = pad.capacity().min(options.entries.len());
         let statuses = pad.results.choice_statuses();
         let grouped = options.turns > 1;
-        let rows = options
-            .entries
-            .iter()
-            .enumerate()
-            .flat_map(|(index, (number, command))| {
-                let ticket = self.ticket.clone();
-                let checked = self.commands.contains(command);
-                let label = approval_text_preview(command, 160);
-                let status = statuses.get(command).map_or("", String::as_str);
-                let heading = (grouped && (index == 0 || options.entries[index - 1].0 != *number))
-                    .then(|| {
-                        KeyedView::new(
-                            format!("reply-{number}"),
+        let visible = options.filter.visible();
+        let rows = visible.iter().enumerate().flat_map(|(row, &index)| {
+            let (number, command) = &options.entries[index];
+            let ticket = self.ticket.clone();
+            let checked = self.commands.contains(command);
+            let label = approval_text_preview(command, 160);
+            let status = statuses.get(command).map_or("", String::as_str);
+            let heading = (grouped && (row == 0 || options.entries[visible[row - 1]].0 != *number))
+                .then(|| {
+                    KeyedView::new(
+                        format!("reply-{number}"),
+                        TextBlock::new()
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .text(format!("Reply {number}")),
+                    )
+                });
+            let help = match (grouped, status.is_empty()) {
+                (true, true) => format!("Reply {number}"),
+                (true, false) => format!("Reply {number} · {status}"),
+                _ => status.to_owned(),
+            };
+            let row = KeyedView::new(
+                index,
+                CheckBox::new()
+                    .is_checked(checked)
+                    .is_enabled(checked || count < capacity)
+                    .automation_name(format!("Choose check {} · {label}", index + 1))
+                    .automation_help_text(help)
+                    .on_is_checked_changed(ctx.callback(move |checked| {
+                        event(id, Edit::ToggleChoice(ticket.clone(), index, checked))
+                    }))
+                    .content(
+                        StackPanel::new().children((
                             TextBlock::new()
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .text(format!("Reply {number}")),
-                        )
-                    });
-                let help = match (grouped, status.is_empty()) {
-                    (true, true) => format!("Reply {number}"),
-                    (true, false) => format!("Reply {number} · {status}"),
-                    _ => status.to_owned(),
-                };
-                let row = KeyedView::new(
-                    index,
-                    CheckBox::new()
-                        .is_checked(checked)
-                        .is_enabled(checked || count < capacity)
-                        .automation_name(format!("Choose check {} · {label}", index + 1))
-                        .automation_help_text(help)
-                        .on_is_checked_changed(ctx.callback(move |checked| {
-                            event(id, Edit::ToggleChoice(ticket.clone(), index, checked))
-                        }))
-                        .content(
-                            StackPanel::new().children((
+                                .text(label)
+                                .text_wrapping(TextWrapping::Wrap),
+                            if status.is_empty() {
+                                View::empty()
+                            } else {
                                 TextBlock::new()
-                                    .text(label)
-                                    .text_wrapping(TextWrapping::Wrap),
-                                if status.is_empty() {
-                                    View::empty()
-                                } else {
-                                    TextBlock::new()
-                                        .font_size(12.0)
-                                        .text(status)
-                                        .text_wrapping(TextWrapping::Wrap)
-                                        .into()
-                                },
-                            )),
-                        ),
-                );
-                heading.into_iter().chain(std::iter::once(row))
-            });
+                                    .font_size(12.0)
+                                    .text(status)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .into()
+                            },
+                        )),
+                    ),
+            );
+            heading.into_iter().chain(std::iter::once(row))
+        });
         let cancel = self.ticket.clone();
         let review = self.ticket.clone();
         let selected = self.commands.clone();
@@ -233,6 +244,7 @@ impl Draft {
             TextBlock::new()
                 .font_weight(FontWeight::SEMI_BOLD)
                 .text(format!("{title} · {count} of {capacity} selected")),
+            options.filter.view(id, ctx, self, options),
             TextBlock::new()
                 .text_wrapping(TextWrapping::Wrap)
                 .text(format!(

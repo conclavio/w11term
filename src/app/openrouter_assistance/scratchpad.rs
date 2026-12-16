@@ -106,6 +106,8 @@ pub enum Edit {
     History(history::Action),
     Review(Arc<str>),
     Choose(Source, u64, usize, Arc<str>),
+    FilterChoices(Arc<()>, String),
+    PageChoices(Arc<()>, bool),
     ToggleChoice(Arc<()>, usize, bool),
     ReviewChoices(Arc<()>, Vec<Arc<str>>),
     RecheckSample(performance::SampleTarget, std::sync::Weak<TriageReport>),
