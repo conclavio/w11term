@@ -34,6 +34,10 @@ If the provider supplies usage without visible answer text, check the message in
 
 In OpenRouter settings, choose **Refresh model catalog**. Select a model or enter its exact ID. The same details follow that ID into the request review and the second opinion picker. A model outside the current filter can still show its details if its ID is in the loaded catalog.
 
+When the catalog includes context sizes, **Any context** beside model search lets you narrow the list. Select **1M+ tokens** to show models that advertise at least 1,000,000 tokens. The other choices start at 64,000, 128,000, 256,000 and 512,000 tokens. Combine this with a name or ID search. Models with unknown sizes reappear when you return to **Any context**.
+
+Filtering leaves your model ID and the local input limit unchanged. Pick a model from the list to change which one receives the request. The second opinion picker has its own filter.
+
 The [OpenRouter model catalog](https://openrouter.ai/docs/guides/overview/models) supplies the context window in tokens and base token prices. w11term displays rates in USD per million tokens, any nonzero request fee and a notice for conditional pricing. For instance, a longer prompt can change the rate. Unavailable values are omitted. An explicit zero rate applies only to that component.
 
 The catalog is a snapshot from your last refresh. A context window counts tokens, while the local input limit counts UTF-8 bytes. Neither the catalog rates nor the text size determine the recorded charge. Usage totals use the charge OpenRouter reports after the request.

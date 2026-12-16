@@ -250,6 +250,7 @@ fn preview_tail(text: &str) -> &str {
 
 struct ModelPicker {
     catalog: Arc<[Model]>,
+    minimum_context: u64,
     filter: String,
     control: ComboBox,
     ids: Arc<[String]>,
@@ -266,6 +267,7 @@ impl ModelPicker {
     fn from_catalog(catalog: Arc<[Model]>) -> Self {
         let mut picker = Self {
             catalog,
+            minimum_context: 0,
             filter: String::new(),
             control: ComboBox::new(),
             ids: Arc::default(),
@@ -280,6 +282,9 @@ impl ModelPicker {
             .catalog
             .iter()
             .filter_map(|model| {
+                if model.facts.context_tokens.unwrap_or(0) < self.minimum_context {
+                    return None;
+                }
                 let fields = [(model.name.as_str(), true), (model.id.as_str(), true)];
                 let rank = query.rank_text_fields(fields.into_iter())?;
                 Some((rank, model))
@@ -2515,6 +2520,9 @@ impl PageState {
                 if let Some(panel) = &mut self.opinion {
                     panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
                     if let Some(previous) = current.as_ref() {
+                        if picker.has_context_sizes() {
+                            picker.minimum_context = previous.minimum_context;
+                        }
                         picker.filter(previous.filter.clone());
                     }
                 }

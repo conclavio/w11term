@@ -5,7 +5,25 @@ use super::*;
 pub enum Change {
     Refresh,
     Filter(String),
+    Minimum(Arc<[Model]>, usize),
     Pick(Arc<[String]>, usize),
+}
+
+const CONTEXTS: [(u64, &str); 6] = [
+    (0, "Any context"),
+    (64_000, "64K+ tokens"),
+    (128_000, "128K+ tokens"),
+    (256_000, "256K+ tokens"),
+    (512_000, "512K+ tokens"),
+    (1_000_000, "1M+ tokens"),
+];
+
+impl ModelPicker {
+    pub(super) fn has_context_sizes(&self) -> bool {
+        self.catalog
+            .iter()
+            .any(|m| m.facts.context_tokens.is_some())
+    }
 }
 
 fn description(facts: openrouter::ModelFacts) -> Option<String> {
@@ -80,6 +98,17 @@ impl PageState {
                     picker.filter(query);
                 }
             }
+            Change::Minimum(catalog, index) => {
+                let picker = picker.as_mut()?;
+                let &(minimum, _) = CONTEXTS.get(index)?;
+                if Arc::ptr_eq(&picker.catalog, &catalog)
+                    && picker.minimum_context != minimum
+                    && picker.has_context_sizes()
+                {
+                    picker.minimum_context = minimum;
+                    picker.filter(picker.filter.clone());
+                }
+            }
             Change::Pick(ids, index) => {
                 let choice = picker.as_ref()?.choice(&ids, index)?;
                 if let Some(ticket) = owner {
@@ -135,11 +164,29 @@ impl PageState {
         ));
         let Some(picker) = picker else { return };
         let filter_owner = owner.clone();
+        let minimum = if !web && picker.has_context_sizes() {
+            let owner = owner.clone();
+            let catalog = picker.catalog.clone();
+            ComboBox::new()
+                .grid_column(1)
+                .automation_name("Minimum model context")
+                .items_source(CONTEXTS.map(|(_, label)| label))
+                .selected_index(CONTEXTS.iter().position(|&(minimum, _)| minimum == picker.minimum_context))
+                .is_enabled(idle)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index.map_or(Message::ControlIdle, |index| {
+                        message(Action::Catalog(id, owner.clone(), None, Change::Minimum(catalog.clone(), index)))
+                    })
+                }))
+                .tooltip_with(title_tools::below("Minimum advertised context in tokens. This filters the list without changing the selected model."))
+        } else {
+            View::empty()
+        };
         fields.push(KeyedView::new(
             "model-search",
             Grid::new()
                 .column_spacing(8.0)
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .children((
                     TextBox::new()
                         .automation_name(if direct {
@@ -160,8 +207,9 @@ impl PageState {
                                 Change::Filter(query),
                             ))
                         })),
+                    minimum,
                     TextBlock::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .vertical_alignment(VerticalAlignment::Center)
                         .text(format!(
                             "{} of {} models",
@@ -229,6 +277,47 @@ mod tests {
                 "OpenRouter catalog · 1,048,576 context tokens · $0.00 input / $0.12 output per 1M tokens · $0.000000001 per request · Rates vary by condition"
             )
         );
+    }
+
+    #[test]
+    fn context_floor_combines_with_search_and_never_switches_the_selected_model() {
+        let mut page = PageState::default();
+        page.prefs.model = "lab/unknown".into();
+        let catalog = [
+            ("lab/unknown", None),
+            ("lab/short", Some(999_999)),
+            ("lab/long", Some(1_000_000)),
+            ("other/long", Some(1_048_576)),
+        ]
+        .map(|(id, context_tokens)| Model {
+            id: id.into(),
+            name: String::new(),
+            facts: openrouter::ModelFacts {
+                context_tokens,
+                ..Default::default()
+            },
+        });
+        page.model_picker = Some(ModelPicker::new(catalog.to_vec()));
+        let original = page.model_picker.as_ref().unwrap();
+        let stale = original.ids.clone();
+        let models = original.catalog.clone();
+        page.catalog_change(None, Change::Minimum(models.clone(), 5));
+        page.catalog_change(None, Change::Pick(stale, 1));
+        assert_eq!(page.prefs.model, "lab/unknown");
+        assert_eq!(
+            &*page.model_picker.as_ref().unwrap().ids,
+            ["lab/long", "other/long"]
+        );
+        page.catalog_change(None, Change::Filter("^lab !short".into()));
+        assert_eq!(&*page.model_picker.as_ref().unwrap().ids, ["lab/long"]);
+        page.catalog_change(None, Change::Minimum(models.clone(), 0));
+        assert_eq!(
+            &*page.model_picker.as_ref().unwrap().ids,
+            ["lab/unknown", "lab/long"]
+        );
+        page.model_picker = Some(ModelPicker::new(catalog.to_vec()));
+        page.catalog_change(None, Change::Minimum(models, 5));
+        assert_eq!(page.model_picker.as_ref().unwrap().ids.len(), 4);
     }
 
     #[test]

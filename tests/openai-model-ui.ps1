@@ -56,6 +56,16 @@ try {
     $null = Wait-Until 'catalog context and base pricing match the exact ID' { (Get-NativeTextLabels) -like $facts }
     Set-Field 'OpenRouter model ID' 'fixture/other'
     $null = Wait-Until 'missing rates do not inherit a previous price' { !((Get-NativeTextLabels) -like 'OpenRouter catalog*') }
+    $null = Select-NativeComboItem 'Minimum model context' '1M+ tokens' -Close
+    $null = Wait-Until 'only a reported million-token model remains and the manual ID stays intact' {
+        (Find-Element '1 of 2 models') -and (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/other' -and
+            !((Get-NativeTextLabels) -like 'OpenRouter catalog*')
+    }
+    Set-Field 'Filter OpenRouter models' 'other'
+    $null = Wait-Until 'text search combines with the context filter' { Find-Element '0 of 2 models' }
+    $null = Select-NativeComboItem 'Minimum model context' 'Any context' -Close
+    $null = Wait-Until 'resetting the floor includes models with unknown sizes' { Find-Element '1 of 2 models' }
+    Set-Field 'Filter OpenRouter models' ''
     Set-Field 'OpenRouter model ID' 'fixture/router'
     Click 'Save OpenRouter settings'
     $null = Wait-Until 'router model saved' { Find-Element 'OpenRouter settings saved' }
