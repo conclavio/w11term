@@ -158,6 +158,44 @@ Test-TriageLaunch @('--check','vmstat') {
     Click 'Back to triage search'
     $null = Wait-Until 'return to the original error result' { Find-Element $errorHit }
     if ((Read-AnalysisField $search) -cne 'missing counter') { throw 'Lost the error search text' }
+
+    $checkFilter = 'Triage search check'
+    $streamFilter = 'Triage search stream'
+    $first = "1 of 2${dot}uptime${dot}stdout line 1"
+    $kernel = "1 of 1${dot}dmesg${dot}stdout line 1"
+    Set-Field $search $query
+    $null = Wait-Until 'the previous vmstat result did not limit the check or stream' { Find-Element $first }
+    $null = Select-NativeComboItem $checkFilter 'dmesg' -Close
+    $null = Wait-Until 'filtering to dmesg leaves just the long row' { Find-Element $kernel }
+    $null = Select-NativeComboItem $streamFilter 'stderr' -Close
+    $null = Wait-Until 'the long row is absent from standard error' {
+        (Find-Element 'No matching lines') -and !(Find-Element $kernel)
+    }
+    $null = Select-NativeComboItem $streamFilter 'stdout' -Close
+    $null = Wait-Until 'standard output restores the filtered match' { Find-Element $kernel }
+    Click 'Inspect triage match'
+    $null = Wait-Until 'inspect the filtered kernel row' { Find-Element "dmesg${dot}stdout line 1" }
+    Click 'Back to triage search'
+    $null = Wait-Until 'the check filter survives inspection' { Find-Element $kernel }
+    Set-Field $search 'missing counter'
+    $null = Wait-Until 'the new query respects the existing filters' {
+        (Find-Element 'No matching lines') -and !(Find-Element $kernel)
+    }
+    $null = Select-NativeComboItem $checkFilter 'All checks' -Close
+    Set-Field $search 'worker-161'
+    $null = Wait-Until 'stdout from another check is now in scope' {
+        Find-Element "1 of 1${dot}pidstat${dot}stdout line 161"
+    }
+    Set-Field $search 'missing counter'
+    $null = Wait-Until 'the stdout filter survived inspection and still excludes the error' {
+        Find-Element 'No matching lines'
+    }
+    $null = Select-NativeComboItem $streamFilter 'stderr' -Close
+    $null = Wait-Until 'searching all checks on stderr finds the vmstat error' { Find-Element $errorHit }
+    Set-Field $search $query
+    $null = Wait-Until 'stderr stays selected when the query changes again' { Find-Element 'No matching lines' }
+    $null = Select-NativeComboItem $streamFilter 'All output' -Close
+    $null = Wait-Until 'auto-selecting vmstat left both long-row matches in scope' { Find-Element $first }
 }
 
 Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {

@@ -4666,6 +4666,8 @@ In a live or reopened report, choose **Find in triage report** beside **Triage s
 
 With the search field focused, use **Enter** for the next matching line and **Shift+Enter** for the previous one. The terminal’s next and previous match shortcuts also work here, including remapped shortcuts. The defaults are **F3** and **Shift+F3**. Press **Esc** to close search and keep the current page.
 
+While searching, narrow **All checks** to one check such as **pidstat** and **All output** to **stdout** or **stderr**. Both filters apply together and remain in place as you edit the query or inspect a result. Closing search resets them.
+
 Choose **Inspect triage match** beside a result to see the numbered line and up to two neighbors on each side. The preview keeps even a late match on a long row in view. Step through that stream with the arrows. **Back to triage search** returns to your query, match number and original page.
 
 Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.

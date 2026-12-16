@@ -188,20 +188,44 @@ pub fn search<'a>(
     report: &'a TriageReport,
     query: &str,
 ) -> Result<impl Iterator<Item = Hit> + use<'a>> {
+    search_in(report, query, Scope::default())
+}
+
+/// Optional filters refer to the original report, independent of the
+/// selected match. Skipped streams need no regex scan or match storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub sample: Option<usize>,
+    pub stream: Option<Stream>,
+}
+
+pub fn search_in<'a>(
+    report: &'a TriageReport,
+    query: &str,
+    scope: Scope,
+) -> Result<impl Iterator<Item = Hit> + use<'a>> {
+    ensure!(
+        scope
+            .sample
+            .is_none_or(|i| i < report.collection.samples.len()),
+        "Unknown check in this report"
+    );
     let pattern = literal(query)?;
     Ok(report
         .collection
         .samples
         .iter()
         .enumerate()
-        .flat_map(move |(i, sample)| {
-            let sample_id = i as u8;
-            lines(pattern.clone(), sample_id, false, &sample.stdout.text).chain(lines(
-                pattern.clone(),
-                sample_id,
-                true,
-                &sample.stderr.text,
-            ))
+        .filter(move |(i, _)| scope.sample.is_none_or(|sample| sample == *i))
+        .flat_map(|(i, sample)| {
+            [
+                (i, Stream::Stdout, sample.stdout.text.as_str()),
+                (i, Stream::Stderr, sample.stderr.text.as_str()),
+            ]
+        })
+        .filter(move |(_, stream, _)| scope.stream.is_none_or(|s| s == *stream))
+        .flat_map(move |(i, stream, text)| {
+            lines(pattern.clone(), i as u8, stream == Stream::Stderr, text)
         }))
 }
 

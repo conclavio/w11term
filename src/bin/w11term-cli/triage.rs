@@ -144,10 +144,13 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
         );
     }
     let query = query.context("Provide --query TEXT")?;
-    ensure!(
-        matches!(stream, None | Some("stdout" | "stderr")),
-        "Use --stream stdout or --stream stderr"
-    );
+    use w11term::triage_search::{self, Stream};
+    let stream = match stream {
+        None => None,
+        Some("stdout") => Some(Stream::Stdout),
+        Some("stderr") => Some(Stream::Stderr),
+        _ => bail!("Use --stream stdout or --stream stderr"),
+    };
     let offset = offset
         .unwrap_or("0")
         .parse::<usize>()
@@ -170,12 +173,11 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
         .transpose()?;
     let mut rows = Vec::new();
     let mut total = 0usize;
-    for hit in w11term::triage_search::search(&report, query)? {
-        if selected.is_some_and(|index| index != hit.sample())
-            || stream.is_some_and(|name| name != hit.stream())
-        {
-            continue;
-        }
+    let scope = triage_search::Scope {
+        sample: selected,
+        stream,
+    };
+    for hit in triage_search::search_in(&report, query, scope)? {
         total += 1;
         if total <= offset || rows.len() == limit {
             continue;

@@ -1,11 +1,13 @@
 //! Report-wide, local search. Only the current query may move the viewer.
 use super::*;
 use crate::ui_timer::RetryTimer;
-use w11term::triage_search::{Hit, search};
+use w11term::triage_search::{Hit, Scope as SearchScope, search_in};
 
 pub enum Event {
     Open(Weak<TriageReport>),
     Query(Arc<()>, String),
+    Check(Arc<()>, Option<usize>),
+    Stream(Arc<()>, Option<Stream>),
     Start(Arc<()>),
     Ready(Arc<()>, Result<Vec<Hit>, String>),
     Step(Arc<()>, bool),
@@ -25,6 +27,7 @@ pub(super) struct Search {
     field: Arc<()>,
     revision: Arc<()>,
     query: String,
+    scope: SearchScope,
     timer: Option<RetryTimer>,
     status: String,
     hits: Vec<Hit>,
@@ -42,6 +45,10 @@ impl Search {
 
     fn edit(&mut self, value: String) {
         self.query = value;
+        self.restart();
+    }
+
+    fn restart(&mut self) {
         self.revision = Arc::new(());
         self.timer = None;
         self.current = 0;
@@ -107,7 +114,7 @@ impl Search {
                     TextBox::new()
                         .automation_name("Search triage output")
                         .automation_id(crate::input::TRIAGE_SEARCH_TAG)
-                        .placeholder_text("Find in all checks")
+                        .placeholder_text("Find in report")
                         .text(&self.query)
                         .on_text_changed(
                             ctx.callback(move |text| send(Event::Query(field.clone(), text))),
@@ -123,6 +130,49 @@ impl Search {
                                 .content(FontIcon::new().glyph("\u{e711}"))
                                 .tooltip_with(title_tools::below("Close triage search")),
                         )),
+                )),
+        ));
+        let checks = self.field.clone();
+        let streams = self.field.clone();
+        let samples = &report.collection.samples;
+        let check = self.scope.sample.map_or(0, |i| i + 1);
+        let outputs = [None, Some(Stream::Stdout), Some(Stream::Stderr)];
+        let stream = outputs.iter().position(|&s| s == self.scope.stream);
+        fields.push(KeyedView::new(
+            "triage-find-scope",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .column_spacing(6.0)
+                .children((
+                    ComboBox::new()
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .automation_name("Triage search check")
+                        .items_source(
+                            std::iter::once("All checks")
+                                .chain(samples.iter().map(|sample| sample.id.as_str())),
+                        )
+                        .selected_index(check)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .filter(|&i| i != check)
+                                .map_or(Message::ControlIdle, |i| {
+                                    send(Event::Check(checks.clone(), i.checked_sub(1)))
+                                })
+                        })),
+                    ComboBox::new()
+                        .grid_column(1)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .automation_name("Triage search stream")
+                        .items_source(["All output", "stdout", "stderr"])
+                        .selected_index(stream)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .filter(|i| Some(*i) != stream)
+                                .and_then(|i| outputs.get(i))
+                                .map_or(Message::ControlIdle, |&choice| {
+                                    send(Event::Stream(streams.clone(), choice))
+                                })
+                        })),
                 )),
         ));
         if let Some(hit) = self.hit() {
@@ -275,6 +325,20 @@ impl Panel {
                 self.search = None;
                 return;
             }
+            Event::Check(field, sample)
+                if Arc::ptr_eq(&field, &state.field)
+                    && sample != state.scope.sample
+                    && sample.is_none_or(|i| i < report.collection.samples.len()) =>
+            {
+                state.scope.sample = sample;
+                state.restart();
+            }
+            Event::Stream(field, stream)
+                if Arc::ptr_eq(&field, &state.field) && stream != state.scope.stream =>
+            {
+                state.scope.stream = stream;
+                state.restart();
+            }
             Event::Query(field, text)
                 if Arc::ptr_eq(&field, &state.field) && state.query != text =>
             {
@@ -312,6 +376,10 @@ impl Panel {
             }
             _ => return,
         }
+        if state.query.trim().is_empty() {
+            return;
+        }
+        let filters = state.scope;
         let query = state.query.clone();
         let revision = Arc::downgrade(&state.revision);
         let rejected = send(Event::Ready(
@@ -320,7 +388,7 @@ impl Panel {
         ));
         ctx.spawn_background_with_rejection(
             move |scope| {
-                let result = search(&report, &query)
+                let result = search_in(&report, &query, filters)
                     .map(|hits| {
                         hits.take_while(|_| !scope.is_cancelled() && revision.strong_count() > 0)
                             .collect()
@@ -367,6 +435,32 @@ mod tests {
         assert!(search.finish(&current, Ok(Vec::new())));
         assert_eq!(search.status, "No matching lines");
         assert!(!search.step(&current, true));
+    }
+
+    #[test]
+    fn changing_search_scope_keeps_the_literal_but_retires_pending_results() {
+        let mut state = Search::default();
+        state.edit("pid".into());
+        let old = state.revision.clone();
+        let field = state.field.clone();
+        state.scope.sample = Some(4);
+        state.restart();
+        let check_only = state.revision.clone();
+        state.scope.stream = Some(Stream::Stderr);
+        state.restart();
+        assert!(Arc::ptr_eq(&field, &state.field));
+        assert!(!state.finish(&old, Ok(Vec::new())));
+        assert!(!state.finish(&check_only, Err("stale".into())));
+        assert_eq!(state.status, "Searching…");
+        assert_eq!(state.query, "pid");
+        state.edit("counter".into());
+        assert_eq!(
+            state.scope,
+            SearchScope {
+                sample: Some(4),
+                stream: Some(Stream::Stderr)
+            }
+        );
     }
 
     #[test]
