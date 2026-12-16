@@ -9,10 +9,12 @@ use w11term::openrouter::ledger::{
 };
 
 pub(super) const VERB: &str = "analysis-usage";
-pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--daily] [--compare]
-w11term-cli analysis-usage --from YYYY-MM-DD --through YYYY-MM-DD [--daily] [--compare]
+pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--provider NAME] [--daily] [--compare]
+w11term-cli analysis-usage --from YYYY-MM-DD --through YYYY-MM-DD [--provider NAME] [--daily] [--compare]
 w11term-cli analysis-usage --budget [USD] [--daily]
 Read this Windows user's local totals by provider. The default is since reset.
+Filter totals, days and comparisons with --provider openrouter, openai, compatible or webui.
+The monthly budget covers all providers and cannot be filtered.
 Choose since-reset, today, last-7-days, last-30-days, this-month or last-month.
 Periods use local calendar dates. The last 7 and 30 days include today.
 Use --from and --through together for an inclusive range of local dates.
@@ -76,24 +78,28 @@ struct Daily {
     date: String,
     #[serde(flatten)]
     summary: Summary,
-    providers: [Breakdown; Provider::ALL.len()],
+    providers: Vec<Breakdown>,
 }
 
-fn breakdown(totals: impl Fn(Provider) -> Totals) -> [Breakdown; Provider::ALL.len()] {
-    Provider::ALL.map(|provider| Breakdown {
-        provider,
-        summary: totals(provider).into(),
-    })
+fn breakdown(selected: Option<Provider>, totals: impl Fn(Provider) -> Totals) -> Vec<Breakdown> {
+    Provider::ALL
+        .into_iter()
+        .filter(|provider| selected.is_none_or(|p| p == *provider))
+        .map(|provider| Breakdown {
+            provider,
+            summary: totals(provider).into(),
+        })
+        .collect()
 }
 
-fn daily_rows(report: &ledger::Report) -> Vec<Daily> {
+fn daily_rows(report: &ledger::Report, selected: Option<Provider>) -> Vec<Daily> {
     report
         .daily
         .iter()
         .map(|&(date, totals)| Daily {
             date: date.to_string(),
             summary: totals.into(),
-            providers: breakdown(|provider| {
+            providers: breakdown(selected, |provider| {
                 report
                     .day_provider(date, provider)
                     .expect("date comes from the selected report")
@@ -102,17 +108,22 @@ fn daily_rows(report: &ledger::Report) -> Vec<Daily> {
         .collect()
 }
 
-fn report_fields(report: &ledger::Report, dated: bool, daily: bool) -> Result<serde_json::Value> {
+fn report_fields(
+    report: &ledger::Report,
+    dated: bool,
+    daily: bool,
+    selected: Option<Provider>,
+) -> Result<serde_json::Value> {
     let mut fields = serde_json::json!({
         "totals": Summary::from(report.totals),
-        "providers": breakdown(|provider| report.provider(provider)),
+        "providers": breakdown(selected, |provider| report.provider(provider)),
     });
     if dated {
         fields["from"] = report.from.map(|day| day.to_string()).into();
         fields["through"] = report.through.map(|day| day.to_string()).into();
     }
     if daily {
-        fields["daily"] = serde_json::to_value(daily_rows(report))?;
+        fields["daily"] = serde_json::to_value(daily_rows(report, selected))?;
     }
     Ok(fields)
 }
@@ -128,7 +139,31 @@ enum Window {
 }
 
 pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let mut period_args = args;
+    let mut selected = None;
+    let mut rest = Vec::new();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        if flag != "--provider" {
+            rest.push(flag.clone());
+            continue;
+        }
+        if rest.last().is_some_and(|previous| {
+            matches!(previous.as_str(), "--period" | "--from" | "--through")
+        }) {
+            bail!("Expected analysis-usage option value before --provider");
+        }
+        if selected.is_some() {
+            bail!("Expected analysis-usage with only one --provider");
+        }
+        selected = Some(match iter.next().map(String::as_str) {
+            Some("openrouter") => Provider::OpenRouter,
+            Some("openai") => Provider::OpenAI,
+            Some("compatible") => Provider::Compatible,
+            Some("webui") => Provider::WebUI,
+            _ => bail!("Choose --provider openrouter, openai, compatible or webui"),
+        });
+    }
+    let mut period_args = rest.as_slice();
     let (mut daily, mut compare) = (false, false);
     // Remove switches at the edges, keeping --period and its value together.
     loop {
@@ -150,6 +185,11 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         }
         *seen = true;
         period_args = rest;
+    }
+    if selected.is_some() && matches!(period_args, [flag, ..] if flag == "--budget") {
+        bail!(
+            "The monthly budget includes all providers. Use --period this-month with --provider."
+        );
     }
     if compare && matches!(period_args, [flag, ..] if flag == "--budget") {
         bail!("--compare requires --period with a dated range or --from and --through");
@@ -182,12 +222,19 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         bail!("{flag} requires --period with a dated range or --from and --through");
     }
     let snapshot = ledger::load()?;
+    let snapshot = match selected {
+        Some(provider) => snapshot.for_provider(provider),
+        None => snapshot,
+    };
     let (slug, (report, prior)) = match window {
         Window::Named(period) if compare => (period.slug(), snapshot.report_with_previous(period)),
         Window::Named(period) => (period.slug(), (snapshot.report(period), None)),
         Window::Custom(from, through) => ("custom", snapshot.report_between(from, through)?),
     };
-    let mut result = report_fields(&report, !args.is_empty(), daily)?;
+    let mut result = report_fields(&report, !args.is_empty(), daily, selected)?;
+    if let Some(provider) = selected {
+        result["provider"] = serde_json::to_value(provider)?;
+    }
     result["version"] = 1.into();
     // Preserve the original version 1 shape for scripts without --period.
     if !args.is_empty() {
@@ -196,7 +243,7 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     }
     if compare {
         let prior = prior.context("The comparison extends beyond the last 90 local dates. Choose a shorter or more recent period.")?;
-        result["previous"] = report_fields(&prior, true, daily)?;
+        result["previous"] = report_fields(&prior, true, daily, selected)?;
     }
     if let Some(target) = reminder {
         result["budget"] = target.map(|t| budget(t, report.totals)).into();
@@ -248,7 +295,7 @@ mod tests {
     #[test]
     fn daily_rows_include_each_provider_even_on_quiet_days() {
         let report = ledger::Ledger::default().report(Period::Today);
-        let rows = serde_json::to_value(daily_rows(&report)).unwrap();
+        let rows = serde_json::to_value(daily_rows(&report, None)).unwrap();
         let providers = rows[0]["providers"].as_array().unwrap();
         assert_eq!(providers.len(), Provider::ALL.len());
         for (row, provider) in providers.iter().zip(Provider::ALL) {
@@ -275,7 +322,7 @@ mod tests {
                 ..Default::default()
             }
             .into(),
-            providers: breakdown(|provider| match provider {
+            providers: breakdown(None, |provider| match provider {
                 Provider::OpenRouter => Totals {
                     replies: 1,
                     priced_replies: 1,

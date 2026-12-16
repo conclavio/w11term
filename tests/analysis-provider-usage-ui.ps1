@@ -11,6 +11,20 @@ $ledger = Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi'
 $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger))
 $month = [IO.File]::GetCreationTime($ledger).ToString('yyyy-MM')
 
+# Read the same protected ledger through the offline CLI. Exercise nonzero
+# results as well as a provider that supplied no token or price data.
+$direct = (& $Cli analysis-usage --provider openai --period last-7-days --compare --daily | ConvertFrom-Json).result
+if ($LASTEXITCODE -or $direct.totals.total_tokens -ne 100 -or $direct.totals.estimated_usd -ne '0.250000000' -or
+    $null -ne $direct.totals.charged_usd -or $direct.providers.Count -ne 1 -or
+    $direct.previous.totals.replies -ne 0 -or ($direct.daily | Measure-Object -Property replies -Sum).Sum -ne 1) {
+    throw 'Filtered offline totals did not isolate the direct OpenAI estimate'
+}
+$web = (& $Cli analysis-usage --provider webui | ConvertFrom-Json).result
+if ($LASTEXITCODE -or $web.totals.replies -ne 1 -or $web.totals.unmetered_replies -ne 1 -or
+    $web.totals.unpriced_replies -ne 1 -or $null -ne $web.totals.estimated_usd) {
+    throw 'Missing WebUI usage was lost or priced'
+}
+
 function Wait-AllProviders {
     $null = Wait-Until 'full ledger and reset action' {
         $labels = Get-NativeTextLabels

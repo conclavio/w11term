@@ -5132,15 +5132,20 @@ $week.daily | Format-Table date, replies, total_tokens, charged_usd, estimated_u
 # Compare two adjacent weeks from a single local snapshot.
 $usage = (& $ctl analysis-usage --period last-7-days --compare | ConvertFrom-Json).result
 $usage.previous.totals, $usage.totals | Format-Table replies, charged_usd, estimated_usd, unpriced_replies
+
+$direct = (& $ctl analysis-usage --provider openai --period last-7-days --daily --compare | ConvertFrom-Json).result
+$direct.daily | Format-Table date, replies, prompt_tokens, completion_tokens, estimated_usd
 ```
 
 Add `--compare` to a dated `--period` to receive a `previous` object with inclusive local dates `from` and `through`, `totals` and `providers`. The two ranges cover the same number of calendar days. For example, on March 10, `this-month` compares March 1–10 with the ten days ending on the last day of February. Add `--daily` to include daily rows in both ranges. The comparison requires both ranges to fit within the last 90 local dates, so `last-month` can be unavailable near the end of a long month. Neither `since-reset` nor `--budget` supports `--compare`.
 
-The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` across all providers. The default command keeps its original JSON fields.
+The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` in scope. The default command keeps its original JSON fields.
+
+Use `--provider openrouter`, `--provider openai`, `--provider compatible` or `--provider webui` to match the provider filter in Model settings. The result identifies the selected `provider`. All totals, days, previous periods and undated counts cover just that provider. Each `providers` array contains one entry even on quiet days. With no date selection the filter applies to **Since reset**. Monthly reminders cover all providers, so use `--period this-month` for a single provider instead of combining the filter with `--budget`.
 
 Use `--budget 25.00` in place of `--period` for a one-time comparison against $25 this local calendar month. It accepts USD 0.01 through 999999.99 and leaves preferences unchanged. Omit the amount to read the saved reminder. The report includes `budget` (null when disabled). `counted_usd` adds reported charges and OpenAI estimates. `reached` includes equality. Both `remaining_usd` and `over_usd` have a floor of zero. Check `unpriced_replies` for missing amounts. This comparison excludes undated replies, and any reset clears earlier spend from it.
 
-Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` summed across providers, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. The flag requires an explicit period or budget because `since-reset` can include replies outside the retained daily history.
+Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` for the providers in scope, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. Daily rows require a dated range or budget because `since-reset` can include replies outside the retained daily history.
 
 For specific local calendar dates, use `--from` and `--through` together in place of `--period`. Both endpoints count. The result uses `period: custom` and includes the same provider totals, optional daily rows and optional comparison as a named period. The dates and any comparison must fit in the last 90 local dates, including today. Dates use the Windows time zone at completion, so a provider statement using another time zone can group charges differently.
 

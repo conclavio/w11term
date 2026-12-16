@@ -33,6 +33,71 @@ fn usage_command(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn analysis_usage_provider_scopes_each_window_and_rejects_partial_budgets() {
+    let data = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| usage_command(data.path(), args);
+    for (flag, label) in [
+        ("openai", "OpenAI"),
+        ("openrouter", "OpenRouter"),
+        ("compatible", "Compatible"),
+        ("webui", "WebUI"),
+    ] {
+        let output = run(&[
+            "--period",
+            "last-7-days",
+            "--provider",
+            flag,
+            "--daily",
+            "--compare",
+        ]);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let result = &reply["result"];
+        assert_eq!(result["provider"], label);
+        for period in [result, &result["previous"]] {
+            assert_eq!(period["providers"].as_array().unwrap().len(), 1);
+            assert_eq!(period["providers"][0]["provider"], label);
+            let days = period["daily"].as_array().unwrap();
+            assert_eq!(days.len(), 7);
+            for day in days {
+                assert_eq!(day["providers"], period["providers"]);
+                assert_eq!(day["replies"], 0);
+            }
+        }
+    }
+    let yesterday = (chrono::Local::now().date_naive() - chrono::Days::new(1)).to_string();
+    let output = run(&[
+        "--provider",
+        "openai",
+        "--from",
+        &yesterday,
+        "--through",
+        &yesterday,
+    ]);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["result"]["period"], "custom");
+    assert_eq!(reply["result"]["providers"].as_array().unwrap().len(), 1);
+    assert_failure(run(&["--provider"]), "Choose --provider");
+    assert_failure(run(&["--provider", "unknown"]), "Choose --provider");
+    assert_failure(
+        run(&["--provider", "openai", "--provider", "openrouter"]),
+        "only one --provider",
+    );
+    assert_failure(
+        run(&["--budget", "5", "--provider", "openai"]),
+        "budget includes all providers",
+    );
+    assert_failure(
+        run(&["--provider", "webui", "--budget"]),
+        "budget includes all providers",
+    );
+    assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn analysis_usage_accepts_inclusive_local_dates_and_checks_the_comparison_window() {
     use chrono::{Days, Local};
 
