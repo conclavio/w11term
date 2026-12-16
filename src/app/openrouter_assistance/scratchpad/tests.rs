@@ -64,6 +64,46 @@ fn request_removal(page: &mut PageState, scope: results::Scope) -> Arc<()> {
 }
 
 #[test]
+fn original_sample_is_unchecked_non_executable_and_excludes_other_report_fields() {
+    let mut report = performance::tests::report();
+    let data = Arc::get_mut(&mut report).unwrap();
+    data.target.probes[9].command = "top -b -n 1 -w 120".into();
+    data.collection.samples[9].stdout.text = "Command · untrusted line\r\nmeasured row".into();
+    let mut p = page();
+    let source = (10, report.target.connection_generation);
+    assert!(p.baseline_revision(&report, source, 9).is_none());
+    p.scratchpad.triage = Some(source);
+    assert!(p.baseline_revision(&report, source, 9).is_some());
+    assert!(p.baseline_revision(&report, source, 8).is_none());
+    assert!(
+        p.baseline_revision(&report, (10, source.1 + 1), 9)
+            .is_none()
+    );
+    let first = results::Entry::report_sample(&report, 9).unwrap();
+    let text = first.full_text();
+    assert!(text.contains("stdout · truncated\nCommand · untrusted line\nmeasured row"));
+    assert!(text.contains("stderr\nfirst\nsecond"));
+    assert!(first.truncated && !first.included && !first.can_recheck());
+    assert!(first.command().is_none() && first.check_key().is_none());
+    for excluded in ["private", "unrelated", "top -b", "truncated\n\n"] {
+        assert!(!text.contains(excluded));
+    }
+    let ticket = first.ticket.clone();
+    p.scratchpad.results.entries.push(first);
+    assert!(p.baseline_revision(&report, source, 9).is_none());
+    let command = report.recheck_command(9).unwrap();
+    capture_command(&mut p, source, &command, "new reading");
+    assert!(p.scratchpad.results.pairs().is_none());
+    p.scratchpad.results.edit(&ticket, "masked baseline".into());
+    p.scratchpad.results.include(&ticket, true);
+    let pairs = p.scratchpad.results.pairs().unwrap();
+    assert!(pairs[0][0].1.command().is_none());
+    let diff = comparison::Preview::build(pairs).into_attachment().0;
+    assert!(diff.contains("masked baseline") && diff.contains("new reading"));
+    assert!(diff.contains("Capture truncated") && !diff.contains("untrusted line"));
+}
+
+#[test]
 fn cleanup_requires_the_current_confirmation_and_exact_selection() {
     let mut page = page();
     let a = capture(&mut page, SOURCE, "a");

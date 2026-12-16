@@ -387,6 +387,32 @@ function Test-TriageRecheck {
         (Find-Element '1 result') -and (Find-Element 'Include excerpts' $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    $afterRun = [IO.File]::ReadAllText($trace)
+    Click 'Show source report'
+    Click 'Keep report sample in scratchpad'
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    Click 'Edit scratchpad result 2'
+    $null = Wait-Until 'the original report is a separate local result and cannot run as a command' {
+        $text = Read-AnalysisField 'Scratchpad result 2'
+        $text.StartsWith('Original report') -and $text.Contains('truncated row 1') -and
+            !$text.Contains('reading from top') -and !(Find-Element 'Review scratchpad check 2 again' $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    Set-Field 'Scratchpad result 2' 'Reviewed original baseline'
+    (Wait-CheckBox 'Include scratchpad result 2' Off).Toggle()
+    Click 'Compare selected results'
+    Click 'Swap scratchpad comparison sides'
+    $null = Wait-Until 'the comparison uses the edited baseline and still flags its capture limit' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        $text.Contains('- result 2') -and $text.Contains('+ result 1') -and
+            $text.Contains('Reviewed original baseline') -and $text.Contains('Capture truncated') -and
+            !$text.Contains('truncated row') -and !(Find-Element $send $button)
+    }
+    Click 'Close scratchpad comparison'
+    (Wait-CheckBox 'Include scratchpad result 2' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    if ([IO.File]::ReadAllText($trace) -cne $afterRun) { throw 'Keeping an original reading ran an extra check' }
     $null = Select-NativeComboItem 'Input limit for this analysis' '512 KiB' -Close
     Click $include
     $null = Wait-Until 'the staged result contains rows past 16 KiB and preserves the question' {
@@ -394,7 +420,7 @@ function Test-TriageRecheck {
         $text.Contains('reading from top') -and $text.Contains('stdout ' + [char]0xb7 + ' truncated') -and
             $text.IndexOf('[Middle of stream omitted]') -gt 16384 -and
             $text.IndexOf('end of fresh reading') -gt $text.IndexOf('[Middle of stream omitted]') -and
-            !$text.Contains('omitted sample line') -and !$text.Contains('truncated row') -and
+            !$text.Contains('omitted sample line') -and !$text.Contains('truncated row') -and !$text.Contains('Reviewed original baseline') -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in top?' -and !(Find-Element $send $button)
     }
 }

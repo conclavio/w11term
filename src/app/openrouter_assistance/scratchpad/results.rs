@@ -42,6 +42,7 @@ pub(super) struct Entry {
 enum Origin {
     Check,
     Shell(u64),
+    Report(usize),
     Health,
 }
 
@@ -135,6 +136,63 @@ impl Entry {
         })
     }
 
+    pub(super) fn report_sample(report: &TriageReport, index: usize) -> Option<Self> {
+        use w11term::ssh::TriageSampleStatus;
+        use w11term::triage_comparison::status_label;
+        // Validate the built-in probe, but keep no shell command. Neither
+        // stream nor the editable result can grant a rerun action.
+        report.recheck_command(index)?;
+        let sample = report.collection.samples.get(index)?;
+        let mut status = status_label(sample.status).to_owned();
+        if let Some(code) = sample.exit_status {
+            status.push_str(&format!(" · Exit {code}"));
+        }
+        let label = format!("Original report · {} · {status}", sample.id);
+        let mut text = label.clone();
+        stream(
+            &mut text,
+            "stdout",
+            &sample.stdout.text,
+            sample.stdout.at_byte_limit,
+        );
+        stream(
+            &mut text,
+            "stderr",
+            &sample.stderr.text,
+            sample.stderr.at_byte_limit,
+        );
+        let timing = sample
+            .started_unix_ms
+            .and_then(command_history::timestamp_label)
+            .map_or_else(
+                || "Original triage capture".into(),
+                |t| format!("Collected {t}"),
+            );
+        Some(Self {
+            ticket: Arc::new(()),
+            label,
+            local_name: String::new(),
+            timing,
+            text: visible(&text).replace('\n', "\r"),
+            included: false,
+            staged: Staged::No,
+            shared_lines: Default::default(),
+            source: Origin::Report(index),
+            failed: sample.status != TriageSampleStatus::Ok,
+            status,
+            truncated: sample.stdout.at_byte_limit
+                || sample.stderr.at_byte_limit
+                || matches!(
+                    sample.status,
+                    TriageSampleStatus::OutputLimit
+                        | TriageSampleStatus::Incomplete
+                        | TriageSampleStatus::TimedOut
+                ),
+            original: None,
+            interval: None,
+        })
+    }
+
     pub(super) fn health(text: String, timing: String) -> Self {
         Self {
             ticket: Arc::new(()),
@@ -199,7 +257,7 @@ impl Entry {
         match self.source {
             Origin::Health => Some(CheckKey::Health),
             Origin::Check => self.command().map(CheckKey::Command),
-            Origin::Shell(_) => None,
+            Origin::Shell(_) | Origin::Report(_) => None,
         }
     }
 
@@ -284,6 +342,12 @@ fn bookends(text: &str, budget: usize) -> String {
 }
 
 impl Results {
+    pub(super) fn contains_sample(&self, index: usize) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.source == Origin::Report(index))
+    }
+
     pub(super) fn contains_capture(&self, id: u64) -> bool {
         self.entries
             .iter()

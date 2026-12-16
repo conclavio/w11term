@@ -55,7 +55,7 @@ pub struct SampleTarget {
     sequence: u64,
     turns: usize,
     limit: usize,
-    sample: usize,
+    pub(super) sample: usize,
     line: Option<Focus>,
     source: Option<(u64, u64)>,
 }
@@ -290,8 +290,30 @@ impl TerminalApp {
         } else {
             View::empty()
         };
-        // Before the first send the report itself is already in the draft.
-        // Only a fresh reading can add evidence at this point.
+        // Keep a local, unchecked copy for comparisons. This does not
+        // replace any edits in the analysis or issue a new SSH request.
+        let baseline = if let Some(Page::OpenRouter(page)) = self.tabs.active().map(|t| &t.page)
+            && let Some(source) = target.source
+            && let Some(revision) = page.baseline_revision(report, source, target.sample)
+            && self
+                .suggestion_source(Some(source))
+                .is_some_and(|(_, live)| !live.read_only.get())
+        {
+            let owner = Arc::downgrade(report);
+            title_tools::button("Keep report sample in scratchpad")
+                .on_click(ctx.callback(move |_| {
+                    message(Action::Scratchpad(
+                        target.tab,
+                        scratchpad::Edit::KeepSample(target, owner.clone(), revision.clone()),
+                    ))
+                }))
+                .content(FontIcon::new().glyph("\u{e710}"))
+                .tooltip_with(title_tools::below(
+                    "Keep both original output streams for comparison. The result starts unchecked.",
+                ))
+        } else {
+            View::empty()
+        };
         let attach = if target.turns > 0 {
             let lines = self.triage.visible_lines();
             let label = if lines.is_some() {
@@ -311,7 +333,7 @@ impl TerminalApp {
         let sample = StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
-            .children((recheck, attach));
+            .children((recheck, baseline, attach));
         let quote =
             self.triage
                 .search_match()

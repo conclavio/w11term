@@ -4858,6 +4858,10 @@ If a check such as `top` hit the report’s stream limit, you can collect a fres
 
 The new reading uses the scratchpad limit (256 KiB per stream by default) and leaves the original report intact. It reflects the system at the time of the recheck. Choose **Include scratchpad results** to stage it for review. This shortcut requires the original live SSH connection and is unavailable on reports opened from disk.
 
+To compare with the original reading, choose **Keep report sample in scratchpad** beside the recheck action. It copies both captured streams from the current live report, including any text omitted or masked in the analysis. The copy starts unchecked. **View and edit** lets you remove sensitive text before you select it. It cannot run as a command. You can keep each sample once until you remove it.
+
+Check the original and the fresh reading, then choose **Compare**. If you added the original second, choose **Swap sides** to use it as the baseline. The comparison uses your current edits and flags incomplete captures. Adding a sample or comparing the results makes no SSH or provider request.
+
 Changing the sample selector leaves an attached excerpt alone. **Remove triage sample** lets you choose another. Attaching a check keeps your question and clears any previous approval. The paperclip needs the original report open beside its analysis and an empty attachment slot. Reopening a file or loading a saved conversation does not reconnect the two.
 
 When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model.

@@ -111,6 +111,11 @@ pub enum Edit {
     ToggleChoice(Arc<()>, usize, bool),
     ReviewChoices(Arc<()>, Vec<Arc<str>>),
     RecheckSample(performance::SampleTarget, std::sync::Weak<TriageReport>),
+    KeepSample(
+        performance::SampleTarget,
+        std::sync::Weak<TriageReport>,
+        Arc<()>,
+    ),
     Recheck(Arc<()>, u64, Arc<()>),
     RecheckSelected(Arc<()>),
     Custom {
@@ -440,6 +445,45 @@ impl TerminalApp {
         if !page.conversation_visible() {
             return;
         }
+        if let Edit::KeepSample(target, owner, revision) = edit {
+            let Some((report, source, _)) = self.triage_recheck(target, &owner) else {
+                return;
+            };
+            if !page
+                .baseline_revision(report, source, target.sample)
+                .is_some_and(|current| Arc::ptr_eq(&current, &revision))
+            {
+                return;
+            }
+            if let Err(message) = self.check_destination(source, Some(report)) {
+                if let Some(page) = self.openrouter_page(id) {
+                    page.status = Some(message);
+                }
+                return;
+            }
+            let Some(entry) = results::Entry::report_sample(report, target.sample) else {
+                return;
+            };
+            let Some(page) = self.openrouter_page(id) else {
+                return;
+            };
+            page.review = None;
+            let pad = &mut page.scratchpad;
+            pad.dismiss();
+            pad.origin = Some(source);
+            pad.editing = None;
+            pad.notice = Some(Notice {
+                message: format!(
+                    "Result {} · Original report sample kept unchecked. Review the output before including it.",
+                    pad.results.entries.len() + 1
+                ),
+                ticket: entry.ticket.clone(),
+                anchor: Some(ElementRef::new()),
+            });
+            pad.results.entries.push(entry);
+            self.set_diagnostics_drawer(None);
+            return;
+        }
         if let Edit::CollectHealth(expected, sequence, turns, revision) = edit {
             if source == Some(expected)
                 && sequence == page.sequence
@@ -527,6 +571,35 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn baseline_revision(
+        &self,
+        report: &TriageReport,
+        source: Source,
+        index: usize,
+    ) -> Option<Arc<()>> {
+        let pad = &self.scratchpad;
+        if self.task != Some(Task::Triage)
+            || self.pending.is_some()
+            || self.redaction_pending()
+            || self.attachment.is_some()
+            || pad.triage != Some(source)
+            || source.1 != report.target.connection_generation
+            || pad.origin.is_some_and(|s| s != source)
+            || pad.busy()
+            || pad.removal.is_some()
+            || pad.comparison.is_some()
+            || pad.finder.is_some()
+            || pad.results.is_full()
+            || pad.results.contains_sample(index)
+        {
+            return None;
+        }
+        report.recheck_command(index)?;
+        let sample = report.collection.samples.get(index)?;
+        (!sample.stdout.text.is_empty() || !sample.stderr.text.is_empty())
+            .then(|| pad.revision.clone())
+    }
+
     fn check_source(&self) -> Option<Source> {
         if self.turns.is_empty() {
             // Before the first reply, accept only the original capture's
