@@ -21,6 +21,10 @@ impl State {
         self.pending = None;
     }
 
+    pub(super) fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub(super) fn start(&mut self, boot_id: Option<&str>) {
         if self.next.is_none() {
             if self.boot_id.is_none() {
@@ -232,7 +236,8 @@ impl TerminalApp {
             return;
         };
         let Some(live) = &browser.live else { return };
-        if browser.pending()
+        if self.health.trace_draft.is_some()
+            || browser.pending()
             || browser.watch.pending.is_some()
             || browser.watch.next.is_none_or(|next| now < next)
         {

@@ -1779,11 +1779,7 @@ impl TerminalApp {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
         if let Some(handles) = handles {
-            body.extend(handles.view(
-                self.packet_capture.pending.is_none(),
-                handles.can_reveal_path(self),
-                ctx,
-            ));
+            body.extend(handles.view(Some(self), ctx));
         } else if let Some(tool) = process_tool {
             body.extend(tool.view(self, ctx));
         } else if let Some(inventory) = inventory {

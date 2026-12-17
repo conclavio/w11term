@@ -1025,7 +1025,8 @@ try {
         Click-ProcessView 'Open files and handles'
         $null = Wait-Until 'the open files request is waiting on the fixture reply' {
             (@(Get-Content -LiteralPath $handleTrace).Count -gt $priorRequests) -and
-                (Find-Element ('Reading open files and handles' + [char]0x2026))
+                (Find-Element ('Reading open files and handles' + [char]0x2026)) -and
+                !(Find-Element 'Trace this process' $button)
         }
         Click-ProcessView 'Inspect process memory recording'
         $null = Wait-Until 'the saved memory recording overlays the live open files view' {
@@ -1144,6 +1145,7 @@ try {
     Click-ProcessView 'Refresh open files and handles'
     $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
         (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Trace this process' $button) -and
             (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
             (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
     }
@@ -1231,14 +1233,17 @@ try {
         (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
             $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
     }
-    function Close-DescriptorFiles {
-        Click-ProcessView 'Close files'
-        $null = Wait-Until 'closing Files preserves the descriptor baseline and filter' {
+    function Wait-DescriptorBaseline {
+        $null = Wait-Until 'the descriptor baseline and filter are intact' {
             $field = Find-Element 'Filter open files and handles' $editType
             $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'working-note' -and
                 (Find-Element '1 of 4 descriptor numbers') -and (Find-Element 'Clear baseline' $button) -and
                 (Find-Element "0 added${dot}0 removed${dot}0 changed target") -and (Find-Element 'Show FD 3 in SSH Files' $button)
         }
+    }
+    function Close-DescriptorFiles {
+        Click-ProcessView 'Close files'
+        Wait-DescriptorBaseline
     }
     Close-DescriptorFiles
     Click-ProcessView 'Follow FD 3 in SSH Files'
@@ -1260,6 +1265,28 @@ try {
     Close-DescriptorFiles
     if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests) {
         throw 'Returning from Files read the descriptor snapshot again'
+    }
+    Click-ProcessView 'Watch descriptor count'
+    $null = Wait-Until 'the filtered comparison has a count sample' { Find-Element "Latest watched count${dot}9" }
+    Click-ProcessView 'Pause descriptor history'
+    $null = Wait-Until 'pause the watch before tracing' { Find-Element 'Resume descriptor history' $button }
+    $watchTrace = Join-Path $fixture 'descriptor-watch-trace'
+    $priorCounts = @(Get-Content -LiteralPath $watchTrace).Count
+    Click-ProcessView 'Trace this process'
+    $null = Wait-Until 'open handles pins the process for syscall review without starting a trace' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-ProcessView 'Go back in active view'
+    Wait-Focus $remote
+    Wait-DescriptorBaseline
+    $null = Wait-Until 'Back restores the paused watch and its count' {
+        (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}9")
+    }
+    if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests -or
+        @(Get-Content -LiteralPath $watchTrace).Count -ne $priorCounts -or
+        [IO.File]::Exists((Join-Path $fixture 'syscall-started'))) {
+        throw 'Opening the trace draft started a capture or reread the handles or descriptor count'
     }
     Click-ProcessView 'Back to process details'
     Click-ProcessView 'Back to processes'
@@ -1340,6 +1367,7 @@ try {
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
             !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button) -and
+            !(Find-Element 'Trace this process' $button) -and
             !(Find-Element 'Show FD 3 in SSH Files' $button) -and !(Find-Element 'Follow FD 3 in SSH Files' $button)
     }
     (Wait-CheckBox 'Changes only' Off).Toggle()
@@ -1359,6 +1387,7 @@ try {
     }
     $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
         (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            !(Find-Element 'Trace this process' $button) -and
             (Find-Element "Descriptor count history${dot}Peak 7") -and !(Find-Element 'Watch descriptor count' $button) -and
             (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
     }

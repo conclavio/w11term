@@ -8,6 +8,7 @@ use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandle
 mod export;
 mod reveal;
 pub(super) mod review;
+mod trace;
 mod usage;
 mod watch;
 
@@ -24,6 +25,7 @@ pub enum Action {
     Baseline(Arc<()>, bool),
     ChangesOnly(Arc<()>, bool),
     Save(Arc<()>, bool),
+    Trace(Arc<()>, Arc<Snapshot>),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Forward(Arc<Snapshot>, u32),
     RevealPath(Arc<Snapshot>, u32, reveal::PathAction),
@@ -387,10 +389,11 @@ impl Browser {
 
     pub fn view(
         &self,
-        can_prepare_capture: bool,
-        can_reveal_path: bool,
+        app: Option<&TerminalApp>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        let can_prepare_capture = app.is_some_and(|app| app.packet_capture.pending.is_none());
+        let can_reveal_path = app.is_some_and(|app| self.can_reveal_path(app));
         let visit = self.visit.clone();
         let filter = visit.clone();
         let mut body = Vec::new();
@@ -403,10 +406,17 @@ impl Browser {
                     .content("Back to process details"),
             ));
         }
-        body.push(KeyedView::new(
-            "pid",
-            caption(&format!("PID {}", self.identity.0)),
-        ));
+        let pid = caption(&format!("PID {}", self.identity.0));
+        let identity = match app.and_then(|app| self.trace_button(app, ctx)) {
+            Some(trace) => Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    pid.vertical_alignment(VerticalAlignment::Center),
+                    Border::new().grid_column(1).content(trace),
+                )),
+            None => pid.into(),
+        };
+        body.push(KeyedView::new("pid", identity));
         if self.has_descriptor_rows() {
             body.push(KeyedView::new(
                 "filter",
@@ -697,7 +707,10 @@ fn display_target(target: &[u8]) -> String {
 
 impl Panel {
     fn live_process_panel_visible(&self) -> bool {
-        self.open && self.saved.is_none() && self.log_inspection.is_none()
+        self.open
+            && self.saved.is_none()
+            && self.log_inspection.is_none()
+            && self.trace_draft.is_none()
     }
 
     fn active_process_handles(&self) -> bool {
@@ -803,6 +816,10 @@ impl TerminalApp {
             return;
         }
         if !self.health.active_process_handles() {
+            return;
+        }
+        if let Action::Trace(visit, snapshot) = action {
+            self.trace_handle_process(&visit, &snapshot);
             return;
         }
         if let Action::Save(visit, comparison) = action {
