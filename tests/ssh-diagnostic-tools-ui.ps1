@@ -5,8 +5,13 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $missing = Join-Path $fixture 'missing-diagnostic-tool'
 $inspection = Join-Path $fixture 'diagnostic-tool-inspection'
 $wire = Join-Path $fixture 'keyboard-input.bin'
+$copyCombined = 'Copy apt-get install strace sysstat'
+$insertCombined = 'Insert apt-get install strace sysstat at SSH prompt'
+$individual = 'Individual packages'
 $copySysstat = 'Copy apt-get install sysstat'
 $insertSysstat = 'Insert apt-get install sysstat at SSH prompt'
+$copyStrace = 'Copy apt-get install strace'
+$insertStrace = 'Insert apt-get install strace at SSH prompt'
 $setup = 'Set up shell integration'
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -52,12 +57,30 @@ function Wait-Ready([string]$Tool, [string]$Action) {
     }
 }
 
-function Wait-ToolSuggestions([bool]$NeedsSetup) {
-    $null = Wait-Until "the checked inventory with shell setup notice = $NeedsSetup" {
-        (Find-Element "Ubuntu $([char]0xb7) 7 of 12 tools found") -and
-            (Find-Element $copySysstat $button) -and (Find-Element 'Copy apt-get install strace' $button) -and
-            (Find-Element $insertSysstat $button) -and ([bool](Find-Element $setup) -eq $NeedsSetup)
+function Wait-ToolSuggestions([bool]$NeedsSetup, [switch]$Expanded, [int]$Found = 7) {
+    $expected = if ($Expanded) { 'Expanded' } else { 'Collapsed' }
+    $null = Wait-Until "combined install, individual packages $expected, shell setup notice = $NeedsSetup" {
+        if (!(Find-Element "Ubuntu $([char]0xb7) $Found of 12 tools found") -or
+            !(Find-Element $copyCombined $button).Current.IsEnabled -or
+            !(Find-Element $insertCombined $button).Current.IsEnabled -or
+            (Get-NativeExpander $individual).Current.ExpandCollapseState -ne $expected -or
+            [bool](Find-Element $setup) -ne $NeedsSetup) { return }
+        if (!$Expanded) {
+            return !(Find-Element $copySysstat $button -Visible) -and
+                !(Find-Element $copyStrace $button -Visible)
+        }
+        (Find-Element $copySysstat $button).Current.IsEnabled -and
+            (Find-Element $insertSysstat $button).Current.IsEnabled -and
+            (Find-Element $copyStrace $button).Current.IsEnabled -and
+            (Find-Element $insertStrace $button).Current.IsEnabled
     }
+}
+
+function Test-NoInstallOffers {
+    !(Get-NativeExpanderElement $individual) -and !(Find-Element $setup) -and
+        !(Find-Element $copyCombined $button) -and !(Find-Element $insertCombined $button) -and
+        !(Find-Element $copySysstat $button) -and !(Find-Element $insertSysstat $button) -and
+        !(Find-Element $copyStrace $button) -and !(Find-Element $insertStrace $button)
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -76,6 +99,8 @@ try {
     }
     Invoke-Button $check
     Wait-ToolSuggestions $false
+    Set-NativeExpansion $individual $true
+    Wait-ToolSuggestions $false -Expanded
     $report = Control @('check-diagnostic-tools','--pane',"$remotePane")
     if ($report.pane -ne $remotePane -or !$report.connection_generation -or $report.distribution -cne 'Ubuntu' -or
         $report.available.Count -ne 7 -or ($report.missing -join ',') -cne 'strace,mpstat,pidstat,iostat,sar' -or
@@ -91,23 +116,22 @@ try {
     $peer = (Control @('open-ssh-shell','--pane',"$remotePane",'--connection-generation',"$($report.connection_generation)",'--axis','columns','--activate')).pane
     Wait-Focus $peer
     Wait-Text $peer 'ready'
-    Wait-ToolSuggestions $false
+    Wait-ToolSuggestions $false -Expanded
     # The echo fixture provides no OSC 133 prompt. Insert must not send even a partial command.
     Invoke-Action $insertSysstat
-    Wait-ToolSuggestions $true
+    Wait-ToolSuggestions $true -Expanded
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
-    Wait-ToolSuggestions $false
+    Wait-ToolSuggestions $false -Expanded
     $null = Control @('focus-pane','--pane',"$peer")
     Wait-Focus $peer
-    Wait-ToolSuggestions $true
+    Wait-ToolSuggestions $true -Expanded
 
     $other = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $other
     Wait-Text $other 'ready'
     $null = Wait-Until 'a separate login has no checked tools or insertion notice' {
-        (Find-Element 'Check SSH tools').Current.IsEnabled -and !(Find-Element $setup) -and
-            !(Find-Element $copySysstat $button) -and !(Find-Element $insertSysstat $button) -and
+        (Find-Element 'Check SSH tools').Current.IsEnabled -and (Test-NoInstallOffers) -and
             !(Get-NativeTextLabels | Where-Object { $_ -like '* of 12 tools found' })
     }
     if ([IO.FileInfo]::new($wire).Length -ne 0) { throw 'The rejected insertion sent SSH shell input' }
@@ -115,15 +139,21 @@ try {
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
     $null = Wait-Until 'inventory hidden on the local shell' {
-        !(Find-Element $copySysstat) -and !(Find-Element 'Check SSH tools')
+        !(Find-Element 'Check SSH tools') -and (Test-NoInstallOffers)
     }
     $null = Control @('close-pane','--pane',"$other")
     $null = Control @('close-pane','--pane',"$peer")
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
+    Wait-ToolSuggestions $false -Expanded
+    # A fresh inventory resets the expander even when it suggests the same packages.
+    [IO.File]::WriteAllText($missing, 'strace mpstat sar')
     Invoke-Button (Wait-Until 'check again on the same host' { Find-Element 'Check SSH tools' })
+    Wait-ToolSuggestions $false -Found 9
+    [IO.File]::WriteAllText($missing, '')
+    Invoke-Button (Wait-Until 'check after tools are available' { Find-Element 'Check SSH tools' })
     $null = Wait-Until 'tool inventory refresh' {
-        (Find-Element "Ubuntu $([char]0xb7) 12 of 12 tools found") -and !(Find-Element $copySysstat)
+        (Find-Element "Ubuntu $([char]0xb7) 12 of 12 tools found") -and (Test-NoInstallOffers)
     }
     Invoke-Action 'Close diagnostics overview'
 

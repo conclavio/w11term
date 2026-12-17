@@ -41,26 +41,47 @@ impl DiagnosticTools {
         if !self.missing.contains(&tool) {
             return None;
         }
-        let expected = self.packages?.install_for(tool)?;
+        let packages = self.packages?;
+        let expected = packages.install(&[packages.package_for(tool)?]);
         self.install_commands
             .iter()
             .position(|cmd| *cmd == expected)
     }
+
+    /// Offer one installer invocation when at least two distinct suggestions apply.
+    /// Ubuntu's two perf arguments count as one suggestion.
+    pub fn combined_install_command(&self) -> Option<String> {
+        let packages = self.packages?;
+        let missing = packages.for_missing(&self.missing);
+        (missing.len() > 1).then(|| packages.install(&missing))
+    }
 }
 
 impl Packages {
-    fn install_for(self, name: &str) -> Option<String> {
+    fn for_missing(self, missing: &[&str]) -> Vec<&'static str> {
+        let mut packages = Vec::new();
+        for name in missing {
+            if let Some(package) = self.package_for(name)
+                && !packages.contains(&package)
+            {
+                packages.push(package);
+            }
+        }
+        packages
+    }
+
+    fn package_for(self, name: &str) -> Option<&'static str> {
         Some(match name {
-            "perf" => self.command(Tool::Perf),
-            "tcpdump" => self.command(Tool::Tcpdump),
-            "strace" => self.command(Tool::Strace),
-            "mpstat" | "pidstat" | "iostat" | "sar" => self.install("sysstat"),
+            "perf" => self.package(Tool::Perf),
+            "tcpdump" => self.package(Tool::Tcpdump),
+            "strace" => self.package(Tool::Strace),
+            "mpstat" | "pidstat" | "iostat" | "sar" => "sysstat",
             "vmstat" | "free" | "top" | "uptime" => {
-                self.install(if self.installer == "apt-get install" {
+                if self.installer == "apt-get install" {
                     "procps"
                 } else {
                     "procps-ng"
-                })
+                }
             }
             // dmesg can be split into different utility packages.
             _ => return None,
@@ -128,13 +149,11 @@ fn parse(bytes: &[u8]) -> Result<DiagnosticTools> {
     }
     ensure!(lines.next().is_none(), "{invalid}");
     if let Some(packages) = packages {
-        for &name in &report.missing {
-            if let Some(command) = packages.install_for(name)
-                && !report.install_commands.contains(&command)
-            {
-                report.install_commands.push(command);
-            }
-        }
+        report.install_commands = packages
+            .for_missing(&report.missing)
+            .into_iter()
+            .map(|package| packages.install(&[package]))
+            .collect();
     }
     Ok(report)
 }
@@ -184,6 +203,10 @@ mod tests {
                 "sudo apt-get install procps"
             ]
         );
+        assert_eq!(
+            report.combined_install_command().as_deref(),
+            Some("sudo apt-get install strace sysstat procps")
+        );
         let rpm = parse(response("rocky\tdnf\t0", &missing).as_bytes()).unwrap();
         assert_eq!(
             rpm.install_commands,
@@ -205,6 +228,56 @@ mod tests {
             for name in ["vmstat", "uptime", "procps", "sar-dev", "stat", "sar "] {
                 assert_eq!(inventory.install_index(name), None);
             }
+        }
+    }
+
+    #[test]
+    fn combined_install_uses_one_local_installer_and_distinct_packages_in_probe_order() {
+        for (fields, expected) in [
+            (
+                "ubuntu\tapt-get\t1000",
+                r#"sudo apt-get install linux-tools-common "linux-tools-$(uname -r)" tcpdump strace sysstat procps"#,
+            ),
+            (
+                "debian\tapt-get\t0",
+                "apt-get install linux-perf tcpdump strace sysstat procps",
+            ),
+            (
+                "arch\tpacman\t0",
+                "pacman -S perf tcpdump strace sysstat procps-ng",
+            ),
+            (
+                "rocky\tdnf\t1000",
+                "sudo dnf install perf tcpdump strace sysstat procps-ng",
+            ),
+            (
+                "rhel\tyum\t0",
+                "yum install perf tcpdump strace sysstat procps-ng",
+            ),
+        ] {
+            let mut report = parse(response(fields, CHECKS).as_bytes()).unwrap();
+            assert_eq!(report.combined_install_command().as_deref(), Some(expected));
+            assert_eq!(report.install_commands.len(), 5);
+            assert_eq!(report.install_index("dmesg"), None);
+            // The combined line must never be assembled from rendered commands.
+            report.install_commands[0].push_str("; extra");
+            assert_eq!(report.combined_install_command().as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn no_combined_install_for_unknown_hosts_or_one_mapped_package() {
+        for (fields, missing) in [
+            ("unknown\tapt-get\t0", &["strace", "tcpdump"][..]),
+            ("ubuntu\tapt-get\t0", &["perf", "dmesg"]),
+            (
+                "debian\tapt-get\t0",
+                &["mpstat", "pidstat", "iostat", "sar"],
+            ),
+            ("fedora\tdnf\t1000", &[]),
+        ] {
+            let report = parse(response(fields, missing).as_bytes()).unwrap();
+            assert!(report.combined_install_command().is_none());
         }
     }
 

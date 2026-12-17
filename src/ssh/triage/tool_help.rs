@@ -80,18 +80,17 @@ impl Packages {
         }))
     }
 
-    fn command(self, tool: Tool) -> String {
-        let package = if tool == Tool::Perf {
+    fn package(self, tool: Tool) -> &'static str {
+        if tool == Tool::Perf {
             self.perf
         } else {
             tool.name()
-        };
-        self.install(package)
+        }
     }
 
-    fn install(self, package: &'static str) -> String {
+    fn install(self, packages: &[&'static str]) -> String {
         let prefix = if self.root { "" } else { "sudo " };
-        format!("{prefix}{} {package}", self.installer)
+        format!("{prefix}{} {}", self.installer, packages.join(" "))
     }
 }
 
@@ -103,7 +102,7 @@ pub struct ToolUnavailable {
 
 impl ToolUnavailable {
     pub fn install_command(self) -> String {
-        self.packages.command(self.tool)
+        self.packages.install(&[self.packages.package(self.tool)])
     }
 }
 

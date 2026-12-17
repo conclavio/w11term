@@ -11,7 +11,7 @@ async fn native_diagnostic_install_lines_require_fresh_ssh_prompts() {
     fs::write(&wire, []).unwrap();
     // Resizing for the diagnostics drawer must not print extra text at the prompt.
     fs::write(root.join("quiet-resize"), []).unwrap();
-    fs::write(root.join("missing-diagnostic-tool"), "mpstat sar").unwrap();
+    fs::write(root.join("missing-diagnostic-tool"), "strace mpstat sar").unwrap();
     let perf = r#"apt-get install linux-tools-common "linux-tools-$(uname -r)""#;
     let encoded = percent_encoding::utf8_percent_encode(perf, percent_encoding::NON_ALPHANUMERIC);
     // Only the explicit Enter sent by the test starts the perf command. Hold
@@ -33,7 +33,8 @@ async fn native_diagnostic_install_lines_require_fresh_ssh_prompts() {
         (
             "-start",
             concat!(
-                " --simulate\r\n\x1b]133;C;cmdline_url=apt-get%20install%20sysstat%20--simulate\x07",
+                " --simulate\r\n\x1b]133;C;cmdline_url=",
+                "apt-get%20install%20strace%20sysstat%20--simulate\x07",
                 "edited result\r\n\x1b]133;D;0\x07\x1b[?2004l\x1b]133;A\x07cpu$ \x1b]133;B\x07"
             ),
         ),
@@ -48,7 +49,7 @@ async fn native_diagnostic_install_lines_require_fresh_ssh_prompts() {
 
     assert_eq!(
         fs::read(wire).unwrap(),
-        format!("\x1b[200~apt-get install sysstat\x1b[201~{perf}\r").as_bytes()
+        format!("\x1b[200~apt-get install strace sysstat\x1b[201~{perf}\r").as_bytes()
     );
     // Only the interactive shell, diagnostic tool check and CPU review.
     assert_eq!(opens.load(Ordering::Relaxed), 3);

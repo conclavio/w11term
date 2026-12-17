@@ -106,7 +106,7 @@ Select a connected Linux SSH pane, open **Diagnostics overview** and choose **Ch
 
 The check looks for `perf`, `tcpdump`, `strace`, `mpstat`, `pidstat`, `iostat`, `sar`, `vmstat`, `free`, `top`, `uptime` and `dmesg` on the diagnostic worker’s path. It also runs `perf --version` to catch a missing kernel-specific executable. It does not start a recording, test capture permissions or install software.
 
-On supported distributions, programs from the same package share one command. For example, a single [sysstat](https://packages.debian.org/stable/sysstat) suggestion covers missing `mpstat`, `pidstat`, `iostat` and `sar`. Tools without a known package mapping still appear in the missing list.
+When several packages are missing, the overview shows one command to install them together. Expand **Individual packages** to pick just one. For example, on Debian the command `apt-get install strace sysstat` covers `strace` and four [sysstat](https://packages.debian.org/stable/sysstat) tools (`mpstat`, `pidstat`, `iostat` and `sar`). Tools without a known package stay on the missing list. A triage sample still offers only the package for that check.
 
 Choose **Insert** to put the displayed command at the selected shell’s prompt without changing the clipboard. Review or edit it there and press Enter yourself when ready. This requires a fresh, empty prompt reported by [OSC 133 shell integration](../guide/integration.md) in that direct SSH shell. If the prompt is busy, the terminal is read-only, or broadcast typing is on, w11term explains why insertion is unavailable. Each pane keeps its own insertion messages and command results. You can also use the copy icon to take the command elsewhere.
 

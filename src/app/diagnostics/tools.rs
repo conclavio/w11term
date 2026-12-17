@@ -31,6 +31,7 @@ impl Source {
 pub enum Action {
     Check(Source),
     Finished(Arc<()>, Result<DiagnosticTools, String>),
+    IndividualPackages(Arc<()>, Connection, bool),
 }
 
 pub(super) struct Check {
@@ -38,6 +39,7 @@ pub(super) struct Check {
     ticket: Arc<()>,
     result: Option<Result<DiagnosticTools, String>>,
     offers: Vec<ToolOffer>,
+    individual_packages: bool,
 }
 
 struct ToolOffer {
@@ -146,14 +148,66 @@ impl Check {
                 ));
             }
         }
-        for (index, offer) in self.offers.iter().enumerate() {
-            if selected.is_some_and(|wanted| wanted != index) {
-                continue;
-            }
-            rows.push(KeyedView::new(
+        // Single-package indices match the CLI. Only the overview can have
+        // an additional offer, after those indices, with its own receipts.
+        let singles = report.install_commands.len();
+        let row = |index: usize| {
+            KeyedView::new(
                 format!("install-{index}"),
-                offer.view(index, connection, app, ctx),
-            ));
+                self.offers[index].view(index, connection, app, ctx),
+            )
+        };
+        if let Some(index) = selected {
+            rows.push(row(index));
+        } else {
+            if self.offers.len() > singles {
+                rows.push(row(singles));
+                let ticket = self.ticket.clone();
+                let expanded = self.individual_packages;
+                let label = "Individual packages";
+                rows.push(KeyedView::new(
+                    "individual-packages",
+                    Expander::new()
+                        .automation_name(label)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_expanded(expanded)
+                        .on_is_expanded_changed(ctx.callback(move |open| {
+                            message(Action::IndividualPackages(ticket.clone(), connection, open))
+                        }))
+                        .slots([
+                            SlotView::new(ExpanderSlot::Header, TextBlock::new().text(label)),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                if expanded {
+                                    StackPanel::new()
+                                        .spacing(4.0)
+                                        .keyed_children((0..singles).map(row).collect::<Vec<_>>())
+                                } else {
+                                    View::empty()
+                                },
+                            ),
+                        ]),
+                ));
+            } else {
+                rows.extend((0..singles).map(row));
+            }
+            if singles > 0 {
+                let unmapped: Vec<_> = report
+                    .missing
+                    .iter()
+                    .copied()
+                    .filter(|name| report.install_index(name).is_none())
+                    .collect();
+                if !unmapped.is_empty() {
+                    rows.push(KeyedView::new(
+                        "unmapped",
+                        note(&format!(
+                            "No package suggestion for {}.",
+                            unmapped.join(", ")
+                        )),
+                    ));
+                }
+            }
         }
         let detail = if !self.offers.is_empty() {
             "Insert puts the command at a fresh SSH prompt. You press Enter to run it."
@@ -327,6 +381,7 @@ impl TerminalApp {
                     ticket: ticket.clone(),
                     result: None,
                     offers: Vec::new(),
+                    individual_packages: false,
                 });
                 let rejected = message(Action::Finished(
                     ticket.clone(),
@@ -352,8 +407,23 @@ impl TerminalApp {
                             .iter()
                             .map(|line| ToolOffer::new(line))
                             .collect();
+                        if check.source.report.is_none()
+                            && let Some(line) = report.combined_install_command()
+                        {
+                            check.offers.push(ToolOffer::new(&line));
+                        }
                     }
                     check.result = Some(result);
+                }
+            }
+            Action::IndividualPackages(ticket, connection, open) => {
+                if let Some((current, None)) = active
+                    && current.connection == connection
+                    && let Some(check) = &mut self.diagnostics_recent.tools
+                    && check.source.same_inventory(&current)
+                    && Arc::ptr_eq(&ticket, &check.ticket)
+                {
+                    check.individual_packages = open;
                 }
             }
             _ => {}

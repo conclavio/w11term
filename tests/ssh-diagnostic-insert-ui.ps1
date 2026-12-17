@@ -6,10 +6,10 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
-$sysstat = 'Insert apt-get install sysstat at SSH prompt'
+$combined = 'Insert apt-get install strace sysstat at SSH prompt'
 $perf = 'Insert perf install command at SSH prompt'
 $history = 'View install command in history'
-$bracketed = "$([char]27)[200~apt-get install sysstat$([char]27)[201~"
+$bracketed = "$([char]27)[200~apt-get install strace sysstat$([char]27)[201~"
 $plain = 'apt-get install linux-tools-common "linux-tools-$(uname -r)"'
 
 function Check-Insertion([string]$Action, [string]$Expected, [string]$Feedback) {
@@ -41,7 +41,7 @@ try {
     Run-Palette 'Diagnostics overview'
     Invoke-Button (Wait-Until 'diagnostic tool check' { Find-Element 'Check SSH tools' })
     $setup = 'Set up shell integration'
-    Check-Insertion $sysstat '' 'Insert needs shell integration'
+    Check-Insertion $combined '' 'Insert needs shell integration'
     Invoke-Button (Wait-Until 'show setup when the shell has no markers' { Find-Element $setup })
     $null = Wait-Until 'setup opens on the checked shell' {
         (Find-Element 'No command markers yet') -and (Find-Element 'Review shell integration' $button)
@@ -54,15 +54,15 @@ try {
     [IO.File]::Delete((Join-Path $fixture 'hold-shell-output'))
     Wait-Text $remote 'tools$'
     $null = Wait-Until 'the original suggestion is ready without repeating the probe' {
-        (Find-Element $sysstat $button) -and !(Find-Element $setup)
+        (Find-Element $combined $button) -and !(Find-Element $setup)
     }
-    Check-Insertion $sysstat $bracketed "Inserted without Enter in pane $remote."
+    Check-Insertion $combined $bracketed "Inserted without Enter in pane $remote."
     # A second click must not concatenate a second command at the same prompt.
-    Check-Insertion $sysstat $bracketed 'Return to a fresh SSH prompt'
+    Check-Insertion $combined $bracketed 'Return to a fresh SSH prompt'
     if (Find-Element $setup) { throw 'A busy integrated prompt incorrectly offered shell setup' }
     [IO.File]::Delete((Join-Path $fixture 'hold-shell-output-start'))
     Wait-Text $remote 'cpu$'
-    $null = Wait-Until 'the edited sysstat line is not attributed to the original insertion' {
+    $null = Wait-Until 'the edited combined install line is not attributed to the original insertion' {
         $labels = Get-NativeTextLabels
         ($labels -like '*Could not match the inserted command*') -and
             !($labels -like '*Return to a fresh SSH prompt*') -and
