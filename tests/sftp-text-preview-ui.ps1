@@ -223,7 +223,7 @@ try {
         }
         $label -and (Find-Element 'First SSH line' $edit) -and (Find-Element 'Last SSH line' $edit)
     }
-    Invoke-Button (Get-ScrollableMenuAction 'Append SSH lines' 'Append to Bash fragment' -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Append SSH lines' 'Append to Bash fragment' -VisibleItem -HalfPage)
     $null = Wait-Until 'the managed startup block cannot be imported into itself' {
         Find-Element 'Choose lines outside the w11term-managed startup block'
     }
@@ -237,7 +237,7 @@ try {
             (Preview-Text $text.GetCurrentPattern($textPattern).DocumentRange) -ceq "2  $snippet"
         }
     }
-    Invoke-Button (Get-ScrollableMenuAction 'Append SSH lines' 'Append to Bash fragment' -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Append SSH lines' 'Append to Bash fragment' -VisibleItem -HalfPage)
     $null = Wait-Until 'only the chosen SSH excerpt is in the Bash fragment' {
         $field = Find-Element 'Bash startup fragment' $edit
         if ($field) {

@@ -564,7 +564,9 @@ function Get-SftpEntryAction([string]$Name, [switch]$AllowDisabled) {
     Get-NativeMenuAction 'Selected entry actions' $Name -AllowDisabled:$AllowDisabled
 }
 function Invoke-SftpEntryAction([string]$Name) {
-    Invoke-Button (Get-SftpEntryAction $Name)
+    # Every entry has Properties. If WinUI loses the first click during a
+    # selection change, reopen only the flyout and invoke the action once.
+    Invoke-NativeFlyoutAction 'Selected entry actions' $Name ('Properties' + [char]0x2026)
 }
 function Invoke-NativeMenuAction([string]$Trigger, [string]$Name, [string]$Submenu) {
     Invoke-Button (Get-NativeMenuAction $Trigger $Name -Submenu $Submenu)
