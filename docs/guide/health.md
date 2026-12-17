@@ -28,6 +28,8 @@ If a graph shows a spike, open **SSH Health options** and choose **Review Linux 
 
 Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. You can switch panes during review or collection and read the resulting report from another pane. Keep triage open and choose **Return to source pane** in the review or report, then **Back** to restore Health. **Back** on another pane opens Diagnostics. Reconnecting ends the return path.
 
+If you select a process in the report to prepare a CPU profile, you can switch panes while reviewing it. Choose **Return to source pane** in the CPU profile, then use **Back** to step through the report to the same Health graphs.
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health options** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

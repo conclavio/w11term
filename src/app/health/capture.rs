@@ -129,10 +129,10 @@ impl TerminalApp {
         // A tool launched by the live report owns the next Back. Keep
         // Health suspended only while that tool can still return to it.
         if tool == Capture::Triage
-            && (self.triage_profile_back().is_some()
-                || self
-                    .triage_trace_return()
-                    .is_some_and(|(_, source)| self.health.can_resume(tool, Some(source))))
+            && self
+                .triage_profile_return()
+                .or_else(|| self.triage_trace_return().map(|(_, source)| source))
+                .is_some_and(|source| self.health.can_resume(tool, Some(source)))
         {
             return;
         }

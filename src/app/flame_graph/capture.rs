@@ -698,6 +698,13 @@ fn send(action: Action) -> Message {
 }
 
 impl Panel {
+    pub(in crate::app) fn triage_review_source(&self) -> Option<Connection> {
+        let (connection, ProcessOrigin::Triage { .. }) = self.capture.as_ref()?.source? else {
+            return None;
+        };
+        self.open.then_some(connection)
+    }
+
     pub(in crate::app) fn health_review_source(&self) -> Option<Connection> {
         let (connection, ProcessOrigin::Health { .. }) = self.capture.as_ref()?.source? else {
             return None;
@@ -1208,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_open_health_process_draft_keeps_the_health_return() {
+    fn process_drafts_keep_only_their_own_return_route_while_open() {
         let (form, review) = process_draft();
         let source = review.connection;
         let mut panel = Panel {
@@ -1217,17 +1224,23 @@ mod tests {
             ..Panel::default()
         };
         assert!(panel.health_review_source().is_none());
+        assert!(panel.triage_review_source() == Some(source));
+        panel.open = false;
+        assert!(panel.triage_review_source().is_none());
+        panel.open = true;
         panel.capture = Some(Form::from_process(
             source,
             NonZeroU32::new(42).unwrap(),
             ProcessOrigin::Health { start_ticks: 77 },
         ));
         assert!(panel.health_review_source() == Some(source));
+        assert!(panel.triage_review_source().is_none());
         panel.open = false;
         assert!(panel.health_review_source().is_none());
         panel.open = true;
         panel.capture = Some(Form::new());
         assert!(panel.health_review_source().is_none());
+        assert!(panel.triage_review_source().is_none());
     }
 
     #[test]

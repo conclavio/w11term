@@ -72,6 +72,10 @@ try {
     # The fixture releases the supplied report unchanged when Stop arrives.
     $response = Join-Path $fixture 'triage-response'
     $stopped = [IO.File]::ReadAllText($response).Replace("`t124`n", "`t143`tstopped`n")
+    $pidstat = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+        "09:40:00 UID PID %usr %system %guest %wait %CPU CPU Command`n" +
+        "09:40:01 1000 42 78.00 2.00 0.00 0.00 80.00 1 worker`n"))
+    $stopped = $stopped.Replace("pidstat`t1000`t2000`t0`t`t", "pidstat`t1000`t2000`t0`t$pidstat`t")
     [IO.File]::WriteAllText($response, $stopped)
     [IO.File]::WriteAllText((Join-Path $fixture 'triage-wait-for-stop'), '')
     Click 'Run triage'
@@ -107,6 +111,23 @@ try {
     Click $back
     $null = Wait-Until 'Back returns to the same search result' {
         (Find-Element $matchLabel) -and (Find-Element 'Inspect triage match' $button)
+    }
+    Click $back
+    Wait-Report
+    Click "Profile worker${dot}PID 42${dot}80.0% peak CPU"
+    $null = Wait-Until 'triage supplied worker to the CPU profile draft' {
+        $target = Find-Element 'Linux process ID' $edit
+        $target -and $target.GetCurrentPattern($value).Current.Value -eq '42'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'only the original SSH pane can review this process' {
+        $review = Find-Element 'Review CPU profile' $button
+        if ($review -and !$review.Current.IsEnabled) { Find-Element "Return to CPU profile source pane $remote" }
+    })
+    Wait-Focus $remote
+    $null = Wait-Until 'the same process is ready for review' {
+        (Find-Element 'Review CPU profile' $button).Current.IsEnabled
     }
     Click $back
     Wait-Report

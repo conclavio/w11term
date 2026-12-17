@@ -1175,13 +1175,23 @@ impl TerminalApp {
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
-    pub(super) fn triage_profile_back(&self) -> Option<Message> {
+    pub(super) fn triage_profile_return(&self) -> Option<Connection> {
         let report = self.triage.profile_return.as_ref()?.upgrade()?;
-        let source = self.triage.profile_source?.connection;
-        (self.flame_graph.open
-            && self.profile_connection() == Some(source)
-            && Arc::ptr_eq(&report, self.triage.report_source()?))
-        .then(|| message(Action::Open))
+        let origin = self.triage.profile_source?;
+        if !self.flame_graph.open || !Arc::ptr_eq(&report, self.triage.report_source()?) {
+            return None;
+        }
+        // A completed graph can go back on its original pane. Only a draft
+        // pinned to this report's process can retain the route off-pane.
+        let tab = self.triage_origin_tab(origin)?;
+        (self.tabs.active_id() == Some(tab)
+            || self.flame_graph.triage_review_source() == Some(origin.connection))
+        .then_some(origin.connection)
+    }
+
+    pub(super) fn triage_profile_back(&self) -> Option<Message> {
+        let source = self.triage_profile_return()?;
+        (self.profile_connection() == Some(source)).then(|| message(Action::Open))
     }
 
     pub(super) fn triage_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
