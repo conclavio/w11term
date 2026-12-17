@@ -1309,12 +1309,15 @@ try {
         if ($trigger) { Move-NativeControlIntoView $trigger $captureScroll }
     }
     $traceItem = Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -VisibleItem -Reveal $revealCapture
+    # Allow a delayed process probe to recover while the original menu stays open.
+    # One poll (5s), two probe deadlines (7s each) and a retry (15s) can take 34s.
+    $sampleTimeout = 40
     $sample = Wait-Until 'timestamp underneath the process menu' {
         Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1
-    }
+    } $sampleTimeout
     $null = Wait-Until 'a live sample arrives while the capture menu stays open' {
         Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' -and $_ -ne $sample }
-    }
+    } $sampleTimeout
     Invoke-Button $traceItem
     $null = Wait-Until 'the row opens a pinned syscall draft without starting it' {
         (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
