@@ -166,6 +166,22 @@ fn detail(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
     )
 }
 
+pub(super) fn fallback_label(source: &str) -> String {
+    format!("Fallback stdout · Two {source} snapshots about 2 seconds apart")
+}
+
+// Keep the citation parser's exact stream heading and original line numbers.
+// Only stdout comes from /proc. Stderr belongs to the failed tool check.
+pub(super) fn excerpt_heading(id: &str, stream: &str, source: Option<&str>) -> String {
+    let mut heading = format!("\n{id} {stream} excerpt\n");
+    if stream == "stdout"
+        && let Some(source) = source
+    {
+        heading.push_str(&format!("[{}]\n", fallback_label(source)));
+    }
+    heading
+}
+
 fn endpoint(plan: &TriagePlan) -> String {
     format!(
         "{}@{}:{}\nHost key {}",
@@ -486,6 +502,18 @@ impl Panel {
                                     )),
                             )),
                     ),
+                ]);
+                if plan
+                    .probes
+                    .iter()
+                    .any(|probe| probe.fallback_source().is_some())
+                {
+                    fields.push(detail(
+                        "fallback-preview",
+                        "If vmstat, mpstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart.",
+                    ));
+                }
+                fields.extend([
                     KeyedView::new(
                         "run",
                         Button::new()
@@ -601,6 +629,17 @@ impl Panel {
                 format!("{ok} of {} checks complete", collection.samples.len()),
             ),
         ]);
+        let paired = collection
+            .samples
+            .iter()
+            .filter(|sample| sample.fallback_source().is_some())
+            .count();
+        if paired > 0 {
+            fields.push(detail(
+                "fallback-count",
+                format!("Paired /proc samples · {paired}"),
+            ));
+        }
         if let Some(time) = local_window(
             Some(collection.started_unix_ms),
             Some(collection.finished_unix_ms),
@@ -638,7 +677,12 @@ impl Panel {
                         .automation_name("Triage samples")
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .items_source(collection.samples.iter().map(|sample| {
-                            format!("{} · {}", sample.id, status_label(sample.status))
+                            let mut label =
+                                format!("{} · {}", sample.id, status_label(sample.status));
+                            if let Some(source) = sample.fallback_source() {
+                                label.push_str(&format!(" · {source}"));
+                            }
+                            label
                         }))
                         .selected_index(self.sample)
                         .on_selection_changed(ctx.callback(|index: Option<usize>| {
@@ -667,7 +711,12 @@ impl Panel {
             return;
         };
         fields.push(detail("command", display_output(&probe.command)));
-        fields.push(detail("sampling", display_output(&probe.sampling)));
+        fields.push(detail(
+            "sampling",
+            sample
+                .fallback_source()
+                .map_or_else(|| display_output(&probe.sampling), fallback_label),
+        ));
         if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
             fields.push(detail("sample-time", time));
         }

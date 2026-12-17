@@ -239,7 +239,12 @@ impl Comparison {
                 format!("{} · {}", SIDES[side], self.model.value(change, side)),
             ),
             detail("command", display_output(&probe.command)),
-            detail("sampling", display_output(&probe.sampling)),
+            detail(
+                "sampling",
+                sample
+                    .fallback_source()
+                    .map_or_else(|| display_output(&probe.sampling), fallback_label),
+            ),
         ];
         if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
             fields.push(detail("sample-time", time));
@@ -315,7 +320,9 @@ impl Comparison {
                     probe.id,
                     clip(&self.model.value(change, side), 192),
                     clip(&probe.command, 192),
-                    clip(&probe.sampling, 192),
+                    sample
+                        .fallback_source()
+                        .map_or_else(|| clip(&probe.sampling, 192).to_owned(), fallback_label),
                 );
                 if let Some((line, text)) = self.model.observation_line(change, side) {
                     let _ = writeln!(

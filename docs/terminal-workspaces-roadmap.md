@@ -314,6 +314,8 @@ Add **Run 60-second triage** for the selected Linux SSH pane. Capture load and u
 
 Give the collection a shared remote deadline and limit concurrency and bytes. Align interval samples to the collection window and distinguish since-boot averages from live measurements. Record each command, sample times, exit status, and raw output. Show missing utilities, permission failures, timeouts, and unreadable samples alongside the successful checks. Summarize utilization, saturation, and errors by resource, with a link from each observation to its evidence. Save and reopen the report on Windows. From a busy process, offer to start a targeted CPU profile.
 
+On minimal Linux hosts, [triage collects paired kernel counters](control/triage.md#when-a-linux-utility-is-missing) if `mpstat`, `vmstat`, `iostat` or `sar` is missing. The report keeps the source and original error visible, including in saved evidence and analysis drafts.
+
 ### CPU profiles and flame graphs
 
 Start with a selected PID and a bounded Linux `perf record` call-stack capture. Let the operator review the verified target, sampling frequency, call-stack mode, and duration. Report perf errors, symbolization, and lost-sample warnings. Run `perf script` on the host and fold its bounded output into a local artifact. Follow with capture of a newly launched command and an option to retain and transfer the raw profile separately. Reuse the diagnostic job’s timeout, storage, and cleanup rules. [CPU Flame Graphs](https://www.brendangregg.com/FlameGraphs/cpuflamegraphs.html)

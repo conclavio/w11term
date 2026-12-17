@@ -71,6 +71,9 @@ enum OutputClock {
 
 impl OutputClock {
     fn new(sample: &Sample) -> Option<Self> {
+        if sample.fallback_source().is_some() {
+            return None;
+        }
         // The triage supervisor sets TZ=UTC. Interpret only known clock prefixes.
         let prefix = match sample.id.as_str() {
             "mpstat" | "pidstat" | "sar-dev" | "sar-tcp" | "uptime" => "",

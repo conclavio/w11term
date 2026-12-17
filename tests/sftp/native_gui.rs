@@ -2007,6 +2007,36 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks paired /proc/stat evidence for a missing mpstat in the native triage report"]
+async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let samples = STANDARD.encode(concat!(
+        "cpu 1 0 0 1 0 0 0 0 0 0\n",
+        "cpu0 1 0 0 1 0 0 0 0 0 0\n",
+        "cpu 4 0 0 2 0 0 0 0 0 0\n",
+        "cpu0 4 0 0 2 0 0 0 0 0 0\n",
+    ));
+    let error = STANDARD.encode("mpstat: command not found\n");
+    let response = TRIAGE_RESPONSE
+        .replacen("\t2000\t124\n", "\t3000\t0\n", 1)
+        .replace("sar-tcp\t1000\t-\t-", "sar-tcp\t1000\t2000\t0")
+        .replace(
+            "mpstat\t1000\t1010\t127\t\t\n",
+            &format!("mpstat\t1000\t3000\t127\t{samples}\t{error}\t/proc/stat\n"),
+        );
+    fs::write(remote.path().join("triage-response"), response).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
+    assert!(remote.path().join("triage-command").exists());
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects partial Linux triage from two verified SSH panes without changing focus"]
 async fn native_fleet_linux_triage_keeps_partial_reports_without_focus_changes() {
     let healthy_accepts = Arc::new(AtomicUsize::new(0));

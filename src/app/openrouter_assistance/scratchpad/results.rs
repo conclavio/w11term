@@ -155,6 +155,9 @@ impl Entry {
         }
         let label = format!("Original report · {} · {status}", sample.id);
         let mut text = label.clone();
+        if let Some(source) = sample.fallback_source() {
+            text.push_str(&format!("\n{}", crate::app::triage::fallback_label(source)));
+        }
         stream(
             &mut text,
             "stdout",

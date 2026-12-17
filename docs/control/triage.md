@@ -24,6 +24,20 @@ When you reopen a report, **Busy processes during triage** lists up to five PIDs
 
 If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
 
+### When a Linux utility is missing
+
+If a command is absent, triage can still show activity over a short interval. The collector reads the matching counters twice, about two seconds apart. The two reads share the check’s output limit. Select the **/proc** finding to inspect both snapshots and the original missing-command error.
+
+| Missing check | Counter source | What the pair shows |
+| --- | --- | --- |
+| `mpstat` | `/proc/stat` | CPU busy time, I/O wait and steal time |
+| `vmstat` | `/proc/vmstat` | Paging, swap activity and major faults |
+| `iostat` | `/proc/diskstats` | Activity on the busiest observed device |
+| `sar -n DEV` | `/proc/net/dev` | Traffic, errors and drops on the busiest non-loopback interface |
+| `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
+
+The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
+
 ## Compare two reports
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
@@ -109,8 +123,10 @@ $plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane --stream-kib 64 | 
 $plan
 & $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --stream-kib ($plan.max_bytes_per_stream / 1024) --output-file '.\linux-triage.json'
 $report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
-$report.collection.samples | Select-Object id, status, exit_status
+$report.collection.samples | Select-Object id, status, exit_status, fallback_source
 ```
+
+In a preview, `plan.probes[].fallback_source` identifies a possible counter source. In a saved report, `collection.samples[].fallback_source` is present only when both reads succeeded. The sample retains `status: "missing"`, `exit_status: 127` and the original stderr. Its stdout contains the paired counters. Older reports without these optional fields still open.
 
 Use the same `--stream-kib` value on both commands. A preview makes no change to the pane. Each invocation defaults to 16 KiB. The supported values are `16`, `64` and `256`. The named pipe accepts the optional integer `stream_kib` on `linux-triage` and returns the plan's `max_bytes_per_stream` in bytes. Larger captures require a GUI version that supports this option.
 

@@ -44,6 +44,7 @@ pub use triage::cpu_profile::{
     CpuProfileReportReview, CpuProfileReportTarget, CpuProfileSampling, CpuProfileSamplingField,
     CpuProfileSummary, PERF_DATA_TRANSFER_SECONDS, PerfDataArtifact, verify_cpu_profile_report,
 };
+pub use triage::intervals as triage_intervals;
 pub use triage::packet_capture::{
     BudgetTarget as PacketBudgetTarget, Capture as PacketCapture,
     CaptureComparison as PacketCaptureComparison, CaptureExcerpt as PacketCaptureExcerpt,

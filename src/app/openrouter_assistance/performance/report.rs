@@ -43,7 +43,7 @@ pub(in crate::app::openrouter_assistance) fn build(
                 } else {
                     2
                 };
-                let mut heading = format!("\n{} {name} excerpt\n", sample.id);
+                let mut heading = excerpt_heading(&sample.id, name, sample.fallback_source());
                 if output.at_byte_limit {
                     heading.push_str("[Capture byte limit reached]\n");
                 }
@@ -72,9 +72,12 @@ pub(in crate::app::openrouter_assistance) fn build(
         let exit = sample
             .exit_status
             .map_or_else(|| "unavailable".into(), |n| n.to_string());
+        let fallback = sample.fallback_source().map_or_else(String::new, |source| {
+            format!(" · stdout from {source} fallback")
+        });
         let _ = writeln!(
             text,
-            "{}: {} · {} · Exit {exit}{empty} · {}",
+            "{}: {} · {} · Exit {exit}{empty}{fallback} · {}",
             sample.id,
             field(&probe.command, 100),
             status_label(sample.status),
@@ -262,6 +265,39 @@ mod tests {
         limit: openrouter::InputLimit,
     ) -> String {
         build(report, selected, limit).0
+    }
+
+    #[test]
+    fn paired_counters_keep_the_failed_check_and_label_only_the_substitute_stream() {
+        let mut saved = serde_json::to_value(super::super::tests::report().as_ref()).unwrap();
+        saved["target"]["probes"][3]["fallback_source"] = "/proc/stat".into();
+        saved["collection"]["finished_unix_ms"] = 3000.into();
+        saved["collection"]["samples"][3] = serde_json::json!({
+            "id": "mpstat", "status": "missing", "exit_status": 127,
+            "started_unix_ms": 1000, "finished_unix_ms": 3000,
+            "fallback_source": "/proc/stat",
+            "stdout": {
+                "text": "cpu 1 0 0 1 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\ncpu 4 0 0 2 0 0 0 0 0 0\ncpu0 4 0 0 2 0 0 0 0 0 0\n",
+                "at_byte_limit": false
+            },
+            "stderr": {"text": "mpstat unavailable", "at_byte_limit": false}
+        });
+        let report: TriageReport = serde_json::from_value(saved.clone()).unwrap();
+        let full = preview(&report, Some(3), openrouter::InputLimit::CHOICES[0]);
+        let selected = excerpt(&report, 3, Some(Focus::Stdout(3)), 4096).unwrap();
+        assert!(full.contains("Utility missing · Exit 127 · stdout from /proc/stat fallback"));
+        for text in [full, selected] {
+            assert!(text.contains("mpstat stdout excerpt\n[Fallback stdout · Two /proc/stat snapshots about 2 seconds apart]\n1: cpu 1"));
+            assert!(text.contains("3: cpu 4"));
+            assert!(text.contains("mpstat stderr excerpt\n1: mpstat unavailable"));
+        }
+
+        // A plan can support fallback reads without producing substitute data.
+        saved["collection"]["samples"][3]["fallback_source"] = serde_json::Value::Null;
+        let original: TriageReport = serde_json::from_value(saved).unwrap();
+        let text = preview(&original, Some(3), openrouter::InputLimit::default());
+        assert!(!text.contains("/proc/stat"));
+        assert!(text.contains("mpstat stdout excerpt\n1: cpu 1"));
     }
 
     #[test]

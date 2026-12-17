@@ -276,6 +276,26 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                     status,
                 );
             }
+            if let Some(source) = sample.fallback_source() {
+                let observation = (!sample.stdout.at_byte_limit
+                    && !sample.stderr.at_byte_limit
+                    && sample.stdout.base64.is_none())
+                .then(|| super::intervals::observation(source, &sample.stdout.text))
+                .flatten()
+                .unwrap_or_else(|| "No comparable counter pair".into());
+                add(
+                    &mut summary,
+                    if sample.id == "vmstat" {
+                        Resource::Memory
+                    } else {
+                        resource
+                    },
+                    sample,
+                    None,
+                    format!("{source} fallback"),
+                    observation,
+                );
+            }
             continue;
         }
         match sample.id.as_str() {
@@ -389,6 +409,11 @@ pub(super) fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'
 }
 
 fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
+    // Comparison and budget views can query a named table directly even
+    // when the original utility is missing. Counter pairs use other units.
+    if sample.fallback_source().is_some() {
+        return Vec::new();
+    }
     let mut header = None::<Rc<[&str]>>;
     let mut result = Vec::new();
     for (line, text) in lines(sample) {
@@ -971,6 +996,7 @@ mod tests {
             finished_unix_ms: None,
             exit_status: Some(0),
             status: SampleStatus::Ok,
+            fallback_source: None,
             stdout: Output {
                 text: text.into(),
                 at_byte_limit: false,

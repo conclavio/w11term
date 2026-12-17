@@ -182,11 +182,11 @@ impl Panel {
             ""
         };
         Some(format!(
-            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n\n{} {stream} excerpt\n{warning}{rows}",
+            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{}{warning}{rows}",
             sample.id,
             status_label(sample.status),
             target.focus.label(),
-            sample.id
+            excerpt_heading(&sample.id, stream, sample.fallback_source())
         ))
     }
 
@@ -265,7 +265,12 @@ pub(super) fn view(
             .tooltip_with(title_tools::below(name))
     };
     let back = ctx.callback(|_| message(Action::BackToSample));
-    let title = format!("{} · {}", sample.id, focus.label());
+    let mut title = format!("{} · {}", sample.id, focus.label());
+    if !matches!(focus, Focus::Stderr(_))
+        && let Some(source) = sample.fallback_source()
+    {
+        title.push_str(&format!(" · {source} fallback"));
+    }
     let back_label = if selection.search.is_some() {
         "Back to triage search"
     } else {

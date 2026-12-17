@@ -14,6 +14,7 @@ pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
+pub mod intervals;
 mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
@@ -118,6 +119,7 @@ impl Target {
                 id: id.into(),
                 command: command.into(),
                 sampling: sampling.into(),
+                fallback_source: paired_source(id).map(str::to_owned),
             }),
         }
     }
@@ -301,6 +303,26 @@ pub struct Probe {
     pub id: String,
     pub command: String,
     pub sampling: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_source: Option<String>,
+}
+
+fn paired_source(id: &str) -> Option<&'static str> {
+    match id {
+        "mpstat" => Some("/proc/stat"),
+        "vmstat" => Some("/proc/vmstat"),
+        "iostat" => Some("/proc/diskstats"),
+        "sar-dev" => Some("/proc/net/dev"),
+        "sar-tcp" => Some("/proc/net/snmp"),
+        _ => None,
+    }
+}
+
+impl Probe {
+    /// The optional measurement offered for this check in the reviewed plan.
+    pub fn fallback_source(&self) -> Option<&'static str> {
+        paired_source(&self.id).filter(|&path| self.fallback_source.as_deref() == Some(path))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -395,6 +417,10 @@ impl Report {
                         && probe.id == id
                         && probe.command.len() <= 256
                         && probe.sampling.len() <= 512
+                        && probe.fallback_source.as_deref() == probe.fallback_source()
+                        && sample.valid_fallback()
+                        && (sample.fallback_source.is_none()
+                            || sample.fallback_source == probe.fallback_source)
                         && valid_output(&sample.stdout)
                         && valid_output(&sample.stderr))
                 && [
@@ -701,8 +727,29 @@ pub struct Sample {
     pub finished_unix_ms: Option<u64>,
     pub exit_status: Option<u32>,
     pub status: SampleStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_source: Option<String>,
     pub stdout: Output,
     pub stderr: Output,
+}
+
+impl Sample {
+    /// Only a missing program can have substitute output. Its original exit
+    /// status and stderr are retained alongside the paired counters.
+    pub fn fallback_source(&self) -> Option<&'static str> {
+        paired_source(&self.id).filter(|&path| {
+            self.fallback_source.as_deref() == Some(path)
+                && self.status == SampleStatus::Missing
+                && self.exit_status == Some(127)
+                && self.started_unix_ms.is_some()
+                && self.finished_unix_ms.is_some()
+                && !self.stdout.text.is_empty()
+        })
+    }
+
+    fn valid_fallback(&self) -> bool {
+        self.fallback_source.is_none() || self.fallback_source().is_some()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -789,10 +836,16 @@ fn parse(bytes: &[u8], limit: StreamLimit) -> Result<Collection> {
     let mut samples = Vec::with_capacity(PROBES.len());
     for (id, _, _) in PROBES {
         let line = lines.next().context("Remote triage report is incomplete")?;
-        let [seen, start, end, code, out, err] = line.split('\t').collect::<Vec<_>>()[..] else {
+        let fields = line.splitn(8, '\t').collect::<Vec<_>>();
+        let [seen, start, end, code, out, err, ref extra @ ..] = fields[..] else {
             bail!("Invalid remote triage sample");
         };
         ensure!(seen == id, "Unexpected remote triage sample {seen}");
+        let fallback_source = match extra {
+            [] => None,
+            [source] if Some(*source) == paired_source(id) => Some((*source).to_owned()),
+            _ => bail!("Invalid fallback source for {id}"),
+        };
         let stdout = Output::decode(out, limit)?;
         let stderr = Output::decode(err, limit)?;
         let exit_status = number(code)?;
@@ -815,15 +868,21 @@ fn parse(bytes: &[u8], limit: StreamLimit) -> Result<Collection> {
                 }
             }
         };
-        samples.push(Sample {
+        let sample = Sample {
             id: id.into(),
             started_unix_ms: number(start)?,
             finished_unix_ms: number(end)?,
             exit_status,
             status,
+            fallback_source,
             stdout,
             stderr,
-        });
+        };
+        ensure!(
+            sample.valid_fallback(),
+            "Invalid fallback measurement for {id}"
+        );
+        samples.push(sample);
     }
     ensure!(
         lines.next() == Some("end") && lines.next().is_none(),
@@ -862,10 +921,138 @@ mod tests {
                     id: id.into(),
                     command: command.into(),
                     sampling: "untrusted".into(),
+                    fallback_source: None,
                 }),
             },
             collection: parse(wire.as_bytes(), limit).unwrap(),
             findings: Vec::new(),
+        }
+    }
+
+    fn paired_wire() -> String {
+        let mut wire = String::from("w11term-linux-triage-v1\t1000\t3000\t0\n");
+        for (id, _, _) in PROBES {
+            if id == "mpstat" {
+                let out = STANDARD.encode(concat!(
+                    "cpu 1 0 0 1 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\n",
+                    "cpu 4 0 0 2 0 0 0 0 0 0\ncpu0 4 0 0 2 0 0 0 0 0 0\n"
+                ));
+                let err = STANDARD.encode("mpstat: command not found\n");
+                wire.push_str(&format!(
+                    "{id}\t1000\t3000\t127\t{out}\t{err}\t/proc/stat\n"
+                ));
+            } else {
+                wire.push_str(&format!("{id}\t1000\t3000\t0\t\t\n"));
+            }
+        }
+        wire.push_str("end\n");
+        wire
+    }
+
+    fn paired_report() -> Report {
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.target.probes[3].fallback_source = Some("/proc/stat".into());
+        report.collection = parse(paired_wire().as_bytes(), StreamLimit::Kib16).unwrap();
+        report.validate_loaded().unwrap()
+    }
+
+    #[test]
+    fn paired_report_preserves_missing_tool_and_recomputes_the_observation() {
+        use crate::triage_comparison::{check_complete, check_status, coverage_summary};
+
+        let legacy = serde_json::to_vec(&report_fixture(StreamLimit::Kib16)).unwrap();
+        assert!(
+            !std::str::from_utf8(&legacy)
+                .unwrap()
+                .contains("fallback_source")
+        );
+        serde_json::from_slice::<Report>(&legacy)
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+
+        let encoded = serde_json::to_vec(&paired_report()).unwrap();
+        let report = serde_json::from_slice::<Report>(&encoded)
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+        let sample = &report.collection.samples[3];
+        assert_eq!(sample.fallback_source(), Some("/proc/stat"));
+        assert_eq!(sample.stderr.text, "mpstat: command not found\n");
+        assert!(!check_complete(&report, 3));
+        assert_eq!(
+            coverage_summary(&report),
+            "9 of 10 checks complete · 1 with /proc data"
+        );
+        assert_eq!(
+            check_status(&report, 3),
+            "Utility missing · /proc/stat fallback · Exit 127"
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.label == "mpstat coverage" && f.value == "Utility missing")
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.label == "/proc/stat fallback" && f.value.contains("CPU busy 75.0%"))
+        );
+        assert_eq!(
+            Report::recheck_label(&report.recheck_command(3).unwrap()),
+            Some(PROBES[3].1)
+        );
+    }
+
+    #[test]
+    fn paired_sources_are_bound_to_the_reviewed_probe_and_exit_status() {
+        for (before, after) in [
+            ("/proc/stat", "/proc/diskstats"),
+            ("/proc/stat", "/proc/stat\textra"),
+            ("\t127\t", "\t0\t"),
+            ("\t127\t", "\t126\t"),
+            ("\t3000\t127\t", "\t-\t127\t"),
+            (
+                "free\t1000\t3000\t0\t\t\n",
+                "free\t1000\t3000\t127\tYQ==\t\t/proc/stat\n",
+            ),
+        ] {
+            let wire = paired_wire().replace(before, after);
+            assert!(
+                parse(wire.as_bytes(), StreamLimit::Kib16).is_err(),
+                "{after}"
+            );
+        }
+        let mut report = paired_report();
+        report.target.probes[3].fallback_source = None;
+        assert!(report.validate_storage().is_err());
+        report.target.probes[3].fallback_source = Some("/proc/stat".into());
+        report.collection.samples[3].status = SampleStatus::Ok;
+        assert!(report.validate_storage().is_err());
+        report.collection.samples[3].fallback_source = None;
+        report.target.probes[3].fallback_source = Some("/other/file".into());
+        assert!(report.validate_storage().is_err());
+    }
+
+    #[test]
+    fn partial_or_unrecognized_pairs_never_supply_cpu_peaks() {
+        let mut report = paired_report();
+        for limited in [true, false] {
+            let sample = &mut report.collection.samples[3];
+            sample.stdout.at_byte_limit = limited;
+            if !limited {
+                sample.stdout.text =
+                    "00:00:01 CPU %usr %iowait %steal %idle\n00:00:02 0 75 0 0 25\n".into();
+            }
+            assert!(!CpuRows::new(sample).has_cpu("0"));
+            assert!(
+                findings::summarize(&report.collection)
+                    .iter()
+                    .any(|f| f.label == "/proc/stat fallback"
+                        && f.value == "No comparable counter pair")
+            );
         }
     }
 

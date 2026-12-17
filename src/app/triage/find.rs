@@ -177,6 +177,12 @@ impl Search {
         ));
         if let Some(hit) = self.hit() {
             let sample = &report.collection.samples[hit.sample()];
+            let mut stream = hit.stream().to_owned();
+            if stream == "stdout"
+                && let Some(source) = sample.fallback_source()
+            {
+                stream.push_str(&format!(" · {source}"));
+            }
             let revision = self.revision.clone();
             let inspect = "Inspect triage match";
             fields.push(KeyedView::new(
@@ -193,7 +199,7 @@ impl Search {
                                 self.current + 1,
                                 self.hits.len(),
                                 sample.id,
-                                hit.stream(),
+                                stream,
                                 hit.line()
                             )),
                         StackPanel::new()

@@ -440,6 +440,15 @@ pub fn coverage_summary(report: &TriageReport) -> String {
     let count = report.collection.samples.len();
     let complete = complete_checks(report);
     let mut summary = format!("{complete} of {count} checks complete");
+    let paired = report
+        .collection
+        .samples
+        .iter()
+        .filter(|sample| sample.fallback_source().is_some())
+        .count();
+    if paired != 0 {
+        summary.push_str(&format!(" · {paired} with /proc data"));
+    }
     if report.collection.stopped_by_user {
         summary.push_str(" · Stopped by request");
     } else if report.collection.supervisor_status != 0 {
@@ -454,6 +463,9 @@ pub fn coverage_summary(report: &TriageReport) -> String {
 pub fn check_status(report: &TriageReport, probe: usize) -> String {
     let sample = &report.collection.samples[probe];
     let mut status = status_label(sample.status).to_owned();
+    if let Some(source) = sample.fallback_source() {
+        status.push_str(&format!(" · {source} fallback"));
+    }
     if let Some(exit) = sample.exit_status {
         status.push_str(&format!(" · Exit {exit}"));
     }
