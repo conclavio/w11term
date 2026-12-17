@@ -397,6 +397,19 @@ try {
         (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and
             !(Find-Element 'Back to Health' $button)
     }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'immediate toolbar Back restores the same ranked process without closing Health' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
+    }
+    # Reopening the same folder must start a new visit even if its path
+    # matches the last directory in Files history.
+    Click-Health 'Open working directory in Files'
+    $null = Wait-Until 'reopen the working directory from the restored process' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and
+            !(Find-Element 'Back to Health' $button)
+    }
     Click-Health 'reports/'
     Click-Health 'Open folder'
     $null = Wait-Until 'browse a child within this Files visit' { Find-Element 'run.txt' $button }
