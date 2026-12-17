@@ -1,6 +1,7 @@
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Weak;
 use w11term::ssh::health::HISTORY_SLOTS;
 use w11term::ssh::health::process_threads::{LIMIT, ThreadReading};
 
@@ -153,7 +154,75 @@ impl History {
     }
 }
 
+#[derive(Clone)]
+pub struct TraceRequest {
+    visit: Arc<()>,
+    snapshot: Weak<ThreadSnapshot>,
+    page: usize,
+    thread: (NonZeroU32, u64),
+}
+
+impl TerminalApp {
+    pub(super) fn trace_inspected_thread(&mut self, request: TraceRequest) {
+        let panel = &self.health;
+        let Some(view) = &panel.process_inspection else {
+            return;
+        };
+        let Some(source) = self.profile_connection() else {
+            return;
+        };
+        if !panel.open
+            || panel.saved.is_some()
+            || panel.log_inspection.is_some()
+            || panel.trace_draft.is_some()
+            || !view.matches_live(panel)
+            || source.pane != view.source.pane
+            || source.generation != view.source.generation
+            || !view.accepts_trace(&request)
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || !self.can_open_window_dialog()
+        {
+            return;
+        }
+        let draft = syscall_view::ProcessDraft::thread(source, view.identity, request.thread);
+        let view = self.health.process_inspection.as_mut().unwrap();
+        // A sample that was already running must not complete under the
+        // draft. Keep the schedule so Back restores the original watch mode.
+        view.watch.cancel_pending();
+        view.visit = Arc::new(());
+        self.health.pending = None;
+        self.health.trace_draft = Some(draft);
+    }
+}
+
 impl Browser {
+    fn can_trace_thread(&self) -> bool {
+        self.thread_selection.is_none()
+            && self.pending.is_none()
+            && self.error.is_none()
+            && !self.watch.thread_stale()
+    }
+
+    fn accepts_trace(&self, request: &TraceRequest) -> bool {
+        let Some(Reading {
+            details: Details::Threads(snapshot),
+            ..
+        }) = self.reading.as_deref()
+        else {
+            return false;
+        };
+        self.can_trace_thread()
+            && Arc::ptr_eq(&self.visit, &request.visit)
+            && request.page == self.page
+            && request.snapshot.ptr_eq(&Arc::downgrade(snapshot))
+            && snapshot
+                .threads
+                .iter()
+                .filter(matching(&self.query))
+                .any(|t| (t.tid, t.started) == request.thread)
+    }
+
     pub(super) fn leave_thread_sample(&mut self) {
         if self.thread_selection.take().is_some() {
             self.page = 0;
@@ -226,7 +295,7 @@ impl Browser {
 
     pub(super) fn thread_rows(
         &self,
-        latest: &ThreadSnapshot,
+        latest: &Arc<ThreadSnapshot>,
         sampled_at: DateTime<FixedOffset>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -246,13 +315,13 @@ impl Browser {
                 let slot = history.peak(&self.query);
                 saved::comparison_button(
                     "Inspect peak thread CPU",
-                    "\u{e9d9}",
+                    "\u{e81c}",
                     slot.is_some() && self.pending.is_none(),
                     ctx.callback(move |_| dispatch(Action::ThreadSelection(owner.clone(), slot))),
                 )
             });
             rows.push(sample_time_with_action(sampled_at, inspect));
-            latest
+            latest.as_ref()
         };
         let mut matches: Vec<_> = snapshot
             .threads
@@ -356,13 +425,34 @@ impl Browser {
                 .into_iter()
                 .skip(page * PAGE)
                 .take(PAGE)
-                .map(|thread| thread_row(thread, history, self.thread_order)),
+                .map(|thread| {
+                    let trace = self.can_trace_thread().then(|| {
+                        let request = TraceRequest {
+                            visit: self.visit.clone(),
+                            snapshot: Arc::downgrade(latest),
+                            page: self.page,
+                            thread: (thread.tid, thread.started),
+                        };
+                        saved::comparison_button(
+                            &format!("Trace only TID {}", thread.tid),
+                            "\u{e9d9}",
+                            true,
+                            ctx.callback(move |_| dispatch(Action::TraceThread(request.clone()))),
+                        )
+                    });
+                    thread_row(thread, history, self.thread_order, trace)
+                }),
         );
         rows
     }
 }
 
-fn thread_row(thread: &ThreadReading, history: Option<&History>, order: Order) -> KeyedView {
+fn thread_row(
+    thread: &ThreadReading,
+    history: Option<&History>,
+    order: Order,
+    trace: Option<View>,
+) -> KeyedView {
     let state = match thread.state {
         'R' => "Running",
         'S' => "Sleeping",
@@ -405,16 +495,30 @@ fn thread_row(thread: &ThreadReading, history: Option<&History>, order: Order) -
             .summary(&series)
             .map_or_else(|| "—".into(), percentage);
         let count = series.iter().flatten().count();
-        let summary = caption(&format!("{label} {value}")).tooltip_with(title_tools::below(
-            format!("Samples measured · {count} · Gaps excluded"),
-        ));
+        let summary = caption(&format!("{label} {value}"))
+            .vertical_alignment(VerticalAlignment::Center)
+            .tooltip_with(title_tools::below(format!(
+                "Samples measured · {count} · Gaps excluded"
+            )));
+        let footer = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                summary,
+                Border::new()
+                    .grid_column(1)
+                    .content(trace.unwrap_or_else(View::empty)),
+            ));
         Grid::new()
             .columns([GridLength::STAR, GridLength::Pixel(106.0)])
             .column_spacing(6.0)
             .children((
                 details,
-                StackPanel::new().grid_column(1).children((plot, summary)),
+                StackPanel::new().grid_column(1).children((plot, footer)),
             ))
+    } else if let Some(trace) = trace {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((details, Border::new().grid_column(1).content(trace)))
     } else {
         details
     };
@@ -442,6 +546,59 @@ mod tests {
             partial: true,
             threads: vec![task(started, usage)],
         }
+    }
+
+    #[test]
+    fn thread_trace_clicks_belong_to_the_current_visit_and_reading() {
+        let snapshot = Arc::new(reading(8, Some(25)));
+        let tid = snapshot.threads[0].tid;
+        let mut view = Browser {
+            visit: Arc::new(()),
+            owner: Arc::new(()),
+            source: Connection {
+                pane: 1,
+                generation: 2,
+            },
+            identity: (NonZeroU32::new(42).unwrap(), 7),
+            kind: Kind::Threads,
+            pending: None,
+            reading: Some(Box::new(Reading {
+                details: Details::Threads(snapshot.clone()),
+                sampled_at: Local::now().fixed_offset(),
+            })),
+            error: None,
+            query: "worker".into(),
+            page: 0,
+            thread_order: Order::default(),
+            thread_selection: None,
+            memory_expanded: [false; 3],
+            watch: watch::State::default(),
+        };
+        let mut click = TraceRequest {
+            visit: view.visit.clone(),
+            snapshot: Arc::downgrade(&snapshot),
+            page: 0,
+            thread: (tid, 8),
+        };
+        assert!(view.accepts_trace(&click));
+        click.thread.1 = 9;
+        assert!(!view.accepts_trace(&click));
+        click.thread.1 = 8;
+        view.thread_selection = Some(1);
+        assert!(!view.accepts_trace(&click));
+        view.thread_selection = None;
+        view.query = "other".into();
+        assert!(!view.accepts_trace(&click));
+        view.query.clear();
+        view.error = Some("refresh failed".into());
+        assert!(!view.accepts_trace(&click));
+        view.error = None;
+        view.visit = Arc::new(());
+        assert!(!view.accepts_trace(&click));
+        click.visit = view.visit.clone();
+        assert!(view.accepts_trace(&click));
+        view.reading.as_mut().unwrap().details = Details::Threads(Arc::new(reading(8, Some(25))));
+        assert!(!view.accepts_trace(&click));
     }
 
     #[test]

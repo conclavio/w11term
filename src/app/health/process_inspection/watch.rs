@@ -115,6 +115,10 @@ impl State {
         self.origin.map(|_| &self.threads)
     }
 
+    pub(super) fn thread_stale(&self) -> bool {
+        self.error.is_some() || self.missed != 0
+    }
+
     fn can_save(&self) -> bool {
         self.history.points.iter().flatten().any(|point| {
             point.read_bytes_per_second.is_some() || point.write_bytes_per_second.is_some()

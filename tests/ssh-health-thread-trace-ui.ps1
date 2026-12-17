@@ -1,0 +1,137 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+
+$appearance = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 272 -Force
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$ticks = Join-Path $fixture 'thread-start-ticks'
+$started = Join-Path $fixture 'syscall-started'
+$verified = Join-Path $fixture 'syscall-verified'
+$destination = Join-Path $State 'Health thread.strace'
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
+$dot = ' ' + [char]0xb7 + ' '
+$peak = "TID 43 CPU history$($dot)Peak 60.0%"
+$scope = "PID 42$($dot)TID 43 only"
+$trace = 'Trace only TID 43'
+$saveTrace = 'Trace and save' + [char]0x2026
+
+function Get-ThreadProbeCount {
+    @(Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -like 'thread-probe *' }).Count
+}
+
+function Wait-PausedThread {
+    $null = Wait-Until 'the paused CPU chart for the filtered worker' {
+        $field = Find-Element 'Filter process threads' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '43' -and
+            (Find-Element '1 of 3 threads') -and (Find-Element "hot worker$($dot)TID 43") -and
+            (Find-Element $peak) -and (Find-Element 'Resume thread CPU history' $button) -and
+            (Find-Element $trace $button).Current.IsEnabled
+    }
+}
+
+function Open-ThreadDraft {
+    Click $trace
+    $null = Wait-Until 'the inline trace draft fixes both the connection and the thread' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Only thread ID 43') -and
+            !(Find-Element 'Syscall capture SSH pane') -and !(Find-Element 'Syscall capture target') -and
+            !(Find-Element 'Linux process ID' $edit) -and !(Find-Element $saveTrace $button) -and
+            !(Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    Wait-Focus $remote
+}
+
+function Review-ThreadTrace {
+    Click 'Review syscall capture'
+    $null = Wait-Until 'the reviewed trace covers only the selected thread' {
+        (Find-Element "$scope$($dot)/bin/sh") -and (Find-Element $saveTrace $button).Current.IsEnabled
+    }
+    Click $saveTrace
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    if ([IO.File]::Exists($started)) { throw 'Tracing started before approving a destination' }
+    return $dialog
+}
+
+[IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click 'Processes'
+    Click 'Inspect PID 42'
+    Click 'Inspect process threads'
+    Set-Field 'Filter process threads' '43'
+    Click 'Watch thread CPU'
+    $null = Wait-Until 'live CPU history for the worker' { Find-Element $peak }
+    Click 'Pause thread CPU history'
+    Wait-PausedThread
+    $paused = Get-ThreadProbeCount
+    Click 'Inspect peak thread CPU'
+    $null = Wait-Until 'a historical sample cannot start a trace' {
+        (Find-Element 'Return to latest threads' $button) -and (Find-Element "hot worker$($dot)TID 43") -and
+            !(Find-Element $trace $button)
+    }
+    Click 'Return to latest threads'
+    Wait-PausedThread
+
+    # The process is still the same, but Linux has reassigned the worker's TID.
+    [IO.File]::WriteAllText($ticks, '9')
+    Open-ThreadDraft
+    Click 'Review syscall capture'
+    $null = Wait-Until 'a reused TID blocks the capture' {
+        (Find-Element 'This TID now belongs to a different thread. Select a current thread in SSH Health.') -and
+            !(Find-Element $saveTrace $button)
+    }
+    [IO.File]::WriteAllText($ticks, '8')
+    $dialog = Review-ThreadTrace
+    $null = Wait-Until 'cancel the destination' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel preserves the reviewed inline draft' {
+        !(Find-OwnedDialog 'Save syscall trace') -and (Find-Element $saveTrace $button).Current.IsEnabled -and
+            (Find-Element "$scope$($dot)/bin/sh") -and !(Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    if ([IO.File]::Exists($started)) { throw 'Cancel started tracing' }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back returns to editing the same thread' {
+        (Find-Element 'Only thread ID 43') -and !(Find-Element $saveTrace $button)
+    }
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    Wait-PausedThread
+
+    Open-ThreadDraft
+    $dialog = Review-ThreadTrace
+    $null = Wait-Until 'enter the trace output path' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'syscall-trace.strace')
+    }
+    $null = Wait-Until 'confirm the destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the viewer owns the running thread trace' {
+        [IO.File]::Exists($started) -and (Find-Element 'Stop syscall capture' $button -Visible)
+    }
+    Click 'Stop syscall capture'
+    $null = Wait-Until 'the verified trace retains its thread scope' {
+        [IO.File]::Exists($verified) -and [IO.File]::Exists($destination) -and
+            (Find-Element "Capture coverage$($dot)Partial$($dot)Stopped by request$($dot)$scope")
+    }
+    Set-NativeExpansion 'Syscall capture report' $true
+    $null = Wait-Until 'a thread trace requires a fresh selection to run again' {
+        (Find-Element 'To trace one thread again, select its current PID and TID for a fresh review.') -and
+            !(Find-Element ('Repeat capture' + [char]0x2026) $button)
+    }
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    Wait-PausedThread
+    if ((Get-ThreadProbeCount) -ne $paused) { throw 'Tracing restarted the paused thread watch' }
+    if (!(Find-Element 'Syscall trace viewer' $tabItem)) { throw 'Back discarded the saved trace viewer' }
+} finally {
+    Close-FixtureApp $app
+}

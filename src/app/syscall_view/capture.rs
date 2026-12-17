@@ -180,6 +180,7 @@ pub(super) struct ViewState {
     inputs: Inputs,
     source: Option<Connection>,
     health_process: Option<(NonZeroU32, u64)>,
+    health_thread: Option<(NonZeroU32, u64)>,
     picked_process: Option<(NonZeroU32, u64)>,
     picker: Option<capture_process::Picker>,
     scroll_revision: u64,
@@ -209,6 +210,16 @@ pub(in crate::app) struct ProcessDraft {
 }
 
 impl ProcessDraft {
+    pub(in crate::app) fn thread(
+        source: Connection,
+        (pid, started): (NonZeroU32, u64),
+        thread: (NonZeroU32, u64),
+    ) -> Self {
+        let mut draft = Self::new(source, pid, started);
+        draft.page.capture.health_thread = Some(thread);
+        draft
+    }
+
     pub(in crate::app) fn new(source: Connection, pid: NonZeroU32, started: u64) -> Self {
         let mut page = Box::<PageState>::default();
         page.capture.pin_process(source, pid, started);
@@ -676,7 +687,7 @@ impl TerminalApp {
             page.capture.review = None;
             page.capture
                 .source
-                .map(|source| (source, page.capture.inputs.options()))
+                .map(|source| (source, page.capture.review_options()))
         });
         let Some((source, options)) = draft else {
             return;
@@ -695,6 +706,7 @@ impl TerminalApp {
         };
         let from_health = page.capture.health_process.is_some();
         let expected = page.capture.health_process.or(page.capture.picked_process);
+        let expected_thread = page.capture.health_thread;
         page.capture.picker = None;
         let ticket = page.begin("Reviewing the target and Linux tracing tools…");
         run(ctx, tab, ticket, move || {
@@ -716,6 +728,13 @@ impl TerminalApp {
                     } else {
                         "This PID now belongs to a different process. Find the process again before tracing."
                     }
+                );
+            }
+            if let Some((tid, started)) = expected_thread {
+                anyhow::ensure!(
+                    plan.options.target_tid == Some(tid.get())
+                        && plan.thread_start_ticks == Some(started),
+                    "This TID now belongs to a different thread. Select a current thread in SSH Health."
                 );
             }
             Ok(Some(Outcome::Reviewed(Review::Ready(
@@ -889,9 +908,24 @@ impl ViewState {
         self.open = true;
         self.source = Some(source);
         self.health_process = Some((pid, started));
+        self.health_thread = None;
         self.inputs.attach = true;
         self.inputs.pid = pid.to_string();
         self.review = None;
+    }
+
+    fn review_options(&self) -> anyhow::Result<SyscallOptions> {
+        let mut options = self.inputs.options()?;
+        if let Some((tid, _)) = self.health_thread {
+            anyhow::ensure!(
+                self.health_process
+                    .is_some_and(|(pid, _)| Some(pid.get()) == options.target_pid),
+                "Select a current process and thread in SSH Health."
+            );
+            options.target_tid = Some(tid.get());
+            return options.validate();
+        }
+        Ok(options)
     }
 
     fn open(&mut self, targets: &[Candidate]) {
@@ -933,6 +967,7 @@ impl ViewState {
 
     fn back(&mut self) {
         self.health_process = None;
+        self.health_thread = None;
         self.clear_pid();
         self.open = false;
         self.review = None;
@@ -969,6 +1004,9 @@ impl ViewState {
         let mut fields = Vec::new();
         if let Some((pid, _)) = self.health_process {
             fields.push(text("pid", format!("Linux process ID: {pid}")));
+            if let Some((tid, _)) = self.health_thread {
+                fields.push(text("tid", format!("Only thread ID {tid}")));
+            }
             if let Some(index) = selected {
                 fields.push(text("ssh-target", targets[index].label.clone()));
             } else {
@@ -1223,7 +1261,10 @@ impl ViewState {
                 text(
                     "program-reviewed",
                     safe_text(&match plan.options.target_pid {
-                        Some(pid) => format!("PID {pid} · {}", plan.program),
+                        Some(pid) => match plan.options.target_tid {
+                            Some(tid) => format!("PID {pid} · TID {tid} only · {}", plan.program),
+                            None => format!("PID {pid} · {}", plan.program),
+                        },
                         None => format!("Executable {}", plan.program),
                     }),
                 ),
@@ -1288,6 +1329,29 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_draft_pins_both_identities_and_never_broadens_scope() {
+        let source = Connection {
+            pane: 10,
+            generation: 2,
+        };
+        let pid = NonZeroU32::new(42).unwrap();
+        let tid = NonZeroU32::new(43).unwrap();
+        let mut draft = ProcessDraft::thread(source, (pid, 7), (tid, 8));
+        assert!(draft.is_pristine());
+        let state = &mut draft.page.capture;
+        assert_eq!(state.health_process, Some((pid, 7)));
+        assert_eq!(state.health_thread, Some((tid, 8)));
+        let saved = state.review_options().unwrap();
+        assert_eq!((saved.target_pid, saved.target_tid), (Some(42), Some(43)));
+        state.inputs.pid = "77".into();
+        assert!(state.review_options().is_err());
+        state.back();
+        assert!(state.health_thread.is_none());
+        state.pin_process(source, pid, 11);
+        assert!(state.review_options().unwrap().target_tid.is_none());
+    }
 
     #[test]
     fn repeating_a_thread_report_cannot_create_a_process_wide_draft() {

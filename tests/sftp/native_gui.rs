@@ -1789,6 +1789,30 @@ async fn native_ssh_health_watches_process_memory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "traces a single current Linux thread and returns to its paused CPU history"]
+async fn native_ssh_health_traces_one_thread() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-thread-trace-ui.ps1", &ssh, state.path());
+    let args = fs::read_to_string(root.join("syscall-started")).unwrap();
+    assert!(
+        args.starts_with("capture-thread ") && args.ends_with("'43'"),
+        "{args}"
+    );
+    assert!(root.join("syscall-verified").is_file());
+    assert_eq!(
+        fs::read(state.path().join("Health thread.strace")).unwrap(),
+        SYSCALL_FIXTURE
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches thread CPU over sibling SSH channels and isolates recycled TIDs"]
 async fn native_ssh_health_watches_thread_cpu() {
     let accepted = Arc::new(AtomicUsize::new(0));

@@ -86,6 +86,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     ThreadOrder(Arc<()>, threads::Order),
     ThreadSelection(Arc<()>, Option<u64>),
+    TraceThread(threads::TraceRequest),
     Watch(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
@@ -623,6 +624,13 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if self.health.trace_draft.is_some() {
+            return;
+        }
+        if let Action::TraceThread(request) = action {
+            self.trace_inspected_thread(request);
+            return;
+        }
         if let Action::Open(owner, kind) = action {
             if self.health.process_inspection.is_none()
                 && self.health.handles.is_none()
