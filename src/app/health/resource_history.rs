@@ -191,6 +191,11 @@ impl History {
         self.previous = None;
     }
 
+    pub(super) fn fresh_at(&self, now: Instant) -> bool {
+        self.previous
+            .is_some_and(|previous| now.saturating_duration_since(previous) <= LONG_INTERVAL)
+    }
+
     fn advance_sample(&mut self, time: SampleTime, uptime: u64) -> bool {
         if self.uptime.is_some_and(|old| uptime < old) {
             *self = Self::default();
@@ -206,11 +211,9 @@ impl History {
         {
             self.measured.pop_front();
         }
-        self.previous
-            .replace(time.observed_at)
-            .is_some_and(|previous| {
-                time.observed_at.saturating_duration_since(previous) <= LONG_INTERVAL
-            })
+        let consecutive = self.fresh_at(time.observed_at);
+        self.previous = Some(time.observed_at);
+        consecutive
     }
 
     #[cfg(test)]

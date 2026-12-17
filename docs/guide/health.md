@@ -14,6 +14,8 @@
 
 When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A separate login starts with fresh history and default filters, even on the same host. Process inspections and capture drafts reset when switching panes.
 
+You can switch to PowerShell or check another server and come back. While the sidebar is open, Health remembers graphs and list filters for the three most recently visited inactive connections. Only the selected connection is polled. Missed intervals show as gaps. Closing Health clears this history, and disconnecting the last shell on a connection discards its readings.
+
 **Processes**, **Services** and **Containers** each remember their own search and page on that connection. Processes also keeps its sort order and tree setting. Services keeps its status filter and sort order. Switching panes with Services or Containers open fetches fresh rows. If the results shrink, the list moves to the last available page.
 
 Open **SSH Health** on a connected Linux pane. Use the tabs above the readings to switch between Overview, [Processes](processes.md), [Services](services.md) and [Containers](docker.md). CPU and Memory align their histories on a common time axis. Dots mark missing intervals. Expand CPU to see up to 16 logical CPUs per page. The ranked tables show PID, name and either CPU percentage or resident memory (RSS). Select a row under **Top CPU processes** or **Top memory processes** to inspect that process. **Back to Health** returns to your expanded charts.

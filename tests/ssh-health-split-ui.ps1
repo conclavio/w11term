@@ -145,6 +145,54 @@ try {
             (Get-HealthChoice 'Process order') -ceq 'CPU usage' -and
             (Find-Element '28 of 28 processes')
     }
+    # Give the second login its own peak, then return by a sibling of the
+    # original pane. The two logins use identical profiles and addresses.
+    Click-Health 'Back to Health'
+    Write-Sample '110.00' 4096
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'only the independent connection sampled 50 percent' {
+        Find-Element '4.0 MiB available of 8.0 MiB'
+    }
+    Write-Sample '115.00' 6144
+    $null = Control @('focus-pane','--pane',"$sibling")
+    Wait-Focus $sibling
+    $null = Wait-Until 'the first connection has its own reading again' {
+        Find-Element '6.0 MiB available of 8.0 MiB'
+    }
+    $peaks = Get-RamPeaks $sibling
+    if ($peaks -notcontains 75 -or $peaks -contains 50) { throw "Wrong first history: $peaks" }
+    Click-Health 'Processes'
+    Wait-FilteredProcesses
+    Click-Health 'Systemd services'
+    Wait-FilteredServices 5
+    Click-Health 'Docker containers'
+    $null = Wait-Until 'the first login also kept its Docker filter' {
+        $field = Find-Element 'Filter Docker containers'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'nginx restarting' -and
+            (Find-Element '1 of 5 containers')
+    }
+    Click-Health 'Back to Health'
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Wait-Until 'no previous host reading is shown beside PowerShell' {
+        (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element '6.0 MiB available of 8.0 MiB') -and
+            !(Find-Element '4.0 MiB available of 8.0 MiB')
+    }
+    # Wait more than a polling interval with both logins hidden.
+    $trace = Join-Path $fixture 'health-trace'
+    $before = [IO.File]::ReadAllText($trace)
+    Start-Sleep -Seconds 6
+    if ([IO.File]::ReadAllText($trace) -cne $before) { throw 'A hidden connection kept polling' }
+    foreach ($pane in $separate,$first) {
+        $null = Control @('focus-pane','--pane',"$pane")
+        Wait-Focus $pane
+        $null = Wait-Until 'current reading after returning to SSH' { Find-Element '6.0 MiB available of 8.0 MiB' }
+        $peaks = Get-RamPeaks $pane
+        if ($pane -eq $separate) {
+            if ($peaks -notcontains 50 -or $peaks -contains 75) { throw "Wrong second history: $peaks" }
+        } elseif ($peaks -notcontains 75 -or $peaks -contains 50) { throw "Lost first history: $peaks" }
+    }
 } finally {
     Close-FixtureApp $app
 }

@@ -664,11 +664,11 @@ async fn native_ssh_health_follows_shared_shells_only() {
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-split-ui.ps1", &ssh, state.path());
-    // Initial list, reopened on the split, then a fresh list for each switch.
+    // Each restored list uses its own filters but reads fresh rows.
     let requests = fs::read_to_string(root.join("services-trace")).unwrap();
-    assert_eq!(requests.lines().count(), 4, "{requests}");
+    assert_eq!(requests.lines().count(), 5, "{requests}");
     let docker = fs::read_to_string(root.join("docker-trace")).unwrap();
-    assert_eq!(docker.lines().count(), 3, "{docker}");
+    assert_eq!(docker.lines().count(), 4, "{docker}");
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(
         fs::read_to_string(root.join("pty-trace"))

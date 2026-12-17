@@ -1,0 +1,191 @@
+//! A short detour to PowerShell or another host must not erase a graph.
+//! Only the foreground Health panel owns a probe, stream or navigation state.
+use super::*;
+use std::collections::VecDeque;
+use std::mem;
+use tokio::sync::watch;
+use w11term::ssh::SshTransport;
+
+type Membership = watch::Receiver<Arc<SshTransport>>;
+const MAX_INACTIVE: usize = 3;
+
+#[derive(Default)]
+pub(super) struct Connections {
+    // A watch observes shell membership without keeping the SSH link open.
+    active: Option<Membership>,
+    entries: VecDeque<(Membership, Measurements)>,
+}
+
+#[derive(Default)]
+struct Measurements {
+    history: resource_history::History,
+    sampling: live_sampling::Schedule,
+    reading: Option<Box<Reading>>,
+    network: Option<network::InterfaceId>,
+    disk: Option<disk::Device>,
+    lists: inventory::Preferences,
+    processes: process_list::Preferences,
+    error: Option<String>,
+}
+
+impl Connections {
+    pub(super) fn observe(&mut self, membership: Membership) {
+        self.active = Some(membership);
+    }
+
+    pub(super) fn prune(&mut self) {
+        let now = Instant::now();
+        self.entries.retain_mut(|(watch, state)| {
+            if !connected(watch) {
+                return false;
+            }
+            // Older measurements still belong in the graph, but never use an
+            // old list of PIDs or compare counters across a long gap.
+            if !state.history.fresh_at(now) {
+                state.reading = None;
+            }
+            true
+        });
+    }
+
+    fn take(&mut self, transport: Option<u64>) -> Measurements {
+        self.prune();
+        let index = self
+            .entries
+            .iter()
+            .position(|(watch, _)| Some(watch.borrow().id) == transport);
+        index
+            .and_then(|index| self.entries.remove(index))
+            .map(|(_, state)| state)
+            .unwrap_or_default()
+    }
+}
+
+fn connected(watch: &Membership) -> bool {
+    watch.has_changed().is_ok() && !watch.borrow().pane_ids.is_empty()
+}
+
+impl Panel {
+    pub(super) fn change_transport(
+        &mut self,
+        transport: Option<u64>,
+        connection: Option<Connection>,
+        endpoint: Option<String>,
+    ) {
+        // Remove the destination before evicting anything, so switching to
+        // the oldest of four connected hosts still restores its history.
+        let saved = self.recent.take(transport);
+        if let Some(watch) = self.recent.active.take()
+            && connected(&watch)
+            && Some(watch.borrow().id) == self.transport
+        {
+            let previous = Measurements {
+                history: mem::take(&mut self.history),
+                sampling: mem::take(&mut self.sampling),
+                reading: self
+                    .suspended_reading
+                    .take()
+                    .or_else(|| self.reading.take().map(Box::new)),
+                network: self.network_history.take(),
+                disk: self.disk_history.take(),
+                lists: mem::take(&mut self.inventory_preferences),
+                processes: mem::take(&mut self.process_preferences),
+                error: self.error.take(),
+            };
+            self.recent.entries.push_front((watch, previous));
+            self.recent.entries.truncate(MAX_INACTIVE);
+        }
+        self.transport = transport;
+        self.suspended_reading = None;
+        self.suspended_view = None;
+        self.pending = None;
+        self.reading = saved.reading.map(|reading| *reading);
+        self.history = saved.history;
+        self.sampling = saved.sampling;
+        self.network_history = saved.network;
+        self.disk_history = saved.disk;
+        self.inventory_preferences = saved.lists;
+        self.process_preferences = saved.processes;
+        self.error = saved.error;
+        // Force a new process browser even on a quick return with a reading.
+        // select_health_connection rebinds mount actions to this pane as well.
+        self.connection = None;
+        self.reset_pane(connection, endpoint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Login = watch::Sender<Arc<SshTransport>>;
+
+    fn login(id: u64) -> Login {
+        watch::channel(Arc::new(SshTransport {
+            id,
+            pane_ids: [id, id + 100].into(),
+        }))
+        .0
+    }
+
+    fn focus(panel: &mut Panel, login: &Login, pane: u64) {
+        let id = login.borrow().id;
+        panel.select_live(
+            Connection {
+                pane,
+                generation: 1,
+            },
+            "same@host:22".into(),
+            id,
+        );
+        panel.recent.observe(login.subscribe());
+    }
+
+    #[test]
+    fn a_local_detour_preserves_only_the_original_login_schedule() {
+        let mut panel = Panel::default();
+        let first = login(1);
+        let second = login(2);
+        focus(&mut panel, &first, 1);
+        let now = Instant::now();
+        panel
+            .sampling
+            .completed(now, ProcessScope::None, ProcessScope::None, now);
+        panel.change_transport(None, None, None);
+        assert!(panel.connection.is_none() && !panel.sampling.is_waiting(now));
+        focus(&mut panel, &second, 2);
+        assert!(!panel.sampling.is_waiting(now));
+        panel.suspend_live();
+        focus(&mut panel, &first, 101);
+        assert!(panel.sampling.is_waiting(now));
+        panel.select(None, None);
+        focus(&mut panel, &first, 101);
+        assert!(!panel.sampling.is_waiting(now));
+    }
+
+    #[test]
+    fn forgets_closed_logins_and_limits_inactive_hosts_by_recency() {
+        let mut panel = Panel::default();
+        let logins: Vec<_> = (1..=5).map(login).collect();
+        for (i, login) in logins.iter().enumerate() {
+            focus(&mut panel, login, i as u64 + 1);
+        }
+        let ids = |panel: &Panel| {
+            panel
+                .recent
+                .entries
+                .iter()
+                .map(|(watch, _)| watch.borrow().id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&panel), [4, 3, 2]);
+        focus(&mut panel, &logins[1], 102);
+        assert_eq!(ids(&panel), [5, 4, 3]);
+        logins[3].send_modify(|state| Arc::make_mut(state).pane_ids.clear());
+        panel.recent.prune();
+        assert_eq!(ids(&panel), [5, 3]);
+        drop(logins);
+        panel.recent.prune();
+        assert!(ids(&panel).is_empty());
+    }
+}

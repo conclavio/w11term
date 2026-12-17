@@ -28,6 +28,7 @@ mod process_inspection;
 mod process_list;
 mod process_storage_history;
 mod process_tools;
+mod recent;
 mod recording;
 mod report;
 mod resource_history;
@@ -258,6 +259,7 @@ pub(super) struct Panel {
     // Live measurements belong to the transport. Actions still belong to a
     // specific pane and generation, including when splitting a shell.
     transport: Option<u64>,
+    recent: recent::Connections,
     suspended_reading: Option<Box<Reading>>,
     suspended_view: Option<inventory::SharedView>,
     endpoint: Option<String>,
@@ -367,19 +369,8 @@ impl Panel {
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
-        self.transport = None;
-        self.suspended_reading = None;
-        self.suspended_view = None;
-        self.pending = None;
-        self.reading = None;
-        self.sampling = live_sampling::Schedule::default();
-        self.history = resource_history::History::default();
-        self.network_history = None;
-        self.disk_history = None;
-        self.inventory_preferences = Default::default();
-        self.process_preferences = Default::default();
-        self.error = None;
-        self.reset_pane(connection, endpoint);
+        self.recent = Default::default();
+        self.change_transport(None, connection, endpoint);
     }
 
     fn reset_pane(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
@@ -432,8 +423,7 @@ impl Panel {
                 inventory.restore_shared_view(view);
             }
         } else {
-            self.select(Some(connection), Some(endpoint));
-            self.transport = Some(transport);
+            self.change_transport(Some(transport), Some(connection), Some(endpoint));
         }
     }
 
@@ -1189,6 +1179,7 @@ impl TerminalApp {
                     ),
                 }
             }
+            Action::Poll => self.health.recent.prune(),
             Action::Refresh => self.health.refresh_live_sample(),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
@@ -1383,7 +1374,7 @@ impl TerminalApp {
                 .then(|| session.ssh_connection_at(connection.generation))?
         });
         let Some(link) = link else {
-            self.health.select(None, None);
+            self.health.change_transport(None, None, None);
             return;
         };
         let (host, user, port, _) = link.verified_endpoint();
@@ -1392,6 +1383,7 @@ impl TerminalApp {
             diagnostics::ssh_endpoint(user, host, port),
             link.transport_id(),
         );
+        self.health.recent.observe(link.transport_changes());
         if let Some(stream) = self
             .health
             .inventory
@@ -1545,7 +1537,7 @@ impl TerminalApp {
                     self.health.suspend_live();
                 }
             } else {
-                self.health.select(None, None);
+                self.health.change_transport(None, None, None);
             }
             if self.health.connection.is_none() {
                 return;
