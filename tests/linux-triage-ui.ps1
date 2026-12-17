@@ -561,6 +561,13 @@ try {
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    # A new connection to the same endpoint does not own the saved report.
+    $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
+    Click 'Show evidence for Peak interface traffic'
+    $null = Wait-Until 'the saved network finding remains evidence only after reconnect' {
+        $capture = Find-Element 'Review packet capture on eth0' $button
+        (Find-Element "Evidence${dot}sar-dev output line 3") -and (!$capture -or !$capture.Current.IsEnabled)
+    }
     $fixtureRoot = Split-Path -Parent $command
     [IO.File]::Copy((Join-Path $State 'triage-repeat-response'), (Join-Path $fixtureRoot 'triage-response'), $true)
     [IO.File]::Delete((Join-Path $fixtureRoot 'triage-wait-for-stop'))

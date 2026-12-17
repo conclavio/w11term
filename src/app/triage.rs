@@ -67,6 +67,7 @@ pub enum Action {
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
+    CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
     Lookup(NonZeroU32, Weak<TriageReport>, trace::Destination),
@@ -186,7 +187,7 @@ pub(super) struct Panel {
     last_path: Option<PathBuf>,
     profile_source: Option<LiveReport>,
     pub(super) trace: trace::State,
-    pub(super) profile_return: Option<Weak<TriageReport>>,
+    pub(super) drawer_return: Option<Weak<TriageReport>>,
     busy_processes: Vec<processes::Process>,
 }
 
@@ -677,7 +678,7 @@ impl Panel {
                             }),
                         )),
                 ));
-                self.report_view(report, active, attachments, tool_help, &mut fields, ctx);
+                self.report_view(report, app, attachments, tool_help, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
@@ -726,7 +727,7 @@ impl Panel {
     fn report_view(
         &self,
         report: &TriageReport,
-        active: Option<Connection>,
+        app: &TerminalApp,
         attachments: (View, Option<View>),
         tool_help: Option<KeyedView>,
         fields: &mut Vec<KeyedView>,
@@ -778,8 +779,8 @@ impl Panel {
                 format!("Collected in {:.1} seconds", elapsed as f64 / 1000.0),
             ));
         }
-        self.findings_view(report, fields, ctx);
-        self.profile_table(active, fields, ctx);
+        self.findings_view(report, app, fields, ctx);
+        self.profile_table(app.profile_connection(), fields, ctx);
         fields.push(KeyedView::new(
             "openrouter",
             Button::new()
@@ -1010,9 +1011,16 @@ impl Panel {
         }
     }
 
+    fn capture_interface(finding: &w11term::ssh::TriageFinding) -> Option<&str> {
+        finding
+            .peak_traffic_interface()
+            .filter(|name| w11term::control::PacketCaptureOptions::supports_named_interface(name))
+    }
+
     fn findings_view(
         &self,
         report: &TriageReport,
+        app: &TerminalApp,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -1054,6 +1062,23 @@ impl Panel {
                             .text_wrapping(TextWrapping::Wrap),
                     ),
             ));
+            if let Some(origin) = self.profile_source
+                && let Some(report) = self.report_source()
+                && let Some(name) = Self::capture_interface(finding)
+            {
+                let owner = Arc::downgrade(report);
+                let label = format!("Review packet capture on {name}");
+                fields.push(KeyedView::new(
+                    format!("capture-interface-{index}"),
+                    Button::new()
+                        .automation_name(&label)
+                        .is_enabled(app.can_prepare_triage_capture(origin))
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::CaptureInterface(index, owner.clone()))
+                        }))
+                        .content(label),
+                ));
+            }
         }
         if !has_findings {
             fields.push(detail(
@@ -1175,22 +1200,35 @@ impl TerminalApp {
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
-    pub(super) fn triage_profile_return(&self) -> Option<Connection> {
-        let report = self.triage.profile_return.as_ref()?.upgrade()?;
-        let origin = self.triage.profile_source?;
-        if !self.flame_graph.open || !Arc::ptr_eq(&report, self.triage.report_source()?) {
-            return None;
-        }
-        // A completed graph can go back on its original pane. Only a draft
-        // pinned to this report's process can retain the route off-pane.
-        let tab = self.triage_origin_tab(origin)?;
-        (self.tabs.active_id() == Some(tab)
-            || self.flame_graph.triage_review_source() == Some(origin.connection))
-        .then_some(origin.connection)
+    fn can_prepare_triage_capture(&self, origin: LiveReport) -> bool {
+        self.packet_capture.pending.is_none()
+            && self.profile_connection() == Some(origin.connection)
+            && self
+                .triage_origin_tab(origin)
+                .is_some_and(|tab| self.tabs.active_id() == Some(tab))
     }
 
-    pub(super) fn triage_profile_back(&self) -> Option<Message> {
-        let source = self.triage_profile_return()?;
+    pub(super) fn triage_drawer_return(&self) -> Option<Connection> {
+        let report = self.triage.drawer_return.as_ref()?.upgrade()?;
+        let origin = self.triage.profile_source?;
+        if !Arc::ptr_eq(&report, self.triage.report_source()?) {
+            return None;
+        }
+        // Keep the route off-pane only for a draft bound to the original shell.
+        let draft = if self.flame_graph.open {
+            self.flame_graph.triage_review_source()
+        } else if self.packet_capture.open {
+            self.packet_capture.triage_review_source()
+        } else {
+            return None;
+        };
+        let tab = self.triage_origin_tab(origin)?;
+        (self.tabs.active_id() == Some(tab) || draft == Some(origin.connection))
+            .then_some(origin.connection)
+    }
+
+    pub(super) fn triage_drawer_back(&self) -> Option<Message> {
+        let source = self.triage_drawer_return()?;
         (self.profile_connection() == Some(source)).then(|| message(Action::Open))
     }
 
@@ -1258,6 +1296,22 @@ impl TerminalApp {
             }
             return;
         }
+        if let Action::CaptureInterface(index, owner) = action {
+            if let Some((current, _, _)) = self.triage.report_selection()
+                && owner.ptr_eq(&Arc::downgrade(current))
+                && self.triage.resource == TriageResource::Network
+                && let Some(origin) = self.triage.profile_source
+                && self.can_prepare_triage_capture(origin)
+                && let Some(name) = current
+                    .findings
+                    .get(index)
+                    .and_then(Panel::capture_interface)
+            {
+                self.show_triage_packet_capture(origin.connection, name.to_owned(), ctx);
+                self.triage.drawer_return = Some(owner);
+            }
+            return;
+        }
         if let Action::Profile(pid, ref owner) | Action::Lookup(pid, ref owner, _) = action {
             if let Some((current, _, _)) = self.triage.report_selection()
                 && let Some(report) = owner.upgrade()
@@ -1286,7 +1340,7 @@ impl TerminalApp {
                     );
                 } else if self.flame_graph.pending.is_none() {
                     self.show_triage_process_profile(source, pid, process.start_ticks());
-                    self.triage.profile_return = Some(owner.clone());
+                    self.triage.drawer_return = Some(owner.clone());
                 }
             }
             return;

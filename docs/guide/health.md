@@ -32,6 +32,10 @@ To investigate a CPU spike, choose **Inspect PID** for a process in the live rep
 
 If you select a process in the report to prepare a CPU profile, you can switch panes while reviewing it. Choose **Return to source pane** in the CPU profile, then use **Back** to step through the report to the same Health graphs.
 
+In a live report, choose **Network** under **Findings by resource**. Beside **Peak interface traffic**, choose **Review packet capture on eth0** (the name follows the measured device). w11term checks the interface list on the original SSH connection. If that name is missing, refresh the list or explicitly choose a different interface. A saved report only shows the evidence.
+
+Review the filter, duration and size limit before choosing **Capture and save…**. Opening the draft does not start recording. Use **Back** to return to the report and again to return to Health.
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health options** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

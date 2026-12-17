@@ -50,6 +50,16 @@ function Wait-Report {
     }
 }
 
+function Wait-NetworkDraft {
+    $null = Wait-Until 'the packet draft selects the reported interface from the live list' {
+        $device = Find-Element 'Linux network interface' $edit
+        $review = Find-Element 'Review packet capture' $button
+        $device -and $device.GetCurrentPattern($value).Current.Value -ceq 'lo' -and
+            (Find-Element 'Capture interfaces' ([System.Windows.Automation.ControlType]::ComboBox)) -and
+            $review -and $review.Current.IsEnabled
+    }
+}
+
 Write-Reading '100.00' 2048
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -76,6 +86,12 @@ try {
         "09:40:00 UID PID %usr %system %guest %wait %CPU CPU Command`n" +
         "09:40:01 1000 42 78.00 2.00 0.00 0.00 80.00 1 worker`n"))
     $stopped = $stopped.Replace("pidstat`t1000`t2000`t0`t`t", "pidstat`t1000`t2000`t0`t$pidstat`t")
+    # tcpdump recommends eth0. The busiest device in this report is lo.
+    $interfaces = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+        "09:40:00 IFACE rxkB/s txkB/s`n" +
+        "09:40:01 eth0 1.00 2.00`n" +
+        "09:40:01 lo 14.00 12.00`n"))
+    $stopped = $stopped.Replace("sar-dev`t1000`t2000`t0`t`t", "sar-dev`t1000`t2000`t0`t$interfaces`t")
     [IO.File]::WriteAllText($response, $stopped)
     [IO.File]::WriteAllText((Join-Path $fixture 'triage-wait-for-stop'), '')
     Click 'Run triage'
@@ -139,6 +155,37 @@ try {
         (Find-Element 'Review CPU profile' $button).Current.IsEnabled
     }
     Click $back
+    Wait-Report
+    $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
+    Click 'Show evidence for Peak interface traffic'
+    $evidence = "Evidence${dot}sar-dev output line 3"
+    $null = Wait-Until 'network finding selects the peak sar row' { Find-Element $evidence }
+    Click 'Review packet capture on lo'
+    Wait-NetworkDraft
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'the network draft remains pinned to its triage connection' {
+        $review = Find-Element 'Review packet capture' $button
+        if ($review -and !$review.Current.IsEnabled) { Find-Element "Return to packet capture source pane $remote" }
+    })
+    Wait-Focus $remote
+    Wait-NetworkDraft
+    $reviewTrace = Join-Path $fixture 'pcap-review-trace'
+    if ((Get-Item -LiteralPath $reviewTrace).Length -ne 0) { throw 'Opening the draft started a packet review' }
+    Click 'Review packet capture'
+    $saveCapture = 'Capture and save' + [char]0x2026
+    $null = Wait-Until 'review is a separate step before recording' {
+        (Find-Element $saveCapture $button).Current.IsEnabled
+    }
+    Click 'List capture interfaces'
+    Wait-NetworkDraft
+    if (Find-Element $saveCapture $button) { throw 'Refreshing the interface list retained a stale plan' }
+    Click $back
+    $null = Wait-Until 'Back restores the network finding and its original evidence' {
+        (Find-Element $evidence) -and (Find-Element 'Review packet capture on lo' $button) -and
+            (Find-Element 'Stopped by request')
+    }
+    $null = Select-NativeComboItem 'Triage resources' 'CPU' -Close
     Wait-Report
     Click $back
     Wait-HealthHistory

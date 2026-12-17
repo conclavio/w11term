@@ -253,12 +253,15 @@ impl TerminalApp {
         }
         match self.active_drawer() {
             Some(ActiveDrawer::PacketCapture) => {
-                return Some(self.packet_capture.back_message(self.health_capture_back()));
+                let parent = self
+                    .health_capture_back()
+                    .or_else(|| self.triage_drawer_back());
+                return Some(self.packet_capture.back_message(parent));
             }
             Some(ActiveDrawer::FlameGraph) => {
                 let parent = self
                     .health_capture_back()
-                    .or_else(|| self.triage_profile_back());
+                    .or_else(|| self.triage_drawer_back());
                 return Some(self.flame_graph.back_message(parent));
             }
             Some(ActiveDrawer::Triage) => {

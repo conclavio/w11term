@@ -139,7 +139,7 @@ impl TerminalApp {
         // Health suspended only while that tool can still return to it.
         if tool == Capture::Triage
             && self
-                .triage_profile_return()
+                .triage_drawer_return()
                 .or_else(|| self.triage_trace_return().map(|(_, source)| source))
                 .is_some_and(|source| self.health.can_resume(tool, Some(source)))
         {

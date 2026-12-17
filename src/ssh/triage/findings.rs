@@ -196,6 +196,13 @@ impl Measurement {
 }
 
 impl Finding {
+    /// The measured interface, independent of the human-readable summary.
+    pub fn peak_traffic_interface(&self) -> Option<&str> {
+        self.measurement(Metric::InterfaceTraffic)?
+            .subject
+            .as_deref()
+    }
+
     pub(crate) fn anonymous_value(&self) -> String {
         let Some(m) = self.measurement.as_ref().filter(|m| m.subject.is_some()) else {
             return self.value.clone();
@@ -1225,6 +1232,10 @@ mod tests {
             assert_eq!(result.value, value, "{label}");
             assert_eq!(result.sample_id, id);
             assert_eq!(result.stdout_line, Some(line));
+            assert_eq!(
+                result.peak_traffic_interface(),
+                (label == "Peak interface traffic").then_some("eth0")
+            );
         }
     }
 

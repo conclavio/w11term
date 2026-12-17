@@ -2480,12 +2480,16 @@ async fn native_ssh_health_reviews_linux_triage() {
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(root.join("keyboard-input.bin"), []).unwrap();
     fs::write(root.join("triage-response"), TRIAGE_RESPONSE).unwrap();
+    fs::write(root.join("pcap-review-trace"), []).unwrap();
     fs::write(root.join("process-details-mode"), "same-directory").unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-triage-ui.ps1", &ssh, state.path());
 
     assert!(root.join("triage-command").is_file());
+    let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
+    assert_eq!(reviews.lines().count(), 1, "{reviews}");
+    assert!(!root.join("pcap-started").exists());
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     assert!(
         fs::read(root.join("keyboard-input.bin"))
@@ -2502,10 +2506,10 @@ async fn native_ssh_health_reviews_linux_triage() {
         .filter(|line| line.starts_with("process-details "))
         .count();
     assert_eq!(details, 1, "{trace}");
-    // One PTY and one explicit triage run in addition to the live lookups.
+    // One PTY, one triage run, two interface listings and a review. No recording.
     assert_eq!(
         channels.load(Ordering::Relaxed),
-        probes + details + 2,
+        probes + details + 5,
         "{trace}"
     );
     server.abort();

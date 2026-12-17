@@ -338,7 +338,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     inputs: Inputs,
-    health_source: Option<HealthSource>,
+    bound_source: Option<CaptureSource>,
     interface_input: ElementRef<TextBox>,
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
@@ -368,9 +368,18 @@ pub(super) struct Panel {
 }
 
 #[derive(Clone, Copy)]
-struct HealthSource {
+struct CaptureSource {
     connection: flame_graph::Connection,
-    scope: Option<PacketCaptureScope>,
+    origin: InterfaceOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum InterfaceOrigin {
+    Suggested,
+    Health(PacketCaptureScope),
+    // sar provides a device name, but no interface index. Verify the
+    // literal name against fresh discovery on the report's own shell.
+    Triage,
 }
 
 fn message(action: Action) -> Message {
@@ -514,6 +523,13 @@ fn verified_report_view(path: &Path, details: &CaptureReportDetails) -> Vec<Keye
 }
 
 impl Panel {
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
+        if !open {
+            self.discovery = None;
+        }
+    }
+
     pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
             if self.comparison.is_some() {
@@ -587,7 +603,7 @@ impl Panel {
                     report: self.report.clone(),
                 });
                 self.inputs = options.into();
-                self.health_source = None;
+                self.bound_source = None;
                 self.review = None;
                 self.status = Some(
                     "Capture settings restored. Review the selected SSH pane before capturing."
@@ -628,7 +644,7 @@ impl Panel {
         list: PacketCaptureInterfaces,
     ) {
         if self.inputs.interface.is_empty()
-            && self.health_source.is_none()
+            && self.bound_source.is_none()
             && self.review.is_none()
             && let Some(primary) = list
                 .interfaces
@@ -638,9 +654,9 @@ impl Panel {
             self.inputs.interface.clone_from(&primary.name);
             // Like a Health selection, never silently carry an inferred device
             // to a different pane or a later SSH generation.
-            self.health_source = Some(HealthSource {
+            self.bound_source = Some(CaptureSource {
                 connection: source,
-                scope: None,
+                origin: InterfaceOrigin::Suggested,
             });
         }
         self.status = if list.interfaces.is_empty() {
@@ -654,21 +670,41 @@ impl Panel {
     }
 
     fn can_review_from(&self, active: Option<flame_graph::Connection>) -> bool {
-        active.is_some()
-            && self
-                .health_source
-                .is_none_or(|source| active == Some(source.connection))
+        let Some(active) = active else { return false };
+        let Some(source) = self.bound_source else {
+            return true;
+        };
+        if active != source.connection {
+            return false;
+        }
+        !matches!(source.origin, InterfaceOrigin::Triage)
+            || (self.discovery.is_none()
+                && self.interfaces.as_ref().is_some_and(|(bound, list)| {
+                    *bound == active
+                        && list
+                            .interfaces
+                            .iter()
+                            .any(|entry| entry.name == self.inputs.interface)
+                }))
     }
 
     fn capture_scope(&self) -> Option<PacketCaptureScope> {
-        self.health_source.and_then(|source| source.scope)
+        match self.bound_source?.origin {
+            InterfaceOrigin::Health(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
+    pub(super) fn triage_review_source(&self) -> Option<flame_graph::Connection> {
+        let source = self.bound_source?;
+        matches!(source.origin, InterfaceOrigin::Triage).then_some(source.connection)
     }
 
     pub(super) fn health_review_source(&self) -> Option<flame_graph::Connection> {
         // Discovery pins its suggested device to a shell too, but only a
         // selection from Health has an interface index or socket identity.
-        let source = self.health_source?;
-        (self.open && self.comparison.is_none() && source.scope.is_some())
+        let source = self.bound_source?;
+        (self.open && self.comparison.is_none() && self.capture_scope().is_some())
             .then_some(source.connection)
     }
 
@@ -683,7 +719,7 @@ impl Panel {
             .review
             .as_ref()
             .map(Review::source)
-            .or_else(|| self.health_source.map(|s| s.connection))?;
+            .or_else(|| self.bound_source.map(|s| s.connection))?;
         (active != Some(source)).then_some(source)
     }
 
@@ -1328,7 +1364,7 @@ impl Panel {
         let mut bar = Vec::new();
         let mut body = review_details;
         let stage = format!("capture-body-{}", self.scroll_revision);
-        if self.review.is_some() {
+        if self.review.is_some() || self.triage_review_source().is_some() {
             body.append(&mut fields);
         }
         body.append(&mut files);
@@ -1354,7 +1390,14 @@ impl Panel {
                 offer.view(Location::Tcpdump, app, ctx),
             ));
         } else if self.discovery.is_some() {
-            bar.push(text("discovery", "Finding the primary network interface…"));
+            bar.push(text(
+                "discovery",
+                if self.triage_review_source().is_some() {
+                    "Checking the interface from Linux triage…"
+                } else {
+                    "Finding the primary network interface…"
+                },
+            ));
         } else if let Some(source) = self.source_away_from(active) {
             if let Some(link) =
                 diagnostics::SourceLink::view(app, source, "packet capture", ctx, |link| {
@@ -1365,7 +1408,7 @@ impl Panel {
             } else {
                 let hint = if self.is_socket_capture() {
                     "The original SSH session ended. Select the socket again in Health or start a new capture."
-                } else if self.health_source.is_some() {
+                } else if self.bound_source.is_some() {
                     "The original SSH session ended. Choose an interface on the current connection."
                 } else {
                     "The original SSH session ended. Review the settings on the current connection."
@@ -1375,6 +1418,8 @@ impl Panel {
         } else if self.stop.is_none() && self.status.is_none() {
             if active.is_none() {
                 bar.push(text("choose-pane", "Select a connected Linux SSH pane."));
+            } else if self.triage_review_source().is_some() && !self.can_review_from(active) {
+                bar.push(text("missing-device", "The triage interface was not confirmed. Refresh the interface list or choose another device."));
             } else if inputs.interface.trim().is_empty() {
                 bar.push(text(
                     "choose-interface",
@@ -1686,6 +1731,27 @@ impl TerminalApp {
         }
         self.command_reference.close();
         self.preserve_health_for_capture(health::Capture::Packets);
+        self.prepare_bound_capture(source, name, filter, InterfaceOrigin::Health(scope));
+    }
+
+    pub(super) fn show_triage_packet_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.command_reference.close();
+        self.prepare_bound_capture(source, name, String::new(), InterfaceOrigin::Triage);
+        self.list_packet_interfaces(ctx);
+    }
+
+    fn prepare_bound_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+        filter: String,
+        origin: InterfaceOrigin,
+    ) {
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::PacketCapture));
         let panel = &mut self.packet_capture;
         panel.inputs = Inputs {
@@ -1693,10 +1759,12 @@ impl TerminalApp {
             filter,
             ..Inputs::default()
         };
-        panel.health_source = Some(HealthSource {
+        panel.bound_source = Some(CaptureSource {
             connection: source,
-            scope: Some(scope),
+            origin,
         });
+        panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
+        panel.wireshark_missing = false;
         panel.discovery = None;
         panel.interfaces = None;
         panel.tcpdump_missing = None;
@@ -1716,7 +1784,7 @@ impl TerminalApp {
                     && panel.discovery.is_none()
                     && panel.comparison.is_none()
                     && panel.review.is_none()
-                    && panel.health_source.is_none()
+                    && panel.bound_source.is_none()
                     && panel.inputs.interface.is_empty()
                     && self.profile_connection().is_some()
                 {
@@ -1747,8 +1815,7 @@ impl TerminalApp {
                 }
             }
             Action::Close => {
-                self.packet_capture.discovery = None;
-                self.packet_capture.open = false;
+                self.packet_capture.set_open(false);
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Stop(ticket) => {
@@ -1822,7 +1889,7 @@ impl TerminalApp {
             }
             Action::NewCapture if panel.is_socket_capture() => {
                 panel.inputs = Inputs::default();
-                panel.health_source = None;
+                panel.bound_source = None;
                 panel.review = None;
                 panel.status = None;
             }
@@ -1840,7 +1907,7 @@ impl TerminalApp {
                 if *current != value {
                     *current = value;
                     if matches!(field, Field::Interface) && !panel.is_socket_capture() {
-                        panel.health_source = None;
+                        panel.bound_source = None;
                         panel.discovery = None;
                     }
                     panel.review = None;
@@ -1862,7 +1929,7 @@ impl TerminalApp {
                     panel.discovery = None;
                     panel.inputs.interface = name;
                     if !panel.is_socket_capture() {
-                        panel.health_source = None;
+                        panel.bound_source = None;
                     }
                     panel.review = None;
                     panel.status = None;
@@ -2187,6 +2254,12 @@ impl TerminalApp {
     }
 
     fn list_packet_interfaces(&mut self, ctx: &ComponentContext<Self>) {
+        if self.packet_capture.triage_review_source().is_some() {
+            // A refresh invalidates both the old match and any plan made
+            // with it, including when discovery fails or the device is gone.
+            self.packet_capture.review = None;
+            self.packet_capture.interfaces = None;
+        }
         self.packet_capture.tcpdump_missing = None;
         self.packet_capture.status = None;
         let result = (|| -> anyhow::Result<_> {
@@ -2562,7 +2635,7 @@ impl TerminalApp {
             }
             Ok(Some(Outcome::SettingsLoaded(path, settings))) => {
                 panel.inputs = settings.into();
-                panel.health_source = None;
+                panel.bound_source = None;
                 panel.review = None;
                 panel.repeat_draft = None;
                 panel.status = Some(format!(
@@ -2786,15 +2859,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_triage_draft_requires_its_exact_device_on_the_original_connection() {
+        let connection = flame_graph::Connection {
+            pane: 8,
+            generation: 1,
+        };
+        let reconnected = flame_graph::Connection {
+            generation: 2,
+            ..connection
+        };
+        let mut panel = Panel {
+            open: true,
+            bound_source: Some(CaptureSource {
+                connection,
+                origin: InterfaceOrigin::Triage,
+            }),
+            inputs: Inputs {
+                interface: "eth1".into(),
+                ..Inputs::default()
+            },
+            ..Panel::default()
+        };
+        let list = |name: &str| PacketCaptureInterfaces {
+            interfaces: vec![w11term::ssh::PacketCaptureInterface {
+                name: name.into(),
+                detail: String::new(),
+                recommendation: Some("default route"),
+            }],
+            truncated: false,
+        };
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.install_interfaces(connection, list("eth10"));
+        assert_eq!(panel.inputs.interface, "eth1");
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.install_interfaces(reconnected, list("eth1"));
+        assert!(!panel.can_review_from(Some(connection)));
+        assert!(!panel.can_review_from(Some(reconnected)));
+        panel.install_interfaces(connection, list("eth1"));
+        assert!(panel.can_review_from(Some(connection)));
+        assert!(!panel.can_review_from(Some(reconnected)));
+        assert!(panel.health_review_source().is_none());
+        panel.discovery = Some(Arc::new(()));
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.set_open(false);
+        assert!(panel.discovery.is_none());
+    }
+
+    #[test]
     fn a_packet_status_message_keeps_the_route_to_the_source() {
         let connection = flame_graph::Connection {
             pane: 2,
             generation: 3,
         };
         let mut panel = Panel {
-            health_source: Some(HealthSource {
+            bound_source: Some(CaptureSource {
                 connection,
-                scope: None,
+                origin: InterfaceOrigin::Suggested,
             }),
             status: Some("Saved packet capture settings".into()),
             ..Panel::default()
@@ -2803,8 +2923,8 @@ mod tests {
         assert!(panel.source_away_from(Some(connection)).is_none());
         panel.open = true;
         assert!(panel.health_review_source().is_none());
-        panel.health_source.as_mut().unwrap().scope =
-            Some(PacketCaptureScope::Interface(NonZeroU32::new(2).unwrap()));
+        panel.bound_source.as_mut().unwrap().origin =
+            InterfaceOrigin::Health(PacketCaptureScope::Interface(NonZeroU32::new(2).unwrap()));
         panel.begin("Reviewing");
         assert!(panel.source_away_from(None).is_none());
         assert!(panel.health_review_source() == Some(connection));
