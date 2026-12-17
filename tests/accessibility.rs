@@ -49,9 +49,10 @@ fn fixture() -> anyhow::Result<Gui> {
     let state = tempfile::tempdir()?;
     std::fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#)?;
     let wrapper = r#"
+        $ErrorActionPreference = 'Stop'
         $profiles = '"' + (Join-Path $env:W11TERM_UIA_SMOKE 'profiles.json') + '"'
         $p = Start-Process -FilePath $env:W11TERM_BINARY -ArgumentList @('--demo','--profiles',$profiles) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $env:W11TERM_UIA_SMOKE 'gui.log')
-        if (-not $p.WaitForExit(45000)) { $p.Kill(); exit 1 }; exit $p.ExitCode
+        if (-not $p.WaitForExit(75000)) { $p.Kill(); exit 1 }; exit $p.ExitCode
     "#;
     let child = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", wrapper])
@@ -64,7 +65,24 @@ fn fixture() -> anyhow::Result<Gui> {
             state.path().join("appearance.json"),
         )
         .spawn()?;
-    Ok(Gui { child, state })
+    // A cold PowerShell/WinUI start and the first split resize precede the UIA check.
+    let mut gui = Gui { child, state };
+    let ready = gui.state.path().join("right-reader");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready.is_file() {
+        let exit = gui.child.try_wait()?;
+        if exit.is_some() || Instant::now() >= deadline {
+            let reason = exit
+                .map(|status| format!("exited with {status}"))
+                .unwrap_or_else(|| "timed out after 30s".into());
+            anyhow::bail!(
+                "Reader fixture {reason} before publishing right-reader. GUI stderr: {}",
+                std::fs::read_to_string(gui.state.path().join("gui.log")).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Ok(gui)
 }
 
 fn read_pane(
@@ -73,7 +91,7 @@ fn read_pane(
     marker: &str,
 ) -> anyhow::Result<IUIAutomationTextPattern2> {
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last = String::new();
+    let mut last = format!("Waiting for the {marker} marker");
     while Instant::now() < deadline {
         if let Ok(data) = std::fs::read_to_string(state.join(marker)) {
             let fields: Vec<usize> = data
@@ -94,8 +112,10 @@ fn read_pane(
                 })();
                 match result {
                     Ok(pattern) => return Ok(pattern),
-                    Err(e) => last = e.to_string(),
+                    Err(e) => last = format!("UIA lookup failed for pane {pane}: {e:?}"),
                 }
+            } else {
+                last = format!("Invalid {marker} marker: {data:?}");
             }
         }
         std::thread::sleep(Duration::from_millis(80));
