@@ -171,42 +171,21 @@ enum CaptureTarget {
 }
 
 impl TerminalApp {
-    fn thread_capture_source(&self, view: &Browser) -> Option<flame_graph::Connection> {
-        let panel = &self.health;
-        let source = self.profile_connection()?;
-        (panel.open
-            && panel.saved.is_none()
-            && panel.log_inspection.is_none()
-            && panel.trace_draft.is_none()
-            && view.matches_live(panel)
-            && source.pane == view.source.pane
-            && source.generation == view.source.generation)
-            .then_some(source)
-    }
-
     pub(super) fn capture_from_threads(&mut self, request: CaptureRequest) {
         let panel = &self.health;
         let Some(view) = &panel.process_inspection else {
             return;
         };
-        let Some(source) = self.thread_capture_source(view) else {
-            return;
-        };
         if !view.accepts_capture(&request)
             || (matches!(request.target, CaptureTarget::ProfileProcess)
                 && self.flame_graph.pending.is_some())
-            || self.picker.is_some()
-            || self.switcher.is_some()
-            || !self.can_open_window_dialog()
         {
             return;
         }
         let (pid, started) = view.identity;
-        let view = self.health.process_inspection.as_mut().unwrap();
-        // A sample that was already running must not complete under the
-        // draft. Keep the schedule so Back restores the original watch mode.
-        view.watch.cancel_pending();
-        view.visit = Arc::new(());
+        let Some(source) = self.prepare_inspection_capture() else {
+            return;
+        };
         match request.target {
             CaptureTarget::ProfileProcess => {
                 self.capture_health_process(source, pid, started, process_tools::Tool::Profile);
@@ -228,7 +207,7 @@ impl Browser {
         self.thread_selection.is_none()
             && self.pending.is_none()
             && self.error.is_none()
-            && !self.watch.thread_stale()
+            && !self.watch.stale()
     }
 
     pub(super) fn thread_profile_button(
@@ -242,7 +221,7 @@ impl Browser {
         if !self.can_capture_threads() {
             return None;
         }
-        app.thread_capture_source(self)?;
+        app.inspection_capture_source(self)?;
         let request = CaptureRequest {
             visit: self.visit.clone(),
             snapshot: Arc::downgrade(snapshot),

@@ -88,6 +88,12 @@ impl State {
         self.pending = None;
     }
 
+    pub(super) fn suspend_for_capture(&mut self) {
+        self.cancel_pending();
+        // Do not attribute I/O during the draft to the first interval on return.
+        self.baseline = None;
+    }
+
     pub(super) fn set_running(&mut self, enabled: bool) {
         if enabled {
             if self.next.is_none() {
@@ -128,7 +134,7 @@ impl State {
         self.origin.map(|_| &self.threads)
     }
 
-    pub(super) fn thread_stale(&self) -> bool {
+    pub(super) fn stale(&self) -> bool {
         self.error.is_some() || self.missed != 0
     }
 

@@ -61,7 +61,7 @@ impl Kind {
                 .map(Details::Threads),
             Self::Io => target
                 .process_io_blocking(pid, started, canceled)
-                .map(Box::new)
+                .map(Arc::new)
                 .map(Details::Io),
         }
     }
@@ -87,6 +87,7 @@ pub enum Action {
     ThreadOrder(Arc<()>, threads::Order),
     ThreadSelection(Arc<()>, Option<u64>),
     ThreadCapture(threads::CaptureRequest),
+    TraceIo(Arc<()>, std::sync::Weak<IoSnapshot>),
     Watch(Arc<()>, bool),
     InspectStorageHistory(Arc<()>),
     SaveStorageHistory(Arc<()>),
@@ -104,7 +105,7 @@ pub struct Reading {
 enum Details {
     Memory(Arc<ProcessMemory>),
     Threads(Arc<ThreadSnapshot>),
-    Io(Box<IoSnapshot>),
+    Io(Arc<IoSnapshot>),
 }
 
 struct Pending {
@@ -289,12 +290,17 @@ impl Browser {
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let pid = caption(&format!("PID {}", self.identity.0));
-        let identity = match self.thread_profile_button(app, ctx) {
-            Some(profile) => Grid::new()
+        let tool = match self.kind {
+            Kind::Threads => self.thread_profile_button(app, ctx),
+            Kind::Io => self.io_trace_button(app, ctx),
+            Kind::Memory => None,
+        };
+        let identity = match tool {
+            Some(button) => Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     pid.vertical_alignment(VerticalAlignment::Center),
-                    Border::new().grid_column(1).content(profile),
+                    Border::new().grid_column(1).content(button),
                 )),
             None => pid.into(),
         };
@@ -630,6 +636,32 @@ fn section(
 }
 
 impl TerminalApp {
+    fn inspection_capture_source(&self, view: &Browser) -> Option<flame_graph::Connection> {
+        let panel = &self.health;
+        let source = self.profile_connection()?;
+        (panel.open
+            && panel.saved.is_none()
+            && panel.log_inspection.is_none()
+            && panel.trace_draft.is_none()
+            && view.matches_live(panel)
+            && source.pane == view.source.pane
+            && source.generation == view.source.generation)
+            .then_some(source)
+    }
+
+    fn prepare_inspection_capture(&mut self) -> Option<flame_graph::Connection> {
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
+            return None;
+        }
+        let source = self.inspection_capture_source(self.health.process_inspection.as_ref()?)?;
+        // Retire outstanding reads and clicks while preserving the schedule
+        // and the paused/running state for Back.
+        let view = self.health.process_inspection.as_mut()?;
+        view.watch.suspend_for_capture();
+        view.visit = Arc::new(());
+        Some(source)
+    }
+
     pub(super) fn process_inspection_action(
         &mut self,
         action: Action,
@@ -640,6 +672,10 @@ impl TerminalApp {
         }
         if let Action::ThreadCapture(request) = action {
             self.capture_from_threads(request);
+            return;
+        }
+        if let Action::TraceIo(visit, snapshot) = action {
+            self.trace_io(&visit, &snapshot);
             return;
         }
         if let Action::Open(owner, kind) = action {

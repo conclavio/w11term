@@ -171,9 +171,28 @@ try {
             (Find-Element "Latest${dot}$resumedRate")
     }
     Test-StorageInspection
+    $prior = Watch-Requests
+    Click-Inspector 'Trace file I/O' 'Review syscall capture'
+    $null = Wait-Until 'the I/O trace targets this PID and starts with Files and descriptors' {
+        $preset = Find-Element 'Syscall preset' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$preset) { return }
+        $selected = @($preset.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Files and descriptors' -and
+            (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Syscall capture SSH pane') -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-Inspector 'Go back in active view' 'Resume storage history'
+    $null = Wait-Until 'Back keeps the manually sampled rates and paused watch' {
+        (Find-Element $manual) -and (Find-Element $readPeak) -and (Find-Element $writePeak) -and
+            (Find-Element "Latest${dot}$resumedRate") -and (Find-Element 'Trace file I/O' $button)
+    }
+    if ((Watch-Requests) -ne $prior -or (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started'))) {
+        throw 'The file I/O trace draft reactivated the watch or began tracing before approval'
+    }
     [IO.File]::WriteAllText($counters, 'changed')
     Click-Inspector 'Resume storage history'
     $null = Wait-Until 'a reused PID stops collection and leaves the chart visible' {
+        !(Find-Element 'Trace file I/O' $button) -and
         (Find-Element 'Resume storage history' $button) -and (Find-Element $writePeak) -and
             (Get-NativeTextLabels | Where-Object {
                 $_.StartsWith("Storage history stopped${dot}") -and $_.Contains('different process')

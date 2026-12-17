@@ -219,6 +219,7 @@ fn message(action: Action) -> Message {
 pub(in crate::app) struct ProcessDraft {
     id: TabId,
     page: Box<PageState>,
+    initial_preset: usize,
 }
 
 impl ProcessDraft {
@@ -237,8 +238,20 @@ impl ProcessDraft {
         page.capture.pin_process(source, pid, started);
         Self {
             id: w11term::tabs::next_id(),
+            initial_preset: page.capture.inputs.preset,
             page,
         }
+    }
+
+    pub(in crate::app) fn files(source: Connection, pid: NonZeroU32, started: u64) -> Self {
+        let mut draft = Self::new(source, pid, started);
+        let preset = SyscallFilter::CHOICES
+            .iter()
+            .position(|&filter| filter == SyscallFilter::Files)
+            .expect("Files is a supported syscall preset");
+        draft.page.capture.inputs.preset = preset;
+        draft.initial_preset = preset;
+        draft
     }
 
     pub(in crate::app) fn back_message(&self) -> Option<Message> {
@@ -257,6 +270,7 @@ impl ProcessDraft {
                 == (Inputs {
                     attach: true,
                     pid: pid.to_string(),
+                    preset: self.initial_preset,
                     ..Default::default()
                 })
     }
@@ -1435,6 +1449,34 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_inspector_opens_a_process_wide_files_draft_without_approval() {
+        let source = Connection {
+            pane: 10,
+            generation: 2,
+        };
+        let pid = NonZeroU32::new(42).unwrap();
+        let mut draft = ProcessDraft::files(source, pid, 7);
+        assert!(draft.is_pristine());
+        let state = &draft.page.capture;
+        assert!(state.source == Some(source));
+        assert_eq!(state.health_process, Some((pid, 7)));
+        let options = state.review_options().unwrap();
+        assert_eq!((options.target_pid, options.target_tid), (Some(42), None));
+        assert_eq!(options.filter, SyscallFilter::Files);
+        draft.page.capture.inputs.preset = Inputs::default().preset;
+        assert!(!draft.is_pristine());
+        assert_eq!(
+            ProcessDraft::new(source, pid, 7)
+                .page
+                .capture
+                .review_options()
+                .unwrap()
+                .filter,
+            SyscallFilter::All
+        );
+    }
 
     #[test]
     fn thread_draft_pins_both_identities_and_never_broadens_scope() {
