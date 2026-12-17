@@ -1793,7 +1793,15 @@ impl FileDrawer {
     }
 
     pub(super) fn begin_health_visit(&mut self) {
+        self.saved_search = None;
         self.history.begin_visit();
+    }
+
+    fn save_search_for_reveal(&mut self) {
+        if let Some(search) = self.search.take() {
+            self.saved_search = Some(search);
+            self.history.begin_search_reveal();
+        }
     }
 
     pub(super) fn back_message(&self, pane: u64, from_health: bool) -> Option<Message> {
@@ -1807,6 +1815,13 @@ impl FileDrawer {
             FileAction::Bookmarks(pane, generation, bookmarks::Action::Back)
         } else if let Some(search) = &self.search {
             FileAction::Search(pane, generation, find::Action::Back(search.serial))
+        } else if let Some(saved) = &self.saved_search
+            && self.history.at_search_reveal()
+        {
+            if self.busy() || generation == 0 {
+                return None;
+            }
+            FileAction::Search(pane, generation, find::Action::Restore(saved.serial))
         } else if (!from_health || self.history.has_previous_in_visit())
             && self
                 .history_target(generation, revision, direction)

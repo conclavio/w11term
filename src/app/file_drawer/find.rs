@@ -1917,7 +1917,7 @@ impl FileDrawer {
                 if serial == panel.serial && !busy && panel.has_visible_result(&hit) =>
             {
                 self.following = false;
-                self.saved_search = self.search.take();
+                self.save_search_for_reveal();
                 self.browse(pane, session, hit.parent, None, ctx)?;
                 self.reveal = Some(RevealTarget::Existing(hit.name));
             }
@@ -2280,6 +2280,78 @@ mod tests {
         drawer.finish_search(6, Ok(json!(moved_root)), None);
         assert!(drawer.search_download_selection(7).is_err());
         assert!(drawer.status.ends_with("1 selection mark cleared"));
+    }
+
+    #[test]
+    fn window_back_unwinds_a_revealed_search_inside_a_health_visit() {
+        use HistoryDirection::Back;
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            dialog_serial: 4,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/prior".into(), vec![]);
+        drawer.begin_health_visit();
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.search = Some(Panel::new(4, "/work".into()));
+        drawer.save_search_for_reveal();
+        drawer.parsing = true;
+        assert!(drawer.back_message(2, true).is_none());
+        drawer.parsing = false;
+        drawer.accept_listing(None, "/work/logs".into(), vec![]);
+        drawer.save_search_for_reveal(); // following a second link from the listing
+        drawer.accept_listing(None, "/work/logs/today".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        drawer.accept_listing(Some(Back), "/work/logs".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Search(2, 3, Action::Restore(4))))
+        ));
+        assert_eq!(drawer.restore_search(4), Some(5));
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Search(2, 3, Action::Back(5))))
+        ));
+        drawer.close_search();
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        drawer.accept_listing(Some(Back), "/work".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+    }
+
+    #[test]
+    fn window_back_recovers_same_folder_and_failed_reveals_without_leaking_into_new_visits() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/prior".into(), vec![]);
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.search = Some(Panel::new(4, "/work".into()));
+        drawer.save_search_for_reveal();
+        for _ in 0..2 {
+            assert!(matches!(
+                drawer.back_message(2, false),
+                Some(Message::Files(FileAction::Search(2, 3, Action::Restore(4))))
+            ));
+            drawer.accept_listing(None, "/work".into(), vec![]);
+        }
+        drawer.begin_health_visit();
+        assert!(drawer.saved_search.is_none());
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
     }
 
     #[test]

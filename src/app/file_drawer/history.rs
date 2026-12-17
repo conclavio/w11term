@@ -14,6 +14,7 @@ pub(super) struct FolderHistory {
     directories: VecDeque<String>,
     current: usize,
     visit_start: usize,
+    search_start: usize,
     visited: VecDeque<String>,
     logs: VecDeque<String>,
     files: VecDeque<(String, PreviewKind)>,
@@ -41,6 +42,16 @@ impl FolderHistory {
 
     pub(super) fn has_previous_in_visit(&self) -> bool {
         self.current > self.visit_start
+    }
+
+    // A revealed result may be inside a Health visit. The window Back
+    // arrow must stop at the result before walking the outer visit.
+    pub(super) fn begin_search_reveal(&mut self) {
+        self.search_start = self.directories.len();
+    }
+
+    pub(super) fn at_search_reveal(&self) -> bool {
+        self.current <= self.search_start
     }
 
     pub(super) fn recent_files(&self) -> impl Iterator<Item = &str> {
@@ -116,11 +127,13 @@ impl FolderHistory {
             if self.directories.len() == HISTORY_LIMIT {
                 self.directories.pop_front();
                 self.visit_start = self.visit_start.saturating_sub(1);
+                self.search_start = self.search_start.saturating_sub(1);
             }
             self.directories.push_back(path.into());
             self.current = self.directories.len() - 1;
         }
         self.visit_start = self.visit_start.min(self.current);
+        self.search_start = self.search_start.min(self.current);
     }
 }
 
@@ -203,6 +216,25 @@ mod tests {
         assert_eq!(history.target(Back), Some("/third"));
         assert_eq!(history.visited().count(), 3);
         assert_eq!(history.visited().next(), Some("/second"));
+    }
+
+    #[test]
+    fn search_and_health_stops_move_with_a_full_history() {
+        let mut history = FolderHistory::default();
+        for i in 0..HISTORY_LIMIT {
+            history.listed(&format!("/{i}"), None);
+        }
+        history.begin_visit();
+        history.listed("/work", None);
+        history.begin_search_reveal();
+        history.listed("/work/logs", None);
+        history.listed("/work/logs/today", None);
+        assert!(!history.at_search_reveal());
+        history.listed("/work/logs", Some(Back));
+        assert!(history.at_search_reveal());
+        assert!(history.has_previous_in_visit());
+        history.listed("/work", Some(Back));
+        assert!(!history.has_previous_in_visit());
     }
 
     #[test]

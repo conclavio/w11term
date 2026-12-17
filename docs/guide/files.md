@@ -66,7 +66,7 @@ Choose **Run saved SFTP search…** in the command palette to find a preset by n
 
 Choose **Refresh results** to scan again with the same settings. The previous results stay visible during the scan. A successful refresh keeps marks for paths that still match with the same entry type. Cancelling a refresh or encountering a scan error keeps the previous results and marks.
 
-After revealing a match, choose **Back to search results** to return to the same query and results page without rescanning. **Find files…** starts a new search from the current folder. Closing the drawer or reconnecting ends the saved search.
+After revealing a match or following a link from its Properties, use the window’s **Back** arrow to return to the same query and results page without rescanning. If you browsed further, Back first retraces those folders. **Back to search results** jumps straight to the results. The arrows inside Files still browse folder history. **Find files…** starts a new search from the current folder. Closing the drawer or reconnecting ends the saved search.
 
 The filename field takes keyboard focus when search opens or you return to the results. With that field focused, **Enter** starts the search and **Escape** returns to the file listing.
 
