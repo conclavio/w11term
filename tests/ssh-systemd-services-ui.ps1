@@ -606,7 +606,7 @@ try {
     }
     $null = Wait-Until 'save the service run comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the service run comparison archive is written' { [IO.File]::Exists($archive) }
-    Click-Service 'Back to service runs'
+    Click-Service 'Go back in active view'
     $null = Wait-Until 'the selected run order survives returning from the comparison' {
         (Get-JournalSelection 'Before service run') -ceq $latestChoice -and
             (Get-JournalSelection 'After service run') -ceq $olderChoice -and

@@ -1153,7 +1153,7 @@ impl TerminalApp {
             return draft.back_message();
         }
         if let Some(saved) = &panel.saved {
-            return Some(saved.back_message());
+            return Some(saved.back_message(panel.log_comparison_origin));
         }
         if panel.sftp_review.is_some() || self.reviewing_local_log() {
             return None;

@@ -37,6 +37,8 @@ Choose **Recent service runs** to open an earlier invocation’s journal. The pi
 
 Select runs as **Before** and **After**, then choose **Compare run journals** to read up to 200 recent entries from each invocation. When two or more runs are available, the picker starts with the preceding and latest recorded runs. Choose a severity cutoff to apply it to both queries before capture. The SSH log comparison records each exact invocation ID and cutoff and supports opening original entries and saving a reopenable comparison. **Back to service runs** restores the run order, windows, and cutoff.
 
+After opening a log entry, use the window’s **Back** arrow once to return to the expanded comparison row and again to return to the run picker. This also works when comparing runs on two hosts.
+
 Choose **Before time window…** or **After time window…** to capture that side over a specific period. The editor starts with the selected run's observed journal span. The start is inclusive and the end is exclusive. Times use the Windows client's time zone, and an explicit offset distinguishes a repeated hour. You can combine a window with recent entries or compare two windows from one invocation. **Use recent Before entries** and **Use recent After entries** reset each side independently.
 
 With two distinct runs selected, choose **Match run windows…** to set both sides to the same elapsed duration from each run's first listed journal second. Choose 30 seconds or 1, 5, or 15 minutes, then review both windows before comparing. Each window remains editable. If journal retention or the bounded run scan excluded earlier records, the first listed entry can occur after the service started.
