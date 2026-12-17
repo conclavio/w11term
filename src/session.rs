@@ -876,7 +876,8 @@ impl Session {
             Source::Ssh(ssh) if direct_ssh_shell => ssh.group_prompt.clone(),
             _ => None,
         };
-        let events = crate::events::Events::with_group_prompt_pattern(group_prompt_pattern);
+        let events =
+            crate::events::Events::for_pane(group_prompt_pattern, source.command_notifications());
         if matches!(source, Source::Ssh(_) | Source::Local(_)) {
             events.track_pane_process();
         }
@@ -2799,6 +2800,7 @@ mod failure_tests {
                 args: Vec::new(),
                 cwd: None,
                 powershell_integration: false,
+                command_notifications: Default::default(),
                 scrollback_lines: Default::default(),
                 color_scheme: Default::default(),
                 font_size: None,

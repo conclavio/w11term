@@ -528,10 +528,16 @@ pub struct Events {
     review_changed: Arc<AtomicBool>,
 }
 impl Events {
-    pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
+    pub(crate) fn for_pane(
+        pattern: Option<GroupPromptPattern>,
+        notifications: crate::options::CommandNotifications,
+    ) -> Self {
+        use crate::options::CommandNotifications::{Failed, FailedOrLong, Long};
         Self {
             state: Arc::new(Mutex::new(State {
                 group_prompt_pattern: pattern,
+                notify_failed_commands: matches!(notifications, Failed | FailedOrLong),
+                notify_long_commands: matches!(notifications, Long | FailedOrLong),
                 ..State::default()
             })),
             changed: Arc::new(Notify::new()),
@@ -2959,6 +2965,29 @@ mod tests {
         let batch = events.since(batch.next);
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].data, serde_json::json!({"exit_code":17}));
+    }
+
+    #[test]
+    fn profile_notifications_seed_new_panes_once_and_wait_for_a_live_stream() {
+        use crate::options::CommandNotifications::*;
+        for (mode, failed, long) in [
+            (Off, false, false),
+            (Failed, true, false),
+            (Long, false, true),
+            (FailedOrLong, true, true),
+        ] {
+            let events = Events::for_pane(None, mode);
+            let rule = CommandNotification::Failed;
+            assert_eq!(events.command_notification(rule), None);
+            events.command_stream(Some(1));
+            assert_eq!(events.command_notification(rule), Some(failed));
+            assert_eq!(events.long_command_notifications(), Some(long));
+            events.set_command_notification(1, rule, !failed);
+            events.command_stream(None);
+            events.command_stream(Some(2));
+            assert_eq!(events.command_notification(rule), Some(!failed));
+            assert_eq!(events.long_command_notifications(), Some(long));
+        }
     }
 
     #[test]

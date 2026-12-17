@@ -1014,6 +1014,7 @@ mod tests {
         SshOptions {
             host: host.into(),
             user: "tester".into(),
+            command_notifications: Default::default(),
             scrollback_lines: Default::default(),
             connect_timeout_seconds: None,
             keepalive: Default::default(),
@@ -1474,6 +1475,7 @@ mod tests {
                     args: vec![],
                     cwd: None,
                     powershell_integration: false,
+                    command_notifications: Default::default(),
                     scrollback_lines: Default::default(),
                     color_scheme: Default::default(),
                     font_size: None,
@@ -1583,6 +1585,7 @@ mod tests {
             executable: "powershell.exe".into(),
             args: vec!["-NoProfile".into()],
             cwd: Some(dir.path().to_owned()),
+            command_notifications: Default::default(),
             scrollback_lines: "420".parse().unwrap(),
             color_scheme: crate::options::ColorScheme::OneHalfLight,
             font_size: None,
@@ -1617,6 +1620,7 @@ mod tests {
             shell: crate::options::LocalOptions {
                 executable: exe.into(),
                 cwd: Some(cwd.into()),
+                command_notifications: Default::default(),
                 scrollback_lines: Default::default(),
                 color_scheme: Default::default(),
                 font_size: None,

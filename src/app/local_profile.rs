@@ -33,6 +33,7 @@ pub(super) struct Draft {
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
+    command_notifications: CommandNotifications,
     scrollback_lines: String,
     powershell_integration: bool,
     error: String,
@@ -58,6 +59,7 @@ impl Default for Draft {
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
+            command_notifications: Default::default(),
             scrollback_lines: ScrollbackLines::default().to_string(),
             powershell_integration: false,
             error: String::new(),
@@ -91,6 +93,7 @@ impl Draft {
             && self.font_size == other.font_size
             && self.tab_color == other.tab_color
             && self.scrollback_lines == other.scrollback_lines
+            && self.command_notifications == other.command_notifications
             && self.powershell_integration == other.powershell_integration
     }
 
@@ -110,6 +113,7 @@ impl Draft {
                 .map(|size| size.to_string())
                 .unwrap_or_default(),
             tab_color: options.tab_color,
+            command_notifications: options.command_notifications,
             scrollback_lines: options.scrollback_lines.to_string(),
             powershell_integration: options.powershell_integration,
             ..Self::default()
@@ -124,6 +128,7 @@ impl Draft {
             color_scheme: self.color_scheme,
             font_size: profile_font_size(&self.font_size)?,
             tab_color: self.tab_color,
+            command_notifications: self.command_notifications,
             scrollback_lines: self.scrollback_lines.parse()?,
             powershell_integration: self.powershell_integration && self.supports_integration(),
         })
@@ -189,6 +194,13 @@ impl Draft {
     pub(super) fn set_color_scheme(&mut self, scheme: ColorScheme) {
         if self.color_scheme != scheme {
             self.color_scheme = scheme;
+            self.error.clear();
+        }
+    }
+
+    pub(super) fn set_command_notifications(&mut self, mode: CommandNotifications) {
+        if self.command_notifications != mode {
+            self.command_notifications = mode;
             self.error.clear();
         }
     }
@@ -625,6 +637,7 @@ impl TerminalApp {
                 }),
             ),
             tab_color_editor(id, draft.tab_color, context),
+            command_notification_editor(id, draft.command_notifications, false, context),
         ));
         fields.push(
             Expander::new()

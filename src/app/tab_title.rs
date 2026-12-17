@@ -767,6 +767,7 @@ mod tests {
             args: vec!["-NoLogo".into(), "sensitive-argument".into()],
             cwd: None,
             powershell_integration: false,
+            command_notifications: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
             font_size: None,

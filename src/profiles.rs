@@ -923,6 +923,14 @@ impl ProfileStore {
             } else {
                 fields.insert("tab_color".into(), serde_json::to_value(shell.tab_color)?);
             }
+            if shell.command_notifications.is_off() {
+                fields.remove("command_notifications");
+            } else {
+                fields.insert(
+                    "command_notifications".into(),
+                    serde_json::to_value(shell.command_notifications)?,
+                );
+            }
             if shell.scrollback_lines.is_default() {
                 fields.remove("scrollback_lines");
             } else {
@@ -1189,6 +1197,9 @@ impl ProfileStore {
             }
             if options.tab_color.is_default() {
                 object.remove("tab_color");
+            }
+            if options.command_notifications.is_off() {
+                object.remove("command_notifications");
             }
             if options.scrollback_lines.is_default() {
                 object.remove("scrollback_lines");
@@ -1679,6 +1690,7 @@ mod tests {
         let store = ProfileStore::new(path.clone()).unwrap();
         let options = SshOptions {
             host: "new.test".into(),
+            command_notifications: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
             connect_timeout_seconds: None,
@@ -2620,6 +2632,38 @@ mod order_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn command_alerts_round_trip_and_clear_for_both_profile_types() {
+        use crate::options::CommandNotifications::*;
+        let (_dir, store) = fixture();
+        for (mode, disk_name) in [
+            (Failed, Some("failed")),
+            (Long, Some("long")),
+            (FailedOrLong, Some("failed_or_long")),
+            (Off, None),
+        ] {
+            let old = store.inspect("Alpha").unwrap().1;
+            let mut ssh = old.options.clone();
+            ssh.command_notifications = mode;
+            store.edit("Alpha", "Alpha", &ssh, &old.options).unwrap();
+            let previous = store.inspect_local("Lima").unwrap();
+            let mut shell = previous.options.clone();
+            shell.command_notifications = mode;
+            store.save_local(Some(&previous), "Lima", &shell).unwrap();
+            let catalog = store.catalog().unwrap();
+            let document = disk(&store);
+            for name in ["Alpha", "Lima"] {
+                assert_eq!(catalog.source(name).unwrap().command_notifications(), mode);
+                assert_eq!(
+                    document["profiles"][name].get("command_notifications"),
+                    disk_name.map(Value::from).as_ref()
+                );
+            }
+            assert_eq!(document["profiles"]["Alpha"]["extra"], 7);
+            assert_eq!(document["profiles"]["Lima"]["extra"], "local");
+        }
     }
 
     #[test]

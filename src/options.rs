@@ -85,6 +85,23 @@ pub(crate) enum ResolvedColorScheme {
     OneHalfLight,
 }
 
+/// Initial automatic alerts for a new shell. Live overrides belong to the pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandNotifications {
+    #[default]
+    Off,
+    Failed,
+    Long,
+    FailedOrLong,
+}
+
+impl CommandNotifications {
+    pub(crate) fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 /// Number of physical rows a pane retains above its primary screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "u32")]
@@ -477,6 +494,8 @@ pub struct SshOptions {
     pub keepalive: SshKeepalive,
     #[serde(default, skip_serializing_if = "TerminalType::is_default")]
     pub terminal_type: TerminalType,
+    #[serde(default, skip_serializing_if = "CommandNotifications::is_off")]
+    pub command_notifications: CommandNotifications,
     #[serde(default, skip_serializing_if = "ScrollbackLines::is_default")]
     pub scrollback_lines: ScrollbackLines,
     #[serde(default, skip_serializing_if = "ColorScheme::is_default")]
@@ -687,6 +706,7 @@ impl From<JumpHost> for SshOptions {
             connect_timeout_seconds: hop.connect_timeout_seconds,
             keepalive: hop.keepalive,
             terminal_type: TerminalType::default(),
+            command_notifications: Default::default(),
             scrollback_lines: ScrollbackLines::default(),
             color_scheme: ColorScheme::default(),
             font_size: None,
@@ -1285,6 +1305,14 @@ impl Source {
             Self::Local(shell) => shell.font_size,
             Self::Ssh(ssh) => ssh.font_size,
             _ => None,
+        }
+    }
+
+    pub fn command_notifications(&self) -> CommandNotifications {
+        match self {
+            Self::Local(shell) => shell.command_notifications,
+            Self::Ssh(ssh) => ssh.command_notifications,
+            _ => CommandNotifications::Off,
         }
     }
 
@@ -4301,6 +4329,7 @@ mod tests {
             keepalive: Default::default(),
             font_size: None,
             tab_color: Default::default(),
+            command_notifications: Default::default(),
             scrollback_lines: ScrollbackLines::default(),
             player: PlayerOptions::default(),
             proxy_jump: Vec::new(),

@@ -318,6 +318,7 @@ impl ProfileDraft {
             && self.font_size == base.font_size
             && self.tab_color == base.tab_color
             && self.scrollback_lines == base.scrollback_lines
+            && self.command_notifications == base.command_notifications
             && self.terminal_preset == base.terminal_preset
             && self.custom_terminal == base.custom_terminal
             && self.identity == base.identity
@@ -924,6 +925,15 @@ impl Form<'_> {
                 ),
             ),
             KeyedView::new("tab", tab_color_editor(id, draft.tab_color, context)),
+            KeyedView::new(
+                "command-notifications",
+                command_notification_editor(
+                    id,
+                    draft.command_notifications,
+                    draft.durable,
+                    context,
+                ),
+            ),
             KeyedView::new(
                 "term",
                 StackPanel::new().spacing(5.0).children((

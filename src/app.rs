@@ -21,8 +21,9 @@ use w11term::{
         TabWidth, ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
     },
     options::{
-        AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
-        ScrollbackLines, Source, SshKeepalive, SshOptions, TabColor, TerminalType,
+        AgentPipe, Authentication, ColorScheme, CommandNotifications, LocalOptions,
+        ProfileTextSize, Profiles, ScrollbackLines, Source, SshKeepalive, SshOptions, TabColor,
+        TerminalType,
     },
     pane_layout::{Arrangement, Axis, Direction},
     profiles::{ProfileSnapshot, ProfileStore},
@@ -710,6 +711,7 @@ struct ProfileDraft {
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
+    command_notifications: CommandNotifications,
     scrollback_lines: String,
     terminal_preset: usize,
     custom_terminal: String,
@@ -762,6 +764,7 @@ impl Default for ProfileDraft {
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
+            command_notifications: Default::default(),
             scrollback_lines: ScrollbackLines::default().to_string(),
             terminal_preset: 0,
             custom_terminal: String::new(),
@@ -866,6 +869,7 @@ impl ProfileDraft {
             font_size: profile_font_size(&self.font_size)
                 .map_err(|e| Field::FontSize.invalid(e))?,
             tab_color: self.tab_color,
+            command_notifications: self.command_notifications,
             scrollback_lines: self
                 .scrollback_lines
                 .parse()
@@ -952,6 +956,7 @@ impl ProfileDraft {
                 .map(|size| size.to_string())
                 .unwrap_or_default(),
             tab_color: options.tab_color,
+            command_notifications: options.command_notifications,
             scrollback_lines: options.scrollback_lines.to_string(),
             terminal_preset: match options.terminal_type.as_str() {
                 TerminalType::DEFAULT => 0,
@@ -1170,6 +1175,46 @@ fn color_scheme_editor(id: TabId, scheme: ColorScheme, context: &ViewContext<Ter
                         Message::ProfileColorScheme(id, scheme)
                     })
             })),
+    ))
+}
+
+fn command_notification_editor(
+    id: TabId,
+    current: CommandNotifications,
+    durable: bool,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    use CommandNotifications::*;
+    let choices = [
+        (Off, "Off"),
+        (Failed, "Failed commands"),
+        (Long, "Long commands"),
+        (FailedOrLong, "Failed or long commands"),
+    ];
+    let hint = if durable {
+        "Command alerts are unavailable in durable sessions."
+    } else {
+        "Requires shell integration. Long commands run for at least 10 seconds."
+    };
+    StackPanel::new().spacing(5.0).children((
+        TextBlock::new().text("Command notifications"),
+        ComboBox::new()
+            .automation_name("Command notifications")
+            .items_source(choices.map(|(_, label)| label))
+            .selected_index(choices.iter().position(|(mode, _)| *mode == current))
+            .is_enabled(!durable)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_selection_changed(context.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|i| choices.get(i))
+                    .map_or(Message::ControlIdle, |&(mode, _)| {
+                        Message::ProfileCommandNotifications(id, mode)
+                    })
+            })),
+        TextBlock::new()
+            .text(hint)
+            .font_size(12.0)
+            .text_wrapping(TextWrapping::Wrap),
     ))
 }
 
@@ -2129,6 +2174,7 @@ pub enum Message {
     TerminalPreset(TabId, Option<usize>),
     ProfileColorScheme(TabId, ColorScheme),
     ProfileTabColor(TabId, TabColor),
+    ProfileCommandNotifications(TabId, CommandNotifications),
     SaveProfile(TabId),
     SaveProfileOnly(TabId),
     ConnectOnce(TabId),
@@ -9967,6 +10013,18 @@ impl Component for TerminalApp {
                     _ => {}
                 }
             }
+            Message::ProfileCommandNotifications(id, mode) => {
+                match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+                    Some(Page::NewProfile(draft))
+                        if !draft.durable && draft.command_notifications != mode =>
+                    {
+                        draft.command_notifications = mode;
+                        draft.presentation_changed();
+                    }
+                    Some(Page::LocalProfile(draft)) => draft.set_command_notifications(mode),
+                    _ => {}
+                }
+            }
             Message::ProfileTabColor(id, color) => {
                 match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
                     Some(Page::NewProfile(draft)) if draft.tab_color != color => {
@@ -11669,6 +11727,7 @@ mod profile_ui_tests {
                 remote_starting_directory: "/srv/Pilot's Work".into(),
                 font_size: Some(22.try_into().unwrap()),
                 tab_color: TabColor::Purple,
+                command_notifications: Default::default(),
                 scrollback_lines: "0".parse().unwrap(),
                 user: "pilot+character".into(),
                 port: 6792,

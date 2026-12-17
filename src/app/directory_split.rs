@@ -221,6 +221,7 @@ fn child_options(
     // PTYs sharing a transport keep their own terminal and presentation settings.
     SshOptions {
         terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         local_forwards: pane.local_forwards.clone(),
@@ -254,6 +255,7 @@ pub(super) fn fresh_shell_options(
         host_key_alias: connection.host_key_alias.clone(),
         proxy_jump: connection.proxy_jump.clone(),
         terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         font_size: pane.font_size,

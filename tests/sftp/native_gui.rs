@@ -3073,6 +3073,18 @@ async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "sets per-profile defaults for command notifications on new SSH and local shells"]
+async fn native_profile_command_notifications_apply_only_to_new_panes() {
+    let (Source::Ssh(ssh), _remote, shells, server) = fixture_connections(false, 2).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("profile-command-notifications-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "edits SSH and local profile schemes in WinUI and checks their restarted terminal PNGs"]
 async fn native_profile_color_schemes_survive_restart_and_isolate_palette_resets() {
     let (Source::Ssh(ssh), _remote, shells, server) = fixture_connections(false, 3).await else {
