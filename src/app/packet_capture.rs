@@ -120,7 +120,7 @@ pub enum Outcome {
     Reviewed(u64, Box<PacketCapturePlan>),
     TcpdumpMissing(flame_graph::Connection, ToolUnavailable),
     Destination(PathBuf),
-    Saved(PacketCapture, Option<Arc<report::Status>>),
+    Saved(Box<Recording>, Option<Arc<report::Status>>),
     ReportSaved(PathBuf, anyhow::Result<CaptureReportVerification>),
     ReportVerified(
         PathBuf,
@@ -168,15 +168,20 @@ struct ComparisonInputs {
     intervals: [Option<Range<i128>>; 2],
 }
 
+pub struct Recording {
+    receipt: PacketCapture,
+    analysis: Result<Arc<LocalPacketCapture>, String>,
+}
+
 enum LoadedCapture {
-    Captured(PacketCapture),
+    Captured(Box<Recording>),
     Local(Arc<LocalPacketCapture>),
 }
 
 impl LoadedCapture {
     fn path(&self) -> &Path {
         match self {
-            Self::Captured(capture) => &capture.path,
+            Self::Captured(saved) => &saved.receipt.path,
             Self::Local(capture) => &capture.path,
         }
     }
@@ -527,12 +532,17 @@ impl Panel {
     }
 
     fn install_local(&mut self, source: OpenedCapture) {
+        self.activity = None;
+        self.install_recording(LoadedCapture::Local(source.capture), source.report);
+        self.repeat_original = None;
+    }
+
+    fn install_recording(&mut self, capture: LoadedCapture, report: Option<Arc<report::Status>>) {
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
         self.review = None;
-        self.loaded = Some(LoadedCapture::Local(source.capture));
-        self.report = source.report;
+        self.loaded = Some(capture);
+        self.report = report;
         self.repeat_draft = None;
-        self.repeat_original = None;
         self.comparison = None;
         self.saved_interface = 0;
         self.timeline_expanded = false;
@@ -542,12 +552,12 @@ impl Panel {
         self.ip_conversations = conversations::List::default();
         self.transport_conversations = conversations::List::default();
         self.limit_conversation_interval = false;
-        self.activity = None;
     }
 
     fn reusable_settings(&self) -> Option<(&PacketCaptureOptions, u64, &str)> {
         match self.loaded.as_ref()? {
-            LoadedCapture::Captured(capture) => {
+            LoadedCapture::Captured(saved) => {
+                let capture = &saved.receipt;
                 Some((capture.options(), capture.bytes, &capture.sha256))
             }
             LoadedCapture::Local(_) => {
@@ -961,7 +971,8 @@ impl Panel {
                 }),
             ));
         }
-        if let Some(LoadedCapture::Captured(saved)) = &self.loaded {
+        if let Some(LoadedCapture::Captured(recording)) = &self.loaded {
+            let saved = &recording.receipt;
             let reason = stop_reason(saved.stop_reason);
             let packets = if saved.rotation.is_some() {
                 "Packets retained"
@@ -1000,26 +1011,40 @@ impl Panel {
                     ),
                 ));
             }
-        } else if let Some(LoadedCapture::Local(capture)) = &self.loaded {
+            if let Err(reason) = &recording.analysis {
+                files.push(text(
+                    "analysis-unavailable",
+                    format!("Packet details unavailable · {reason}"),
+                ));
+            }
+        }
+        if let Some(capture) = self.local_recording() {
             let summary = &capture.summary;
             let stats = &summary.stats;
-            files.extend([
-                text("local-capture-path", capture.path.display().to_string()),
-                text(
-                    "local-capture-details",
-                    format!("{} · {} bytes", capture.format_label(), capture.bytes),
-                ),
-                text(
-                    "local-packet-counts",
-                    format!(
-                        "Packets {} · {} captured bytes · {} truncated · {} original bytes",
-                        stats.packets,
-                        stats.captured_bytes,
-                        stats.truncated_packets,
-                        stats.original_bytes
+            if matches!(self.loaded, Some(LoadedCapture::Local(_))) {
+                files.extend([
+                    text("local-capture-path", capture.path.display().to_string()),
+                    text(
+                        "local-capture-details",
+                        format!("{} · {} bytes", capture.format_label(), capture.bytes),
                     ),
-                ),
-            ]);
+                    text(
+                        "local-packet-counts",
+                        format!(
+                            "Packets {} · {} captured bytes · {} truncated · {} original bytes",
+                            stats.packets,
+                            stats.captured_bytes,
+                            stats.truncated_packets,
+                            stats.original_bytes
+                        ),
+                    ),
+                ]);
+            } else if stats.truncated_packets != 0 {
+                files.push(text(
+                    "truncated-packets",
+                    format!("Truncated packets {}", stats.truncated_packets),
+                ));
+            }
             if let Some(span) = stats.span_ns() {
                 files.push(text(
                     "local-packet-span",
@@ -1717,6 +1742,7 @@ impl TerminalApp {
                                 conversations::Change::Expanded(_)
                                     | conversations::Change::Select { .. }
                             ) | Action::ProtocolsExpanded(_)
+                                | Action::LocalTimeline(_, timeline::Change::Expanded(_))
                                 | Action::SettingsExpanded(_)
                                 | Action::Comparison(_, compare::Change::Pair { .. })
                                 | Action::Comparison(_, compare::Change::ProtocolsExpanded(_))
@@ -1803,7 +1829,7 @@ impl TerminalApp {
                 }
             }
             Action::SelectSavedInterface(path, index) => {
-                if let Some(LoadedCapture::Local(capture)) = &panel.loaded
+                if let Some(capture) = panel.local_recording()
                     && capture.path == path
                     && index < capture.summary.interfaces.len()
                 {
@@ -1815,8 +1841,9 @@ impl TerminalApp {
             }
             Action::ProtocolsExpanded(expanded) => panel.protocols_expanded = expanded,
             Action::LocalConversations(capture, view, change) => {
-                if panel.comparison.is_some()
-                    || !matches!(&panel.loaded, Some(LoadedCapture::Local(current)) if Arc::ptr_eq(current, &capture))
+                if !panel
+                    .local_recording()
+                    .is_some_and(|current| Arc::ptr_eq(current, &capture))
                 {
                     return;
                 }
@@ -1828,7 +1855,7 @@ impl TerminalApp {
                 }
             }
             Action::LimitConversationInterval(path, limit) => {
-                if let Some(LoadedCapture::Local(capture)) = &panel.loaded
+                if let Some(capture) = panel.local_recording()
                     && capture.path == path
                     && capture.summary.timeline.is_some()
                 {
@@ -2253,8 +2280,8 @@ impl TerminalApp {
                     Arc::clone(capture),
                     panel.report.clone(),
                 )),
-                LoadedCapture::Captured(capture) => Err(SavedCaptureFile::from_capture(
-                    capture,
+                LoadedCapture::Captured(saved) => Err(SavedCaptureFile::from_capture(
+                    &saved.receipt,
                     panel.report.clone(),
                 )),
             })
@@ -2304,7 +2331,7 @@ impl TerminalApp {
         let Some(LoadedCapture::Captured(capture)) = &panel.loaded else {
             return;
         };
-        let capture = capture.clone();
+        let capture = capture.receipt.clone();
         let ticket = panel.begin("Choosing a packet capture report file…");
         work(ctx, ticket, move || {
             let purpose = file_picker::Purpose::CaptureReport {
@@ -2329,7 +2356,7 @@ impl TerminalApp {
         let Some(LoadedCapture::Captured(repeated)) = &panel.loaded else {
             return;
         };
-        let repeated = SavedCaptureFile::from_capture(repeated, panel.report.clone());
+        let repeated = SavedCaptureFile::from_capture(&repeated.receipt, panel.report.clone());
         let ticket = panel.begin("Comparing the original and repeated captures…");
         work(ctx, ticket, move || {
             let before = original
@@ -2353,7 +2380,7 @@ impl TerminalApp {
         let panel = &mut self.packet_capture;
         let Some(capture) = &panel.loaded else { return };
         let saved = match capture {
-            LoadedCapture::Captured(capture) => Some(capture.sha256.clone()),
+            LoadedCapture::Captured(saved) => Some(saved.receipt.sha256.clone()),
             LoadedCapture::Local(_) => None,
         };
         let capture = capture.path().to_owned();
@@ -2407,14 +2434,14 @@ impl TerminalApp {
             activity.finish(&ticket, &result, |outcome| match outcome {
                 Outcome::Saved(capture, report) => Some(format!(
                     "Saved packet capture\n{}{}\n{}",
-                    stop_reason(capture.stop_reason),
+                    stop_reason(capture.receipt.stop_reason),
                     match report.as_deref() {
                         Some(report::Status::Verified(path, _)) =>
                             format!("\nVerified report · {}", path.display()),
                         Some(report::Status::Unavailable(warning)) => format!("\n{warning}"),
                         None => String::new(),
                     },
-                    capture.path.display(),
+                    capture.receipt.path.display(),
                 )),
                 _ => None,
             });
@@ -2434,17 +2461,13 @@ impl TerminalApp {
                 self.save_packet_capture(path, ctx)
             }
             Ok(Some(Outcome::Saved(capture, report))) => {
-                let path = capture.path.clone();
-                panel.loaded = Some(LoadedCapture::Captured(capture));
+                let path = capture.receipt.path.clone();
                 let verified = match report.as_deref() {
                     Some(report::Status::Verified(path, _)) => Some(path.clone()),
                     _ => None,
                 };
-                panel.report = report;
                 panel.repeat_original = panel.repeat_draft.take();
-                panel.comparison = None;
-                panel.review = None;
-                panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
+                panel.install_recording(LoadedCapture::Captured(capture), report);
                 panel.status = Some(
                     match panel.report.as_deref() {
                         Some(report::Status::Unavailable(_)) => {
@@ -2462,7 +2485,7 @@ impl TerminalApp {
                     Ok(verified) => {
                         panel.status = Some(saved);
                         if let Some(LoadedCapture::Captured(capture)) = &panel.loaded {
-                            let capture = capture.path.clone();
+                            let capture = capture.receipt.path.clone();
                             panel.report =
                                 Some(Arc::new(report::Status::Verified(path.clone(), verified)));
                             self.remember_diagnostic_file(
@@ -2647,9 +2670,8 @@ impl TerminalApp {
         panel.stop = Some(stop.clone());
         work(ctx, ticket, move || {
             let capture = target.save_packet_capture_with_stop_blocking(pane, plan, path, stop)?;
-            // A report failure must never discard the verified PCAP.
-            let report = companion.then(|| Arc::new(report::save_companion(&capture)));
-            Ok(Some(Outcome::Saved(capture, report)))
+            let (recording, report) = report::inspect_recording(capture, companion);
+            Ok(Some(Outcome::Saved(recording, report)))
         });
     }
 }

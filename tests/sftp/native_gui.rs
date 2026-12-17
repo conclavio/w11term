@@ -1934,7 +1934,7 @@ async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens a bounded capture draft from an SSH Health interface and checks its connection"]
+#[ignore = "checks SSH Health capture scope and inspects a saved socket capture in place"]
 async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -1968,12 +1968,22 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     fixture_process_handles(root);
+    // Ethernet, IPv4 and one TCP ACK matching FD 7, 127.0.0.1:8080 to 192.0.2.1:49153.
+    let mut capture = PCAP_FIXTURE[..32].to_vec();
+    let frame = b"\x02\0\0\0\0\x01\x02\0\0\0\0\x02\x08\0\
+        \x45\0\0\x28\0\x01\x40\0\x40\x06\xf9\xcc\x7f\0\0\x01\xc0\0\x02\x01\
+        \x1f\x90\xc0\x01\0\0\0\x01\0\0\0\x01\x50\x10\xff\xff\x8f\x3e\0\0";
+    capture.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    capture.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    capture.extend_from_slice(frame);
+    fs::write(root.join("pcap-source"), &capture).unwrap();
     drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
     let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
     let inspections: Vec<_> = reviews.lines().collect();
-    let [initial, filtered, edited, socket] = inspections.as_slice() else {
-        panic!("Expected four explicit packet reviews: {reviews}");
+    let [initial, filtered, edited, socket, rechecked] = inspections.as_slice() else {
+        panic!("Expected four explicit packet reviews and a final check at save: {reviews}");
     };
+    assert_eq!(socket, rechecked, "{reviews}");
     for pinned in [initial, filtered] {
         assert!(pinned.starts_with("inspect 'lo' "), "{reviews}");
         assert!(pinned.ends_with(" w11term-ifindex-v1 1"), "{reviews}");
@@ -1987,7 +1997,11 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
         "{reviews}"
     );
     assert!(socket.ends_with(" '' '' w11term-netns-v1 42"), "{reviews}");
-    assert!(!root.join("pcap-started").exists());
+    let started = fs::read_to_string(root.join("pcap-started")).unwrap();
+    assert!(started.starts_with("capture 'lo' "), "{started}");
+    assert!(started.ends_with(" w11term-netns-v1 42"), "{started}");
+    assert!(root.join("pcap-verified").is_file());
+    assert_eq!(fs::read(state.path().join("socket.pcap")).unwrap(), capture);
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     server.abort();
 }

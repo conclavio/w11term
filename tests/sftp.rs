@@ -173,8 +173,9 @@ fn packet_capture_ready(
     channel: ChannelId,
     reason: &str,
     bad_digest: bool,
-    rolling: bool,
+    remote: &Path,
 ) -> anyhow::Result<()> {
+    let rolling = remote.join("segment-0.pcap").is_file();
     let line = if rolling {
         let segments = [(1, 1), (2, 0)].map(|(sequence, slot)| {
             let bytes = packet_ring_segment(slot);
@@ -183,14 +184,15 @@ fn packet_capture_ready(
         let manifest = json!({"packets": 3, "segments": segments});
         format!("w11term-packet-ring-v1\t{reason}\t{manifest}\n")
     } else {
+        let capture = fs::read(remote.join("capture.pcap"))?;
         let sha256 = if bad_digest {
             "0".repeat(64)
         } else {
-            packet_digest(PCAP_FIXTURE)
+            packet_digest(&capture)
         };
         format!(
             "w11term-packet-ready-v1\t{reason}\t{}\t{sha256}\n",
-            PCAP_FIXTURE.len()
+            capture.len()
         )
     };
     session.extended_data(
@@ -3567,6 +3569,8 @@ impl server::Handler for Peer {
                             packet_ring_segment(slot),
                         )?;
                     }
+                } else if self.root.join("pcap-source").is_file() {
+                    fs::copy(self.root.join("pcap-source"), remote.join("capture.pcap"))?;
                 } else {
                     fs::write(remote.join("capture.pcap"), PCAP_FIXTURE)?;
                 }
@@ -3580,7 +3584,7 @@ impl server::Handler for Peer {
                         c,
                         "packets",
                         self.root.join("pcap-bad-digest").is_file(),
-                        ring.is_some(),
+                        &remote,
                     )?;
                 }
             }
@@ -4309,13 +4313,7 @@ impl server::Handler for Peer {
             && let Ok(remote) = fs::read_to_string(&capture_marker)
         {
             fs::write(self.root.join("pcap-stopped"), [])?;
-            packet_capture_ready(
-                s,
-                c,
-                "stopped",
-                false,
-                Path::new(&remote).join("segment-0.pcap").is_file(),
-            )?;
+            packet_capture_ready(s, c, "stopped", false, Path::new(&remote))?;
             return Ok(());
         }
         if data == b"verified\n"

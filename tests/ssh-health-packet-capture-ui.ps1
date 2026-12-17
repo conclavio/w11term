@@ -173,6 +173,32 @@ try {
     $null = Wait-Until 'cancel keeps the capture ready to save' {
         !(Find-OwnedDialog 'Save packet capture') -and (Find-Element $save $button).Current.IsEnabled
     }
+    if (Test-Path -LiteralPath (Join-Path $fixture 'pcap-started')) {
+        throw 'Preparing, reviewing or canceling started a capture'
+    }
+    Click-Capture $save
+    $destination = Join-Path $State 'socket.pcap'
+    $dialog = Wait-Until 'destination for the socket capture' { Find-OwnedDialog 'Save packet capture' }
+    $null = Wait-Until 'enter the socket capture path' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'packet-capture.pcap')
+    }
+    $null = Wait-Until 'save the socket capture' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the socket capture finishes without reopening the file' {
+        [IO.File]::Exists($destination) -and (Find-Element 'Saved packet capture') -and
+            (Find-Element ('Save capture report' + [char]0x2026) $button)
+    }
+    $dot = ' ' + [char]0xb7 + ' '
+    Set-NativeExpansion 'Packet timeline' $true
+    $null = Wait-Until 'the saved timeline has the one captured frame' {
+        Find-Element "Selected${dot}1 packet${dot}54 captured bytes"
+    }
+    Set-NativeExpansion 'Packet timeline' $false
+    Set-NativeExpansion 'TCP and UDP conversations' $true
+    $null = Wait-Until 'the fresh capture contains the selected socket pair' {
+        (Find-Element "TCP${dot}127.0.0.1:8080 $([char]0x2194) 192.0.2.1:49153") -and
+            (Find-Element "Packets 1${dot}Captured bytes 54") -and (Find-Element 'Saved packet capture')
+    }
+    Set-NativeExpansion 'TCP and UDP conversations' $false
     Click-Capture 'Start a new capture'
     $null = Wait-Until 'starting a new capture clears the socket draft' {
         $filter = Find-Element 'Capture filter (optional)' $edit

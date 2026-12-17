@@ -364,6 +364,15 @@ function Open-PacketSection([string]$Id) {
     $expander
 }
 
+function Assert-FreshRollingTimeline {
+    $expander = Open-PacketSection 'packet-timeline'
+    $null = Wait-Until 'the fresh timeline counts both retained packets without reopening' {
+        (Find-Element "Selected${dot}2 packets${dot}8 captured bytes") -and
+            (Find-Element "Rolling capture${dot}3 captured${dot}2 files kept${dot}1 overwritten")
+    }
+    $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+}
+
 function Wait-CaptureCombo([string]$Name) {
     $search = @{ scroll = $null }
     Wait-Until "visible capture dropdown '$Name'" {
@@ -1450,6 +1459,7 @@ try {
     if (Find-Element $repeatCompareLabel $button) {
         throw 'A standalone packet capture offered comparison with an unrelated original'
     }
+    Assert-FreshRollingTimeline
     Set-Field 'Duration in seconds' '5'
     Click $reuseLabel
     Wait-ReusedSettings
@@ -1629,6 +1639,7 @@ try {
             (Find-Element "Capture matches report${dot}64 bytes verified") -and
             (Find-Element $repeatCompareLabel $button)
     }
+    Assert-FreshRollingTimeline
     if ([IO.File]::ReadAllText($existingReport) -cne 'keep this report') { throw 'Automatic report replaced an existing file' }
     $null = Read-LinkedCaptureReport $repeated $repeatedReport $plan.host_key_fingerprint
 

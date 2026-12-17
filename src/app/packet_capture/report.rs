@@ -89,22 +89,42 @@ pub enum Status {
     Unavailable(String),
 }
 
-pub(super) fn save_companion(capture: &PacketCapture) -> Status {
-    let path = match file_picker::save_companion(&capture.path, |file| capture.save_report(file)) {
-        Ok(path) => path,
-        Err(error) => {
-            return Status::Unavailable(format!(
-                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
-            ));
-        }
+/// Keep the capture receipt even when the companion or local scan fails.
+pub(super) fn inspect_recording(
+    capture: PacketCapture,
+    companion: bool,
+) -> (Box<Recording>, Option<Arc<Status>>) {
+    let open =
+        || LocalPacketCapture::open_verified(capture.path.clone(), capture.bytes, &capture.sha256);
+    let (analysis, report) = match companion.then(|| save_and_inspect(&capture)) {
+        Some(Ok((local, report))) => (Ok(local), Some(report)),
+        Some(Err(warning)) => (open(), Some(Status::Unavailable(warning))),
+        None => (open(), None),
     };
-    match verify_saved(capture, &path) {
-        Ok(report) => Status::Verified(path, report),
-        Err(error) => Status::Unavailable(format!(
-            "Saved the report but could not verify it · {} · {error:#}",
-            path.display()
-        )),
+    let recording = Recording {
+        receipt: capture,
+        analysis: analysis.map(Arc::new).map_err(|error| format!("{error:#}")),
+    };
+    (Box::new(recording), report.map(Arc::new))
+}
+
+fn save_and_inspect(capture: &PacketCapture) -> Result<(LocalPacketCapture, Status), String> {
+    let path = file_picker::save_companion(&capture.path, |file| capture.save_report(file))
+        .map_err(|error| format!(
+                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
+            ))?;
+    // Verify and summarize through one handle, as when opening a saved pair.
+    let (local, report) = LocalPacketCapture::open_with_report(capture.path.clone(), &path)
+        .map_err(|error| {
+            format!(
+                "Saved the report but could not verify it · {} · {error:#}",
+                path.display()
+            )
+        })?;
+    if report.sha256 != capture.sha256 {
+        return Err("The capture changed before the report could be verified.".into());
     }
+    Ok((local, Status::Verified(path, report)))
 }
 
 pub(super) fn verify_saved(

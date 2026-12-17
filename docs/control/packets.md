@@ -57,6 +57,10 @@ Use `inspect-packet-capture` to read the same summary as schema-version-1 JSON w
 
 ## Review packets and conversations
 
+After **Capture and save…**, w11term checks the saved file on a background thread and shows packet details alongside the capture result. Expand **Packet timeline** to inspect a time range, or open a conversation list to see which endpoints exchanged traffic. A rolling capture summarizes the packets still in the file. Each new capture starts with a fresh selection.
+
+The capture remains saved if w11term cannot build a summary. You can still save its report or open it in Wireshark. Comparisons check the saved bytes again.
+
 The capture and interface summaries show captured bytes and original packet bytes. Original bytes sum each observed record's packet length before snap-length truncation. For legacy records with a shorter original length field, the total uses the captured length. Use the interface and OS drop counters to check for capture loss when a file provides them. JSON includes `original_bytes` in the overall and per-interface totals. [PCAP packet records](https://ietf-opsawg-wg.github.io/draft-ietf-opsawg-pcap/draft-ietf-opsawg-pcap.html#section-5) · [PCAPNG packet blocks](https://ietf-opsawg-wg.github.io/draft-ietf-opsawg-pcap/draft-ietf-opsawg-pcapng.html#section-4.3)
 
 Add `--all-conversations` to include every tracked IP and transport pair, or use `--filter-conversations 'udp 443 192.0.2.0/24'` to search both lists with the same terms as the app. The optional `conversation_results` object contains `ip` and `transport` arrays ranked by captured bytes. A search with no matches returns empty arrays. The existing top-ten arrays and scan coverage remain available in the same report.
