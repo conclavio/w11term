@@ -664,6 +664,14 @@ impl Panel {
         self.health_source.and_then(|source| source.scope)
     }
 
+    pub(super) fn health_review_source(&self) -> Option<flame_graph::Connection> {
+        // Discovery pins its suggested device to a shell too, but only a
+        // selection from Health has an interface index or socket identity.
+        let source = self.health_source?;
+        (self.open && self.comparison.is_none() && source.scope.is_some())
+            .then_some(source.connection)
+    }
+
     fn source_away_from(
         &self,
         active: Option<flame_graph::Connection>,
@@ -2793,8 +2801,15 @@ mod tests {
         };
         assert!(panel.source_away_from(None) == Some(connection));
         assert!(panel.source_away_from(Some(connection)).is_none());
+        panel.open = true;
+        assert!(panel.health_review_source().is_none());
+        panel.health_source.as_mut().unwrap().scope =
+            Some(PacketCaptureScope::Interface(NonZeroU32::new(2).unwrap()));
         panel.begin("Reviewing");
         assert!(panel.source_away_from(None).is_none());
+        assert!(panel.health_review_source() == Some(connection));
+        panel.open = false;
+        assert!(panel.health_review_source().is_none());
     }
 
     #[test]

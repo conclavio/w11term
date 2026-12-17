@@ -12,7 +12,9 @@
 
 ## Read SSH Health
 
-When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A [process opened from a list or ranking](processes.md) keeps its loaded details and charts. Switching panes clears capture drafts. A separate login starts with fresh history and default filters, even on the same host.
+When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A [process opened from a list or ranking](processes.md) keeps its loaded details and charts. A separate login starts with fresh history and default filters, even on the same host.
+
+If you open a CPU profile for a process or a packet capture for an interface or socket from Health, you can switch panes while you review it. Choose **Return to source pane** to resume on the original shell. Use **Back** to leave the review, then **Back** from the draft to restore the Health view you came from. A new login to the same host cannot take over the draft.
 
 You can switch to PowerShell or check another server and come back. While the sidebar is open, Health remembers graphs and list filters for the three most recently visited inactive connections. Only the selected connection is polled. Missed intervals show as gaps. Closing Health clears this history, and disconnecting the last shell on a connection discards its readings.
 

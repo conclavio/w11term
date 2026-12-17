@@ -1,5 +1,6 @@
 use super::{
-    Action as ViewerAction, CapturedProfile, Outcome, Profile, ProfileSource, message, report, text,
+    Action as ViewerAction, CapturedProfile, Outcome, Panel, Profile, ProfileSource, message,
+    report, text,
 };
 use crate::app::*;
 use diagnostics::install::{Location, Offer};
@@ -696,6 +697,15 @@ fn send(action: Action) -> Message {
     message(ViewerAction::Capture(action))
 }
 
+impl Panel {
+    pub(in crate::app) fn health_review_source(&self) -> Option<Connection> {
+        let (connection, ProcessOrigin::Health { .. }) = self.capture.as_ref()?.source? else {
+            return None;
+        };
+        self.open.then_some(connection)
+    }
+}
+
 impl TerminalApp {
     pub(in crate::app) fn perf_install_offer(&mut self) -> Option<&mut Offer> {
         let active = self.profile_connection()?;
@@ -1195,6 +1205,29 @@ mod tests {
             }),
         );
         (form, review)
+    }
+
+    #[test]
+    fn only_an_open_health_process_draft_keeps_the_health_return() {
+        let (form, review) = process_draft();
+        let source = review.connection;
+        let mut panel = Panel {
+            open: true,
+            capture: Some(form),
+            ..Panel::default()
+        };
+        assert!(panel.health_review_source().is_none());
+        panel.capture = Some(Form::from_process(
+            source,
+            NonZeroU32::new(42).unwrap(),
+            ProcessOrigin::Health { start_ticks: 77 },
+        ));
+        assert!(panel.health_review_source() == Some(source));
+        panel.open = false;
+        assert!(panel.health_review_source().is_none());
+        panel.open = true;
+        panel.capture = Some(Form::new());
+        assert!(panel.health_review_source().is_none());
     }
 
     #[test]

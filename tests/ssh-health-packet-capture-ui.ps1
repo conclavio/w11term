@@ -154,6 +154,42 @@ try {
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-Capture 'Processes'
     Click-Capture 'Inspect PID 42'
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Click-Capture 'Profile this process'
+    $duration = Wait-Until 'CPU profile draft for PID 42' {
+        if (Find-Element 'Linux process ID: 42') { Find-Element 'Duration in seconds' $edit }
+    }
+    $duration.GetCurrentPattern($value).SetValue('2')
+    Click-Capture 'Review CPU profile'
+    $record = 'Record CPU profile'
+    $cpuLink = "Return to CPU profile source pane $sourcePane"
+    $null = Wait-Until 'the CPU profile review is ready on the original login' {
+        $item = Find-Element $record $button
+        $item -and $item.Current.IsEnabled -and (Find-Element ('PID 42 ' + [char]0xb7 + ' worker'))
+    }
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    Invoke-Button (Wait-Until 'the second login can return to the review but cannot record' {
+        $item = Find-Element $record $button
+        if ($item -and !$item.Current.IsEnabled) { Find-Element $cpuLink }
+    })
+    Wait-Focus $sourcePane
+    $null = Wait-Until 'returning restores the reviewed CPU profile on its source' {
+        $item = Find-Element $record $button
+        $item -and $item.Current.IsEnabled -and !(Find-Element $cpuLink)
+    }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'Back leaves review and keeps the two-second PID 42 draft' {
+        $field = Find-Element 'Duration in seconds' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '2' -and
+            (Find-Element 'Linux process ID: 42') -and !(Find-Element $record $button)
+    }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'Back restores the original worker inspection in Health' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Open files and handles' $button) -and
+            !(Find-Element 'Review CPU profile' $button)
+    }
+    if ([IO.File]::Exists((Join-Path $fixture 'profile-captured'))) { throw 'CPU review started recording' }
     Click-Capture 'Open files and handles'
     $null = Wait-Until 'only a resolved connected socket offers packet capture' {
         (Find-Element 'Prepare packet capture for FD 7' $button) -and
@@ -170,10 +206,21 @@ try {
             !(Find-Element $save $button)
     }
     if ((Get-Item -LiteralPath $trace).Length -ne $before) { throw 'Preparing the socket triggered a review' }
+    $handles = Join-Path $fixture 'process-handles-trace'
+    $priorHandles = [IO.File]::ReadAllText($handles)
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    Return-CaptureSource $sourcePane
+    $null = Wait-Until 'the original unreviewed socket filter survives the round trip' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $expected -and
+            (Find-Element $review $button).Current.IsEnabled -and !(Find-Element $save $button)
+    }
     Click-Capture 'Go back in active view'
     $null = Wait-Until 'Back restores the socket list on the inspected process' {
         (Find-Element 'Prepare packet capture for FD 7' $button) -and (Find-Element 'socket:[91]')
     }
+    if ([IO.File]::ReadAllText($handles) -cne $priorHandles) { throw 'Back reloaded the inspected sockets' }
     Click-Capture 'Prepare packet capture for FD 7'
     $null = Wait-Until 'the same socket is ready for review' {
         $filter = Find-Element 'Capture filter (optional)' $edit

@@ -101,11 +101,19 @@ impl TerminalApp {
     }
 
     pub(super) fn release_stale_capture(&mut self) {
+        let Some(tool) = self.health.capture_return else {
+            return;
+        };
         // Switching panes during review leaves Health paused. Back still
         // resumes it only on the original live shell (active_health_capture).
-        if self.health.capture_return == Some(Capture::Triage)
-            && let Some(review) = self.triage.health_review_source()
-            && self.health.can_resume(Capture::Triage, Some(review))
+        let review = match tool {
+            Capture::Triage => self.triage.health_review_source(),
+            Capture::Cpu => self.flame_graph.health_review_source(),
+            Capture::Packets => self.packet_capture.health_review_source(),
+            Capture::Trace(_) => None,
+        };
+        if let Some(review) = review
+            && self.health.can_resume(tool, Some(review))
             && self
                 .history_log_session(review.pane, review.generation)
                 .is_some()
@@ -114,7 +122,7 @@ impl TerminalApp {
         }
         // A tool launched by the live report owns the next Back. Keep
         // Health suspended only while that tool can still return to it.
-        if self.health.capture_return == Some(Capture::Triage)
+        if tool == Capture::Triage
             && (self.triage_profile_back().is_some()
                 || self
                     .tabs
@@ -124,7 +132,7 @@ impl TerminalApp {
         {
             return;
         }
-        if self.health.capture_return.is_some() && self.active_health_capture().is_none() {
+        if self.active_health_capture().is_none() {
             self.close_health();
         }
     }
