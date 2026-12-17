@@ -171,7 +171,7 @@ impl ViewState {
             return state.view(export_idle, app.can_start_analysis(), session, ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
-            return state.view(export_idle, session, ctx);
+            return state.view(export_idle, app.can_start_analysis(), session, ctx);
         }
         let mut action = None;
         let mut back = None;

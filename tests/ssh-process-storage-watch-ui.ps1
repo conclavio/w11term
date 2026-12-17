@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -219,6 +220,14 @@ try {
             @($labels -ceq 'No measured interval').Count -eq 21 -and
             ($labels -clike "*$firstRate") -and ($labels -clike "*$recoveredRate") -and
             ($labels -clike "*$localSampleTime*$resumedRate")
+    }
+    Click-Inspector ('Review storage history with OpenRouter' + [char]0x2026)
+    $text = Read-AnalysisField 'OpenRouter request preview'
+    if (!$text.Contains('Read peak 1024 B/s') -or !$text.Contains('Write peak 3072 B/s') -or
+        !$text.Contains('Measured read intervals 3 of 24') -or !$text.Contains('No measured interval') -or
+        !$text.Contains('| 5 | 0 | 3072') -or $text -match '127\.0\.0\.1|\.json|PID 42|\d{4}-\d\d-\d\d' -or
+        (Find-Element 'Send reviewed request' $button)) {
+        throw 'The offline evidence lost measured rates or gaps, exposed local identifiers, or skipped review'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

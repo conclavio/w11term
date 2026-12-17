@@ -120,6 +120,8 @@ Choose **Save storage history…** beside the watch control or in the inspection
 
 Use **Compare saved diagnostics…** to put two process storage histories side by side. Both use the same chart scale. The comparison shows observed peak changes and measured bucket counts, and lines up intervals by their age within each history.
 
+Choose **Review storage history with OpenRouter…** on an inspected watch, recording or saved report, or **Review storage comparison with OpenRouter…** on a pair. The [editable preview](../control/evidence.md#process-storage-io) keeps the measured rates and missing intervals. You can ask whether a peak was isolated or sustained before sending.
+
 Choose **Record process storage I/O** in the process inspector and pick a duration. The timed capture stays with the original process while you use the terminal, switch panes, or close Health. Return to Health to cancel an active capture, or to inspect, save, or dismiss a completed one. [Timed process storage recordings](../control/health.md#record-process-storage-io-for-a-fixed-duration)
 
 While inspecting a completed capture, choose **Compare with saved process storage history…** to use an earlier file as Before and the current capture as After. You can return to the recording or save it from the comparison.

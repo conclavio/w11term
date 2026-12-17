@@ -2991,6 +2991,8 @@ impl PageState {
             Task::ProcessMemory => "Review process memory",
             Task::ProcessMemoryComparison => "Compare process memory",
             Task::ProcessMemoryHistory => "Review process memory recording",
+            Task::ProcessStorage => "Review process storage I/O",
+            Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",

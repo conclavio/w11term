@@ -12,6 +12,7 @@ use std::{
     path::Path,
 };
 
+pub mod analysis;
 mod archive;
 pub mod budget;
 pub use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES, Archive, ArchiveEntry};

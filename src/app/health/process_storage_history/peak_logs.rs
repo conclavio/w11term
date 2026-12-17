@@ -5,33 +5,14 @@ impl State {
         &self,
         session: &Session,
     ) -> Option<(&Arc<()>, Vec<saved_logs::Peak>)> {
-        let (visit, reports) = match self {
-            State::Watch { visit, report, .. } => (visit, [Some(report.as_ref()), None]),
-            State::Ready(visit, loaded) => (
-                &visit.token,
-                [
-                    Some(loaded.before.report.as_ref()),
-                    loaded.after.as_ref().map(|after| after.report.as_ref()),
-                ],
-            ),
-            State::Recording(recording) if recording.picker.is_none() => (
-                &recording.log_visit,
-                [Some(recording.report.as_ref()), None],
-            ),
-            State::Compared {
-                visit,
-                baseline,
-                recording,
-            } => (
-                &visit.token,
-                [
-                    Some(baseline.report.as_ref()),
-                    Some(recording.report.as_ref()),
-                ],
-            ),
-            _ => return None,
-        };
-        let labels = if reports[1].is_some() {
+        let Reports {
+            visit,
+            before,
+            after,
+            ..
+        } = self.reports()?;
+        let reports = [Some(before), after];
+        let labels = if after.is_some() {
             [
                 ["Before read peak", "Before write peak"],
                 ["After read peak", "After write peak"],

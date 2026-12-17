@@ -5,6 +5,7 @@
 - [Linux triage and comparison reports](#linux-triage-and-comparison-reports)
 - [CPU profiles and syscall traces](#cpu-profiles-and-syscall-traces)
 - [Logs and journals](#logs-and-journals)
+- [Process storage I/O](#process-storage-io)
 - [Process memory and Health samples](#process-memory-and-health-samples)
 
 ## Linux triage and comparison reports
@@ -106,6 +107,14 @@ Expand **Cited evidence** under a reply to open a reviewed `[before:N]` or `[aft
 To ask about a different message, find it in the same comparison, expand the row and choose **Attach expanded log change** in the analysis tab. This works across pages and filters. The attachment follows the original review’s Before and After order even if you have since swapped the sidebar. Changing the filter or selection leaves the draft intact. Check the message for secrets, edit it and review the follow-up before sending. **Remove log change** keeps your question.
 
 The attachment option appears only for an additional row when no other attachment is pending. Rows from the initial draft and completed exchanges on this branch stay excluded even when you removed the message or line tags before sending. Only approved tags are eligible for links.
+
+## Process storage I/O
+
+Choose **Review storage history with OpenRouter…** in a paused [storage watch](../guide/processes.md#threads-and-storage-io), a completed recording or a saved report. The editable draft shows the measured read and write rates in bytes per second, elapsed time, peaks and coverage. Sample numbers start at one. Age counts scheduled intervals back from the newest slot. A question mark means the counter was unavailable. A zero is a measured value.
+
+For two reports, **Review storage comparison with OpenRouter…** keeps the displayed Before and After order. The draft identifies different recorded endpoints or processes without including their names or IDs. It shows the signed change in each peak so you can ask whether the change persisted across several intervals. Process accounting alone cannot establish device saturation.
+
+The preview omits filenames, SSH identities, process IDs, wall-clock times and journal contents. It opens without a linked SSH pane. Edit the evidence or add a question before reviewing the request. Only **Send reviewed request** submits it.
 
 ## Process memory and Health samples
 

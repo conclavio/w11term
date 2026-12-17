@@ -5,6 +5,7 @@ use std::{
 };
 use w11term::{
     diagnostic_history::Kind,
+    openrouter::Task as AnalysisTask,
     ssh::health::{
         HISTORY_SLOTS,
         process_io::{
@@ -122,6 +123,7 @@ impl OpenSource {
 }
 
 pub enum HistoryAction {
+    Review(Arc<()>),
     Choose(Arc<()>),
     Selected(Arc<()>, Result<Option<Box<SavedHistory>>, String>),
     Back(Arc<()>),
@@ -163,7 +165,67 @@ pub(super) enum State {
     },
 }
 
+// Both analysis and journal navigation use the displayed reports in their
+// displayed order. Only the journal needs a matching live SSH connection.
+struct Reports<'a> {
+    visit: &'a Arc<()>,
+    before: &'a Report,
+    after: Option<&'a Report>,
+    watch_slots: Option<usize>,
+}
+
 impl State {
+    fn reports(&self) -> Option<Reports<'_>> {
+        let (visit, before, after) = match self {
+            Self::Ready(visit, loaded) => (
+                &visit.token,
+                &loaded.before.report,
+                loaded.after.as_ref().map(|after| after.report.as_ref()),
+            ),
+            Self::Watch { visit, report, .. } => (visit, report, None),
+            Self::Recording(recording) if recording.picker.is_none() => {
+                (&recording.log_visit, &recording.report, None)
+            }
+            Self::Compared {
+                visit,
+                baseline,
+                recording,
+            } => (
+                &visit.token,
+                &baseline.report,
+                Some(recording.report.as_ref()),
+            ),
+            _ => return None,
+        };
+        Some(Reports {
+            visit,
+            before,
+            after,
+            watch_slots: match self {
+                Self::Watch { slots, .. } => Some(*slots),
+                _ => None,
+            },
+        })
+    }
+
+    fn analysis(&self, expected: &Arc<()>) -> Option<(AnalysisTask, String)> {
+        let reports = self.reports()?;
+        if !Arc::ptr_eq(expected, reports.visit) {
+            return None;
+        }
+        let task = if reports.after.is_some() {
+            AnalysisTask::ProcessStorageComparison
+        } else {
+            AnalysisTask::ProcessStorage
+        };
+        let text = w11term::ssh::health::process_io::history::analysis::review(
+            reports.before,
+            reports.after,
+            reports.watch_slots,
+        );
+        Some((task, text))
+    }
+
     pub(super) fn recording(visit: Arc<()>, report: Arc<Report>) -> Self {
         Self::Recording(RecordingView {
             visit,
@@ -236,6 +298,7 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
+        can_analyze: bool,
         session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -345,6 +408,27 @@ impl State {
             ),
             _ if comparison => (None, None, "Close process storage I/O history comparison"),
             _ => (None, None, "Close saved process storage I/O history"),
+        };
+        let action = if let Some(reports) = self.reports() {
+            let visit = reports.visit.clone();
+            let review = saved::comparison_button(
+                if comparison {
+                    "Review storage comparison with OpenRouter…"
+                } else {
+                    "Review storage history with OpenRouter…"
+                },
+                "\u{e8f2}",
+                export_idle && can_analyze,
+                ctx.callback(move |_| history_message(HistoryAction::Review(visit.clone()))),
+            );
+            Some(match action {
+                Some(existing) => StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((existing, review)),
+                None => review,
+            })
+        } else {
+            action
         };
         let mut scroll = ScrollViewer::new();
         if comparison {
@@ -574,6 +658,15 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            HistoryAction::Review(visit) => {
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && let Some(saved::ViewState::ProcessStorageHistory(state)) = &self.health.saved
+                    && let Some((task, text)) = state.analysis(&visit)
+                {
+                    self.review_detached_text(task, text, ctx);
+                }
+            }
             HistoryAction::Choose(visit) => self.choose_process_storage_baseline(&visit, ctx),
             HistoryAction::Selected(ticket, result) => {
                 let Some(saved::ViewState::ProcessStorageHistory(state)) = &mut self.health.saved
@@ -860,8 +953,14 @@ mod tests {
                 .is_none()
         );
         assert!(Arc::ptr_eq(&watch.watch_for_save(&visit).unwrap(), &report));
+        assert!(matches!(
+            watch.analysis(&visit),
+            Some((AnalysisTask::ProcessStorage, _))
+        ));
+        assert!(watch.analysis(timed.inspection_visit().unwrap()).is_none());
         watch.renew_log_visit();
         assert!(watch.watch_for_save(&visit).is_none());
+        assert!(watch.analysis(&visit).is_none());
         let current = watch.inspection_visit().unwrap();
         assert!(Arc::ptr_eq(
             &watch.watch_for_save(current).unwrap(),
