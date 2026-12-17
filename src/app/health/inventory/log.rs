@@ -1743,6 +1743,11 @@ impl Document {
 }
 
 impl crate::app::health::Panel {
+    pub(in crate::app::health) fn active_log_follow(&self) -> Option<&LogFollow> {
+        let document = self.inventory.as_ref()?.log.as_ref()?;
+        Some(&document.follow.as_ref()?.stream)
+    }
+
     fn searchable_log(&self) -> Option<&Document> {
         let document = match (&self.saved, &self.sftp_review) {
             (Some(saved::ViewState::Log(state)), _) => state.document()?,

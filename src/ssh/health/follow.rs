@@ -11,6 +11,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
+mod owner;
 mod pause;
 mod project;
 
@@ -50,6 +51,7 @@ pub struct LogFollowUpdate {
 /// Dropping a follow request stops its sibling SSH channels.
 pub struct LogFollow {
     _cancel: oneshot::Sender<()>,
+    owner: Option<owner::Owner>,
     updates: watch::Receiver<LogFollowUpdate>,
     pause: watch::Sender<Option<Arc<pause::Rule>>>,
 }
@@ -62,6 +64,14 @@ enum FollowMode {
 }
 
 impl LogFollow {
+    /// Transfer an existing single-source log to another open shell of
+    /// the same authenticated connection. Never opens a channel.
+    pub fn move_to_sibling(&self, target: Target) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.transfer(target.link.transport_id(), target.lease))
+    }
+
     pub fn poll(&mut self) -> Option<LogFollowUpdate> {
         match self.updates.has_changed() {
             Ok(false) => None,
@@ -102,10 +112,15 @@ impl Target {
         mode: FollowMode,
         rate: Option<Arc<Mutex<Rate>>>,
     ) -> LogFollow {
-        let (follow, canceled, mut output) = Output::channel();
+        let (mut follow, canceled, mut output) = Output::channel();
+        let mut control = owner::Control::new(canceled);
+        // Grouped streams and Docker activity retain their original lease.
+        if matches!(mode, FollowMode::Text { .. }) && rate.is_none() {
+            follow.owner = Some(control.track(self.link.transport_id(), self.lease.clone()));
+        }
         super::super::NETWORK.spawn(async move {
             let result = self
-                .run_follow(operation, command, mode, canceled, &mut output, rate)
+                .run_follow(operation, command, mode, control, &mut output, rate)
                 .await;
             let state = match result {
                 Ok(()) => LogFollowState::Ended,
@@ -121,18 +136,19 @@ impl Target {
         operation: &'static str,
         command: String,
         mode: FollowMode,
-        mut cancel: oneshot::Receiver<()>,
+        control: owner::Control,
         output: &mut Output,
         rate: Option<Arc<Mutex<Rate>>>,
     ) -> Result<()> {
-        let Self {
-            link, mut lease, ..
-        } = self;
+        let Self { link, lease, .. } = self;
+        // A verified handoff can happen while the channel is still opening.
+        // Use the same cancellation future throughout the request.
+        let stopped = control.stopped(lease);
+        tokio::pin!(stopped);
         let deadline = Instant::now() + START_TIMEOUT;
         let mut session = tokio::select! {
             biased;
-            _ = &mut cancel => return Ok(()),
-            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            result = &mut stopped => return result,
             // The shared opener closes a channel if the peer confirms it after this request ends.
             opened = tokio::time::timeout_at(deadline, link.open_shell()) => {
                 opened.with_context(|| format!("Opening SSH channel for {operation} timed out"))??
@@ -141,8 +157,7 @@ impl Target {
         let channel = session.channel();
         let (interrupted, result) = tokio::select! {
             biased;
-            _ = &mut cancel => (true, Ok(())),
-            _ = lease.changed() => (true, Err(anyhow::anyhow!("The selected SSH connection closed or changed"))),
+            result = &mut stopped => (true, result),
             result = stream(channel, operation, command, mode, deadline, output, rate.as_deref()) => (false, result),
         };
         if interrupted || result.is_err() {
@@ -296,6 +311,7 @@ impl Output {
         (
             LogFollow {
                 _cancel: cancel,
+                owner: None,
                 updates,
                 pause,
             },

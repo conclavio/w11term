@@ -1392,6 +1392,16 @@ impl TerminalApp {
             diagnostics::ssh_endpoint(user, host, port),
             link.transport_id(),
         );
+        if let Some(stream) = self.health.active_log_follow()
+            && let Some(session) = self
+                .triage_session()
+                .filter(|session| session.pane_id == connection.pane)
+            && let Ok(target) = session.health_target(connection.generation)
+        {
+            // Losing a race with retirement leaves the final lines in place.
+            // Never restart a finished follow or issue a new exec request.
+            stream.move_to_sibling(target);
+        }
         if let Some(reading) = &mut self.health.reading {
             // Virtual mount rows capture the original pane in their callbacks.
             reading.mounts = disk::MountRows::new(

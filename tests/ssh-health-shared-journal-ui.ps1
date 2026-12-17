@@ -13,6 +13,7 @@ function Wait-JournalMarker([string]$Marker) {
     $null = Wait-Until "live journal retains the original entry and shows '$Marker'" {
         $text = Read-DisplayedHealthLog $window
         $text -and $text.Contains('before the split') -and $text.Contains($Marker) -and
+            !$text.Contains('unrelated service') -and
             (Find-Element 'Pause follow' $button)
     }
 }
@@ -33,6 +34,9 @@ try {
     $null = Wait-ProfileControl 'Follow log' $button -Invoke
     $channel = Wait-LiveLogChannel $trace 1
     Wait-JournalMarker 'before the split'
+    (Find-Element 'Find in system journal').GetCurrentPattern($value).SetValue('kernel:')
+    $null = Wait-ProfileControl 'Show only matching live lines' $button -Invoke
+    $null = Wait-Until 'the original line passes the live filter' { Find-Element '1 matching live line' }
 
     $sibling = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$sibling",'--timeout','15')
@@ -43,6 +47,20 @@ try {
     Wait-Focus $first
     [IO.File]::AppendAllText($output, 'kernel: back on the original pane' + [Environment]::NewLine)
     Wait-JournalMarker 'back on the original pane'
+
+    $null = Control @('focus-pane','--pane',"$sibling")
+    Wait-Focus $sibling
+    Wait-JournalMarker 'back on the original pane'
+    $null = Control @('close-pane','--pane',"$first")
+    $null = Wait-Until 'only the sibling shell remains on the shared connection' {
+        $remaining = @(Sessions)
+        $remaining.Count -eq 1 -and $remaining[0].id -eq $sibling
+    }
+    Wait-Focus $sibling
+    [IO.File]::AppendAllText($output, 'unrelated service' + [Environment]::NewLine +
+        'kernel: after the original shell closed' + [Environment]::NewLine)
+    Wait-JournalMarker 'after the original shell closed'
+    $null = Wait-Until 'the transferred filter processed the new lines' { Find-Element '4 matching live lines' }
 
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')
