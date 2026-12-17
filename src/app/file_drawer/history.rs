@@ -13,8 +13,8 @@ pub enum HistoryDirection {
 pub(super) struct FolderHistory {
     directories: VecDeque<String>,
     current: usize,
-    visit_start: usize,
-    search_start: usize,
+    visit_start: Option<usize>,
+    search_start: Option<usize>,
     visited: VecDeque<String>,
     logs: VecDeque<String>,
     files: VecDeque<(String, PreviewKind)>,
@@ -37,21 +37,21 @@ impl FolderHistory {
     // added on this visit. The next successful listing sets its start,
     // even if REALPATH resolves to the already displayed directory.
     pub(super) fn begin_visit(&mut self) {
-        self.visit_start = self.directories.len();
+        self.visit_start = None;
     }
 
     pub(super) fn has_previous_in_visit(&self) -> bool {
-        self.current > self.visit_start
+        self.visit_start.is_some_and(|start| self.current > start)
     }
 
     // A revealed result may be inside a Health visit. The window Back
     // arrow must stop at the result before walking the outer visit.
     pub(super) fn begin_search_reveal(&mut self) {
-        self.search_start = self.directories.len();
+        self.search_start = None;
     }
 
     pub(super) fn at_search_reveal(&self) -> bool {
-        self.current <= self.search_start
+        self.search_start.is_none_or(|start| self.current <= start)
     }
 
     pub(super) fn recent_files(&self) -> impl Iterator<Item = &str> {
@@ -103,6 +103,20 @@ impl FolderHistory {
             .map(|index| self.directories[index].as_str())
     }
 
+    // Eviction and adjacent redirects both shift the return points. A
+    // removed duplicate is represented by its predecessor.
+    fn remove_entry(&mut self, index: usize) {
+        self.directories.remove(index);
+        for start in [&mut self.visit_start, &mut self.search_start]
+            .into_iter()
+            .flatten()
+        {
+            if *start >= index {
+                *start = start.saturating_sub(1);
+            }
+        }
+    }
+
     /// Only call after REALPATH, READDIR and parsing have all succeeded.
     pub(super) fn listed(&mut self, path: &str, direction: Option<HistoryDirection>) {
         if let Some(path) = w11term::profiles::bookmark_directory(path) {
@@ -115,25 +129,28 @@ impl FolderHistory {
                 // resolved path in this slot and fold any adjacent duplicate.
                 self.directories[index] = path.to_owned();
                 if self.target(HistoryDirection::Back) == Some(path) {
-                    self.directories.remove(self.current);
+                    self.remove_entry(self.current);
                     self.current -= 1;
                 }
                 if self.target(HistoryDirection::Forward) == Some(path) {
-                    self.directories.remove(self.current + 1);
+                    self.remove_entry(self.current + 1);
                 }
             }
         } else if self.directories.get(self.current).map(String::as_str) != Some(path) {
+            // If a new branch discards a return point, stop at the folder
+            // the user branched from. Browsing older entries or refreshing
+            // one must leave the original stop in place.
             self.directories.truncate(self.current + 1);
+            self.visit_start = self.visit_start.map(|start| start.min(self.current));
+            self.search_start = self.search_start.map(|start| start.min(self.current));
             if self.directories.len() == HISTORY_LIMIT {
-                self.directories.pop_front();
-                self.visit_start = self.visit_start.saturating_sub(1);
-                self.search_start = self.search_start.saturating_sub(1);
+                self.remove_entry(0);
             }
             self.directories.push_back(path.into());
             self.current = self.directories.len() - 1;
         }
-        self.visit_start = self.visit_start.min(self.current);
-        self.search_start = self.search_start.min(self.current);
+        self.visit_start.get_or_insert(self.current);
+        self.search_start.get_or_insert(self.current);
     }
 }
 
@@ -216,6 +233,54 @@ mod tests {
         assert_eq!(history.target(Back), Some("/third"));
         assert_eq!(history.visited().count(), 3);
         assert_eq!(history.visited().next(), Some("/second"));
+    }
+
+    #[test]
+    fn files_arrows_and_refresh_leave_health_and_search_return_points_in_place() {
+        let mut history = FolderHistory::default();
+        history.listed("/prior", None);
+        history.begin_visit();
+        history.listed("/work", None);
+        history.begin_search_reveal();
+        history.listed("/match", None);
+        history.listed("/work", Some(Back));
+        history.listed("/prior", Some(Back));
+        history.listed("/prior", None);
+        history.listed("/work", Some(Forward));
+        assert!(!history.has_previous_in_visit());
+        history.listed("/match", Some(Forward));
+        assert!(history.has_previous_in_visit());
+        assert!(history.at_search_reveal());
+
+        history.listed("/work", Some(Back));
+        history.listed("/new", None);
+        assert!(!history.at_search_reveal());
+        history.listed("/work", Some(Back));
+        assert!(history.at_search_reveal());
+        assert!(!history.has_previous_in_visit());
+    }
+
+    #[test]
+    fn collapsing_an_older_redirect_shifts_both_return_points() {
+        let mut history = FolderHistory::default();
+        history.listed("/first", None);
+        history.listed("/alias", None);
+        history.begin_visit();
+        history.listed("/work", None);
+        history.begin_search_reveal();
+        history.listed("/match", None);
+        history.listed("/match/docs", None);
+        history.listed("/match", Some(Back));
+        history.listed("/work", Some(Back));
+        history.listed("/first", Some(Back)); // /alias now resolves to /first
+        assert_eq!(history.target(Back), None);
+        history.listed("/work", Some(Forward));
+        assert!(!history.has_previous_in_visit());
+        history.listed("/match", Some(Forward));
+        assert!(history.has_previous_in_visit());
+        assert!(history.at_search_reveal());
+        history.listed("/match/docs", Some(Forward));
+        assert!(!history.at_search_reveal());
     }
 
     #[test]

@@ -404,6 +404,16 @@ try {
     $null = Wait-Until 'Back first restores the process working directory' {
         (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button)
     }
+    # The two arrows inside Files can cross the Health visit boundary.
+    # Going back and forward there must leave the window return point intact.
+    Click-Health 'Back'
+    $null = Wait-Until 'Files Back can still reach an older visit' {
+        (Find-Element 'data archive/' $button) -and (Find-Element 'work area/' $button)
+    }
+    Click-Health 'Forward'
+    $null = Wait-Until 'Files Forward revisits the process folder' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button)
+    }
     Click-Health 'Go back in active view'
     $null = Wait-Until 'Back returns to the selected CPU process instead of older Files history' {
         (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
