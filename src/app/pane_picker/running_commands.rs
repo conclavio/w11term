@@ -1,5 +1,6 @@
 use super::*;
 use command_history::filters::Filters;
+pub(super) mod directory;
 use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{
@@ -412,12 +413,12 @@ impl TerminalApp {
         ))
     }
 
-    fn running_command_text(
+    fn selected_running_snapshot(
         &self,
         launch: &Arc<()>,
         pane: u64,
         target: RunningCommandTarget,
-    ) -> Option<Arc<str>> {
+    ) -> Option<wezterm_term::RunningCommand> {
         let picker = self.picker.as_ref()?;
         if !Arc::ptr_eq(&picker.launch, launch)
             || picker.reviewing_running_interrupt()
@@ -426,10 +427,19 @@ impl TerminalApp {
         {
             return None;
         }
+        let (_, session, running) = self.running_command_details(pane, target)?;
+        session.prompts.current().is_none().then_some(running)
+    }
+
+    fn running_command_text(
+        &self,
+        launch: &Arc<()>,
+        pane: u64,
+        target: RunningCommandTarget,
+    ) -> Option<Arc<str>> {
         // Use the same snapshot that passed the generation and capture checks.
         // The row label escapes controls and shortens long commands.
-        let (_, _, running) = self.running_command_details(pane, target)?;
-        running
+        self.selected_running_snapshot(launch, pane, target)?
             .command
             .filter(|text| !text.is_empty() && !text.contains('\0'))
     }

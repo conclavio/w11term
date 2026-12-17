@@ -290,6 +290,10 @@ try {
             } |
             Select-Object -First 1
     }
+    $null = Wait-Until 'the local running command offers Explorer instead of SSH Files' {
+        $folder = Find-Element 'Open running command directory in Explorer' ([System.Windows.Automation.ControlType]::Button)
+        $folder -and $folder.Current.IsEnabled -and !(Find-Element 'Open running command directory in Files')
+    }
     Click 'Notify when selected command finishes'
     $null = Wait-Until 'the background PowerShell notification is armed' {
         Find-Element 'Cancel selected command notification'

@@ -4164,6 +4164,55 @@ async fn native_kitty_notifications_use_the_originating_ssh_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a background SSH command's original directory and returns to a filtered live picker"]
+async fn native_running_command_directory_returns_to_live_search() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let project = root.join("srv/Project One");
+    fs::create_dir_all(project.join("reports")).unwrap();
+    fs::write(project.join("build.txt"), "source").unwrap();
+    fs::write(project.join("reports/done.txt"), "report").unwrap();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(
+        root.join("copy-history.vt"),
+        concat!(
+            "\x1b]7;file://127.0.0.1/srv/Project%20One\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url=build\x07",
+            "\x1b]7;file:///changed\x07build-started\r\n",
+        ),
+    )
+    .unwrap();
+    // A new capture still matches the search but its directory belongs to another host.
+    let replacement = concat!(
+        "\x1b]133;D;0\x07\x1b]7;file://unrelated.example/srv/Project%20One\x07",
+        "\x1b]133;A\x07$ \x1b]133;B\x07build again\r\n\x1b]133;C;cmdline_url=build%20again\x07",
+        "replacement-started\r\n",
+    );
+    fs::write(state.path().join("replacement.vt"), replacement).unwrap();
+    drive_mixed_gui("running-directory-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        fs::read(root.join("keyboard-input.bin")).unwrap(),
+        replacement.as_bytes()
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "one SSH transport");
+    assert_eq!(
+        opens.load(Ordering::Relaxed),
+        2,
+        "one shell and one SFTP channel"
+    );
+    let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(ptys.lines().count(), 1, "only the original shell has a PTY");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches OSC 133 commands in a background SSH tab while a real PowerShell stays active"]
 async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {

@@ -311,13 +311,18 @@ pub enum FilenameFilterEdit {
     ToggleHelp,
 }
 
+enum CommandVisit {
+    History(Arc<()>),
+    Running(Arc<pane_picker::RunningVisit>),
+}
+
 #[derive(Default)]
 pub(super) struct FileDrawer {
     pub(super) open: bool,
     generation: u64,
     directory: Option<String>,
     history: FolderHistory,
-    command_visit: Option<Arc<()>>,
+    command_visit: Option<CommandVisit>,
     bookmarks: Option<bookmarks::List>,
     search: Option<find::Panel>,
     search_focus: Option<u64>,
@@ -1801,11 +1806,29 @@ impl FileDrawer {
 
     pub(super) fn begin_command_visit(&mut self) -> Weak<()> {
         self.begin_parent_visit();
-        Arc::downgrade(self.command_visit.insert(Arc::new(())))
+        let visit = Arc::new(());
+        let weak = Arc::downgrade(&visit);
+        self.command_visit = Some(CommandVisit::History(visit));
+        weak
     }
 
     pub(super) fn command_visit(&self) -> Option<&Arc<()>> {
-        self.command_visit.as_ref()
+        match &self.command_visit {
+            Some(CommandVisit::History(visit)) => Some(visit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn begin_running_visit(&mut self, visit: Arc<pane_picker::RunningVisit>) {
+        self.begin_parent_visit();
+        self.command_visit = Some(CommandVisit::Running(visit));
+    }
+
+    pub(super) fn running_visit(&self) -> Option<&Arc<pane_picker::RunningVisit>> {
+        match &self.command_visit {
+            Some(CommandVisit::Running(visit)) => Some(visit),
+            _ => None,
+        }
     }
 
     fn save_search_for_reveal(&mut self) {
@@ -4309,6 +4332,7 @@ impl TerminalApp {
                     | OpenSftpFolder(..)
                     | OpenFilePath(..)
                     | CompareFolderPath(..)
+                    | Reveal(..)
                     | RevealPreview(..)
                     | OpenSavedSftpCopies(..)
                     | RunSavedSftpSearch(..)

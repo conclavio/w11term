@@ -282,7 +282,7 @@ pub enum HistoryOrder {
     Slowest,
 }
 
-enum DirectoryNavigation {
+pub(super) enum DirectoryNavigation {
     Sftp(TabId, String),
     Explorer(explorer::Location),
 }
@@ -852,13 +852,6 @@ pub(super) fn timing_label(entry: &CompletedCommand) -> String {
     fields.join(" · ")
 }
 
-fn command_directory(
-    source: &Source,
-    entry: &CompletedCommand,
-) -> Option<directory_split::Directory> {
-    directory_split::Directory::reported(source, entry.reported_directory.as_deref()?)
-}
-
 fn selected_command(frame: &Snapshot, selected: Option<(u64, u64)>) -> Option<&CompletedCommand> {
     let (generation, id) = selected?;
     frame
@@ -1074,17 +1067,17 @@ impl TerminalApp {
         captures
     }
 
-    fn history_directory(
+    pub(super) fn command_directory(
         &self,
         pane: u64,
         generation: u64,
-        entry: &CompletedCommand,
+        report: Option<&str>,
     ) -> Option<(directory_split::Directory, Option<DirectoryNavigation>)> {
         let tab_id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(tab_id)?.page else {
             return None;
         };
-        let directory = command_directory(&live.source, entry)?;
+        let directory = directory_split::Directory::reported(&live.source, report?)?;
         let navigation = match &directory {
             directory_split::Directory::Ssh(path) => (live.session.ssh_connection_generation()
                 == Some(generation)
@@ -1722,7 +1715,9 @@ impl TerminalApp {
                     return;
                 }
                 let navigation = selected_command(&frame, Some(target))
-                    .and_then(|entry| self.history_directory(pane, target.0, entry))
+                    .and_then(|entry| {
+                        self.command_directory(pane, target.0, entry.reported_directory.as_deref())
+                    })
                     .and_then(|(_, navigation)| navigation);
                 match navigation {
                     Some(DirectoryNavigation::Explorer(location)) => {
@@ -2074,7 +2069,7 @@ impl TerminalApp {
                 && self.tab_for_pane(pane).is_some()
         });
         let directory = selected.and_then(|entry| {
-            self.history_directory(pane, generation, entry)
+            self.command_directory(pane, generation, entry.reported_directory.as_deref())
                 .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
         });
         let directory_target = directory

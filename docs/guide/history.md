@@ -146,6 +146,8 @@ Press **F6** or check **Fuzzy search** to find an active command by abbreviation
 
 Press **Ctrl+Shift+C** or choose **Copy selected running command** beside the search box to copy the original command line reported by the shell. The result may contain line breaks or invisible characters shown as escapes in the preview. The picker stays open and the command keeps running in its pane. Copy is disabled if the shell didn’t report a command line.
 
+Use the folder icon beside the search box to open the directory where the highlighted command **started**. SSH directories open in Files on the command’s connection. The window’s **Back** arrow retraces folders from this visit, then returns to your original pane and search. If the same command is still in the results, its selection and open output preview return too. **Close files** stays in the SSH pane. Local PowerShell and WSL folders open in Explorer. The folder icon requires a usable directory report from the shell.
+
 Choose **Show recent command output** or press **F9** to preview up to six terminal rows from the highlighted command, including its current unfinished line. The preview updates about once a second and labels omitted rows. It leaves focus in your current pane and pauses during synchronized updates. Alternate-screen applications can be viewed in their source pane.
 
 Scripts can read the same sample with `w11term-cli get-running-output` using the command's `start_token` from `inspect` or the `command-started` event. [Running command output](../control/inspect.md#running-command-output)

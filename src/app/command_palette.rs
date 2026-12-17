@@ -3430,7 +3430,9 @@ pub(super) fn view(
         View::empty()
     };
     let selection_info =
-        if mode.is_profiles() {
+        if let Some(picker) = running {
+            picker.running_directory_button(app, ctx)
+        } else if mode.is_profiles() {
             let label = if details.is_some() {
                 "Hide profile details"
             } else {

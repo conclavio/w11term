@@ -302,7 +302,17 @@ impl TerminalApp {
                 } else {
                     self.history_from_files(live)
                 };
-                let back = live.files.back_message(pane, health || history.is_some())?;
+                let running = self.running_from_files(live);
+                let back = live
+                    .files
+                    .back_message(pane, health || history.is_some() || running.is_some())?;
+                if let Some(visit) = running
+                    && matches!(back, Message::Files(FileAction::Close(_)))
+                {
+                    return Some(Message::RunningDirectory(
+                        pane_picker::RunningDirectoryAction::Back(visit.clone()),
+                    ));
+                }
                 if let Some(tab) = history
                     && matches!(back, Message::Files(FileAction::Close(_)))
                 {

@@ -17,6 +17,7 @@ mod profile_destination;
 mod profile_test;
 mod recent_addresses;
 mod running_commands;
+pub use running_commands::directory::{Action as RunningDirectoryAction, Visit as RunningVisit};
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
 pub(in crate::app) use running_interrupt::Pending as PendingRunningInterrupt;

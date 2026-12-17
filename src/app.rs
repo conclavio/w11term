@@ -1908,6 +1908,7 @@ pub enum Message {
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
     CopyRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget),
+    RunningDirectory(pane_picker::RunningDirectoryAction),
     WindowHistory(pane_picker::WindowHistoryAction),
     PaneText(pane_picker::TextAction),
     StartRemoteText(Arc<pane_picker::RemoteReveal>),
@@ -7314,6 +7315,7 @@ impl Component for TerminalApp {
             Message::CopyRunningCommand(launch, pane, target) => {
                 self.copy_running_command(&launch, pane, target, context);
             }
+            Message::RunningDirectory(action) => self.running_directory_action(action, context),
             Message::WindowHistory(action) => self.window_history_action(action, context),
             Message::PaneText(action) => self.pane_text_action(action, context),
             Message::StartRemoteText(request) => self.start_remote_text(request, context),
