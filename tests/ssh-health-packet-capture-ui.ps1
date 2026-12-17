@@ -191,10 +191,28 @@ try {
     }
     if ([IO.File]::Exists((Join-Path $fixture 'profile-captured'))) { throw 'CPU review started recording' }
     Click-Capture 'Open files and handles'
-    $null = Wait-Until 'only a resolved connected socket offers packet capture' {
+    $null = Wait-Until 'connected sockets and specific listeners offer capture, unresolved or wildcard sockets do not' {
         (Find-Element 'Prepare packet capture for FD 7' $button) -and
-            (Find-Element 'socket:[91]') -and !(Find-Element 'Prepare packet capture for FD 8' $button)
+            (Find-Element 'socket:[91]') -and !(Find-Element 'Prepare packet capture for FD 8' $button) -and
+            (Find-Element 'All peers on this address and port') -and (Find-Element 'Prepare packet capture for FD 9' $button) -and
+            (Find-Element 'socket:[93]') -and !(Find-Element 'Prepare packet capture for FD 10' $button)
     }
+    $before = (Get-Item -LiteralPath $trace).Length
+    Click-Capture 'Prepare packet capture for FD 9'
+    $listener = 'ip and tcp and ((src host 127.0.0.1 and src port 8443) or (dst host 127.0.0.1 and dst port 8443))'
+    $null = Wait-Until 'listener matches either direction and keeps the port on the local address' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $listener -and
+            (Find-Element $review $button).Current.IsEnabled -and !(Find-Element $save $button)
+    }
+    if ((Get-Item -LiteralPath $trace).Length -ne $before) { throw 'Preparing the listener triggered review' }
+    Click-Capture $review
+    $null = Wait-Until 'listener reviewed and waiting for a destination' { (Find-Element $save $button).Current.IsEnabled }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'return to the listener draft' { (Find-Element $review $button).Current.IsEnabled -and !(Find-Element $save $button) }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'return to the same listener' { Find-Element 'Prepare packet capture for FD 9' $button }
+    if (Test-Path -LiteralPath (Join-Path $fixture 'pcap-started')) { throw 'Review started a capture' }
     $before = (Get-Item -LiteralPath $trace).Length
     Click-Capture 'Prepare packet capture for FD 7'
     $expected = 'ip and tcp and ((src host 127.0.0.1 and src port 8080 and dst host 192.0.2.1 and dst port 49153) or (src host 192.0.2.1 and src port 49153 and dst host 127.0.0.1 and dst port 8080))'

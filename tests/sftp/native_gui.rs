@@ -1967,7 +1967,17 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     }
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
-    fixture_process_handles(root);
+    fs::write(root.join("process-handles-mode"), "ok").unwrap();
+    fs::write(root.join("process-handles-trace"), []).unwrap();
+    fs::write(root.join("process-handles-output"), concat!(
+        "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x004\x00complete\x0064\x00unlimited",
+        "\x007\x00socket:[90]\x000:02:7:90\x008\x00socket:[91]\x000:02:7:91",
+        "\x009\x00socket:[92]\x000:02:7:92\x0010\x00socket:[93]\x000:02:7:93",
+        "\x00end\x00complete\x00little\x0042",
+        "\x00tcp|90|0100007F:1F90|010200C0:C001|01",
+        "\x00tcp|92|0100007F:20FB|00000000:0000|0A",
+        "\x00tcp|93|00000000:20FB|00000000:0000|0A\x00end\x00complete\x00",
+    )).unwrap();
     // Ethernet, IPv4 and one TCP ACK matching FD 7, 127.0.0.1:8080 to 192.0.2.1:49153.
     let mut capture = PCAP_FIXTURE[..32].to_vec();
     let frame = b"\x02\0\0\0\0\x01\x02\0\0\0\0\x02\x08\0\
@@ -1980,9 +1990,15 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
     let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
     let inspections: Vec<_> = reviews.lines().collect();
-    let [initial, filtered, edited, socket, rechecked] = inspections.as_slice() else {
-        panic!("Expected four explicit packet reviews and a final check at save: {reviews}");
+    let [initial, filtered, edited, listener, socket, rechecked] = inspections.as_slice() else {
+        panic!("Expected five explicit packet reviews and a final check at save: {reviews}");
     };
+    assert!(listener.starts_with("inspect 'any' "), "{reviews}");
+    assert!(listener.contains("ip and tcp and ((src host 127.0.0.1 and src port 8443) or (dst host 127.0.0.1 and dst port 8443))"), "{reviews}");
+    assert!(
+        listener.ends_with(" '' '' w11term-netns-v1 42"),
+        "{reviews}"
+    );
     assert_eq!(socket, rechecked, "{reviews}");
     for pinned in [initial, filtered] {
         assert!(pinned.starts_with("inspect 'lo' "), "{reviews}");

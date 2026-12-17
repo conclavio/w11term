@@ -478,7 +478,7 @@ impl Browser {
                         .map_or_else(View::empty, |socket| {
                             let number = handle.number;
                             let visit = self.visit.clone();
-                            Button::new()
+                            let prepare = Button::new()
                                 .style(ButtonStyle::Subtle)
                                 .horizontal_alignment(HorizontalAlignment::Left)
                                 .automation_name(format!("Prepare packet capture for FD {number}"))
@@ -486,7 +486,15 @@ impl Browser {
                                 .on_click(ctx.callback(move |_| {
                                     dispatch(Action::PrepareCapture(visit.clone(), number, socket))
                                 }))
-                                .content("Prepare packet capture")
+                                .content("Prepare packet capture");
+                            if socket.peer.is_none() {
+                                StackPanel::new().spacing(2.0).children((
+                                    caption("All peers on this address and port"),
+                                    prepare,
+                                ))
+                            } else {
+                                prepare
+                            }
                         });
                     let status = match row.change {
                         HandleChange::Unchanged => "",

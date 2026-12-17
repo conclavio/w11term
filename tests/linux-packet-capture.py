@@ -60,8 +60,41 @@ command() {
     assert not list(root.glob("w11term-pcap-*"))
 
 
+def verify_listener_filter(root, namespace):
+    # Exercise both directions, including the false positives from a simpler
+    # "host A and port P" expression where the peer happens to use port P.
+    for family, local, peer in (("ip", "127.0.0.1", "192.0.2.1"), ("ip6", "::1", "2001:db8::1")):
+        expression = (f"{family} and tcp and ((src host {local} and src port 8443) or "
+                      f"(dst host {local} and dst port 8443))")
+        review = subprocess.run(
+            run("inspect", root, 8443, interface="any", namespace=namespace, packet_filter=expression),
+            capture_output=True, check=True, timeout=10,
+        )
+        assert review.stdout.startswith(b"w11term-packet-plan-v1\t")
+        capture = bytearray(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        for index, (src, sport, dst, dport) in enumerate((
+            (local, 8443, peer, 49153), (peer, 49153, local, 8443),
+            (local, 49153, peer, 8443), (peer, 8443, local, 49153),
+        )):
+            if family == "ip":
+                header = struct.pack("!HBBHHHBBH", 0x0800, 0x45, 0, 40, 0, 0, 64, 6, 0)
+                af = socket.AF_INET
+            else:
+                header = struct.pack("!HIHBB", 0x86dd, 6 << 28, 20, 6, 64)
+                af = socket.AF_INET6
+            tcp = struct.pack("!HHIIHHHH", sport, dport, 0, 0, 0x5002, 1024, 0, 0)
+            frame = bytes(12) + header + socket.inet_pton(af, src) + socket.inet_pton(af, dst) + tcp
+            capture += struct.pack("<IIII", index, 0, len(frame), len(frame)) + frame
+        # A standalone tcpdump binary may have no package-created service user.
+        drop = ["-Z", "nobody"] if os.geteuid() == 0 else []
+        decoded = subprocess.run(["tcpdump", *drop, "-tt", "-nn", "-r", "-", expression],
+                                 input=capture, capture_output=True, check=True, timeout=10)
+        assert [int(line.split(b".", 1)[0]) for line in decoded.stdout.splitlines()] == [0, 1], decoded
+
+
 def verify_scoped_review(root, port):
     namespace = int(os.readlink("/proc/self/ns/net")[5:-1])
+    verify_listener_filter(root, namespace)
     for family, protocol, local, peer, slots in (
         ("ip", "tcp", "127.0.0.1", "192.0.2.1", None),
         ("ip6", "udp", "::1", "2001:db8::1", 2),
