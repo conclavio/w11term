@@ -7,6 +7,7 @@ pub(super) fn view(
     after: &Arc<Report>,
     after_label: Option<&str>,
     export_idle: bool,
+    heading: &impl Fn(usize) -> View,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let before = &baseline.report;
@@ -81,7 +82,7 @@ pub(super) fn view(
         KeyedView::new(
             format!("bucket-{index}"),
             StackPanel::new().spacing(2.0).children((
-                TextBlock::new().text(bucket_age(index)),
+                heading(index),
                 pair(caption(&before).into(), caption(&after).into()),
             )),
         )

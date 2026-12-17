@@ -134,6 +134,8 @@ Expand **Peak budgets** in the comparison to enter read or write increase limits
 
 Choose **Journal around storage peak…** to read the system, kernel or service journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](../control/health.md#read-the-journal-around-a-process-storage-peak)
 
+To investigate another moment, use the journal icon beside a measured interval. Choose the system, kernel or service journal. A comparison offers **Before** or **After** for each side that matches the active SSH connection. The five-minute window centers on that reading’s recorded time. A measured zero is selectable. Gaps have no journal icon.
+
 **Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](../control/health.md#record-process-storage-io-for-a-fixed-duration)

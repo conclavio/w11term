@@ -303,6 +303,24 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let comparison = self.is_comparison();
+        let journals = session.and_then(|session| self.journals(session));
+        let heading = |index| {
+            let age = TextBlock::new()
+                .text(bucket_age(index))
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center);
+            if let Some(button) = journals
+                .as_ref()
+                .and_then(|j| j.interval_button(index, export_idle, ctx))
+            {
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(4.0)
+                    .children((button, Border::new().grid_column(1).content(age)))
+            } else {
+                age.into()
+            }
+        };
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
@@ -313,33 +331,44 @@ impl State {
                     &after.report,
                     Some(&after.label()),
                     export_idle,
+                    &heading,
                     ctx,
                 ),
                 None => report_view(
                     &loaded.before.report,
                     ReportView::File(&loaded.before.label()),
+                    &heading,
                 ),
             },
-            Self::Watch { report, slots, .. } => report_view(report, ReportView::Watch(*slots)),
+            Self::Watch { report, slots, .. } => {
+                report_view(report, ReportView::Watch(*slots), &heading)
+            }
             Self::Recording(recording) => {
                 let notice = if recording.picker.is_some() {
                     Some("Opening baseline process storage I/O history…")
                 } else {
                     recording.error.as_deref()
                 };
-                report_view(&recording.report, ReportView::Recording(notice))
+                report_view(&recording.report, ReportView::Recording(notice), &heading)
             }
             Self::Compared {
                 visit,
                 baseline,
                 recording,
-            } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
+            } => comparison::view(
+                visit,
+                baseline,
+                &recording.report,
+                None,
+                export_idle,
+                &heading,
+                ctx,
+            ),
         };
-        let body = if let Some(journal) = session
-            .and_then(|session| self.journal_peaks(session))
-            .and_then(|(visit, peaks)| {
-                saved_logs::peak_button(PEAK_LOGS, visit, peaks, export_idle, ctx)
-            }) {
+        let body = if let Some(journal) = journals
+            .as_ref()
+            .and_then(|j| j.peak_button(export_idle, ctx))
+        {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {
             body
@@ -548,7 +577,7 @@ fn metadata(report: &Report, view: ReportView<'_>) -> Vec<KeyedView> {
     rows
 }
 
-fn report_view(report: &Report, view: ReportView<'_>) -> View {
+fn report_view(report: &Report, view: ReportView<'_>, heading: &impl Fn(usize) -> View) -> View {
     let mut rows = metadata(report, view);
     if let ReportView::Recording(Some(notice)) = view {
         rows.insert(0, KeyedView::new("baseline-status", caption(notice)));
@@ -571,14 +600,17 @@ fn report_view(report: &Report, view: ReportView<'_>) -> View {
             .map(|(index, point)| {
                 KeyedView::new(
                     format!("bucket-{index}"),
-                    detail(&bucket_age(index), &bucket_reading(point.as_ref())),
+                    StackPanel::new()
+                        .spacing(2.0)
+                        .margin(Thickness::xy(0.0, 4.0))
+                        .children((heading(index), caption(&bucket_reading(point.as_ref())))),
                 )
             }),
     );
     StackPanel::new().spacing(5.0).keyed_children(rows)
 }
 
-fn bucket_age(index: usize) -> String {
+pub(super) fn bucket_age(index: usize) -> String {
     let seconds = (HISTORY_SLOTS - 1 - index) as u64 * POLL.as_secs();
     format!("{seconds} s before latest bucket")
 }

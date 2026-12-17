@@ -258,9 +258,11 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system, kernel or service journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
 
+For any other reading, use the journal icon beside the interval age. Choose a system, kernel or service journal. In a comparison, choose **Before interval** or **After interval** for the side you want. Each side uses the recorded time of that observation, even when the two histories came from different days. The menu includes only sides with a matching SSH connection and at least one measured rate. A measured zero counts. Gaps have no action.
+
 **Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
-The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
+The viewer starts with a five-minute range centered on the selected sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 
 ## Check saved process storage history budgets
 

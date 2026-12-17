@@ -138,6 +138,7 @@ pub struct PeakRequest {
     visit: Arc<()>,
     peak: Peak,
     scope: JournalSourceKind,
+    storage_slot: Option<usize>,
 }
 
 pub(super) fn peak_button(
@@ -150,6 +151,7 @@ pub(super) fn peak_button(
     (!peaks.is_empty()).then(|| {
         View::component::<PeakMenu>(PeakInput {
             title,
+            storage_slot: None,
             visit: visit.clone(),
             peaks,
             enabled,
@@ -158,9 +160,27 @@ pub(super) fn peak_button(
     })
 }
 
+pub(super) fn storage_interval_button(
+    slot: usize,
+    visit: &Arc<()>,
+    peaks: Vec<Peak>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    View::component::<PeakMenu>(PeakInput {
+        title: "Journal around storage interval",
+        storage_slot: Some(slot),
+        visit: visit.clone(),
+        peaks,
+        enabled,
+        sender: ctx.sender(),
+    })
+}
+
 #[derive(Clone)]
 struct PeakInput {
     title: &'static str,
+    storage_slot: Option<usize>,
     visit: Arc<()>,
     peaks: Vec<Peak>,
     enabled: bool,
@@ -170,6 +190,7 @@ struct PeakInput {
 impl PartialEq for PeakInput {
     fn eq(&self, other: &Self) -> bool {
         self.title == other.title
+            && self.storage_slot == other.storage_slot
             && Arc::ptr_eq(&self.visit, &other.visit)
             && self.peaks == other.peaks
             && self.enabled == other.enabled
@@ -200,6 +221,7 @@ impl Component for PeakMenu {
             .map(|(label, _, _)| MenuItem::item(label.clone(), label.clone()));
         let items: Vec<_> = items.collect();
         let visit = input.visit.clone();
+        let storage_slot = input.storage_slot;
         let select = input.sender.callback(move |label: String| {
             let Some((_, peak, scope)) = choices.iter().find(|(choice, _, _)| *choice == label)
             else {
@@ -209,8 +231,26 @@ impl Component for PeakMenu {
                 visit: visit.clone(),
                 peak: *peak,
                 scope: *scope,
+                storage_slot,
             }))
         });
+        if let Some(slot) = storage_slot {
+            let name = format!(
+                "{} · {}",
+                input.title,
+                process_storage_history::bucket_age(slot)
+            );
+            return title_tools::button(&name)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(input.enabled)
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8a5}")
+                        .tooltip_with(title_tools::below(name)),
+                )
+                .menu(Menu::new(items, select));
+        }
         Button::new()
             .automation_name(input.title)
             .horizontal_alignment(HorizontalAlignment::Left)
@@ -230,12 +270,13 @@ impl TerminalApp {
             return;
         };
         let (peaks, back) = match state {
-            saved::ViewState::ProcessMemory(state) => {
+            saved::ViewState::ProcessMemory(state) if request.storage_slot.is_none() => {
                 (state.journal_peaks(session), "Back to memory history")
             }
-            saved::ViewState::ProcessStorageHistory(state) => {
-                (state.journal_peaks(session), "Back to storage history")
-            }
+            saved::ViewState::ProcessStorageHistory(state) => (
+                state.journal_targets(session, request.storage_slot),
+                "Back to storage history",
+            ),
             _ => return,
         };
         let Some((visit, peaks)) = peaks else { return };

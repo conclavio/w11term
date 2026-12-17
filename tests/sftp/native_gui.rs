@@ -1506,7 +1506,9 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
             "log-history-journal-windows",
             "--since=@1767225900 --until=@1767226199.999999 --system\n\
              --since=@1767225900 --until=@1767226199.999999 --system -- _TRANSPORT=kernel\n\
-             --since=@1767225900 --until=@1767226199.999999 --unit='retired@disk.service'\n",
+             --since=@1767225900 --until=@1767226199.999999 --unit='retired@disk.service'\n\
+             --since=@1767225905 --until=@1767226204.999999 --system\n\
+             --since=@1782864305 --until=@1782864604.999999 --system\n",
         ),
         (
             "log-history-journal-window-0",
@@ -1519,6 +1521,14 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
         (
             "log-history-journal-window-2",
             "2026-01-01T00:07:35+0000 retired worker flushed writes\n",
+        ),
+        (
+            "log-history-journal-window-3",
+            "2026-01-01T00:07:35+0000 winter nonpeak interval\n",
+        ),
+        (
+            "log-history-journal-window-4",
+            "2026-07-01T00:07:35+0000 summer nonpeak interval\n",
         ),
         (
             "journal-services-command",
@@ -1621,6 +1631,8 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
         commands,
         [
             summer.as_str(),
+            &journal(1782864305, 1782864604),
+            &journal(1767225905, 1767226204),
             &format!("{winter} -- _TRANSPORT=kernel"),
             &format!(
                 "{} --unit='retired@disk.service'",
