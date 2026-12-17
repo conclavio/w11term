@@ -1,24 +1,45 @@
 use super::*;
 use std::{io::Write, os::windows::fs::OpenOptionsExt, path::Path, time::Duration};
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+};
 
-// Keep the original writer open until the wire assertions are complete.
-// Closing it before seeding the times allows a concurrent Windows reader
-// of the newly written file to replace the seeded last-access timestamp.
+// Keep the original handle for an independent Windows metadata check.
 fn create_file(path: &Path, text: &[u8]) -> fs::File {
     let mut file = fs::File::create_new(path).unwrap();
     file.write_all(text).unwrap();
     file
 }
 
+fn seeded_time(seconds: u32) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::new(u64::from(seconds), 750_000_000)
+}
+
 fn set_windows_times(file: &fs::File, accessed: u32, modified: u32) {
-    let time = |seconds| std::time::UNIX_EPOCH + Duration::new(u64::from(seconds), 750_000_000);
     file.set_times(
         fs::FileTimes::new()
-            .set_accessed(time(accessed))
-            .set_modified(time(modified)),
+            .set_accessed(seeded_time(accessed))
+            .set_modified(seeded_time(modified)),
     )
     .unwrap();
+}
+
+// A separate Windows reader can update atime while OPENDIR is capturing
+// children. Discard a snapshot only if the original handles show that the
+// fixture changed. Never use the SFTP response to decide whether to retry.
+fn stable_snapshot<T>(files: &[(&fs::File, u32, u32)], mut snapshot: impl FnMut() -> T) -> T {
+    for _ in 0..4 {
+        for &(file, accessed, modified) in files {
+            set_windows_times(file, accessed, modified);
+        }
+        let captured = snapshot();
+        if files.iter().all(|&(file, accessed, _)| {
+            file.metadata().unwrap().accessed().unwrap() == seeded_time(accessed)
+        }) {
+            return captured;
+        }
+    }
+    panic!("Windows access times changed during four consecutive directory snapshots");
 }
 
 fn wire_reply(export: &mut Export, request: impl Into<Packet>) -> Packet {
@@ -50,7 +71,7 @@ fn read_only_share_reports_file_and_directory_times_in_sftp_v3_replies() {
     let notes = create_file(&folder.path().join("notes"), b"abc");
     fs::create_dir(folder.path().join("logs")).unwrap();
     let logs = fs::OpenOptions::new()
-        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(folder.path().join("logs"))
         .unwrap();
@@ -91,26 +112,51 @@ fn read_only_share_reports_file_and_directory_times_in_sftp_v3_replies() {
         check_attributes(&attrs, accessed, modified, size, mode);
     }
 
-    // Enumerating logs above can advance its access time on NTFS. Seed the
-    // child files again before opening a new independent directory snapshot.
-    for (_, file, accessed, modified, ..) in entries {
-        set_windows_times(file, accessed, modified);
-    }
-    let root = handle(wire_reply(&mut export, opendir("/")));
-    let Packet::Name(page) = wire_reply(
-        &mut export,
-        ReadDir {
-            id: ID,
-            handle: root,
-        },
-    ) else {
-        panic!("expected directory entries");
-    };
+    let seeds = entries.map(|(_, file, accessed, modified, ..)| (file, accessed, modified));
+    let page = stable_snapshot(&seeds, || {
+        let root = handle(wire_reply(&mut export, opendir("/")));
+        let Packet::Name(page) = wire_reply(
+            &mut export,
+            ReadDir {
+                id: ID,
+                handle: root.clone(),
+            },
+        ) else {
+            panic!("expected directory entries");
+        };
+        status(
+            wire_reply(
+                &mut export,
+                Close {
+                    id: ID,
+                    handle: root,
+                },
+            ),
+            StatusCode::Ok,
+        );
+        page
+    });
     assert_eq!(page.files.len(), entries.len());
     for (file, (name, _, accessed, modified, size, mode)) in page.files.iter().zip(entries) {
         assert_eq!(file.filename, name);
         check_attributes(&file.attrs, accessed, modified, size, mode);
     }
+}
+
+#[test]
+fn directory_snapshot_reseeds_only_when_windows_access_times_change() {
+    let file = tempfile::tempfile().unwrap();
+    let mut attempts = 0;
+    let observed = stable_snapshot(&[(&file, 2_200_000_101, 2_200_000_209)], || {
+        attempts += 1;
+        if attempts == 1 {
+            file.set_times(fs::FileTimes::new().set_accessed(seeded_time(1_700_000_000)))
+                .unwrap();
+        }
+        file.metadata().unwrap().accessed().unwrap()
+    });
+    assert_eq!(attempts, 2);
+    assert_eq!(observed, seeded_time(2_200_000_101));
 }
 
 #[test]
