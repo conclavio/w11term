@@ -140,6 +140,17 @@ try {
     Wait-ForHistoryText 'only the earlier SSH capture matches' {
         (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
     }
+    Invoke-NativeMenuAction 'Command output options' "Save output as text$ellipsis"
+    $dialog = Wait-Until 'owned selected capture save dialog' { Find-OwnedDialog 'Save command output as text' }
+    $name = "pane-$before-command-$beforeCommand.txt"
+    Set-ExportFixtureName $dialog $name
+    $null = Wait-Until 'save only the selected capture' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $saved = Join-Path $State $name
+    Wait-ForHistoryText 'complete original output from the inactive pane and the original filter' {
+        [IO.File]::Exists($saved) -and [IO.File]::ReadAllText($saved) -ceq "unchanged`r`nold result`r`n" -and
+            (Find-Element 'Search commands across panes' $edit).GetCurrentPattern($valuePattern).Current.Value -ceq 'old result' -and
+            (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
+    }
     Click 'Use output as reference'
     Wait-ForHistoryText 'the picker keeps the reference and refuses a self-comparison' {
         (Find-Element $referenceHeading) -and !(Find-Element 'Compare with reference' $button).Current.IsEnabled

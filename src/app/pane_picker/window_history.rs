@@ -43,6 +43,7 @@ pub enum Action {
     Edit(Arc<()>, Edit),
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
+    SaveOutput(Arc<()>, Selection),
     Insert(Arc<()>, Selection),
     Copy(Arc<()>, Selection, CopyPart),
     Manual(Arc<()>, Selection),
@@ -212,7 +213,12 @@ impl Picker {
             .orientation(Orientation::Horizontal)
             .children((
                 copy,
-                copy_menu::view(self.launch.clone(), options, ctx.sender()),
+                copy_menu::view(
+                    self.launch.clone(),
+                    options,
+                    app.export.pending.is_none(),
+                    ctx.sender(),
+                ),
             ))
     }
 
@@ -723,6 +729,22 @@ impl TerminalApp {
                     picker.window_history.copy_notice = Some((target, notice));
                 }
                 self.focus_picker_input(0, ctx);
+            }
+            Action::SaveOutput(launch, target)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && self.export.pending.is_none()
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selected, _)| selected == target) =>
+            {
+                let Some(command) = self.history_result(target) else {
+                    self.search_window_history(None, ctx);
+                    return;
+                };
+                if let Some(text) = CopyPart::Output.nonempty_text(&command) {
+                    self.export_command_output(target.pane, target.link.id, text, ctx);
+                }
             }
             Action::Insert(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)

@@ -96,7 +96,7 @@ Press **Enter** to preview the selected capture here. **Back to search results**
 
 To copy a command, highlight a result and press **Ctrl+Shift+C** or choose **Copy selected command** beside the search box. You get the original command, including spacing and line breaks, even when you found it by searching its output. The search stays open. **Ctrl+C** still copies selected text in the search box.
 
-The arrow beside the copy icon opens **Copy output options**. Choose **Copy command output** for the whole retained capture, including its line breaks. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. Both actions keep the search open and work with results from other windows.
+The arrow beside the copy icon opens **Command output options**. Choose **Copy command output** or **Save output as text…** for the whole retained capture, including its line breaks. The suggested text filename includes the pane, command ID and local timestamp. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. These actions keep the search open and work with results from other windows.
 
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
 
@@ -116,7 +116,7 @@ To compare two results, select the baseline and press **Ctrl+Enter** or choose *
 
 Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.
 
-Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, and metadata for all result pages in order. The report records which matches came from output and counts results that expired before saving. When `all_windows` is true, each result includes the source window in `pane.window_id`. Use **Save output as text…** in an individual capture to save its output.
+Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, and metadata for all result pages in order. The report records which matches came from output and counts results that expired before saving. When `all_windows` is true, each result includes the source window in `pane.window_id`. Output text stays out of the JSON report.
 
 ## Terminal inspector
 

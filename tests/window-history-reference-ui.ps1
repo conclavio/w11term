@@ -55,7 +55,7 @@ try {
     (Picker-Search).GetCurrentPattern($value).SetValue('out:git')
     $null = Wait-Until 'git occurs only in commands, not in their output' {
         $copyAction = Find-Element 'Copy selected command' $button -Visible
-        $copyOptions = Find-Element 'Copy output options' $button -Visible
+        $copyOptions = Find-Element 'Command output options' $button -Visible
         $copyAction -and !$copyAction.Current.IsEnabled -and
         $copyOptions -and !$copyOptions.Current.IsEnabled -and
         (Find-Element 'No matching commands in this window') -and
@@ -77,12 +77,12 @@ try {
     }
     Click 'Previous output match'
     $null = Wait-Until 'previous wraps to the last match' { Find-Element $later $button }
-    Invoke-NativeMenuAction 'Copy output options' 'Copy matching output line'
+    Invoke-NativeMenuAction 'Command output options' 'Copy matching output line'
     $null = Wait-Until 'the picker copies the current occurrence beyond the long middle line' {
         (Read-ClipboardFixture) -ceq 'TRACE-KEY second' -and (Find-Element 'Copied matching line') -and
             (Find-Element $later $button -Visible)
     }
-    Invoke-NativeMenuAction 'Copy output options' 'Copy command output'
+    Invoke-NativeMenuAction 'Command output options' 'Copy command output'
     $null = Wait-Until 'the complete output includes the original line breaks and unpreviewed bytes' {
         (Read-ClipboardFixture) -ceq ('trace-key first' + "`r`n" + ('x' * 9000) + "`r`nTRACE-KEY second`r`n") -and
             (Find-Element 'Copied output') -and (Find-Element $later $button -Visible)
@@ -378,13 +378,13 @@ try {
         $copyAction = Find-Element 'Copy selected command' $button -Visible
         (Find-Element $match $button -Visible) -and $copyAction -and $copyAction.Current.IsEnabled
     }
-    Invoke-NativeMenuAction 'Copy output options' 'Copy matching output line'
+    Invoke-NativeMenuAction 'Command output options' 'Copy matching output line'
     $null = Wait-Until 'cross-window line copy uses original text and omits the line ending' {
         (Read-ClipboardFixture) -ceq $olderOutput -and
             (Picker-Search).GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
             (Find-Element $match $button -Visible)
     }
-    Invoke-NativeMenuAction 'Copy output options' 'Copy command output'
+    Invoke-NativeMenuAction 'Command output options' 'Copy command output'
     $null = Wait-Until 'cross-window output copy includes the line ending' {
         (Read-ClipboardFixture) -ceq ($olderOutput + "`r`n") -and (Find-Element 'Copied output')
     }
