@@ -259,6 +259,7 @@ pub(super) struct Panel {
     // specific pane and generation, including when splitting a shell.
     transport: Option<u64>,
     suspended_reading: Option<Box<Reading>>,
+    suspended_log: Option<Box<inventory::SharedLog>>,
     endpoint: Option<String>,
     expanded: [bool; 6],
     core_page: usize,
@@ -368,6 +369,7 @@ impl Panel {
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.transport = None;
         self.suspended_reading = None;
+        self.suspended_log = None;
         self.pending = None;
         self.reading = None;
         self.sampling = live_sampling::Schedule::default();
@@ -417,10 +419,18 @@ impl Panel {
 
     fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
         if self.transport == Some(transport) {
+            let log = self.suspended_log.take().or_else(|| {
+                self.inventory
+                    .as_mut()
+                    .and_then(inventory::Browser::take_shared_log)
+            });
             if let Some(reading) = self.suspended_reading.take() {
                 self.reading = Some(*reading);
             }
             self.reset_pane(Some(connection), Some(endpoint));
+            if let Some((inventory, log)) = self.inventory.as_mut().zip(log) {
+                inventory.restore_shared_log(*log);
+            }
         } else {
             self.select(Some(connection), Some(endpoint));
             self.transport = Some(transport);
@@ -431,6 +441,10 @@ impl Panel {
     // the old sample until we know whether the new pane reused its transport.
     fn suspend_live(&mut self) {
         self.suspended_reading = self.reading.take().map(Box::new);
+        self.suspended_log = self
+            .inventory
+            .as_mut()
+            .and_then(inventory::Browser::take_shared_log);
         self.pending = None;
         self.error = None;
         self.reset_pane(None, None);

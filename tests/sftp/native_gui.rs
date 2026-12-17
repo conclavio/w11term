@@ -675,6 +675,43 @@ async fn native_ssh_health_follows_shared_shells_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "follows one system journal across shared shells and retires it on a separate login"]
+async fn native_ssh_health_journal_follows_shared_shells_only() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    for (name, value) in [
+        ("pty-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        ("services-output", SERVICE_FILTER_FIXTURE),
+        ("system-journal-mode", "ok"),
+        ("system-journal-trace", ""),
+        ("system-journal-output", "kernel: recent journal entry\n"),
+        ("live-log-trace", ""),
+        ("live-log-output", "kernel: before the split\n"),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-shared-journal-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 3);
+    assert_follow_channels(root, pty.lines().next().unwrap(), 1);
+    let recent = fs::read_to_string(root.join("system-journal-trace")).unwrap();
+    assert_eq!(recent.lines().count(), 1, "{recent}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
 async fn native_ssh_health_samples_without_blocking_the_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));

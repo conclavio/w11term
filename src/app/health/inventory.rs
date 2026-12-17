@@ -114,6 +114,70 @@ mod tests {
     }
 
     #[test]
+    fn shared_journals_wait_for_transport_identity_and_retire_old_callbacks() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let sibling = Connection { pane: 2, ..first };
+        panel.select_live(first, "dev@host:22".into(), 12);
+        let mut browser = filtered_services(&mut panel.inventory_preferences);
+        open_journal(&mut browser, HostJournal::Kernel);
+        browser.started = true;
+        browser.list_loaded = true;
+        browser.log = Some(log::Document::new(log::Snapshot::new("driver")));
+        let old_visit = browser.visit.clone();
+        let old_document = browser.log.as_ref().unwrap().visit();
+        panel.inventory = Some(browser);
+        panel.suspend_live();
+        assert!(panel.inventory.as_ref().unwrap().log.is_none());
+        assert!(panel.suspended_log.is_some());
+        panel.select_live(sibling, "dev@host:22".into(), 12);
+        let restored = panel.inventory.as_mut().unwrap();
+        assert!(matches!(restored.host_journal(), Some(HostJournal::Kernel)));
+        assert!(!Arc::ptr_eq(&old_visit, &restored.visit));
+        assert!(!restored.log.as_ref().unwrap().matches_visit(&old_document));
+        assert!(restored.next_request().is_none());
+        assert_eq!(restored.query, "worker");
+        panel.suspend_live();
+        panel.select_live(first, "dev@host:22".into(), 13);
+        assert!(panel.suspended_log.is_none());
+        let independent = panel.inventory.as_ref().unwrap();
+        assert!(independent.listing() && independent.log.is_none() && independent.query.is_empty());
+    }
+
+    #[test]
+    fn shared_target_logs_reload_the_list_on_back_and_exclude_pane_specific_views() {
+        for (kind, target) in [
+            (
+                Kind::Systemd,
+                InventoryTarget::Service(ServiceUnit::parse_instance("ssh.service").unwrap()),
+            ),
+            (
+                Kind::Docker,
+                InventoryTarget::Container(ContainerId::parse("a".repeat(64)).unwrap()),
+            ),
+        ] {
+            let mut browser = Browser::new(kind);
+            browser.select_target_log(target, "source".into());
+            browser.started = true;
+            browser.log = Some(log::Document::new(log::Snapshot::new("tail")));
+            browser.direct = true;
+            assert!(browser.take_shared_log().is_none());
+            browser.direct = false;
+            browser.history.loaded = LogRange::around_sample(chrono::Utc::now());
+            assert!(browser.take_shared_log().is_none());
+            browser.history.loaded = None;
+            let mut sibling = Browser::new(kind);
+            sibling.restore_shared_log(*browser.take_shared_log().unwrap());
+            assert!(sibling.log.is_some() && sibling.next_request().is_none());
+            sibling.return_to_listing();
+            assert!(matches!(sibling.next_request(), Some(Request::Inventory(k)) if k == kind));
+        }
+    }
+
+    #[test]
     fn live_service_controls_reopen_with_a_fresh_read_and_ignore_old_events() {
         let mut prefs = Preferences::default();
         let mut first = filtered_services(&mut prefs);
@@ -1267,6 +1331,14 @@ struct JournalScan {
     capped: bool,
 }
 
+// Only the document and its read-only source may cross a pane boundary.
+// Return navigation, inventory rows and action reviews stay with their pane.
+pub(super) struct SharedLog {
+    kind: Kind,
+    selected: (LogSource, String),
+    document: log::Document,
+}
+
 pub(super) struct Browser {
     service_status: ServiceStatus,
     service_order: ServiceOrder,
@@ -1653,6 +1725,45 @@ impl Browser {
         } else {
             None
         }
+    }
+
+    pub(super) fn take_shared_log(&mut self) -> Option<Box<SharedLog>> {
+        if !self.started
+            || !self.permits_follow()
+            || self.direct
+            || self.process.is_some()
+            || self.return_browser.is_some()
+            || self.start_range.is_some()
+            || self.interval_services.is_some()
+            || self.compose_projects.is_some()
+            || self.return_label != "Back to Health"
+            || !matches!(
+                self.selected,
+                Some((LogSource::Host(..) | LogSource::Target(..), _))
+            )
+        {
+            return None;
+        }
+        if !self.log.as_mut()?.prepare_for_sibling() {
+            return None;
+        }
+        Some(Box::new(SharedLog {
+            kind: self.kind,
+            selected: self.selected.take()?,
+            document: self.log.take()?,
+        }))
+    }
+
+    pub(super) fn restore_shared_log(&mut self, log: SharedLog) {
+        if self.kind != log.kind || !self.listing() {
+            return;
+        }
+        self.loaded_filter = log.selected.0.journal_filter().cloned().unwrap_or_default();
+        self.selected = Some(log.selected);
+        self.log = Some(log.document);
+        // Reusing a live stream must not trigger a second snapshot request.
+        // list_loaded stays false so Back starts a fresh inventory read.
+        self.started = true;
     }
 
     pub(super) fn reset(&mut self, preferences: Option<&Preferences>) {

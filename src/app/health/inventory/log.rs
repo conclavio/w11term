@@ -457,6 +457,30 @@ impl Document {
         self.matches_visit(visit) && self.follow.is_none()
     }
 
+    pub(super) fn prepare_for_sibling(&mut self) -> bool {
+        if self.snapshot.index().is_some()
+            || self.search.is_some()
+            || self.results.request.is_some()
+            || self.page_request.is_some()
+        {
+            return false;
+        }
+        self.visit = Arc::new(());
+        self.search_id = log_text::next_view_id();
+        self.page_view.take();
+        self.end = ElementRef::new();
+        if let Some(follow) = &mut self.follow {
+            // Keep the original stream, pause rule, and popout subscriptions.
+            // A filter completion for the old visit can no longer be accepted.
+            follow.query_ticket = Arc::new(());
+            if let Some(filter) = &mut follow.filter {
+                filter.cancel_pending();
+            }
+            self.scroll_to_end = true;
+        }
+        true
+    }
+
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         // The stream replaces the buffer and can reuse its original line numbers.
         self.search_id = log_text::next_view_id();
@@ -519,6 +543,8 @@ impl Document {
             return;
         }
         let Some(update) = update else {
+            // A sibling may need to finish a canceled scan even on a quiet log.
+            self.scan_live_tail(ctx);
             return;
         };
         self.follow_sources = update.sources;
