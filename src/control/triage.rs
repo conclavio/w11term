@@ -1418,6 +1418,39 @@ impl Registry {
         Ok(receipt)
     }
 
+    pub(super) async fn ssh_process_threads(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+    ) -> Result<Value> {
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let sample = target.process_threads_sample(pid, started).await?;
+        let threads: Vec<_> = sample
+            .threads
+            .iter()
+            .map(|thread| {
+                json!({
+                    "tid": thread.tid,
+                    "thread_start_ticks": thread.started,
+                    "name": thread.name,
+                    "state": thread.state,
+                    "cpu_tenths_percent": thread.cpu_tenths_percent,
+                    "last_cpu": thread.last_cpu,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "process_pid": pid,
+            "process_start_ticks": started,
+            "interval_ms": sample.interval.as_millis(),
+            "partial": sample.partial,
+            "threads": threads,
+        }))
+    }
+
     pub(super) async fn ssh_process_memory_snapshot(
         &self,
         pane: u64,

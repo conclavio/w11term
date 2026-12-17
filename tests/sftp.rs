@@ -2788,9 +2788,11 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
-        #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# w11term-health-process-threads-v1")
-            && command.ends_with(b" w11term-health-process-threads 42 7 256")
+        if let Some(started) = std::str::from_utf8(command)
+            .ok()
+            .filter(|cmd| cmd.starts_with("/bin/sh -c '# w11term-health-process-threads-v1"))
+            .and_then(|cmd| cmd.rsplit_once(" w11term-health-process-threads 42 "))
+            .and_then(|(_, args)| args.strip_suffix(" 256"))
             && let Ok(mode) = fs::read_to_string(self.root.join("process-threads-mode"))
         {
             writeln!(
@@ -2801,12 +2803,24 @@ impl server::Handler for Peer {
                 "thread-probe {c}"
             )?;
             s.channel_success(c)?;
+            if started != "7" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 82)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            // TID 44 has increasing counters, but its new start time invalidates the delta.
             let body = concat!(
                 "w11term-health-process-threads-v1\t100\nsample\tbefore\t17.50\n",
                 "thread\t42\t7\t50\t4\tS\t3\tworker\nthread\t43\t8\t8\t12\tR\t2\thot worker\n",
                 "thread\t44\t8\t4\t8\tS\t1\treused before\ncoverage\tcomplete\n",
                 "sample\tafter\t18.50\nthread\t42\t7\t50\t4\tS\t3\tworker\n",
-                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t10\t1\tS\t1\treused after\n",
+                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t30\t1\tS\t1\treused after\n",
                 "coverage\tpartial\nend\n"
             );
             let body = if mode == "reused" {
@@ -4725,6 +4739,7 @@ impl russh_sftp::server::Handler for Files {
         Ok(handle)
     }
     async fn close(&mut self, id: u32, h: String) -> Result<Status, StatusCode> {
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("trace-directory-close").exists()
             && matches!(self.handles.get(&h), Some(Opened::Dir(_)))
         {
@@ -6092,6 +6107,53 @@ async fn packet_capture_verifies_review_and_sftp_bytes_before_acknowledging_clea
     );
     assert!(remote.path().join("pcap-verified").exists());
     assert!(registry.execute(stop(job), callback.clone()).await.is_err());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_process_threads_checks_the_connection_and_both_task_lifetimes() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    fs::write(remote.path().join("process-threads-mode"), "sample").unwrap();
+    let generation = pane.health_connection_generation().unwrap();
+    let registry = registry(&pane);
+    let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
+    let list = |generation: u64, process_start_ticks| {
+        Box::pin(registry.execute(
+            Request::SshProcessThreads {
+                pane: 1,
+                process_pid: 42.try_into().unwrap(),
+                process_start_ticks,
+                connection_generation: generation.try_into().unwrap(),
+            },
+            callback.clone(),
+        ))
+    };
+    let baseline = opens.load(Ordering::Relaxed);
+    let stale = list(generation + 1, 7).await.unwrap_err();
+    assert!(format!("{stale:#}").contains("authenticated SSH connection"));
+    assert_eq!(opens.load(Ordering::Relaxed), baseline);
+
+    let report = list(generation, 7).await.unwrap();
+    assert_eq!(report["pane"], 1);
+    assert_eq!(report["connection_generation"], generation);
+    assert_eq!(report["process_pid"], 42);
+    assert_eq!(report["process_start_ticks"], 7);
+    assert_eq!(report["interval_ms"], 1000);
+    assert_eq!(report["partial"], true);
+    assert_eq!(
+        report["threads"],
+        json!([
+            {"tid": 43, "thread_start_ticks": 8, "name": "hot worker", "state": "R",
+             "cpu_tenths_percent": 600, "last_cpu": 2},
+            {"tid": 42, "thread_start_ticks": 7, "name": "worker", "state": "S",
+             "cpu_tenths_percent": 0, "last_cpu": 3},
+            {"tid": 44, "thread_start_ticks": 18, "name": "reused after", "state": "S",
+             "cpu_tenths_percent": null, "last_cpu": 1}
+        ])
+    );
+    let reused = list(generation, 99).await.unwrap_err();
+    assert!(format!("{reused:#}").contains("PID now belongs to a different process"));
+    assert_eq!(opens.load(Ordering::Relaxed), baseline + 2);
     server.abort();
 }
 

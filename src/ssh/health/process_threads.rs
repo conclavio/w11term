@@ -87,7 +87,7 @@ impl Target {
         })
     }
 
-    async fn process_threads_sample(
+    pub(crate) async fn process_threads_sample(
         &self,
         pid: NonZeroU32,
         started: u64,

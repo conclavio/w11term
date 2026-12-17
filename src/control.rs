@@ -481,6 +481,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshProcessThreads {
+        pane: u64,
+        process_pid: std::num::NonZeroU32,
+        process_start_ticks: u64,
+        connection_generation: std::num::NonZeroU64,
+    },
     SshProcessMemorySnapshot {
         pane: u64,
         process_pid: std::num::NonZeroU32,
@@ -2888,6 +2894,19 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshProcessThreads {
+                pane,
+                process_pid,
+                process_start_ticks,
+                connection_generation,
+            } => {
+                self.ssh_process_threads(
+                    pane,
+                    connection_generation,
+                    (process_pid, process_start_ticks),
+                )
+                .await
+            }
             Request::SshProcessMemorySnapshot {
                 pane,
                 process_pid,
@@ -4314,6 +4333,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::SshHealthRecord { .. }
             | Request::SshDescriptorRecord { .. }
             | Request::SshProcessStorageRecord { .. }
+            | Request::SshProcessThreads { .. }
             | Request::SshProcessMemorySnapshot { .. }
             | Request::SshProcessMemoryRecord { .. }
             | Request::WaitForText { .. }

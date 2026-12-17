@@ -6,6 +6,7 @@
 - [Open SSH diagnostics](#open-ssh-diagnostics)
   - [Check diagnostic tools](#check-diagnostic-tools)
   - [List saved diagnostics](#list-saved-diagnostics)
+- [Find busy Linux threads](#find-busy-linux-threads)
 - [Capture and compare process memory](#capture-and-compare-process-memory)
 - [Open process I/O, logs and reports](#open-process-io-logs-and-reports)
 
@@ -153,6 +154,38 @@ Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or
 Add `--compare-with AFTER` to either command to compare two independently saved handle snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
 
 Use `open-diagnostic --window ID --kind health-process-memory --file REPORT` or launch `w11term --open-health-process-memory REPORT` to reopen a **Save process memory report…** file offline. The version 1 `w11term-ssh-process-memory` JSON contains the verified SSH endpoint, PID, Linux start tick, original sample timestamp with its Windows offset, and a `stale` flag. The `reading` field embeds the versioned probe response, preserving its units, unavailable counters, exact cgroup path bytes, and measured zero values.
+
+## Find busy Linux threads
+
+Use `ssh-process-threads` to get the same one-second CPU sample as [Inspect process threads](../guide/processes.md#threads-and-storage-io). This uses a separate SSH channel and leaves the shell and keyboard focus alone. Start with `ssh-health-snapshot --processes` so a reconnect or a reused process ID stops the request.
+
+```powershell
+$ctl = '.\w11term-cli.exe'
+$instance = 12345  # Windows w11term PID
+$pane = 1
+$health = (& $ctl --pid $instance ssh-health-snapshot --pane $pane --processes | ConvertFrom-Json).result
+$proc = $health.snapshot.processes.entries | Where-Object pid -eq 4242
+if (!$proc) { throw 'Select a PID from the current snapshot' }
+$scan = (& $ctl --pid $instance ssh-process-threads --pane $pane --connection-generation $health.connection_generation --process-pid $proc.pid --process-start-ticks $proc.start_ticks | ConvertFrom-Json).result
+if (!$scan) { throw 'Refresh the process list and check the connection' }
+$scan.threads | Format-Table tid, name, state, cpu_tenths_percent, last_cpu, thread_start_ticks
+```
+
+The pipe request takes `pane`, `connection_generation`, `process_pid` and `process_start_ticks`. The reply includes the same fields, `interval_ms`, `partial` and up to 256 threads sorted by CPU usage. A value of 1000 means one logical CPU. A null value means there was no comparable reading, as can happen when a TID is reused. A partial scan can miss a busy worker.
+
+Before [tracing one thread](syscalls.md#capture-linux-syscalls), check the preview against the exact row you chose. If the IDs or start times change, discard the preview.
+
+```powershell
+$worker = $scan.threads | Where-Object tid -eq 4251
+if (!$worker) { throw 'Choose a thread from this sample' }
+$plan = (& $ctl --pid $instance preview-syscall-capture --pane $pane --attach-pid $scan.process_pid --attach-tid $worker.tid --seconds 10 | ConvertFrom-Json).result.plan
+if (!$plan -or $plan.connection_generation -ne $scan.connection_generation -or
+    $plan.options.target_pid -ne $scan.process_pid -or $plan.options.target_tid -ne $worker.tid -or
+    $plan.process_start_ticks -ne $scan.process_start_ticks -or $plan.thread_start_ticks -ne $worker.thread_start_ticks) {
+    throw 'Refresh the thread list before tracing'
+}
+$plan.strace_arguments
+```
 
 ## Capture and compare process memory
 
