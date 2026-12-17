@@ -3,7 +3,7 @@ use crate::app::openrouter_assistance::packets::Origin as PacketOrigin;
 use chrono::{DateTime, Local, TimeZone};
 use diagnostics::install::{Location, Offer};
 use std::{
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
 };
@@ -14,8 +14,8 @@ use w11term::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
         PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPair,
         PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketCaptureInterfaces,
-        PacketCapturePlan, PacketConversationEndpoints, ToolUnavailable, ip_protocol_label,
-        open_capture_comparison_in_wireshark, open_capture_in_wireshark,
+        PacketCapturePlan, PacketCaptureScope, PacketConversationEndpoints, ToolUnavailable,
+        ip_protocol_label, open_capture_comparison_in_wireshark, open_capture_in_wireshark,
         open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
         verify_packet_capture_report,
     },
@@ -361,7 +361,7 @@ pub(super) struct Panel {
 #[derive(Clone, Copy)]
 struct HealthSource {
     connection: flame_graph::Connection,
-    network_namespace: Option<NonZeroU64>,
+    scope: Option<PacketCaptureScope>,
 }
 
 fn message(action: Action) -> Message {
@@ -626,7 +626,7 @@ impl Panel {
             // to a different pane or a later SSH generation.
             self.health_source = Some(HealthSource {
                 connection: source,
-                network_namespace: None,
+                scope: None,
             });
         }
         self.status = if list.interfaces.is_empty() {
@@ -646,13 +646,16 @@ impl Panel {
                 .is_none_or(|source| active == Some(source.connection))
     }
 
-    fn network_namespace(&self) -> Option<NonZeroU64> {
-        self.health_source
-            .and_then(|source| source.network_namespace)
+    fn capture_scope(&self) -> Option<PacketCaptureScope> {
+        self.health_source.and_then(|source| source.scope)
+    }
+
+    fn is_socket_capture(&self) -> bool {
+        matches!(self.capture_scope(), Some(PacketCaptureScope::Socket(_)))
     }
 
     fn source_hint(&self) -> &'static str {
-        if self.network_namespace().is_some() {
+        if self.is_socket_capture() {
             HEALTH_SOCKET_PANE_HINT
         } else {
             HEALTH_INTERFACE_PANE_HINT
@@ -869,7 +872,7 @@ impl Panel {
             ),
         ]);
         let mut review_details = Vec::new();
-        if self.network_namespace().is_some() {
+        if self.is_socket_capture() {
             fields.push(KeyedView::new(
                 "new-capture",
                 button("Start a new capture", idle, || Action::NewCapture),
@@ -883,6 +886,15 @@ impl Panel {
                 || "No packet limit".into(),
                 |count| format!("Packet ceiling {count}"),
             );
+            if let Some(PacketCaptureScope::Interface(index)) = self.capture_scope() {
+                review_details.push(text(
+                    "health-interface",
+                    format!(
+                        "SSH Health interface {} · Linux index {index}",
+                        plan.options.interface
+                    ),
+                ));
+            }
             review_details.extend([
                 text(
                     "endpoint",
@@ -1577,8 +1589,14 @@ impl TerminalApp {
         &mut self,
         source: flame_graph::Connection,
         name: String,
+        index: NonZeroU32,
     ) {
-        self.open_health_capture(source, name, String::new(), None);
+        self.open_health_capture(
+            source,
+            name,
+            String::new(),
+            PacketCaptureScope::Interface(index),
+        );
     }
 
     pub(super) fn open_health_socket_capture(
@@ -1587,7 +1605,12 @@ impl TerminalApp {
         filter: String,
         namespace: NonZeroU64,
     ) {
-        self.open_health_capture(source, "any".into(), filter, Some(namespace));
+        self.open_health_capture(
+            source,
+            "any".into(),
+            filter,
+            PacketCaptureScope::Socket(namespace),
+        );
     }
 
     fn open_health_capture(
@@ -1595,7 +1618,7 @@ impl TerminalApp {
         source: flame_graph::Connection,
         name: String,
         filter: String,
-        network_namespace: Option<NonZeroU64>,
+        scope: PacketCaptureScope,
     ) {
         if self.profile_connection() != Some(source) || self.packet_capture.pending.is_some() {
             return;
@@ -1611,7 +1634,7 @@ impl TerminalApp {
         };
         panel.health_source = Some(HealthSource {
             connection: source,
-            network_namespace,
+            scope: Some(scope),
         });
         panel.discovery = None;
         panel.interfaces = None;
@@ -1731,7 +1754,7 @@ impl TerminalApp {
                 panel.status = None;
                 let _ = panel.interface_input.request_bring_into_view();
             }
-            Action::NewCapture if panel.network_namespace().is_some() => {
+            Action::NewCapture if panel.is_socket_capture() => {
                 panel.inputs = Inputs::default();
                 panel.health_source = None;
                 panel.review = None;
@@ -1750,7 +1773,7 @@ impl TerminalApp {
                 };
                 if *current != value {
                     *current = value;
-                    if matches!(field, Field::Interface) && panel.network_namespace().is_none() {
+                    if matches!(field, Field::Interface) && !panel.is_socket_capture() {
                         panel.health_source = None;
                         panel.discovery = None;
                     }
@@ -1772,7 +1795,7 @@ impl TerminalApp {
                 {
                     panel.discovery = None;
                     panel.inputs.interface = name;
-                    if panel.network_namespace().is_none() {
+                    if !panel.is_socket_capture() {
                         panel.health_source = None;
                     }
                     panel.review = None;
@@ -2162,9 +2185,9 @@ impl TerminalApp {
             }
         };
         let ticket = panel.begin("Reviewing the packet capture…");
-        let namespace = panel.network_namespace();
+        let scope = panel.capture_scope();
         work(ctx, ticket, move || {
-            match target.preview_scoped_packet_capture_blocking(options, namespace) {
+            match target.preview_bound_packet_capture_blocking(options, scope) {
                 Ok(plan) => Ok(Some(Outcome::Reviewed(source.pane, Box::new(plan)))),
                 Err(error) => error
                     .downcast::<ToolUnavailable>()

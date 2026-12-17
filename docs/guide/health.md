@@ -62,7 +62,9 @@ When a recent error or drop is still in history, expand **Network** and select *
 
 In recent or saved history, use **Jump to peak** to find the highest RX or TX error or drop count. The menu only lists counters with increases. Ties open the most recent interval. You can compare the spike with CPU, memory and traffic, pin a baseline or drag across a range. Older files without packet counters still show throughput.
 
-Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
+Choose **Capture packets on** beside an interface to open a fresh capture draft. This shortcut requires a literal device name and a known Linux interface index. **Review packet capture** shows the index and checks it on the original SSH connection. **Capture and save…** checks again before starting. If a device disappears or its name now belongs to a different index, return to **SSH Health → Network** and select the current device.
+
+Editing the filter, duration or size limits keeps the same device selected. Changing the interface or loading saved settings starts a fresh selection. Saved settings omit the host-specific index so you can reuse them elsewhere.
 
 Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI limits on packet counts and original bytes across saved captures. [Packet comparison limits](../control/packets.md#check-packet-comparison-limits)
 

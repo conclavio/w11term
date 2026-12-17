@@ -12,6 +12,7 @@ $selection = [System.Windows.Automation.SelectionPattern]::Pattern
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $save = 'Capture and save' + [char]0x2026
 $review = 'Review packet capture'
+$pinned = 'SSH Health interface lo ' + [char]0xb7 + ' Linux index 1'
 
 function Click-Capture([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -83,7 +84,18 @@ try {
     Click-Capture $review
     $null = Wait-Until 'the explicit review permits saving on its source connection' {
         $saveButton = Find-Element $save $button
-        $saveButton -and $saveButton.Current.IsEnabled
+        $saveButton -and $saveButton.Current.IsEnabled -and (Find-Element $pinned)
+    }
+    $field = Wait-Until 'editable capture filter' { Find-Element 'Capture filter (optional)' $edit }
+    $field.GetCurrentPattern($value).SetValue('udp and dst port 4321')
+    $null = Wait-Until 'editing only the filter invalidates the review' {
+        $reviewButton = Find-Element $review $button
+        $reviewButton -and $reviewButton.Current.IsEnabled -and !(Find-Element $save $button)
+    }
+    Click-Capture $review
+    $null = Wait-Until 'the filtered review keeps the original Health interface index' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and $saveButton.Current.IsEnabled -and (Find-Element $pinned)
     }
 
     $null = Control @('focus-pane','--pane',"$other")
@@ -101,7 +113,7 @@ try {
     Click-Capture $review
     $null = Wait-Until 'a new plan is reviewed on the current connection' {
         $saveButton = Find-Element $save $button
-        $saveButton -and $saveButton.Current.IsEnabled
+        $saveButton -and $saveButton.Current.IsEnabled -and !(Find-Element $pinned)
     }
     $null = Control @('focus-pane','--pane',"$sourcePane")
     Wait-Focus $sourcePane
@@ -152,7 +164,7 @@ try {
     Click-Capture $review
     $null = Wait-Until 'the socket draft must pass explicit review' {
         $saveButton = Find-Element $save $button
-        $saveButton -and $saveButton.Current.IsEnabled
+        $saveButton -and $saveButton.Current.IsEnabled -and !(Find-Element $pinned)
     }
     Click-Capture $save
     $dialog = Wait-Until 'destination for the reviewed capture' { Find-OwnedDialog 'Save packet capture' }

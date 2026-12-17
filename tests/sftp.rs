@@ -3542,15 +3542,14 @@ impl server::Handler for Peer {
                 s.close(c)?;
             } else {
                 let ring = args.rsplit_once(" w11term-ring-v1 ");
+                // The quoted job precedes optional unquoted namespace and
+                // interface-index tags. The ring worker is itself quoted.
                 let job = ring
                     .map_or(args, |(prefix, _)| prefix)
-                    .split(" w11term-netns-v1 ")
-                    .next()
-                    .unwrap()
-                    .rsplit_once(' ')
-                    .unwrap()
-                    .1
-                    .trim_matches('\'');
+                    .split_ascii_whitespace()
+                    .rev()
+                    .find_map(|word| word.strip_prefix('\'')?.strip_suffix('\''))
+                    .unwrap();
                 anyhow::ensure!(
                     job.len() == 32 && job.bytes().all(|byte| byte.is_ascii_hexdigit())
                 );

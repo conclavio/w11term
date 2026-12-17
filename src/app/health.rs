@@ -95,7 +95,7 @@ pub enum Action {
         Result<Option<Box<process_storage_history::Loaded>>, String>,
     ),
     ProcessStorageHistory(process_storage_history::HistoryAction),
-    CaptureInterface(flame_graph::Connection, String),
+    CaptureInterface(flame_graph::Connection, network::InterfaceId),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
@@ -1345,7 +1345,7 @@ impl TerminalApp {
             Action::ProcessStorageHistory(action) => {
                 self.process_storage_history_action(action, ctx)
             }
-            Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
+            Action::CaptureInterface(source, id) => self.capture_health_interface(source, id),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::OpenOomJournal(request) => {

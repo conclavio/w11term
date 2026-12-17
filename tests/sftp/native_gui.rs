@@ -1971,15 +1971,22 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
     let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
     let inspections: Vec<_> = reviews.lines().collect();
-    assert_eq!(inspections.len(), 3, "{reviews}");
-    assert!(inspections[0].starts_with("inspect 'lo' "), "{reviews}");
-    assert!(inspections[1].starts_with("inspect 'eth0' "), "{reviews}");
-    assert!(inspections[2].starts_with("inspect 'lo' "), "{reviews}");
+    let [initial, filtered, edited, socket] = inspections.as_slice() else {
+        panic!("Expected four explicit packet reviews: {reviews}");
+    };
+    for pinned in [initial, filtered] {
+        assert!(pinned.starts_with("inspect 'lo' "), "{reviews}");
+        assert!(pinned.ends_with(" w11term-ifindex-v1 1"), "{reviews}");
+    }
+    assert!(filtered.contains("'udp and dst port 4321'"), "{reviews}");
+    assert!(edited.starts_with("inspect 'eth0' "), "{reviews}");
+    assert!(edited.ends_with(" '' ''"), "{reviews}");
+    assert!(socket.starts_with("inspect 'lo' "), "{reviews}");
     assert!(
-        inspections[2].contains("dst host 192.0.2.1 and dst port 49153"),
+        socket.contains("dst host 192.0.2.1 and dst port 49153"),
         "{reviews}"
     );
-    assert!(inspections[2].ends_with("w11term-netns-v1 42"), "{reviews}");
+    assert!(socket.ends_with(" '' '' w11term-netns-v1 42"), "{reviews}");
     assert!(!root.join("pcap-started").exists());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     server.abort();

@@ -45,14 +45,36 @@ require_tmpfs=$7 root=$8 filter=$9
 shift 9
 expected_mount=$1 job=$2
 shift 2
+expected_ifindex=
 if [[ ${1:-} == w11term-netns-v1 ]]; then
     namespace=$2
     shift 2
     [[ $namespace =~ ^[0-9]+$ && $(readlink /proc/self/ns/net) == "net:[$namespace]" ]] \
         || fail 'The socket network namespace changed. Select the socket again in SSH Health.'
+elif [[ ${1:-} == w11term-ifindex-v1 ]]; then
+    expected_ifindex=${2:-}
+    # Health selects a literal Linux device. tcpdump interprets "any" and
+    # all-digit names as selectors, and the name must be one sysfs component.
+    [[ $interface =~ ^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,14}$ && $interface != any &&
+       ! $interface =~ ^[0-9]+$ && $expected_ifindex =~ ^[1-9][0-9]*$ ]] \
+        || fail 'Invalid interface selection. Select the interface again in SSH Health.'
+    shift 2
 fi
+check_interface() {
+    local actual
+    [[ -n $expected_ifindex ]] || return 0
+    if ! IFS= read -r actual 2>/dev/null < "/sys/class/net/$interface/ifindex" ||
+       [[ $actual != "$expected_ifindex" ]]; then
+        fail 'The network interface changed. Select the interface again in SSH Health.'
+    fi
+}
+check_interface
 slots=0
-if [[ ${1:-} == w11term-ring-v1 ]]; then slots=$2 ring_worker=$3; fi
+if [[ ${1:-} == w11term-ring-v1 && $# == 3 ]]; then
+    slots=$2 ring_worker=$3
+elif (( $# )); then
+    fail 'Invalid packet capture scope or rolling options.'
+fi
 for tool in flock mkdir stat df tail getent sha256sum mkfifo head cat wc rm; do
     command -v "$tool" >/dev/null || fail "Packet capture requires $tool."
 done
@@ -103,6 +125,7 @@ else
     [[ -w $home ]] || fail 'The account home must be writable to create the packet capture lock.'
 fi
 if [[ $mode == inspect ]]; then
+    check_interface
     timeout -k 1s 4s tcpdump "${args[@]}" -d -- "${expression[@]}" >/dev/null
     printf 'w11term-packet-plan-v1\t%s\t%s\t%s\n' "$mount_kind" "$mount_id" "$root"
     exit 0
@@ -166,6 +189,8 @@ else
 fi
 packet_limit=()
 if [[ $count != 0 ]]; then packet_limit=(-c "$count"); fi
+# Acquiring the lease and preparing storage can outlive the selected device.
+check_interface
 (
     ulimit -f "$budget_kib"
     ulimit -c 0
