@@ -1529,6 +1529,9 @@ mod tests {
 
     #[tokio::test]
     async fn command_alerts_return_status_without_text_or_acknowledgement() {
+        use wezterm_term::FinalTermSemanticPrompt::{
+            CommandStatus, MarkEndOfInputAndStartOfOutput,
+        };
         let registry = Registry::default();
         let inbox = Inbox::new(|| {});
         registry.set_inbox(inbox.clone());
@@ -1536,11 +1539,30 @@ mod tests {
         events.connect_inbox(7, "Private server", &inbox);
         events.push(
             "notification",
-            json!({"title":"exit:failed", "exit_code":2}),
+            json!({"title":"exit:failed", "exit_code":2, "command_id":99, "connection_generation":8}),
         );
         events.push("command-finished", json!({"exit_code":null}));
-        events.push("command-finished", json!({"exit_code":0}));
-        events.push("command-finished", json!({"exit_code":17}));
+        events.push("command-finished", json!({"exit_code":0, "command_id":99}));
+        events.command_stream(Some(4));
+        assert!(events.set_command_watch(true));
+        let now = std::time::Instant::now();
+        events.semantic_prompt_at(
+            &MarkEndOfInputAndStartOfOutput {
+                aid: None,
+                command: None,
+            },
+            None,
+            now,
+        );
+        events.semantic_prompt_at(
+            &CommandStatus {
+                aid: None,
+                status: Some(17),
+            },
+            Some(31),
+            now,
+        );
+        events.command_stream(Some(5));
         let request = |filter: &str| {
             serde_json::from_value::<Request>(json!({
                 "verb":"list-alerts","window_id":1,"pane":7,"filter":filter
@@ -1554,6 +1576,10 @@ mod tests {
         let alerts = result["alerts"].as_array().unwrap();
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0]["exit_code"], 17);
+        assert_eq!(alerts[0]["command_id"], 31);
+        assert_eq!(alerts[0]["connection_generation"], 4);
+        assert!(alerts[0].get("command").is_none());
+        assert!(alerts[0].get("output").is_none());
         assert!(alerts[0].get("source").is_none());
         assert!(alerts[0].get("message").is_none());
         let result = registry
@@ -1565,6 +1591,10 @@ mod tests {
         assert_eq!(alerts[1]["exit_code"], 0);
         assert_eq!(alerts[2].get("exit_code"), Some(&Value::Null));
         assert!(alerts[3].get("exit_code").is_none());
+        for alert in &alerts[1..] {
+            assert!(alert.get("command_id").is_none());
+            assert!(alert.get("connection_generation").is_none());
+        }
     }
 
     #[tokio::test]

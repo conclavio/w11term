@@ -1469,7 +1469,7 @@ impl Events {
     }
 
     #[cfg(test)]
-    fn semantic_prompt_at(
+    pub(crate) fn semantic_prompt_at(
         &self,
         marker: &wezterm_term::FinalTermSemanticPrompt,
         completed: Option<u64>,

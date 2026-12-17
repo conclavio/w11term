@@ -69,6 +69,16 @@ The `category` identifies the event type for the inbox filter. Values are `bell`
 
 Command alerts include `exit_code` even without `--include-text`. Filter with `exit:failed` for nonzero codes, `exit:0` for success, a specific code such as `exit:137`, or `exit:unknown` for a null status. Other categories omit this field. Only [commands that trigger an alert](../guide/alerts.md#watch-output-commands-and-disconnections) appear here.
 
+When the shell markers identify a capture, the alert also includes `command_id` and `connection_generation`. Pass both with the alert’s `pane` to [`get-command`](commands.md) to read the original output even if a later command has finished. Listing alerts never includes the captured command line or output. An unpaired alert omits both IDs. If the pane closed, reconnected or evicted the capture, treat the result as unavailable. Never retry with a newer generation.
+
+```powershell
+$inbox = & $ctl --pid 12345 list-alerts --window 2 --filter exit:failed | ConvertFrom-Json
+$alert = $inbox.alerts | Where-Object { $null -ne $_.command_id } | Select-Object -First 1
+if ($alert) {
+    & $ctl --pid 12345 get-command --pane $alert.pane --id $alert.command_id --connection-generation $alert.connection_generation
+}
+```
+
 Without `--timeout`, the command returns immediately, including when the list is empty. With `--timeout` (1–3600 seconds), it returns as soon as any retained alert matches, including a match already present. Combine it with `--after-arrival` to wait for a later alert. A change to read status or a pane moving into the selected tab can also make a retained alert match. The result is a snapshot and short-lived notices can expire before you see them.
 
 The wait resolves the window once. Renaming it keeps the wait on the original window. Closing it or reaching the deadline returns an error. Unrelated activity does not extend the deadline. Direct clients can send `{"verb":"list-alerts","window_id":2,"unread":true,"filter":"type:ssh","timeout_seconds":30}`.

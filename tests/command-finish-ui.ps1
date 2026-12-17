@@ -245,13 +245,25 @@ try {
     Send-PeerOutput 'not-rearmed'
     Assert-CompletionCodes @(17)
     if ((Read-ActiveShellPid 'shell-during') -ne $shellPid) { throw 'The notification interrupted PowerShell' }
-    $first = (Control @('list-commands','--pane',"$remote")).commands | Where-Object exit_code -eq 17
+    $history = Control @('list-commands','--pane',"$remote")
+    $first = $history.commands | Where-Object exit_code -eq 17
     if ($first.command -cne $buildCommand) { throw 'Completion did not preserve the original SSH command' }
     $owner = (Control @('list-windows')).windows[0].window_id
     $failures = (Control @('list-alerts','--window',"$owner",'--pane',"$remote",'--filter','exit:failed','--unread')).alerts
     if ($failures.Count -ne 1 -or $failures[0].exit_code -ne 17 -or $failures[0].PSObject.Properties['message']) {
         throw 'Expected exactly one failed command with its numeric exit code and no message text'
     }
+    $alert = $failures[0]
+    if ($alert.command_id -ne $first.id -or $alert.connection_generation -ne $history.connection_generation) {
+        throw 'The alert did not retain the original command identity'
+    }
+    $linked = Control @('get-command','--pane',"$($alert.pane)",'--id',"$($alert.command_id)",
+        '--connection-generation',"$($alert.connection_generation)")
+    if ($linked.command -cne $buildCommand -or $linked.exit_code -ne 17 -or
+        !$linked.output.Contains('preview-update') -or $linked.output.Contains('not-rearmed')) {
+        throw 'The alert must retrieve the original failed command even after a later success'
+    }
+    Wait-Focus $local
     Run-Palette 'Find alert'
     $editor = Wait-PickerEditor 'Search alerts' 'search failed commands while PowerShell is active'
     $filter = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)

@@ -93,6 +93,12 @@ impl AlertList {
             row["category"] = json!(notice.category);
             if notice.category == NoticeCategory::Command {
                 row["exit_code"] = json!(notice.exit_code);
+                // Use the immutable pair captured at completion. The pane may
+                // have reconnected and reused a command ID since this alert.
+                if let Some(link) = notice.command {
+                    row["command_id"] = link.id.into();
+                    row["connection_generation"] = link.generation.into();
+                }
             }
             row["timestamp_ms"] = notice.received_at.timestamp_millis().into();
             row["received_at"] = notice
