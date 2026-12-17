@@ -27,9 +27,22 @@ function Open-Peak([string]$Name, [string[]]$Unavailable, [string]$Source = 'Sys
     $scroll = @{ scroll = $null }
     $triggerName = $Menu
     $triggerType = $button
+    $latest = $Menu -eq $latestMenu
     $reveal = {
         $trigger = Find-Element $triggerName $triggerType
-        if ($trigger) { Move-NativeControlIntoView $trigger $scroll -HalfPage }
+        if (!$trigger -or !$trigger.Current.IsEnabled -or !$trigger.Current.IsOffscreen) { return }
+        if ($latest) {
+            # The latest interval is the final row. Its journal button is
+            # on the left, while the comparison can also scroll horizontally
+            # to bring a focused budget field into view.
+            $viewport = Find-NativeVerticalScroll $trigger
+            if ($viewport) {
+                $left = if ($viewport.Current.HorizontallyScrollable) { 0 } else { -1 }
+                $viewport.SetScrollPercent($left, 100)
+            }
+            return
+        }
+        Move-NativeControlIntoView $trigger $scroll -HalfPage
     }.GetNewClosure()
     $choice = Get-NativeMenuAction $triggerName "$Name${dot}$Source" -VisibleItem -Reveal $reveal
     foreach ($peak in $Unavailable) {
