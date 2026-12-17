@@ -415,6 +415,11 @@ impl Panel {
 
     fn take_shared_view(&mut self) -> Option<SharedView> {
         if let Some(inventory) = &mut self.inventory {
+            // A change finishes on its original pane. Let a sibling load
+            // fresh inventory instead of keeping the pre-change details.
+            if self.inventory_control.busy() {
+                return None;
+            }
             return inventory.take_shared_view().map(SharedView::Inventory);
         }
         self.take_shared_process().map(SharedView::Process)

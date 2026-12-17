@@ -638,6 +638,87 @@ const SERVICE_FILTER_FIXTURE: &str = concat!(
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps the systemd timer filter and selected calendar across sibling SSH shells"]
+async fn native_ssh_health_keeps_shared_timers() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    let timers = r#"[{"unit":"cache-refresh.timer","activates":["cache.service"]}]"#;
+    for (name, value) in [
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            concat!(
+                "w11term-systemd-services-v1\nloaded\nworker.service loaded active running Worker\n",
+                "cache.service loaded active running Cache\ninstalled\ncache.service enabled enabled\nend\n",
+            ),
+        ),
+        ("systemd-timers-mode", "ok"),
+        ("systemd-timers-output", timers),
+        (
+            "systemd-timer-files-output",
+            "backup-inactive.timer disabled enabled\ncache-refresh.timer enabled enabled\n",
+        ),
+        ("systemd-timer-details-mode", "ok"),
+        ("timer-calendar-mode", "ok"),
+        ("timer-calendar-trace", ""),
+        ("timer-control-mode", "hold"),
+        ("timer-control-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let properties = concat!(
+        "Id=cache-refresh.timer\nLoadState=loaded\nDescription=Fixture cache schedule\n",
+        "ActiveState=active\nSubState=waiting\nUnitFileState=enabled\n",
+        "TimersCalendar={ OnCalendar=Mon *-*-* 02:00:00 America/Los_Angeles ; next_elapse=n/a }\n",
+        "TimersCalendar={ OnCalendar=Sat *-*-* 04:00:00 ; next_elapse=n/a }\n",
+    );
+    fs::write(
+        root.join("systemd-timer-details-output"),
+        format!("{timers}\n--w11term-timer-properties--\n{properties}"),
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-health-shared-timers-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let reads = fs::read_to_string(root.join("services-trace")).unwrap();
+    let kinds: Vec<_> = reads
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "services",
+            "timers",
+            "timer-scope",
+            "timer-details",
+            "services"
+        ],
+        "{reads}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("timer-calendar-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert!(
+        fs::read(root.join("timer-control-trace"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "keeps inspected units and their filtered dependency path across shared SSH shells"]
 async fn native_ssh_health_keeps_shared_service_dependencies() {
     let accepted = Arc::new(AtomicUsize::new(0));

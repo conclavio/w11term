@@ -51,6 +51,8 @@ Choose **Inspect schedule** on a concrete timer to see its calendar and elapsed-
 
 Choose **Preview calendar** to calculate up to five upcoming occurrences of an inspected calendar rule. Choose a rule when the timer has more than one. The SSH host evaluates the rule with its system timezone or the timezone named in the rule, and Windows displays the results with the offset in effect at each occurrence. Accuracy windows, random delays, and other trigger rules can affect when systemd actually fires the timer. [systemd-analyze calendar](https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html)
 
+When you open **Timers** from the service list, switching between shells on that SSH connection keeps the loaded timer list, filter, inspected schedule and selected calendar preview. Use **Refresh** to recalculate the dates. If a read or change is still running, the other pane opens a fresh service list.
+
 Use `ssh-health-timers` and `ssh-health-timer` with `w11term-cli` to read the inventory, inspect a named unit, or preview a calendar rule on an existing SSH pane. [Timer control commands](../control/services.md#list-and-inspect-systemd-timers)
 
 From **Service details**, choose **Activating timers** to see the loaded timers systemd reports for that service’s canonical unit. Inspect a timer from the results, then use **Back to timers** and **Back to service details** to return to the original service. [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)

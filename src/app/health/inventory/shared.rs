@@ -11,6 +11,7 @@ pub(in crate::app::health) struct SharedView {
 enum Content {
     Log(Box<SharedLog>),
     Activity(Box<docker_activity::History>),
+    Timers(Box<timers::Picker>),
     Inspection {
         current: Box<inspection::Inspection>,
         path: Vec<inspection::Inspection>,
@@ -102,6 +103,16 @@ impl Browser {
             }
         } else if self.pending() {
             return None;
+        } else if self.timers.is_some() {
+            if self.kind != Kind::Systemd
+                || !self.listing()
+                || self.compose_projects.is_some()
+                || !self.inspection_path.is_empty()
+                || !self.timers.as_mut()?.prepare_for_sibling()
+            {
+                return None;
+            }
+            Content::Timers(Box::new(self.timers.take()?))
         } else if let Some(activity) = &self.docker_activity {
             if self.kind != Kind::Docker || self.shows_compose_services() {
                 return None;
@@ -155,6 +166,7 @@ impl Browser {
             self.page = location.page;
         }
         match view.content {
+            Content::Timers(timers) => self.timers = Some(*timers),
             Content::Inspection { current, path } => {
                 self.inspection = Some(*current);
                 self.inspection_path = path;
