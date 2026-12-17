@@ -100,9 +100,11 @@ Choose **Inspect peak thread CPU** beside the sample time to pause at the busies
 
 Use the arrows to step through measured samples in time order, skipping missed probes. Each list shows the names, states and CPU usage recorded at that time, ranked by that sample’s CPU usage. **Return to latest threads** restores the latest list and sort order while keeping the watch paused. Browsing the readings sends no SSH requests.
 
-**Pause thread CPU history** freezes the charts. **Resume thread CPU history** continues with a fresh measurement. A probe error or three consecutive timeouts stop the watch and leave the last reading visible. Leaving the thread inspector ends the watch.
+**Pause thread CPU history** freezes the charts. **Resume thread CPU history** continues with a fresh measurement. A probe error or three consecutive timeouts stop the watch and leave the last reading visible. Returning to process details ends the watch. Opening a capture draft suspends sampling until you return.
 
 To investigate what a busy worker is doing, choose **Trace only TID** beside its current reading. If you’re looking at an older spike, choose **Return to latest threads** first. The draft fixes the SSH connection, process ID and thread ID. Choose the duration and limits, then **Review syscall capture**. A changed process or thread needs a fresh selection.
+
+To see where the whole process spends CPU time, choose **Profile this process** beside the PID on the latest thread sample. The flame graph draft targets the process ID, even if you filtered the list to one thread. Review the capture before recording. Use **Back** to return to the same thread filter and CPU history.
 
 **Trace and save…** starts [a single-thread trace](../control/syscalls.md) after you accept the destination. Other threads and child processes stay out of the trace. Use **Back** in the viewer to return to the chart and its filter. A paused watch stays paused. To trace the worker again, select it from the current list.
 

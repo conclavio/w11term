@@ -1785,7 +1785,7 @@ impl TerminalApp {
                 ctx,
             ));
         } else if let Some(tool) = process_tool {
-            body.extend(tool.view(self.can_start_analysis(), ctx));
+            body.extend(tool.view(self, ctx));
         } else if let Some(inventory) = inventory {
             body.extend(inventory.view(
                 self,

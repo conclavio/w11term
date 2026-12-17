@@ -155,56 +155,108 @@ impl History {
 }
 
 #[derive(Clone)]
-pub struct TraceRequest {
+pub struct CaptureRequest {
     visit: Arc<()>,
     snapshot: Weak<ThreadSnapshot>,
-    page: usize,
-    thread: (NonZeroU32, u64),
+    target: CaptureTarget,
+}
+
+#[derive(Clone, Copy)]
+enum CaptureTarget {
+    ProfileProcess,
+    TraceThread {
+        page: usize,
+        thread: (NonZeroU32, u64),
+    },
 }
 
 impl TerminalApp {
-    pub(super) fn trace_inspected_thread(&mut self, request: TraceRequest) {
+    fn thread_capture_source(&self, view: &Browser) -> Option<flame_graph::Connection> {
+        let panel = &self.health;
+        let source = self.profile_connection()?;
+        (panel.open
+            && panel.saved.is_none()
+            && panel.log_inspection.is_none()
+            && panel.trace_draft.is_none()
+            && view.matches_live(panel)
+            && source.pane == view.source.pane
+            && source.generation == view.source.generation)
+            .then_some(source)
+    }
+
+    pub(super) fn capture_from_threads(&mut self, request: CaptureRequest) {
         let panel = &self.health;
         let Some(view) = &panel.process_inspection else {
             return;
         };
-        let Some(source) = self.profile_connection() else {
+        let Some(source) = self.thread_capture_source(view) else {
             return;
         };
-        if !panel.open
-            || panel.saved.is_some()
-            || panel.log_inspection.is_some()
-            || panel.trace_draft.is_some()
-            || !view.matches_live(panel)
-            || source.pane != view.source.pane
-            || source.generation != view.source.generation
-            || !view.accepts_trace(&request)
+        if !view.accepts_capture(&request)
+            || (matches!(request.target, CaptureTarget::ProfileProcess)
+                && self.flame_graph.pending.is_some())
             || self.picker.is_some()
             || self.switcher.is_some()
             || !self.can_open_window_dialog()
         {
             return;
         }
-        let draft = syscall_view::ProcessDraft::thread(source, view.identity, request.thread);
+        let (pid, started) = view.identity;
         let view = self.health.process_inspection.as_mut().unwrap();
         // A sample that was already running must not complete under the
         // draft. Keep the schedule so Back restores the original watch mode.
         view.watch.cancel_pending();
         view.visit = Arc::new(());
-        self.health.pending = None;
-        self.health.trace_draft = Some(draft);
+        match request.target {
+            CaptureTarget::ProfileProcess => {
+                self.capture_health_process(source, pid, started, process_tools::Tool::Profile);
+            }
+            CaptureTarget::TraceThread { thread, .. } => {
+                self.health.pending = None;
+                self.health.trace_draft = Some(syscall_view::ProcessDraft::thread(
+                    source,
+                    (pid, started),
+                    thread,
+                ));
+            }
+        }
     }
 }
 
 impl Browser {
-    fn can_trace_thread(&self) -> bool {
+    fn can_capture_threads(&self) -> bool {
         self.thread_selection.is_none()
             && self.pending.is_none()
             && self.error.is_none()
             && !self.watch.thread_stale()
     }
 
-    fn accepts_trace(&self, request: &TraceRequest) -> bool {
+    pub(super) fn thread_profile_button(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let Details::Threads(snapshot) = &self.reading.as_deref()?.details else {
+            return None;
+        };
+        if !self.can_capture_threads() {
+            return None;
+        }
+        app.thread_capture_source(self)?;
+        let request = CaptureRequest {
+            visit: self.visit.clone(),
+            snapshot: Arc::downgrade(snapshot),
+            target: CaptureTarget::ProfileProcess,
+        };
+        Some(process_tools::button(
+            "Profile this process",
+            "\u{e9d2}",
+            app.flame_graph.pending.is_none(),
+            ctx.callback(move |_| dispatch(Action::ThreadCapture(request.clone()))),
+        ))
+    }
+
+    fn accepts_capture(&self, request: &CaptureRequest) -> bool {
         let Some(Reading {
             details: Details::Threads(snapshot),
             ..
@@ -212,15 +264,20 @@ impl Browser {
         else {
             return false;
         };
-        self.can_trace_thread()
+        self.can_capture_threads()
             && Arc::ptr_eq(&self.visit, &request.visit)
-            && request.page == self.page
             && request.snapshot.ptr_eq(&Arc::downgrade(snapshot))
-            && snapshot
-                .threads
-                .iter()
-                .filter(matching(&self.query))
-                .any(|t| (t.tid, t.started) == request.thread)
+            && match request.target {
+                CaptureTarget::ProfileProcess => true,
+                CaptureTarget::TraceThread { page, thread } => {
+                    page == self.page
+                        && snapshot
+                            .threads
+                            .iter()
+                            .filter(matching(&self.query))
+                            .any(|t| (t.tid, t.started) == thread)
+                }
+            }
     }
 
     pub(super) fn leave_thread_sample(&mut self) {
@@ -426,18 +483,20 @@ impl Browser {
                 .skip(page * PAGE)
                 .take(PAGE)
                 .map(|thread| {
-                    let trace = self.can_trace_thread().then(|| {
-                        let request = TraceRequest {
+                    let trace = self.can_capture_threads().then(|| {
+                        let request = CaptureRequest {
                             visit: self.visit.clone(),
                             snapshot: Arc::downgrade(latest),
-                            page: self.page,
-                            thread: (thread.tid, thread.started),
+                            target: CaptureTarget::TraceThread {
+                                page: self.page,
+                                thread: (thread.tid, thread.started),
+                            },
                         };
                         saved::comparison_button(
                             &format!("Trace only TID {}", thread.tid),
                             "\u{e9d9}",
                             true,
-                            ctx.callback(move |_| dispatch(Action::TraceThread(request.clone()))),
+                            ctx.callback(move |_| dispatch(Action::ThreadCapture(request.clone()))),
                         )
                     });
                     thread_row(thread, history, self.thread_order, trace)
@@ -548,11 +607,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn thread_trace_clicks_belong_to_the_current_visit_and_reading() {
-        let snapshot = Arc::new(reading(8, Some(25)));
-        let tid = snapshot.threads[0].tid;
-        let mut view = Browser {
+    fn inspector(snapshot: &Arc<ThreadSnapshot>) -> Browser {
+        Browser {
             visit: Arc::new(()),
             owner: Arc::new(()),
             source: Connection {
@@ -573,32 +629,74 @@ mod tests {
             thread_selection: None,
             memory_expanded: [false; 3],
             watch: watch::State::default(),
-        };
-        let mut click = TraceRequest {
+        }
+    }
+
+    #[test]
+    fn profiling_the_process_ignores_thread_filters_but_requires_a_current_reading() {
+        let snapshot = Arc::new(reading(8, Some(25)));
+        let mut view = inspector(&snapshot);
+        let request = CaptureRequest {
             visit: view.visit.clone(),
             snapshot: Arc::downgrade(&snapshot),
-            page: 0,
-            thread: (tid, 8),
+            target: CaptureTarget::ProfileProcess,
         };
-        assert!(view.accepts_trace(&click));
-        click.thread.1 = 9;
-        assert!(!view.accepts_trace(&click));
-        click.thread.1 = 8;
+        view.query = "no matches".into();
+        view.watch.set_running(true);
+        assert!(view.accepts_capture(&request));
+        view.watch.set_running(false);
+        assert!(view.accepts_capture(&request));
+        view.thread_selection = Some(0);
+        assert!(!view.accepts_capture(&request));
+        view.thread_selection = None;
+        view.error = Some("PID reused".into());
+        assert!(!view.accepts_capture(&request));
+        view.error = None;
+        view.reading.as_mut().unwrap().details = Details::Threads(Arc::new(reading(8, Some(25))));
+        assert!(!view.accepts_capture(&request));
+        view.reading.as_mut().unwrap().details = Details::Threads(snapshot);
+        view.rebind(
+            Connection {
+                pane: 2,
+                generation: 2,
+            },
+            Arc::new(()),
+        );
+        assert!(!view.accepts_capture(&request));
+    }
+
+    #[test]
+    fn thread_trace_clicks_belong_to_the_current_visit_and_reading() {
+        let snapshot = Arc::new(reading(8, Some(25)));
+        let mut view = inspector(&snapshot);
+        let trace = |started| CaptureTarget::TraceThread {
+            page: 0,
+            thread: (snapshot.threads[0].tid, started),
+        };
+        let mut click = CaptureRequest {
+            visit: view.visit.clone(),
+            snapshot: Arc::downgrade(&snapshot),
+            target: trace(8),
+        };
+        assert!(view.accepts_capture(&click));
+        click.target = trace(9);
+        assert!(!view.accepts_capture(&click));
+        click.target = trace(8);
         view.thread_selection = Some(1);
-        assert!(!view.accepts_trace(&click));
+        assert!(!view.accepts_capture(&click));
         view.thread_selection = None;
         view.query = "other".into();
-        assert!(!view.accepts_trace(&click));
+        assert!(!view.accepts_capture(&click));
         view.query.clear();
         view.error = Some("refresh failed".into());
-        assert!(!view.accepts_trace(&click));
+        assert!(!view.accepts_capture(&click));
         view.error = None;
         view.visit = Arc::new(());
-        assert!(!view.accepts_trace(&click));
+        assert!(!view.accepts_capture(&click));
         click.visit = view.visit.clone();
-        assert!(view.accepts_trace(&click));
+        assert!(view.accepts_capture(&click));
         view.reading.as_mut().unwrap().details = Details::Threads(Arc::new(reading(8, Some(25))));
-        assert!(!view.accepts_trace(&click));
+        assert!(!view.accepts_capture(&click));
     }
 
     #[test]

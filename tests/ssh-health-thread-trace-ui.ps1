@@ -24,6 +24,7 @@ $dot = ' ' + [char]0xb7 + ' '
 $peak = "TID 43 CPU history$($dot)Peak 60.0%"
 $scope = "PID 42$($dot)TID 43 only"
 $trace = 'Trace only TID 43'
+$profileProcess = 'Profile this process'
 $saveTrace = 'Trace and save' + [char]0x2026
 
 function Get-ThreadProbeCount {
@@ -104,16 +105,40 @@ try {
     Set-Field 'Filter process threads' '43'
     Click 'Watch thread CPU'
     $null = Wait-Until 'live CPU history for the worker' { Find-Element $peak }
+    Click $profileProcess
+    $null = Wait-Until 'profiling a filtered thread list pins the owning process for review' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review CPU profile' $button) -and
+            !(Find-Element 'Linux process ID' $edit) -and !(Find-Element 'Record CPU profile' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the running thread history' {
+        (Find-Element $peak) -and (Find-Element 'Pause thread CPU history' $button)
+    }
     Click 'Pause thread CPU history'
     Wait-PausedThread
     $paused = Get-ThreadProbeCount
     Click 'Inspect peak thread CPU'
-    $null = Wait-Until 'a historical sample cannot start a trace' {
+    $null = Wait-Until 'a historical sample cannot start a capture' {
         (Find-Element 'Return to latest threads' $button) -and (Find-Element "hot worker$($dot)TID 43") -and
-            !(Find-Element $trace $button)
+            !(Find-Element $trace $button) -and !(Find-Element $profileProcess $button)
     }
     Click 'Return to latest threads'
     Wait-PausedThread
+
+    Click $profileProcess
+    Set-Field 'Duration in seconds' '2'
+    $processTicks = Join-Path $fixture 'profile-start-ticks'
+    [IO.File]::WriteAllText($processTicks, '9')
+    Click 'Review CPU profile'
+    $null = Wait-Until 'a reused PID blocks profiling from the thread inspector' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
+    [IO.File]::WriteAllText($processTicks, '7')
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    Wait-PausedThread
+    if ((Get-ThreadProbeCount) -ne $paused) { throw 'Profile review restarted the paused thread watch' }
 
     # The process is still the same, but Linux has reassigned the worker's TID.
     [IO.File]::WriteAllText($ticks, '9')

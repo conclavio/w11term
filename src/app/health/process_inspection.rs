@@ -86,7 +86,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     ThreadOrder(Arc<()>, threads::Order),
     ThreadSelection(Arc<()>, Option<u64>),
-    TraceThread(threads::TraceRequest),
+    ThreadCapture(threads::CaptureRequest),
     Watch(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
@@ -285,8 +285,18 @@ impl Browser {
         }
     }
 
-    pub(super) fn view(&self, can_review: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let visit = self.visit.clone();
+        let pid = caption(&format!("PID {}", self.identity.0));
+        let identity = match self.thread_profile_button(app, ctx) {
+            Some(profile) => Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    pid.vertical_alignment(VerticalAlignment::Center),
+                    Border::new().grid_column(1).content(profile),
+                )),
+            None => pid.into(),
+        };
         let mut views = vec![
             KeyedView::new(
                 "back",
@@ -295,7 +305,7 @@ impl Browser {
                     .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
                     .content("Back to process details"),
             ),
-            KeyedView::new("identity", caption(&format!("PID {}", self.identity.0))),
+            KeyedView::new("identity", identity),
         ];
         if self.pending.is_some() {
             views.push(KeyedView::new(
@@ -328,7 +338,7 @@ impl Browser {
                     let memory = counters.clone();
                     let stale = self.error.is_some();
                     let review = review_memory_button(
-                        can_review && self.pending.is_none(),
+                        app.can_start_analysis() && self.pending.is_none(),
                         ctx.callback(move |_| {
                             dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
                         }),
@@ -627,8 +637,8 @@ impl TerminalApp {
         if self.health.trace_draft.is_some() {
             return;
         }
-        if let Action::TraceThread(request) = action {
-            self.trace_inspected_thread(request);
+        if let Action::ThreadCapture(request) = action {
+            self.capture_from_threads(request);
             return;
         }
         if let Action::Open(owner, kind) = action {
