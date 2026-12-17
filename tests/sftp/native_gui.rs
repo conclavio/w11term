@@ -4,6 +4,8 @@ mod drive;
 use drive::{drive_gui, drive_mixed_gui};
 #[path = "agent_key_ui.rs"]
 mod agent_key_ui;
+#[path = "docker_unavailable.rs"]
+mod docker_unavailable;
 #[path = "mixed_drop_ui.rs"]
 mod mixed_drop_ui;
 #[path = "openrouter_ui.rs"]

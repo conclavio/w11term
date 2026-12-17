@@ -2098,6 +2098,7 @@ impl Browser {
 
     fn can_open_docker_views(&self) -> bool {
         self.kind == Kind::Docker
+            && self.list_loaded
             && self.listing()
             && self.start_range.is_none()
             && self.compose_projects.is_none()
@@ -2714,8 +2715,6 @@ impl Browser {
                     ctx,
                 ));
             }
-        } else if self.listing() {
-            self.listing_view(&mut body, labels, ctx);
         }
         if let Some(pending) = &self.pending {
             let status = match pending.request {
@@ -2761,7 +2760,7 @@ impl Browser {
             }
         }
         if let Some(error) = &self.error {
-            let prefix = if self.log.is_some() || (!self.rows.is_empty() && self.listing()) {
+            let prefix = if self.log.is_some() || (self.list_loaded && self.listing()) {
                 "Previous result · "
             } else {
                 ""
@@ -2770,6 +2769,11 @@ impl Browser {
                 "error",
                 caption(&format!("{prefix}{}", triage::display_output(error))),
             ));
+        }
+        // Keep the diagnostic above any stale rows. Only a successful Docker
+        // list can tell us there are zero containers.
+        if self.listing() && (self.kind != Kind::Docker || self.list_loaded) {
+            self.listing_view(&mut body, labels, ctx);
         }
         body
     }

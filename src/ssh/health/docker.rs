@@ -221,6 +221,35 @@ struct Record {
     compose_one_off: String,
 }
 
+fn inventory_hint(status: Option<u32>, diagnostic: &str) -> Option<&'static str> {
+    match status {
+        Some(127) => Some(
+            "Docker CLI unavailable. Check that docker is on the remote SSH command PATH, then refresh.",
+        ),
+        Some(126) => Some(
+            "Docker access denied. Check that this SSH account can run the Docker CLI, then refresh.",
+        ),
+        Some(1) => {
+            let message = diagnostic.to_ascii_lowercase();
+            if message.contains("permission denied") || message.contains("access denied") {
+                Some(
+                    "Docker access denied. Check this SSH account’s access to Docker, then refresh.",
+                )
+            } else if message.contains("cannot connect to the docker daemon")
+                || message.contains("connection refused")
+                || message.contains("is the docker daemon running")
+            {
+                Some(
+                    "Docker daemon unreachable. Check the remote daemon and Docker context, then refresh.",
+                )
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl Target {
     pub fn containers_blocking(self, mut cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
         super::super::NETWORK.block_on(async {
@@ -246,7 +275,15 @@ impl Target {
                 768 * 1024,
                 false,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if let Some(exit) = error.downcast_ref::<triage::RemoteDiagnosticExit>()
+                    && let Some(hint) = inventory_hint(exit.status, &exit.diagnostic)
+                {
+                    return error.context(hint);
+                }
+                error
+            })?;
         parse(&bytes)
     }
 
@@ -355,6 +392,33 @@ fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_guidance_requires_a_known_exit_and_keeps_unknown_failures_distinct() {
+        let denied = "permission denied while trying to connect to the Docker daemon socket";
+        let down = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+        for (status, message, prefix) in [
+            (127, "", "Docker CLI unavailable"),
+            (126, "", "Docker access denied"),
+            (1, denied, "Docker access denied"),
+            (1, down, "Docker daemon unreachable"),
+            (
+                1,
+                "dial tcp: connection refused",
+                "Docker daemon unreachable",
+            ),
+        ] {
+            assert!(
+                inventory_hint(Some(status), message)
+                    .unwrap()
+                    .starts_with(prefix)
+            );
+        }
+        assert!(inventory_hint(Some(1), "unknown flag").is_none());
+        assert!(inventory_hint(None, denied).is_none());
+        assert!(inventory_hint(Some(0), down).is_none());
+        assert!(parse(b"").unwrap().is_empty());
+    }
 
     #[test]
     fn parses_all_states_and_targets_the_exact_container_id() -> Result<()> {

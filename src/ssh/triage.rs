@@ -633,7 +633,7 @@ pub(super) async fn read_diagnostic_streams(
 pub(super) struct RemoteDiagnosticExit {
     operation: String,
     pub(super) status: Option<u32>,
-    diagnostic: String,
+    pub(super) diagnostic: String,
 }
 
 impl std::fmt::Display for RemoteDiagnosticExit {

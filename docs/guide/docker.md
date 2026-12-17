@@ -13,6 +13,8 @@
 
 Open **SSH Health** from the tab menu and choose **Docker containers**. The list includes stopped containers and shows the image, state, status, and port mappings. Filter by any of these fields, the name, or the ID.
 
+If the list fails to load, check that the SSH account can run `docker` in a noninteractive session and reach the Docker daemon. Choose **Refresh Docker containers** after fixing the reported problem. A count of **0 of 0 containers** means Docker returned an empty list. If a later refresh fails, **Previous result** marks the last successful list.
+
 For example, enter `state:running` to see only running containers. When you switch to a pane sharing the same SSH connection, Health refreshes the list and restores your filter and page. A separate SSH login starts with an unfiltered list. Compose searches and lookups from selected terminal text leave the main list’s filter intact.
 
 Choose **Disk usage** for the Docker daemon’s reported space used and reclaimable by images, containers, local volumes, and build cache, alongside total and active counts. The read runs on demand on a separate SSH tools channel. **Refresh Docker disk usage** takes a new reading and keeps the previous result visible if the refresh fails. **Back to containers** restores the list and filter. [Docker disk usage](https://docs.docker.com/reference/cli/docker/system/df/)

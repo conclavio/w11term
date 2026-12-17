@@ -2586,7 +2586,22 @@ impl server::Handler for Peer {
                 {
                     return;
                 }
-                let status = if list {
+                let status = if list && mode == "list-missing" {
+                    let _ = handle
+                        .extended_data(c, 1, b"docker: command not found".to_vec())
+                        .await;
+                    127
+                } else if list && mode == "list-denied" {
+                    let _ = handle.extended_data(c, 1, b"permission denied while trying to connect to the Docker daemon socket".to_vec()).await;
+                    1
+                } else if list && mode == "list-unreachable" {
+                    let _ = handle
+                        .extended_data(c, 1, b"Cannot connect to the Docker daemon".to_vec())
+                        .await;
+                    1
+                } else if list && mode == "list-empty" {
+                    0
+                } else if list {
                     let _ = handle.data(c, response).await;
                     0
                 } else if mode == "daemon-denied" {
