@@ -118,9 +118,9 @@ try {
     $null = Wait-Until 'next launch restores the preferred width' {
         [Math]::Abs((Get-HealthWidth) - $saved) -lt 4
     }
-    $menu = Find-Element 'SSH Health sidebar width' $button
+    $menu = Find-Element 'SSH Health options' $button
     if (!$menu -or !$menu.Current.IsKeyboardFocusable) { throw 'The width menu is not keyboard focusable' }
-    Invoke-NativeMenuAction 'SSH Health sidebar width' 'Widen sidebar'
+    Invoke-NativeMenuAction 'SSH Health options' 'Widen sidebar'
     try {
         $wider = Wait-Until 'width menu changes the preference' {
             $width = Get-SavedWidth
@@ -132,7 +132,7 @@ try {
     if ([Math]::Abs($wider - $saved - 64) -gt 1) { throw "Width menu moved from $saved to $wider" }
     $menuItems = [System.Windows.Automation.ControlType]::MenuItem
     $null = Wait-Until 'the widening menu has closed' { !(Find-Element 'Widen sidebar' $menuItems -Visible) }
-    Invoke-Button (Get-NativeMenuAction 'SSH Health sidebar width' 'Reset sidebar width' -VisibleItem)
+    Invoke-Button (Get-NativeMenuAction 'SSH Health options' 'Reset sidebar width' -VisibleItem)
     $null = Wait-Until 'reset clears the saved override' { !(Get-SavedWidth) }
     try {
         $null = Wait-Until 'reset restores automatic sizing' {

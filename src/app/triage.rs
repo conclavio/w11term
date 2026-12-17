@@ -129,6 +129,25 @@ struct Review {
     plan: Arc<TriagePlan>,
 }
 
+impl Review {
+    fn new(pane: u64, target: w11term::ssh::TriageTarget) -> Self {
+        // Interactive captures feed the analysis preview. Fleet runs and
+        // unattended clients retain their smaller budget.
+        let plan = Arc::new(
+            target
+                .with_stream_limit(TriageStreamLimit::Kib256)
+                .preview(),
+        );
+        Self {
+            connection: Connection {
+                pane,
+                generation: plan.connection_generation,
+            },
+            plan,
+        }
+    }
+}
+
 enum Content {
     Review(Review),
     Batch(Arc<TriageBatch>),
@@ -145,6 +164,9 @@ enum Content {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
+    // A Health preview is provisional until Run. Preserve even an unsaved
+    // report and its selected sample when the user leaves without collecting.
+    before_health_review: Option<Box<Panel>>,
     pub(super) activity: Option<diagnostics::Activity>,
     content: Option<Content>,
     batch_return: Option<Arc<TriageBatch>>,
@@ -219,7 +241,33 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn can_review_from_health(&self) -> bool {
+        !self.open
+            && self.before_health_review.is_none()
+            && self.pending.is_none()
+            && self.trace.pending.is_none()
+            && self.trace.draft.is_none()
+            && self.repeat.is_none()
+            && self.comparison.is_none()
+    }
+
+    pub(super) fn preview_from_health(&mut self, pane: u64, target: w11term::ssh::TriageTarget) {
+        debug_assert!(self.can_review_from_health());
+        self.begin_health_review(Review::new(pane, target));
+    }
+
+    fn begin_health_review(&mut self, review: Review) {
+        let previous = std::mem::take(self);
+        self.original_timestamps = previous.original_timestamps;
+        self.last_path = previous.last_path.clone();
+        self.before_health_review = Some(Box::new(previous));
+        self.content = Some(Content::Review(review));
+    }
+
     pub(super) fn set_open(&mut self, open: bool) {
+        if !open && let Some(previous) = self.before_health_review.take() {
+            *self = *previous;
+        }
         self.open = open;
         if !open {
             self.search = None;
@@ -235,7 +283,7 @@ impl Panel {
             .then_some("Finish or dismiss the syscall trace draft in Linux performance triage before opening a saved report.")
     }
 
-    pub(super) fn back_message(&self) -> Message {
+    pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
             if let Some(search) = &self.search
                 && self.report_selection().is_some()
@@ -259,7 +307,7 @@ impl Panel {
                 return message(Action::BackToBatch);
             }
         }
-        Message::Diagnostics(diagnostics::Action::Open)
+        parent.unwrap_or(Message::Diagnostics(diagnostics::Action::Open))
     }
 
     pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
@@ -340,6 +388,9 @@ impl Panel {
     }
 
     fn begin(&mut self, status: &str) -> Arc<()> {
+        // Once work starts, this panel owns its completion ticket even if
+        // the drawer closes before the result arrives.
+        self.before_health_review = None;
         self.search = None;
         let ticket = Arc::new(());
         self.pending = Some(ticket.clone());
@@ -387,7 +438,8 @@ impl Panel {
                 .content(label)
         };
         let mut fields = Vec::new();
-        if self.comparison.is_none()
+        if self.before_health_review.is_none()
+            && self.comparison.is_none()
             && self.repeat.is_none()
             && !matches!(
                 self.content,
@@ -1219,15 +1271,9 @@ impl TerminalApp {
                 .map(|session| (session.pane_id, session.triage_target()));
             match target {
                 Some((pane, Ok(target))) => {
-                    // A single interactive capture feeds the analysis preview.
-                    // Fleet runs and unattended clients retain their smaller budget.
-                    let plan = Arc::new(
-                        target
-                            .with_stream_limit(TriageStreamLimit::Kib256)
-                            .preview(),
-                    );
+                    let review = Review::new(pane, target);
                     if let Some(report) = baseline
-                        && !report.target.same_endpoint(&plan)
+                        && !report.target.same_endpoint(&review.plan)
                     {
                         self.triage.status = Some(format!(
                             "Select a connected SSH pane matching the baseline.\n{}",
@@ -1235,13 +1281,6 @@ impl TerminalApp {
                         ));
                         return;
                     }
-                    let review = Review {
-                        connection: Connection {
-                            pane,
-                            generation: plan.connection_generation,
-                        },
-                        plan,
-                    };
                     self.triage.search = None;
                     if baseline.is_some() {
                         self.triage.repeat = Some(review);
@@ -1861,22 +1900,56 @@ mod tests {
         assert!(!origin.matches(connection, 18));
     }
 
+    fn preview(source: Connection, limit: usize) -> Arc<TriagePlan> {
+        let probe = serde_json::json!({"id": "uptime", "command": "uptime", "sampling": ""});
+        Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "connection_generation": source.generation, "host": "example", "user": "test",
+                "port": 22, "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
+                "max_bytes_per_stream": limit, "probes": vec![probe; 10],
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn health_preview_only_holds_the_previous_visit_until_a_job_starts() {
+        let source = Connection {
+            pane: 4,
+            generation: 12,
+        };
+        let review = || Review {
+            connection: source,
+            plan: preview(source, 256 * 1024),
+        };
+        let mut panel = Panel {
+            status: Some("previous report".into()),
+            original_timestamps: true,
+            ..Panel::default()
+        };
+        assert!(panel.can_review_from_health());
+        panel.begin_health_review(review());
+        panel.set_open(true);
+        assert!(panel.status.is_none() && panel.original_timestamps);
+        assert!(!panel.can_review_from_health());
+        panel.set_open(false);
+        assert_eq!(panel.status.as_deref(), Some("previous report"));
+        panel.begin_health_review(review());
+        panel.set_open(true);
+        let ticket = panel.begin("Collecting");
+        panel.set_open(false);
+        assert_eq!(panel.status.as_deref(), Some("Collecting"));
+        assert!(Arc::ptr_eq(panel.pending.as_ref().unwrap(), &ticket));
+        assert!(!panel.can_review_from_health());
+    }
+
     #[test]
     fn stream_selection_and_run_require_the_current_idle_review() {
         let source = Connection {
             pane: 2,
             generation: 8,
         };
-        let preview =
-            |limit: usize| -> Arc<TriagePlan> {
-                let probe =
-                    serde_json::json!({"id": "uptime", "command": "uptime", "sampling": ""});
-                Arc::new(serde_json::from_value(serde_json::json!({
-                "connection_generation": source.generation, "host": "example", "user": "test",
-                "port": 22, "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
-                "max_bytes_per_stream": limit, "probes": vec![probe; 10],
-            })).unwrap())
-            };
+        let preview = |limit| preview(source, limit);
         let original = preview(16 * 1024);
         let mut panel = Panel {
             open: true,

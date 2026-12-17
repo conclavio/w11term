@@ -7,6 +7,7 @@ pub(in crate::app) enum Capture {
     Cpu,
     Packets,
     Trace(TabId),
+    Triage,
 }
 
 impl Panel {
@@ -34,6 +35,35 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(super) fn health_triage_source(&self) -> Option<flame_graph::Connection> {
+        let Connection { pane, generation } = self.health.connection?;
+        (self.health.section() == Some(Section::Overview)
+            && self.health.baseline_picker.is_none()
+            && self.triage.can_review_from_health())
+        .then_some(flame_graph::Connection { pane, generation })
+    }
+
+    pub(super) fn review_health_triage(&mut self, source: flame_graph::Connection) {
+        if self.picker.is_some()
+            || self.switcher.is_some()
+            || !self.can_open_window_dialog()
+            || self.health_triage_source() != Some(source)
+            || self.profile_connection() != Some(source)
+        {
+            return;
+        }
+        let Some(Ok(target)) = self.triage_session().map(Session::triage_target) else {
+            return;
+        };
+        if target.connection_generation() != source.generation {
+            return;
+        }
+        self.preserve_health_for_capture(Capture::Triage);
+        self.command_reference.close();
+        self.triage.preview_from_health(source.pane, target);
+        self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
+    }
+
     pub(in crate::app) fn preserve_health_for_capture(&mut self, tool: Capture) {
         self.health.suspend_for_capture(tool);
     }
@@ -43,6 +73,7 @@ impl TerminalApp {
         let open = match tool {
             Capture::Cpu => self.flame_graph.open,
             Capture::Packets => self.packet_capture.open,
+            Capture::Triage => self.triage.open,
             Capture::Trace(tab) => {
                 // The active tab is the viewer. Check the original pane in
                 // the background, including its SSH connection generation.
@@ -70,6 +101,18 @@ impl TerminalApp {
     }
 
     pub(super) fn release_stale_capture(&mut self) {
+        // A tool launched by the live report owns the next Back. Keep
+        // Health suspended only while that tool can still return to it.
+        if self.health.capture_return == Some(Capture::Triage)
+            && (self.triage_profile_back().is_some()
+                || self
+                    .tabs
+                    .active_id()
+                    .and_then(|tab| self.triage_trace_back(tab))
+                    .is_some())
+        {
+            return;
+        }
         if self.health.capture_return.is_some() && self.active_health_capture().is_none() {
             self.close_health();
         }

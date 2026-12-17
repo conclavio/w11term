@@ -1,0 +1,107 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$command = Join-Path $fixture 'triage-command'
+$ssh = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'
+$endpoint = "$($ssh.user)@$($ssh.host):$($ssh.port)`nHost key $($ssh.host_key)"
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = ' ' + [char]0xb7 + ' '
+$back = 'Go back in active view'
+
+function Write-Reading($Time, $Available) {
+    $lines = @(
+        'w11term-health-v1', "uptime`t$Time", "load`t0.1`t0.2`t0.3", "cpu`tcpu`t100`t0`t0`t400",
+        "memory`tMemTotal`t8192", "memory`tMemFree`t$Available", "memory`tMemAvailable`t$Available", 'end'
+    )
+    $processes = "process-units`t$Time`t100`t4096`nprocess`t42`t7`t2`t0`t256`tworker`nprocess-end`tcomplete`n"
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $processes)
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
+}
+
+function Wait-HealthHistory {
+    $null = Wait-Until 'expanded Memory retains the earlier peak beside the current reading' {
+        $memory = Get-NativeExpander 'Memory'
+        $memory -and $memory.Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element '6.0 MiB available of 8.0 MiB') -and
+            (Find-Element "RAM used history${dot}Peak 75%") -and
+            !(Find-Element 'Run triage' $button) -and !(Find-Element 'Triage samples')
+    } 20
+}
+
+function Open-HealthTriage {
+    Invoke-NativeMenuAction 'SSH Health options' ('Review Linux performance triage' + [char]0x2026)
+    $null = Wait-Until 'a review for this SSH endpoint, without a previous report' {
+        $run = Find-Element 'Run triage' $button
+        $run -and $run.Current.IsEnabled -and (Find-Element 'Triage limit per stream') -and
+            !(Find-Element 'Triage samples') -and (Find-Element $endpoint)
+    }
+}
+
+function Wait-Report {
+    $null = Wait-Until 'collected report with the original vmstat evidence' {
+        (Find-Element $endpoint) -and (Find-Element '7 of 10 checks complete') -and
+            (Find-Element 'Show evidence for Peak CPU busy' $button) -and
+            (Find-Element 'Find in triage report' $button) -and !(Find-Element 'Run triage' $button)
+    }
+}
+
+Write-Reading '100.00' 2048
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $local = (Control @('list')).sessions[0].id
+    $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    $null = Wait-Until '75 percent RAM in use' { Find-Element '2.0 MiB available of 8.0 MiB' }
+    Write-Reading '105.00' 6144
+    Set-NativeExpansion 'Memory' $true
+    Wait-HealthHistory
+    Open-HealthTriage
+    Click $back
+    Wait-HealthHistory
+    Open-HealthTriage
+    if ([IO.File]::Exists($command)) { throw 'Health started triage before confirmation' }
+    Click 'Run triage'
+    Wait-Report
+
+    Click 'Find in triage report'
+    Set-Field 'Search triage output' '40 12 46'
+    $matchLabel = "1 of 1${dot}vmstat${dot}stdout line 3"
+    $null = Wait-Until 'one vmstat search result' { Find-Element $matchLabel }
+    Click 'Inspect triage match'
+    $null = Wait-Until 'original vmstat output at the selected line' {
+        (Find-Element "vmstat${dot}stdout line 3") -and (Find-Element '3: 3 0 0 8 40 12 46 1 1')
+    }
+    Click $back
+    $null = Wait-Until 'Back returns to the same search result' {
+        (Find-Element $matchLabel) -and (Find-Element 'Inspect triage match' $button)
+    }
+    Click $back
+    Wait-Report
+    Click $back
+    Wait-HealthHistory
+
+    # A fresh review must neither retarget itself nor displace the last completed report.
+    Open-HealthTriage
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'the SSH review cannot run from PowerShell' {
+        $run = Find-Element 'Run triage' $button
+        $run -and !$run.Current.IsEnabled
+    }
+    Click $back
+    $null = Wait-Until 'Back on another pane goes to diagnostics' { Find-Element 'Diagnostics overview panel' }
+    Click 'Open Linux performance triage activity'
+    Wait-Report
+    Wait-Focus $local
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
+} finally { Close-FixtureApp $app }

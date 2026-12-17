@@ -2398,6 +2398,41 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews Linux triage from live SSH Health and returns to the same expanded history"]
+async fn native_ssh_health_reviews_linux_triage() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("health-mode"), "sample").unwrap();
+    fs::write(root.join("health-trace"), []).unwrap();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(root.join("triage-response"), TRIAGE_RESPONSE).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-triage-ui.ps1", &ssh, state.path());
+
+    assert!(root.join("triage-command").is_file());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let probes = trace
+        .lines()
+        .filter(|line| line.starts_with("probe "))
+        .count();
+    // One PTY and one explicit triage run, regardless of automatic Health refreshes.
+    assert_eq!(channels.load(Ordering::Relaxed), probes + 2, "{trace}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     use base64::{Engine, engine::general_purpose::STANDARD};

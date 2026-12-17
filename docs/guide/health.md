@@ -22,9 +22,13 @@ Open **SSH Health** on a connected Linux pane. Use the tabs above the readings t
 
 In **Services**, combine search with **Running** to exclude stopped units and completed one-shot services. **Active** includes running and exited active units. **Recent starts** sorts by the most recent main process start in the current boot, including restarts. It falls back to the time the unit became active. Units without timestamps sort last by name.
 
+If a graph shows a spike, open **SSH Health options** and choose **Review Linux performance triage…** on the live Overview. Check the endpoint and [sampling commands](../control/triage.md) before choosing **Run triage**. Leaving the preview without running keeps your previous report.
+
+Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. Switching panes or reconnecting ends this return path.
+
 ## Resize SSH Health
 
-Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
+Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health options** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
 
 **Last sampled** shows the date, time, and offset in the Windows time zone. The date and offset also appear when a sample goes stale.
 

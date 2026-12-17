@@ -265,7 +265,7 @@ impl TerminalApp {
                 if let Some(draft) = &self.triage.trace.draft {
                     return draft.back_message();
                 }
-                return Some(self.triage.back_message());
+                return Some(self.triage.back_message(self.health_capture_back()));
             }
             Some(ActiveDrawer::Diagnostics) => {
                 return Some(Message::Diagnostics(diagnostics::Action::Close));

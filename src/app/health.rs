@@ -84,6 +84,7 @@ pub enum Action {
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
     CaptureInspected(Arc<()>, process_tools::Tool),
+    ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
     ProcessHandles(process_handles::Action),
@@ -1317,6 +1318,7 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {
@@ -1912,6 +1914,7 @@ impl TerminalApp {
                             health.resize.menu(
                                 self.workspace_width(),
                                 self.appearance.read().unwrap().ssh_health_width,
+                                self.health_triage_source(),
                                 ctx,
                             )
                         },
