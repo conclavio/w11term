@@ -6,10 +6,40 @@ mod cpu;
 mod disk;
 mod memory;
 mod network;
-pub(super) use network::{InterfaceInterval, interface};
 mod pressure;
 pub mod process;
 pub use pressure::PressureSnapshot;
+
+/// Keep the local observation distinct from the measurement that can be
+/// attached to a follow-up without identifying the process or device.
+pub(super) struct Observation {
+    pub value: String,
+    pub line: Option<usize>,
+    pub subject: Option<Subject>,
+}
+
+pub(super) enum Subject {
+    Interface(Box<network::InterfaceInterval>),
+    Withheld { measurement: String },
+}
+
+impl Observation {
+    pub(super) fn plain(line: Option<usize>, value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            line,
+            subject: None,
+        }
+    }
+
+    pub(super) fn named(line: Option<usize>, value: String, measurement: String) -> Self {
+        Self {
+            value,
+            line,
+            subject: Some(Subject::Withheld { measurement }),
+        }
+    }
+}
 
 pub const CPU: &str = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat";
 pub const DISK: &str = "cat /proc/diskstats && sleep 2 && cat /proc/diskstats";
@@ -61,19 +91,23 @@ pub fn summarize(command: &str, check: &ReviewedCheck) -> Option<String> {
         TCP => "/proc/net/snmp",
         _ => return None,
     };
-    observation(source, clean_stdout(check)?)
+    observation(source, clean_stdout(check)?).map(|reading| reading.value)
 }
 
-pub(super) fn observation(source: &str, stdout: &str) -> Option<String> {
+pub(super) fn observation(source: &str, stdout: &str) -> Option<Observation> {
     if !stdout.ends_with('\n') {
         return None;
     }
     match source {
         "/proc/stat" => cpu::summarize(stdout),
         "/proc/diskstats" => disk::summarize(stdout),
-        "/proc/vmstat" => memory::summarize(stdout),
-        "/proc/net/dev" => interface(stdout).map(|pair| pair.description()),
-        "/proc/net/snmp" => network::tcp(stdout),
+        "/proc/vmstat" => memory::summarize(stdout).map(|value| Observation::plain(None, value)),
+        "/proc/net/dev" => network::interface(stdout).map(|pair| Observation {
+            line: Some(pair.last),
+            value: pair.description(),
+            subject: Some(Subject::Interface(Box::new(pair))),
+        }),
+        "/proc/net/snmp" => network::tcp(stdout).map(|value| Observation::plain(None, value)),
         _ => None,
     }
 }
@@ -221,7 +255,7 @@ mod tests {
         ];
         for (command, source, first, last, expected) in cases {
             let text = format!("{first}{last}");
-            let summary = observation(source, &text).unwrap();
+            let summary = observation(source, &text).unwrap().value;
             assert!(summary.contains(expected));
             assert_eq!(summarize(command, &complete(&text)), Some(summary));
             assert!(observation(source, first).is_none());

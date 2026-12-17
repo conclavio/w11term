@@ -47,7 +47,7 @@ fn reading(line: usize, text: &str) -> Option<Reading<'_>> {
     })
 }
 
-pub(super) fn summarize(text: &str) -> Option<String> {
+pub(super) fn summarize(text: &str) -> Option<super::Observation> {
     // Both reads must have the same device set. Split at the midpoint
     // rather than guessing a boundary from a repeated device name.
     if !text.ends_with('\n') || text.len() > 2 * MAX_DEVICES * (MAX_LINE + 2) {
@@ -88,14 +88,24 @@ pub(super) fn summarize(text: &str) -> Option<String> {
         );
         if rank > best {
             best = rank;
-            summary = Some(format!(
-                "Most sectors read + written · {} · Read sectors {read_sectors} · Written sectors {written_sectors} · Completed reads {reads} · Completed writes {writes} · stdout lines {} and {}",
-                row.name, prior.line, row.line
+            let counts = format!(
+                "Read sectors {read_sectors} · Written sectors {written_sectors} · Completed reads {reads} · Completed writes {writes}"
+            );
+            summary = Some(super::Observation::named(
+                None,
+                format!(
+                    "Most sectors read + written · {} · {counts} · stdout lines {} and {}",
+                    row.name, prior.line, row.line
+                ),
+                format!("Most sectors read + written · {counts}"),
             ));
         }
     }
     Some(summary.unwrap_or_else(|| {
-        "No change in completed reads, writes or sector counts on any listed device".into()
+        super::Observation::plain(
+            None,
+            "No change in completed reads, writes or sector counts on any listed device",
+        )
     }))
 }
 
@@ -116,7 +126,7 @@ mod tests {
             "259 0 nvme0n1 12 3 112 5 21 8 88 9 0 11 12 0 0 0 0 0 0\n",
         );
         assert_eq!(
-            summarize(text).unwrap(),
+            summarize(text).unwrap().value,
             "Most sectors read + written · nvme0n1 · Read sectors 72 · Written sectors 8 · Completed reads 2 · Completed writes 1 · stdout lines 1 and 6"
         );
     }
@@ -125,7 +135,7 @@ mod tests {
     fn unchanged_reads_and_writes_do_not_imply_an_idle_disk() {
         let before = BASE.replace('\n', " 0 0 0 0\r\n");
         let after = BASE.replace('\n', " 4 0 128 6\r\n");
-        let result = summarize(&format!("{before}{after}")).unwrap();
+        let result = summarize(&format!("{before}{after}")).unwrap().value;
         assert!(result.starts_with("No change in completed reads"));
         assert!(!result.contains("sda"));
     }

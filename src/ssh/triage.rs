@@ -1043,6 +1043,103 @@ mod tests {
     }
 
     #[test]
+    fn missing_sysstat_follow_ups_keep_measurements_but_withhold_local_identities() {
+        use crate::triage_comparison::{Comparison, check_complete};
+        use std::sync::Arc;
+
+        let capture = |name: &str, pid: u32, cpu: u32, ticks: u32, sectors: u32| {
+            let mut report = paired_report();
+            let samples = &mut report.collection.samples;
+            samples[3].stdout.text = samples[3]
+                .stdout
+                .text
+                .replace("cpu0 ", &format!("cpu{cpu} "));
+            for (index, text) in [
+                (
+                    4,
+                    format!(
+                        "proc-cpu-v1\t100\t310.00\t312.00\t42\n{pid}\t2000\t0\t0\t{ticks}\t0\t{name} (PID 999)\n"
+                    ),
+                ),
+                (
+                    5,
+                    format!(
+                        "8 0 {name} 10 2 40 4 20 6 80 8 3 10 11\n8 0 {name} 12 3 {sectors} 5 21 8 88 9 0 11 12\n"
+                    ),
+                ),
+            ] {
+                let sample = &mut samples[index];
+                let source = fallback_path(&sample.id).unwrap();
+                report.target.probes[index].fallback_source = Some(source.into());
+                sample.fallback_source = Some(source.into());
+                sample.status = SampleStatus::Missing;
+                sample.exit_status = Some(127);
+                sample.stderr.text = format!("{}: command not found\n", sample.id);
+                sample.stdout.text = text;
+            }
+            let local = report.validate_loaded().unwrap();
+            let saved = serde_json::to_vec(&local).unwrap();
+            Arc::new(
+                serde_json::from_slice::<Report>(&saved)
+                    .unwrap()
+                    .validate_loaded()
+                    .unwrap(),
+            )
+        };
+        let before = capture("private-before", 98762, 71, 250, 112);
+        let after = capture("private-after", 87651, 83, 50, 52);
+        let comparison = Comparison::new([before, after], [None, None]);
+        for (label, local, expected) in [
+            (
+                "/proc/PID/stat fallback",
+                "private-before (PID 999) (PID 98762)",
+                ["125.0% CPU", "25.0% CPU"],
+            ),
+            (
+                "/proc/diskstats fallback",
+                "private-before",
+                ["Read sectors 72", "Read sectors 12"],
+            ),
+            (
+                "/proc/stat fallback",
+                "Busiest CPU 71",
+                ["CPU busy 75.0%", "Busiest CPU at 75.0%"],
+            ),
+        ] {
+            let change = comparison
+                .changes()
+                .iter()
+                .find(|c| comparison.title(c) == label)
+                .unwrap();
+            assert!(comparison.value(change, 0).contains(local));
+            assert!(change.delta.is_none());
+            assert!(
+                comparison
+                    .reports()
+                    .iter()
+                    .all(|report| !check_complete(report, change.probe))
+            );
+            let attached = comparison.change_measurement(change);
+            assert!(attached.contains("Utility missing") && attached.contains("Exit 127"));
+            for metric in expected {
+                assert!(attached.contains(metric), "{attached}");
+            }
+            for private in [
+                "private-",
+                "98762",
+                "87651",
+                "PID 999",
+                "CPU 71",
+                "CPU 83",
+                "stdout lines",
+                "command not found",
+            ] {
+                assert!(!attached.contains(private), "{attached}");
+            }
+        }
+    }
+
+    #[test]
     fn paired_report_preserves_missing_tool_and_recomputes_the_observation() {
         use crate::triage_comparison::{check_complete, check_status, coverage_summary};
 

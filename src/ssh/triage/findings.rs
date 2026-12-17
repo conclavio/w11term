@@ -1,4 +1,7 @@
-use super::{Collection, Sample, SampleStatus};
+use super::{
+    Collection, Sample, SampleStatus,
+    intervals::{Observation, Subject},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
@@ -43,9 +46,9 @@ pub struct Finding {
     pub stdout_line: Option<usize>,
     #[serde(skip)]
     measurement: Option<Measurement>,
-    // A procfs counter pair has counts, not a rate comparable to sar.
+    // A procfs observation is separate from the missing utility's metrics.
     #[serde(skip)]
-    interface_interval: Option<Box<super::intervals::InterfaceInterval>>,
+    subject: Option<Subject>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
@@ -201,7 +204,7 @@ impl Measurement {
 impl Finding {
     /// The measured interface, independent of the human-readable summary.
     pub fn peak_traffic_interface(&self) -> Option<&str> {
-        if let Some(pair) = &self.interface_interval {
+        if let Some(Subject::Interface(pair)) = &self.subject {
             // Don't suggest an arbitrary device when all counters were idle.
             return pair.has_traffic().then_some(&pair.name);
         }
@@ -212,16 +215,18 @@ impl Finding {
 
     /// Include both readings when selecting evidence for a limited excerpt.
     pub fn evidence_lines(&self) -> impl Iterator<Item = usize> {
-        self.interface_interval
-            .as_ref()
-            .map(|pair| pair.first)
-            .into_iter()
-            .chain(self.stdout_line)
+        let first = match &self.subject {
+            Some(Subject::Interface(pair)) => Some(pair.first),
+            _ => None,
+        };
+        first.into_iter().chain(self.stdout_line)
     }
 
     pub(crate) fn anonymous_value(&self) -> String {
-        if let Some(pair) = &self.interface_interval {
-            return pair.counts();
+        match &self.subject {
+            Some(Subject::Interface(pair)) => return pair.counts(),
+            Some(Subject::Withheld { measurement }) => return measurement.clone(),
+            None => {}
         }
         let Some(m) = self.measurement.as_ref().filter(|m| m.subject.is_some()) else {
             return self.value.clone();
@@ -303,31 +308,18 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                 );
             }
             if let Some(source) = sample.fallback_source() {
-                let mut interface = None;
-                let (line, observation) = match source {
-                    "/proc/net/dev" => {
-                        interface = sample
-                            .complete_fallback()
-                            .and_then(super::intervals::interface);
-                        interface
-                            .as_ref()
-                            .map(|pair| (Some(pair.last), pair.description()))
-                            .unwrap_or_else(|| (None, "No comparable counter pair".into()))
-                    }
+                let unavailable = || Observation::plain(None, "No comparable counter pair");
+                let observation = match source {
                     "/proc/meminfo" | "/proc/loadavg" => sample
                         .complete_fallback()
                         .and_then(|text| super::snapshots::observation(source, text))
-                        .map(|(line, value)| (Some(line), value))
-                        .unwrap_or_else(|| (None, "No usable snapshot".into())),
-                    "/proc/PID/stat" => process_observation(sample)
-                        .unwrap_or_else(|| (None, "No comparable counter pair".into())),
-                    _ => (
-                        None,
-                        sample
-                            .complete_fallback()
-                            .and_then(|text| super::intervals::observation(source, text))
-                            .unwrap_or_else(|| "No comparable counter pair".into()),
-                    ),
+                        .map(|(line, value)| Observation::plain(Some(line), value))
+                        .unwrap_or_else(|| Observation::plain(None, "No usable snapshot")),
+                    "/proc/PID/stat" => process_observation(sample).unwrap_or_else(unavailable),
+                    _ => sample
+                        .complete_fallback()
+                        .and_then(|text| super::intervals::observation(source, text))
+                        .unwrap_or_else(unavailable),
                 };
                 add(
                     &mut summary,
@@ -337,14 +329,11 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                         resource
                     },
                     sample,
-                    line,
+                    observation.line,
                     format!("{source} fallback"),
-                    observation,
+                    observation.value,
                 );
-                summary
-                    .last_mut()
-                    .expect("just added finding")
-                    .interface_interval = interface.map(Box::new);
+                summary.last_mut().expect("just added finding").subject = observation.subject;
             }
             continue;
         }
@@ -362,21 +351,25 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
     summary
 }
 
-fn process_observation(sample: &Sample) -> Option<(Option<usize>, String)> {
+fn process_observation(sample: &Sample) -> Option<Observation> {
     let interval = sample.process_interval()?;
     let window = format!(
         "{} matched over {:.2} s",
         interval.matched, interval.elapsed_seconds
     );
     Some(match interval.processes.first() {
-        Some(process) => (
-            Some(process.line),
-            format!(
-                "Busiest process · {} (PID {}) · {:.1}% CPU · {window}",
-                process.command, process.pid, process.cpu,
-            ),
-        ),
-        None => (Some(1), format!("No CPU ticks recorded · {window}")),
+        Some(process) => {
+            let measurement = format!("{:.1}% CPU · {window}", process.cpu);
+            Observation::named(
+                Some(process.line),
+                format!(
+                    "Busiest process · {} (PID {}) · {measurement}",
+                    process.command, process.pid,
+                ),
+                format!("Busiest process · {measurement}"),
+            )
+        }
+        None => Observation::plain(Some(1), format!("No CPU ticks recorded · {window}")),
     })
 }
 
@@ -395,7 +388,7 @@ fn add(
         sample_id: sample.id.clone(),
         stdout_line,
         measurement: None,
-        interface_interval: None,
+        subject: None,
     });
 }
 
