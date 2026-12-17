@@ -1013,7 +1013,7 @@ impl TerminalApp {
         Some((directory, navigation))
     }
 
-    fn history_insert_target(
+    pub(super) fn history_insert_target(
         &self,
         pane: u64,
         frame: &Snapshot,

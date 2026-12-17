@@ -13,6 +13,7 @@ type Selection = (u64, CommandLink);
 #[derive(Clone)]
 pub(in crate::app) struct WindowHistoryReturn {
     origin: Option<TabId>,
+    destination: Option<clipboard_paste::Origin>,
     pub(super) query: String,
     pub(super) options: WindowHistoryOptions,
     pub(super) selection: (Selection, Option<Box<OutputHit>>),
@@ -37,6 +38,7 @@ pub enum Action {
     Edit(Arc<()>, Edit),
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
+    Insert(Arc<()>, Selection),
     Manual(Arc<()>, Selection),
     Compare(Arc<()>, Selection, Option<OutputCapture>),
     ClearReference(Arc<()>, OutputCapture),
@@ -59,12 +61,28 @@ pub struct Report {
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) options: WindowHistoryOptions,
+    destination: Option<clipboard_paste::Origin>,
     request: Option<Arc<()>>,
     task: Option<ComponentTask>,
     status: Option<&'static str>,
 }
 
 impl Search {
+    pub(super) fn new(
+        app: &TerminalApp,
+        mode: Mode,
+        previous: Option<&WindowHistoryReturn>,
+    ) -> Self {
+        let mut search = Self::default();
+        if mode == Mode::Commands(command_palette::Search::CommandHistory) {
+            // Returning from an output preview must not retarget a different
+            // pane or a replacement connection, even if the old tab closed.
+            search.destination =
+                previous.map_or_else(|| app.paste_origin(), |saved| saved.destination);
+        }
+        search
+    }
+
     fn cancel(&mut self) {
         self.request = None;
         self.status = None;
@@ -265,26 +283,54 @@ impl Picker {
                 && app.capture_output(capture).is_some()
         });
         let compare_launch = self.launch.clone();
+        let insert_launch = self.launch.clone();
+        let insert = selected
+            .ok_or("Choose a command first.")
+            .and_then(|selection| app.history_recall_target(self, selection));
+        let tip = match &insert {
+            Ok((origin, _)) => format!(
+                "Insert command into pane {} without Enter · Shift+Enter",
+                origin.pane
+            ),
+            Err(reason) => (*reason).to_owned(),
+        };
+        let narrow = app.width < 520.0;
+        let compare = if narrow {
+            title_tools::button(label)
+        } else {
+            Button::new().style(ButtonStyle::Subtle)
+        }
+        .is_enabled(available.is_some())
+        .on_click(ctx.callback(move |_| {
+            available.map_or(Message::ControlIdle, |selection| {
+                Message::WindowHistory(Action::Compare(
+                    compare_launch.clone(),
+                    selection,
+                    reference,
+                ))
+            })
+        }));
+        let compare = if narrow {
+            compare.content(FontIcon::new().glyph("\u{e8ab}"))
+        } else {
+            compare.content(label)
+        };
         let tools = StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .horizontal_alignment(HorizontalAlignment::Right)
             .children((
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .is_enabled(available.is_some())
+                compare.tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter"))),
+                title_tools::button("Insert command into current pane")
+                    .is_enabled(insert.is_ok())
                     .on_click(ctx.callback(move |_| {
-                        available.map_or(Message::ControlIdle, |selection| {
-                            Message::WindowHistory(Action::Compare(
-                                compare_launch.clone(),
-                                selection,
-                                reference,
-                            ))
+                        selected.map_or(Message::ControlIdle, |selection| {
+                            Message::WindowHistory(Action::Insert(insert_launch.clone(), selection))
                         })
                     }))
-                    .content(label)
-                    .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter"))),
+                    .content(FontIcon::new().glyph("\u{e751}"))
+                    .tooltip_with(title_tools::below(tip)),
                 title_tools::button("Look up command manual")
                     .is_enabled(target.is_some())
                     .on_click(ctx.callback(move |_| {
@@ -306,6 +352,50 @@ impl Picker {
 }
 
 impl TerminalApp {
+    fn history_recall_target(
+        &self,
+        picker: &Picker,
+        (pane, link): Selection,
+    ) -> Result<(clipboard_paste::Origin, FrameStore), &'static str> {
+        let Some(origin) = picker.window_history.destination else {
+            return Err("Open command search from a terminal to insert here.");
+        };
+        if self.paste_origin() != Some(origin) {
+            return Err("The original pane changed. Open command search again.");
+        }
+        if self.broadcast_typing.is_some() {
+            return Err("Turn off broadcast typing before inserting a command.");
+        }
+        if self.saved_command_origin() != Some(origin)
+            || self
+                .history_frame(origin.pane)
+                .and_then(|frame| self.history_insert_target(origin.pane, &frame))
+                .is_none_or(|(_, current)| current != origin)
+        {
+            return Err("Insertion needs a writable, idle shell in the original pane.");
+        }
+        let Some(Page::Terminal(source)) = self
+            .tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        else {
+            return Err("The source pane closed.");
+        };
+        let frames = &source.session.frames;
+        if w11term::session::ClipboardPaste::recall_line(&frames.load(), link).is_none() {
+            return Err("Choose a retained command with one visible line of up to 4096 bytes.");
+        }
+        Ok((origin, frames.clone()))
+    }
+
+    pub(in crate::app) fn insert_window_command(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && let Some((selection, _)) = picker.selected_window_command()
+        {
+            self.window_history_action(Action::Insert(picker.launch.clone(), selection), ctx);
+        }
+    }
+
     pub(super) fn history_result_available(&self, pane: u64, link: CommandLink) -> bool {
         let Some(picker) = &self.picker else {
             return false;
@@ -338,6 +428,7 @@ impl TerminalApp {
         })?;
         Some(WindowHistoryReturn {
             origin: self.tabs.active_id(),
+            destination: picker.window_history.destination,
             query: picker.query.clone(),
             options: picker.window_history.options,
             // A pointer can open a different row from the keyboard highlight.
@@ -451,6 +542,25 @@ impl TerminalApp {
                 picker.window_history.task = None;
                 if let Some(hit) = hit {
                     self.apply_history_hit(target, hit, ctx);
+                }
+            }
+            Action::Insert(launch, target @ (pane, link))
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selection, _)| selection == target) =>
+            {
+                if !self.history_result_available(pane, link) {
+                    self.search_window_history(None, ctx);
+                    return;
+                }
+                match self.history_recall_target(self.picker.as_ref().unwrap(), target) {
+                    Ok((origin, frames)) => {
+                        self.close_picker(ctx);
+                        self.recall_history_text(origin, frames, link, ctx);
+                    }
+                    Err(reason) => self.window_error = Some(reason.into()),
                 }
             }
             Action::Save(launch)

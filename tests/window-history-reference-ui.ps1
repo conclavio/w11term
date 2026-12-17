@@ -263,6 +263,43 @@ try {
         $output -and $output.Current.IsEnabled -and
             $output.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On'
     }
+
+    Press-Key 27
+    $null = Wait-Until 'close history before recalling a command into PowerShell' { !(Picker-Search) }
+    Wait-Focus $local
+
+    $insert = 'Insert command into current pane'
+    Run-Palette 'Enable read-only pane input'
+    $null = Wait-Until 'PowerShell is read-only' { (Sessions | Where-Object id -eq $local).read_only }
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'history from a read-only pane'
+    $field.GetCurrentPattern($value).SetValue('git log -5')
+    $null = Wait-Until 'a writable SSH source cannot enable insertion into a read-only pane' {
+        $action = Find-Element $insert $button -Visible
+        (Find-Element $fuzzyResult $button -Visible) -and $action -and !$action.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'close history in the read-only pane' { !(Picker-Search) }
+    Run-Palette 'Disable read-only pane input'
+    $null = Wait-Until 'PowerShell accepts input again' { !(Sessions | Where-Object id -eq $local).read_only }
+
+    # Delimit the recalled text on the live input line. A submitted command
+    # would put the closing bracket at a new prompt. SSH must receive no bytes.
+    Type-Text '#recall['
+    Wait-Text $local '#recall['
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'recall from a different pane'
+    $field.GetCurrentPattern($value).SetValue('out:earlier')
+    $null = Wait-Until 'find the SSH command by its output' { Find-Element $older $button -Visible }
+    Click $insert
+    $null = Wait-Until 'insertion closes the picker' { !(Picker-Search) }
+    Wait-Focus $local
+    Wait-Text $local '#recall[git log -5'
+    Type-Text ']'
+    Wait-Text $local '#recall[git log -5]'
+    if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
+        throw 'Command recall changed the clipboard'
+    }
 } finally {
     Close-FixtureApp $app
 }

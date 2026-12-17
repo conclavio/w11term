@@ -90,6 +90,10 @@ In either command history search, turn off **Fuzzy search** and type `out:error`
 
 In a pane’s **Command history** view, check **Fuzzy search** to match abbreviations and search operators against full command lines. For example, `gst ^git !debug` finds a command such as `git status` and excludes lines containing `debug`. Choose **?** for syntax help. The status filter and selected sort order still apply. Switching back to literal mode restores the previous **Include command output** setting.
 
+To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
+
+The receiving shell must be writable and idle, with broadcast typing off. Insertion accepts a single line up to 4,096 UTF-8 bytes without control characters or hidden formatting. If the receiving shell reconnects, reopen the search.
+
 In **Find command history…**, highlight a result and choose **Look up command manual** to open its capture with an offline manual for the source pane’s platform.
 
 With **Include command output** enabled, use **F3** or **Shift+F3** to step through matches within the highlighted command’s output. The excerpt shows your position and wraps at either end. **Enter** opens the preview near that occurrence. In the preview, the arrow buttons and the **Find next** and **Find previous** shortcuts (default **F3** and **Shift+F3**) continue through the output. This also works in a pane’s **Command history** with output search enabled. **Back to search results** restores the occurrence you reached for the window-wide query. Changing the pane’s filter leaves that saved search alone. **Copy matching output line** copies the full line containing the selected match, including original spacing, without its line ending. **Copy output** still copies the entire capture.

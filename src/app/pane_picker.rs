@@ -2706,7 +2706,7 @@ impl TerminalApp {
             workspaces: workspace_search::State::default(),
             saved_layouts: saved_layouts::State::default(),
             text: text_search::Results::default(),
-            window_history: window_history::Search::default(),
+            window_history: window_history::Search::new(self, mode, previous.as_ref()),
             selected,
             preview: None,
             fuzzy_search: false,

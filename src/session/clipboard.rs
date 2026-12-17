@@ -1,7 +1,8 @@
 use crate::diagnostic_text::approval_multiline_text;
+use crate::events::CommandLink;
 use crate::interaction::{Interaction, PasteWarning};
 use crate::saved_commands::valid_command_text;
-use crate::terminal::{ScopedInput, TransportInput};
+use crate::terminal::{FrameStore, ScopedInput, Snapshot, TransportInput};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -19,6 +20,13 @@ pub enum ClipboardPaste {
         text: String,
         connection: u64,
         command: u64,
+    },
+    // The selected capture may be in a completely different terminal.
+    // Resolve the original link again before encoding for the receiving shell.
+    RecallHistory {
+        source: FrameStore,
+        link: CommandLink,
+        connection: u64,
     },
     InsertReviewed {
         text: String,
@@ -125,6 +133,14 @@ pub(super) enum Decision {
 }
 
 impl ClipboardPaste {
+    pub fn recall_line(frame: &Snapshot, link: CommandLink) -> Option<&str> {
+        frame
+            .command_for_link(link)?
+            .command
+            .as_deref()
+            .filter(|text| Self::reviewable_line(text))
+    }
+
     pub fn reviewable_line(text: &str) -> bool {
         valid_command_text(text)
             && !text
@@ -139,7 +155,9 @@ impl ClipboardPaste {
         bracketed: bool,
     ) -> Result<Decision, String> {
         let expected = match &self {
-            Self::New { connection, .. } | Self::InsertHistory { connection, .. } => *connection,
+            Self::New { connection, .. }
+            | Self::InsertHistory { connection, .. }
+            | Self::RecallHistory { connection, .. } => *connection,
             Self::InsertReviewed { prompt, .. } => prompt.connection,
             Self::Confirm(pending) => pending.connection,
         };
@@ -154,6 +172,15 @@ impl ClipboardPaste {
                     );
                 }
                 Ok(Decision::Send { text, raw: false })
+            }
+            Self::RecallHistory { source, link, .. } => {
+                let frame = source.load();
+                let text = Self::recall_line(&frame, link)
+                    .ok_or("This command is no longer available for insertion.")?;
+                Ok(Decision::Send {
+                    text: text.to_owned(),
+                    raw: false,
+                })
             }
             Self::InsertHistory { text, .. } => {
                 if !valid_command_text(&text) {
@@ -374,6 +401,44 @@ mod tests {
             assert!(!ClipboardPaste::reviewable_line(line));
         }
         assert!(!ClipboardPaste::reviewable_line(&"x".repeat(4097)));
+    }
+
+    #[test]
+    fn recall_uses_the_original_command_and_checks_both_connections() {
+        let (tx, _) = mpsc::unbounded_channel();
+        let mut terminal = crate::terminal::create(
+            wezterm_term::TerminalSize {
+                cols: 80,
+                rows: 8,
+                ..Default::default()
+            },
+            tx,
+        );
+        terminal.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07git log -5\r\n\x1b]133;C\x07unrelated output\r\n\x1b]133;D;0\x07");
+        let mut frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        frame.connection_generation = 7;
+        let link = CommandLink {
+            generation: 7,
+            id: frame.command_history[0].id,
+        };
+        let source = FrameStore::new(frame.clone());
+        let request = || ClipboardPaste::RecallHistory {
+            source: source.clone(),
+            link,
+            connection: 3,
+        };
+        let pane = Arc::new(());
+        for bracketed in [false, true] {
+            assert!(matches!(
+                request().evaluate(&pane, 3, bracketed),
+                Ok(Decision::Send { text, raw: false }) if text == "git log -5"
+            ));
+        }
+        assert!(request().evaluate(&pane, 4, false).is_err());
+        let queued = request();
+        frame.connection_generation = 8;
+        source.publish(frame);
+        assert!(queued.evaluate(&pane, 3, false).is_err());
     }
 
     #[test]

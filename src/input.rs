@@ -439,6 +439,7 @@ pub enum Shortcut {
     PickerCopyPaneAddress,
     PickerComparePane,
     PickerCompareCommand,
+    PickerInsertCommand,
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
@@ -2301,6 +2302,9 @@ impl State {
                     (PickerStage::CommandHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerCompareCommand
                     }
+                    (PickerStage::CommandHistory, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerInsertCommand
+                    }
                     (PickerStage::TextSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerTextList
                     }
@@ -4074,6 +4078,15 @@ mod tests {
         state.picker = Some(PickerStage::SearchSyntax);
         assert!(!state.handle(&f6(WM_KEYDOWN, false)));
         assert_eq!(actions.take(), [Shortcut::PickerToggleAlertRead]);
+    }
+
+    #[test]
+    fn shift_enter_recalls_one_command_and_leaves_enter_for_history_preview() {
+        assert_picker_modified_enter(
+            PickerStage::CommandHistory,
+            VK_SHIFT.0,
+            Shortcut::PickerInsertCommand,
+        );
     }
 
     #[test]

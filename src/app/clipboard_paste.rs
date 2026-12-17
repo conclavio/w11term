@@ -252,6 +252,29 @@ impl TerminalApp {
         self.clear_selection();
     }
 
+    pub(super) fn recall_history_text(
+        &mut self,
+        origin: Origin,
+        source: w11term::terminal::FrameStore,
+        link: w11term::events::CommandLink,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((sender, ticket)) = self.begin_paste(origin) else {
+            return;
+        };
+        send(
+            &sender,
+            ticket,
+            ClipboardPaste::RecallHistory {
+                source,
+                link,
+                connection: origin.connection,
+            },
+            ctx,
+        );
+        self.clear_selection();
+    }
+
     fn paste_from(
         &mut self,
         origin: Option<Origin>,

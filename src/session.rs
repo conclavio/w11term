@@ -1610,15 +1610,17 @@ async fn run(
                                 continue;
                             }
                         }
-                        if let ClipboardPaste::InsertHistory { connection, command, text } = &request {
+                        if let ClipboardPaste::InsertHistory { connection, .. }
+                            | ClipboardPaste::RecallHistory { connection, .. } = &request {
                             if !events.idle_shell(*connection)
                                 || prompts.current().is_some()
                                 || terminal.is_alt_screen_active()
                             {
-                                let _ = reply.send(Err("The source pane needs an idle shell before it can insert a command.".into()));
+                                let _ = reply.send(Err("The receiving pane needs an idle shell before it can insert a command.".into()));
                                 continue;
                             }
-                            if !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
+                            if let ClipboardPaste::InsertHistory { command, text, .. } = &request
+                                && !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
                                 let _ = reply.send(Err("This command has left the source pane’s history.".into()));
                                 continue;
                             }
