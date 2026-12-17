@@ -8,6 +8,9 @@ $diskMode = Join-Path $fixture 'disk-mode'
 $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $trace = Join-Path $fixture 'health-trace'
+$directory = Join-Path $fixture 'data archive/logs'
+$null = [IO.Directory]::CreateDirectory($directory)
+[IO.File]::WriteAllText((Join-Path $directory 'access.log'), 'fixture')
 $sample = @(
     'w11term-health-v1', "uptime`t100.5", "load`t0.1`t0.2`t0.3", "cpu`tcpu`t100`t0`t0`t400",
     "memory`tMemTotal`t8192", "memory`tMemAvailable`t6144", "memory`tMemFree`t4096",
@@ -89,6 +92,21 @@ try {
     Wait-Files
     $null = Control @('focus-pane','--pane',"$first")
     Wait-Focus $first
+    Wait-Files
+    Invoke-DiskAction 'Show access.log in SSH Files'
+    $null = Wait-Until 'Files selected the exact entry from the shared scan' {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/data archive/logs') -and (Find-Element 'access.log') -and
+            $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Largest files' $button)
+    }
+    Invoke-DiskAction 'Close files'
+    Wait-Files
+    Invoke-DiskAction 'Show sparse.data in SSH Files'
+    $null = Wait-Until 'a missing file leaves the list without a selection' {
+        (Find-Element 'No entry named sparse.data in this directory') -and
+            !(Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    }
+    Invoke-DiskAction 'Close files'
     Wait-Files
     Invoke-DiskAction 'Go back in active view'
     Wait-ChildScan

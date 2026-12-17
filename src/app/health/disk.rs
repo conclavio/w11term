@@ -26,7 +26,7 @@ pub enum Action {
     Child(Arc<()>, RemotePath),
     LargestFiles(Arc<()>),
     Directories(Arc<()>),
-    Browse(Arc<()>),
+    Browse(Arc<()>, Option<usize>),
     Up(Arc<()>),
     Retry(Arc<()>),
     Stop(Arc<()>),
@@ -189,10 +189,7 @@ enum Phase {
         usage: Arc<DiskUsage>,
         rows: VirtualSource,
     },
-    Files {
-        usage: Arc<DiskFiles>,
-        rows: VirtualSource,
-    },
+    Files(Arc<DiskFiles>),
 }
 
 fn message(action: Action) -> Message {
@@ -208,6 +205,12 @@ fn path_label(path: &str) -> String {
 fn files_path(raw: &[u8]) -> Option<&str> {
     let path = str::from_utf8(raw).ok()?;
     (!path.contains('\\') && w11term::profiles::bookmark_directory(path)? == path).then_some(path)
+}
+
+fn files_name<'a>(directory: &str, raw: &'a [u8]) -> Option<&'a str> {
+    let (parent, name) = files_path(raw)?.rsplit_once('/')?;
+    let parent = if parent.is_empty() { "/" } else { parent };
+    (parent == directory && !name.is_empty()).then_some(name)
 }
 
 pub(super) struct MountRows {
@@ -395,31 +398,64 @@ impl Navigation {
     }
 
     fn files_directory(&self) -> Option<&str> {
-        if !matches!(self.phase, Phase::Ready { .. } | Phase::Files { .. }) {
+        if !matches!(self.phase, Phase::Ready { .. } | Phase::Files(_)) {
             return None;
         }
         files_path(self.location.directory.as_bytes())
     }
 
-    fn file_rows(&self, usage: Arc<DiskFiles>) -> Phase {
-        let data = usage.clone();
-        let rows = VirtualSource::new(
+    fn file_rows(
+        &self,
+        data: Arc<DiskFiles>,
+        files_allowed: bool,
+        sender: LocalSender<Message>,
+    ) -> VirtualSource {
+        let ticket = self.ticket.clone();
+        let directory = self.files_directory().map(str::to_owned);
+        VirtualSource::new(
             self.revision,
             data.files.len(),
             |index| format!("file-{index}"),
             move |index| {
                 let file = &data.files[index];
-                detail(
-                    &path_label(&file.path.name()),
+                let label = path_label(&file.path.name());
+                let info = detail(
+                    &label,
                     &format!(
                         "{} allocated · {} logical",
                         bytes(file.allocated_bytes),
                         bytes(file.size)
                     ),
-                )
+                );
+                if directory
+                    .as_deref()
+                    .and_then(|dir| files_name(dir, file.path.as_bytes()))
+                    .is_none()
+                {
+                    return info;
+                }
+                let action = format!("Show {label} in SSH Files");
+                let ticket = ticket.clone();
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        info,
+                        title_tools::button(&action)
+                            .grid_column(1)
+                            .width(30.0)
+                            .height(28.0)
+                            .is_enabled(files_allowed)
+                            .on_click(sender.callback(move |_| {
+                                message(Action::Browse(ticket.clone(), Some(index)))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e8b7}")
+                                    .tooltip_with(title_tools::below(action)),
+                            ),
+                    ))
             },
-        );
-        Phase::Files { usage, rows }
+        )
     }
 
     pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -451,7 +487,7 @@ impl Navigation {
                 "Open scanned directory in Files",
                 "\u{e838}",
                 files_allowed,
-                ctx.callback(move |_| message(Action::Browse(ticket.clone()))),
+                ctx.callback(move |_| message(Action::Browse(ticket.clone(), None))),
             )
         } else {
             View::empty()
@@ -491,15 +527,20 @@ impl Navigation {
             Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
             Phase::Stopped => caption("Disk scan stopped").into(),
             Phase::Failed(error) => caption(&triage::display_output(error)).into(),
-            Phase::Files { usage, rows } => {
+            Phase::Files(usage) => {
                 let summary = match (usage.partial, usage.files.is_empty()) {
+                    (true, true) => "Partial file scan · no files could be ranked",
                     (true, _) => "Partial file scan · ranked only among reported files",
                     (false, true) => "No regular files in this directory",
                     (false, false) => "Files in this directory · largest allocation first",
                 };
                 StackPanel::new().spacing(3.0).children((
                     caption(summary),
-                    ItemsRepeater::new().virtual_source(rows.clone()),
+                    ItemsRepeater::new().virtual_source(self.file_rows(
+                        usage.clone(),
+                        files_allowed,
+                        ctx.sender(),
+                    )),
                 ))
             }
             Phase::Ready { usage, rows } => {
@@ -548,7 +589,7 @@ impl TerminalApp {
             if let Some(scan) = self.health.disk_job(&job) {
                 scan.phase = match result {
                     Ok(Listing::Directories(usage)) => scan.ready(usage, ctx.sender()),
-                    Ok(Listing::Files(usage)) => scan.file_rows(usage),
+                    Ok(Listing::Files(usage)) => Phase::Files(usage),
                     Err(error) => Phase::Failed(error),
                 };
             }
@@ -610,18 +651,33 @@ impl TerminalApp {
         };
         let mut directories = None;
         let location = match action {
-            Action::Browse(ticket) => {
+            Action::Browse(ticket, file) => {
                 if let Some(disk) = &health.disk
                     && Arc::ptr_eq(&ticket, &disk.ticket)
                     && disk.location.device_number == scope
                     && let Some(directory) = disk.files_directory()
                     && self.can_reveal_health_path(connection)
                 {
+                    let name = if let Some(index) = file {
+                        let Phase::Files(usage) = &disk.phase else {
+                            return;
+                        };
+                        let Some(name) = usage
+                            .files
+                            .get(index)
+                            .and_then(|entry| files_name(directory, entry.path.as_bytes()))
+                        else {
+                            return;
+                        };
+                        Some(name.to_owned())
+                    } else {
+                        None
+                    };
                     let action = FileAction::Reveal(
                         connection.pane,
                         connection.generation,
                         directory.into(),
-                        None,
+                        name,
                     );
                     self.show_files_from_health(connection, action, ctx);
                 }
@@ -811,6 +867,27 @@ mod tests {
         assert!(panel.device_mounts.is_none() && panel.suspended_view.is_none());
         focus(&mut panel, 5, 10);
         assert!(panel.device_mounts.is_none());
+    }
+
+    #[test]
+    fn file_reveal_is_limited_to_an_exact_direct_child() {
+        assert_eq!(files_name("/", b"/boot.log"), Some("boot.log"));
+        assert_eq!(
+            files_name("/log files", "/log files/雪 #1".as_bytes()),
+            Some("雪 #1")
+        );
+        for path in [
+            b"/logs/other/nested".as_slice(),
+            b"/logs2/name",
+            b"/logs/../name",
+            b"/logs/\xff",
+            b"/logs/one\ntwo",
+            b"/logs/a\\b",
+            b"/logs/",
+        ] {
+            assert_eq!(files_name("/logs", path), None);
+        }
+        assert_eq!(files_name("/", b"/"), None);
     }
 
     #[test]

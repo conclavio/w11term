@@ -98,4 +98,6 @@ In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files**
 
 **Rescan** refreshes the current list. **Directories** or the toolbar **Back** arrow returns to the previous directory results without scanning again. You can switch to another shell sharing the SSH connection while a scan runs.
 
+Choose the folder icon beside a file to select its name in a fresh SSH Files listing. Close Files to return to your ranked results. If the name has disappeared, Files tells you. The icon is available only for paths that Files can represent exactly. Opening the listing does not download the file.
+
 See also [Open SSH Health and saved diagnostics](../control/diagnostics.md).
