@@ -134,8 +134,21 @@ try {
     Set-Field 'Linux process ID' '42'
     Invoke-Action 'Review CPU profile'
     Assert-Help 'perf' 'apt-get install linux-tools-common "linux-tools-$(uname -r)"' -CheckPane
+    $denied = Join-Path $fixture 'profile-denied'
+    [IO.File]::WriteAllText($denied, '')
+    Invoke-Action 'Review CPU profile'
+    $null = Wait-Until 'perf installed but sampling denied before choosing a destination' {
+        ((Get-NativeTextLabels) -match 'The host denied perf recording for this SSH account') -and
+            !(Find-Element 'Copy perf install command' $button) -and
+            !(Find-Element 'Record CPU profile' $button) -and
+            !(Find-Element 'Save JSON report alongside capture')
+    }
+    [IO.File]::Delete($denied)
     Invoke-Action 'Review CPU profile'
     Wait-Ready 'perf' 'Record CPU profile'
+    if ((Get-NativeTextLabels) -match 'The host denied perf recording') {
+        throw 'The previous access error remained after a successful review'
+    }
     Invoke-Action 'Close CPU flame graph'
 
     [IO.File]::WriteAllText($missing, 'tcpdump')

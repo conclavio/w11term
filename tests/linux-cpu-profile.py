@@ -36,12 +36,30 @@ args = sys.argv[1:]
 scenario = os.environ["W11TERM_TEST_PERF"]
 if args == ["--version"]:
     sys.exit(0)
+if "W11TERM_TEST_INSPECT" in os.environ:
+    assert Path.cwd() == Path("/")
+    assert args == [
+        "record", "--no-buildid-cache", "--no-inherit", "--all-user", "--user-callchains",
+        "-e", "cpu-clock:u", "-F", "73", "--call-graph", "dwarf,8192",
+        "-o", "-", "--", "/bin/true",
+    ], args
+    Path(os.environ["W11TERM_TEST_INSPECT"]).write_text(scenario)
+    # perf's binary stream must not be mixed into the process identity header.
+    os.write(1, b"PERFILE2\\x00\\xff")
+    if scenario == "hang":
+        time.sleep(30)
+    if scenario == "deny":
+        print("build-id warning " * 25, file=sys.stderr)
+        sys.exit("No permission to enable cpu-clock:u event.")
+    if scenario == "unsupported":
+        sys.exit("DWARF unwind support is disabled.")
+    sys.exit(0)
 if args[0] == "record":
     expected_pid = os.environ["W11TERM_TEST_PID"]
     assert args[:args.index("-o")] == [
         "record", "--no-buildid-cache", "--no-inherit", "--all-user", "--user-callchains",
         "-e", "cpu-clock:u",
-        "-F", "99", "--call-graph", "dwarf,8192", "-p", expected_pid,
+        "-F", "73", "--call-graph", "dwarf,8192", "-p", expected_pid,
     ]
     destination = Path(args[args.index("-o") + 1])
     window = args[args.index("--") + 1:]
@@ -123,23 +141,46 @@ def fixture_tests():
         )
 
         def run(scenario="ok", mode="capture", start="0", deadline="6"):
-            return subprocess.run(
+            options = {**env, "W11TERM_TEST_PERF": scenario}
+            probe = root / "inspection"
+            if mode == "inspect":
+                probe.unlink(missing_ok=True)
+                options["W11TERM_TEST_INSPECT"] = str(probe)
+            result = subprocess.run(
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), deadline,
-                 mode, target_pid, start, "2", "99", "dwarf,8192", "64", "16"],
-                env={**env, "W11TERM_TEST_PERF": scenario},
+                 mode, target_pid, start, "2", "73", "dwarf,8192", "64", "16"],
+                cwd=root, env=options,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=12,
             )
+            if mode == "inspect":
+                assert probe.is_file() and probe.read_text() == scenario, result
+                assert not recorded_directory.exists() and not list(root.glob("perf.data*"))
+            return result
 
         preview = run(mode="inspect")
         assert preview.returncode == 0, preview.stderr
-        version, recorded_start, name = preview.stdout.rstrip(b"\n").split(b"\t")
+        assert preview.stdout.endswith(b"\n") and preview.stdout.count(b"\n") == 1, preview
+        version, recorded_start, name = preview.stdout[:-1].split(b"\t")
         assert version == b"w11term-cpu-profile-v1"
-        assert base64.b64decode(name) == b"cpu) work\nname"
+        assert base64.b64decode(name, validate=True) == b"cpu) work\nname"
         start = recorded_start.decode()
         assert start == Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
-        assert not recorded_directory.exists()
+
+        for scenario, reason in [
+            ("deny", b"No permission to enable cpu-clock:u event."),
+            ("unsupported", b"DWARF unwind support is disabled."),
+        ]:
+            failed = run(scenario, mode="inspect")
+            assert failed.returncode != 0 and not failed.stdout, failed
+            assert reason in failed.stderr, failed
+            expected = b"The host denied perf recording" if scenario == "deny" else b"The perf recording check failed"
+            assert failed.stderr.startswith(expected), failed
+
+        # A stuck permission check must respect the supervisor's review deadline.
+        hung = run("hang", mode="inspect", deadline="1")
+        assert hung.returncode in (124, 137) and not hung.stdout, hung
 
         reused = run(start=str(int(start) + 1))
         assert b"target PID was reused" in reused.stderr and reused.returncode != 0
@@ -155,7 +196,7 @@ def fixture_tests():
 
         stopped = stop_recording(
             ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), "29",
-             "capture-raw", target_pid, start, "20", "99", "dwarf,8192", "64", "16"],
+             "capture-raw", target_pid, start, "20", "73", "dwarf,8192", "64", "16"],
             recorded_directory,
             env={**env, "W11TERM_TEST_PERF": "stop"},
         )
@@ -191,7 +232,7 @@ def fixture_tests():
             recorded_directory.unlink(missing_ok=True)
             with subprocess.Popen(
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), "29",
-                 "capture", target_pid, start, "2", "99", "dwarf,8192", "64", "16"],
+                 "capture", target_pid, start, "2", "73", "dwarf,8192", "64", "16"],
                 env={**env, "W11TERM_TEST_PERF": scenario},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as proc:
@@ -227,6 +268,13 @@ int main(void) { hot_loop(); return 0; }
                 ticks = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
                 ready = Path(root) / "recording-started"
                 runner = f"printf 'ready\\n' > {shlex.quote(str(ready))}\n{RUNNER}"
+                review = subprocess.run(
+                    ["/bin/sh", "-c", SUPERVISOR, "w11term-cpu-profile", worker(runner), "4",
+                     "inspect", pid, "0", "20", "99", "fp", "32768", "4096"],
+                    capture_output=True, timeout=10, check=True,
+                )
+                assert review.stdout.startswith(f"w11term-cpu-profile-v1\t{ticks}\t".encode())
+                assert review.stdout.count(b"\n") == 1 and not ready.exists()
                 profile = stop_recording(
                     ["/bin/sh", "-c", SUPERVISOR, "w11term-cpu-profile", worker(runner), "29",
                      "capture-raw", pid, ticks, "20", "99", "fp", "32768", "4096"],

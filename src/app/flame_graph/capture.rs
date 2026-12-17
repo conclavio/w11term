@@ -952,7 +952,9 @@ impl TerminalApp {
             form.missing_perf = None;
             form.picker = None;
         }
-        let ticket = self.flame_graph.begin("Reviewing the CPU profile target…");
+        let ticket = self
+            .flame_graph
+            .begin("Checking perf access and the CPU profile target…");
         let rejected = message(ViewerAction::Finished(
             ticket.clone(),
             Err("CPU profile worker unavailable".into()),

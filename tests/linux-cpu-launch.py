@@ -31,6 +31,18 @@ if args == ["--version"]:
         print("WARNING: perf not found for kernel", file=sys.stderr)
         sys.exit(1)
     sys.exit(0)
+if "W11TERM_TEST_INSPECT" in os.environ:
+    assert Path.cwd() == Path("/")
+    assert args == [
+        "record", "--no-buildid-cache", "--all-user", "--user-callchains",
+        "-e", "cpu-clock:u", "-F", "99", "--call-graph", "fp",
+        "-o", "-", "--", "/bin/true",
+    ], args
+    Path(os.environ["W11TERM_TEST_INSPECT"]).touch()
+    os.write(1, b"PERFILE2\\x00\\xff")
+    if "W11TERM_TEST_DENY" in os.environ:
+        sys.exit("No permission to enable cpu-clock:u event.")
+    sys.exit(0)
 if args[0] == "record":
     assert "--no-inherit" not in args and "-p" not in args
     path = Path(args[args.index("-o") + 1])
@@ -100,7 +112,8 @@ def paths(stdout):
     header, rest = stdout.split(b"\n", 1)
     marker, directory, program, identity = header.split(b"\t")
     assert marker == b"w11term-cpu-launch-v2"
-    return [base64.b64decode(value).decode() for value in (directory, program, identity)], rest
+    fields = [base64.b64decode(value, validate=True).decode() for value in (directory, program, identity)]
+    return fields, rest
 
 
 def assert_child_stopped(root):
@@ -124,16 +137,28 @@ def fixture():
             "PATH=/usr/sbin:", f"PATH={shlex.quote(str(root))}:/usr/sbin:", 1
         )
         argv = ["quote' and $(literal)", "", "-literal", "two\nlines"]
-        missing = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv,
-                      env={**env, "W11TERM_TEST_PERF_STUB": "1"})
+        probe = root / "inspection"
+
+        def inspect(**extra):
+            probe.unlink(missing_ok=True)
+            result = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv,
+                         env={**env, "W11TERM_TEST_INSPECT": str(probe), **extra})
+            assert not (root / "args.json").exists(), "review launched the requested program"
+            assert not record_directory.exists() and not list(root.glob("perf.data*"))
+            return result
+
+        missing = inspect(W11TERM_TEST_PERF_STUB="1")
         assert missing.returncode == 0 and not missing.stderr, missing
         assert missing.stdout.startswith(b"w11term-perf-unavailable-v1\t"), missing
-        assert not (root / "args.json").exists()
-        preview = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv, env=env)
-        assert preview.returncode == 0, preview.stderr
+        assert not probe.exists(), "an unavailable perf wrapper cannot record"
+        denied = inspect(W11TERM_TEST_DENY="1")
+        assert probe.exists() and denied.returncode != 0 and not denied.stdout, denied
+        assert b"No permission to enable cpu-clock:u event." in denied.stderr, denied
+        assert denied.stderr.startswith(b"The host denied perf recording"), denied
+        preview = inspect()
+        assert probe.exists() and preview.returncode == 0, preview
         reviewed, rest = paths(preview.stdout)
         assert reviewed[:2] == [str(root), str(root / "./cpu worker")] and reviewed[2] and not rest
-        assert not (root / "args.json").exists()
         rejected = run(supervisor, "launch", root, "./cpu worker",
                        [reviewed[0], "/wrong", reviewed[2]], argv, env=env)
         assert rejected.returncode != 0 and b"changed" in rejected.stderr
@@ -142,8 +167,8 @@ def fixture():
         replaced = run(supervisor, "launch", root, "./cpu worker", reviewed, argv, env=env)
         assert replaced.returncode != 0 and b"changed" in replaced.stderr
         assert not (root / "args.json").exists()
-        preview = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv, env=env)
-        assert preview.returncode == 0, preview.stderr
+        preview = inspect()
+        assert probe.exists() and preview.returncode == 0, preview
         new_review, _ = paths(preview.stdout)
         assert new_review[:2] == reviewed[:2] and new_review[2] != reviewed[2]
         reviewed = new_review
@@ -224,6 +249,7 @@ int main(void) {
         )
         preview = run(SUPERVISOR, "inspect", root, "./hotspot", ["", "", ""], [])
         assert preview.returncode == 0, preview.stderr
+        assert not (root / "hotspot-ready").exists() and not (root / "perf.data").exists()
         reviewed, _ = paths(preview.stdout)
         capture = stop_recording(
             arguments(SUPERVISOR, "launch-raw", root, "./hotspot", reviewed, [],

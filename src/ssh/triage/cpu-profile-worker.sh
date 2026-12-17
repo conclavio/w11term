@@ -38,7 +38,7 @@ emit_process() {
 ulimit -c 0
 read_process
 if [[ $mode == inspect ]]; then
-    review_perf
+    review_perf --no-inherit
     emit_process
     exit 0
 fi
