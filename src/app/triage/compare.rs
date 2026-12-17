@@ -249,7 +249,19 @@ impl Comparison {
         if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
             fields.push(detail("sample-time", time));
         }
-        if let Some((line, evidence)) = self.model.observation_line(change, side) {
+        let pairs = self.model.observation_pairs(change, side);
+        if !pairs.is_empty() {
+            for pair in pairs {
+                for (reading, row) in [(1, pair.first), (2, pair.second)] {
+                    let line = row.stdout_line;
+                    fields.push(detail(
+                        format!("reading-label-{line}"),
+                        format!("Reading {reading} · {} output line {line}", probe.id),
+                    ));
+                    fields.push(selectable(&format!("reading-{line}"), row.text));
+                }
+            }
+        } else if let Some((line, evidence)) = self.model.observation_line(change, side) {
             fields.push(detail(
                 "evidence-label",
                 format!("{} output line {line}", probe.id),
@@ -260,6 +272,9 @@ impl Comparison {
                 evidence.into()
             };
             fields.push(selectable("evidence", &evidence));
+        } else if !self.model.observation_pairs(change, 1 - side).is_empty() {
+            fields.push(detail("check-status", check_status(report, change.probe)));
+            fields.push(detail("unmatched", "No matching counter pair"));
         } else {
             fields.push(detail("check-status", check_status(report, change.probe)));
             for (key, label, output) in [
@@ -324,14 +339,29 @@ impl Comparison {
                         .fallback_source()
                         .map_or_else(|| clip(&probe.sampling, 192).to_owned(), fallback_label),
                 );
-                if let Some((line, text)) = self.model.observation_line(change, side) {
+                let pairs = self.model.observation_pairs(change, side);
+                if !pairs.is_empty() {
+                    for pair in pairs {
+                        for (reading, row) in [(1, pair.first), (2, pair.second)] {
+                            let _ = writeln!(
+                                preview,
+                                "{label} {} reading {reading}, stdout line {}: {}",
+                                probe.id,
+                                row.stdout_line,
+                                clip(row.text, 512)
+                            );
+                        }
+                    }
+                } else if let Some((line, text)) = self.model.observation_line(change, side) {
                     let _ = writeln!(
                         preview,
                         "{label} {} stdout line {line}: {}",
                         probe.id,
                         clip(text, 512),
                     );
-                } else if self.model.scope() != Scope::Summary {
+                } else if self.model.scope() != Scope::Summary
+                    || !self.model.observation_pairs(change, 1 - side).is_empty()
+                {
                     // A missing resource has no source line. A general excerpt here
                     // would include other users and resources excluded by the filter.
                     let _ = writeln!(

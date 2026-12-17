@@ -1,4 +1,20 @@
 use super::*;
+#[path = "../support/triage_pair.rs"]
+mod triage_pair;
+
+#[test]
+#[ignore = "compares kernel reading pairs and previews just their matched rows"]
+fn native_triage_kernel_comparison_preserves_readings_on_swap() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (name, busy) in [("before", 40), ("after", 90)] {
+        let mut report = sample_report();
+        triage_pair::kernel_readings(&mut report, busy);
+        fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
+    }
+    super::super::drive_gui("triage-counter-comparison-ui.ps1", dir);
+}
 
 fn sample_report() -> Value {
     let ids = [

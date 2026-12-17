@@ -85,6 +85,19 @@ pub struct Change {
     pub delta: Option<TriageDelta>,
 }
 
+#[derive(Serialize)]
+pub struct Observation<'a> {
+    pub stdout_line: usize,
+    pub text: &'a str,
+}
+
+/// Two readings of the same counter within one side of the comparison.
+#[derive(Serialize)]
+pub struct EvidencePair<'a> {
+    pub first: Observation<'a>,
+    pub second: Observation<'a>,
+}
+
 impl Change {
     /// Match the same check or observations after reversing their report roles.
     pub fn matches_swapped(&self, original: &Self) -> bool {
@@ -393,6 +406,33 @@ impl Comparison {
             Kind::Process(reading) => reading.peaks[side]?.line,
         };
         Some((line, self.stdout_line(change.probe, side, line)?))
+    }
+
+    /// Keep the single-line API and JSON field stable. The kernel parsers
+    /// match counters by identity, even when the second table changes order.
+    pub fn observation_pairs(&self, change: &Change, side: usize) -> Vec<EvidencePair<'_>> {
+        let Kind::Finding(indices) = &change.kind else {
+            return Vec::new();
+        };
+        let Some(index) = indices[side] else {
+            return Vec::new();
+        };
+        let row = |stdout_line| {
+            Some(Observation {
+                stdout_line,
+                text: self.stdout_line(change.probe, side, stdout_line)?,
+            })
+        };
+        self.reports[side].findings[index]
+            .evidence_pairs()
+            .iter()
+            .filter_map(|&[first, second]| {
+                Some(EvidencePair {
+                    first: row(first)?,
+                    second: row(second)?,
+                })
+            })
+            .collect()
     }
 }
 

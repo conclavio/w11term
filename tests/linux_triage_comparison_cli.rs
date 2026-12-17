@@ -1,4 +1,6 @@
 use serde_json::{Value, json};
+#[path = "support/triage_pair.rs"]
+mod triage_pair;
 use std::{
     fs,
     path::Path,
@@ -1933,6 +1935,57 @@ fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
 }
 
 #[test]
+fn paired_readings_keep_the_matched_lines_on_each_side_of_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, busy) in [("before", 40), ("after", 90)] {
+        let mut report = fixture(false);
+        triage_pair::kernel_readings(&mut report, busy);
+        fs::write(
+            dir.path().join(format!("{name} report.json")),
+            report.to_string(),
+        )
+        .unwrap();
+    }
+    let output = compare(dir.path(), &[]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = change(&report, "/proc/stat fallback");
+    let disk = change(&report, "/proc/diskstats fallback");
+    for (side, ticks, sectors) in [("before", 100, 40), ("after", 150, 90)] {
+        assert!(cpu[side]["evidence"].is_null());
+        let rows = cpu[side]["evidence_pairs"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["first"]["stdout_line"], 1);
+        assert_eq!(rows[0]["second"]["stdout_line"], 4);
+        assert_eq!(rows[1]["first"]["stdout_line"], 2);
+        assert_eq!(rows[1]["second"]["stdout_line"], 5);
+        assert!(
+            rows[1]["second"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("cpu0 {ticks} "))
+        );
+        assert_eq!(
+            disk[side]["evidence_pairs"],
+            json!([{
+                "first": {"stdout_line":1, "text":"8 0 sda 1 0 2 0 1 0 2 0 0 0 0"},
+                "second": {"stdout_line":4, "text":format!("8 0 sda 2 0 {sectors} 0 1 0 2 0 0 0 0")},
+            }])
+        );
+    }
+    let text = compare(dir.path(), &["--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    for label in [
+        "mpstat stdout lines 1 and 4",
+        "mpstat stdout lines 2 and 5",
+        "iostat stdout lines 1 and 4",
+    ] {
+        assert_eq!(text.matches(label).count(), 2, "{text}");
+    }
+}
+
+#[test]
 fn compares_saved_reports_and_keeps_evidence_with_numeric_deltas() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -1947,6 +2000,7 @@ fn compares_saved_reports_and_keeps_evidence_with_numeric_deltas() {
     assert_eq!(report["before"]["complete_checks"], 9);
     assert_eq!(report["after"]["complete_checks"], 10);
     let cpu = change(&report, "Peak CPU busy");
+    assert!(cpu["before"].get("evidence_pairs").is_none());
     assert_eq!(cpu["before"]["value"], "52% user + system");
     assert_eq!(
         cpu["after"]["evidence"],

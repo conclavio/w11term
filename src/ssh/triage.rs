@@ -1042,6 +1042,11 @@ mod tests {
         let (number, text) = comparison.observation_line(change, 0).unwrap();
         assert_eq!(number, 8);
         assert!(text.contains("private0: 27"));
+        let rows = comparison.observation_pairs(change, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].first.stdout_line, 3);
+        assert_eq!(rows[0].second.text, text);
+        assert!(comparison.observation_pairs(change, 1).is_empty());
     }
 
     #[test]

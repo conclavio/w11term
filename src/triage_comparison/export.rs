@@ -59,7 +59,16 @@ impl Comparison {
             writeln!(output, "\n{id} · {}", field(&self.title(change)))?;
             for (side, label) in SIDES.into_iter().enumerate() {
                 write!(output, "{label} · {}", field(&self.value(change, side)))?;
-                if let Some((line, row)) = self.observation_line(change, side) {
+                let pairs = self.observation_pairs(change, side);
+                if !pairs.is_empty() {
+                    for pair in pairs {
+                        write!(
+                            output,
+                            " · {id} stdout lines {} and {}",
+                            pair.first.stdout_line, pair.second.stdout_line
+                        )?;
+                    }
+                } else if let Some((line, row)) = self.observation_line(change, side) {
                     write!(output, " · {id} stdout line {line}")?;
                     let sample = &self.reports[side].collection.samples[change.probe];
                     if let Some(time) = local_observation_time(sample, row) {
