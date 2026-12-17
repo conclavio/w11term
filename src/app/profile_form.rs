@@ -239,6 +239,7 @@ impl ProfileDraft {
             .dotfiles
             .reveal_issue(&token)
             .or_else(|| self.tool_bundle.reveal_issue(&token))
+            .or_else(|| self.forward_editor.reveal_name(&token))
         {
             input
         } else {
@@ -358,6 +359,51 @@ impl ProfileDraft {
 }
 
 impl TerminalApp {
+    // Re-read the profile before staging a change from a live SSH pane.
+    // An existing editor can be reused only if it still matches the catalog.
+    pub(super) fn open_clean_profile_editor(
+        &mut self,
+        name: &str,
+        conflict: &'static str,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<TabId, &'static str> {
+        let (catalog, base) = self
+            .store
+            .inspect_catalog(name)
+            .map_err(|_| "Could not open the saved SSH profile. Check it in Settings.")?;
+        if self.catalog.profiles.get(name) != Some(&base.options) {
+            return Err("The saved profile changed. Review its SSH destination in Settings.");
+        }
+        let existing = if let Some((id, draft)) = self.profile_editor(name) {
+            if draft.confirm_delete
+                || draft.has_changes()
+                || draft.save_blocker().is_some()
+                || !draft.dotfiles.can_open_setup()
+                || !draft.tool_bundle.can_open_setup()
+                || draft
+                    .origin
+                    .editing()
+                    .is_none_or(|original| original.options != base.options)
+            {
+                return Err(conflict);
+            }
+            Some(id)
+        } else {
+            None
+        };
+        self.catalog = catalog;
+        self.header.borrow_mut().take();
+        let id = if let Some(id) = existing {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            id
+        } else {
+            self.insert_profile_editor(base, ctx)
+        };
+        Ok(id)
+    }
+
     pub(super) fn open_blank_profile(&mut self, from_menu: bool, context: &ComponentContext<Self>) {
         let mut draft = ProfileDraft::default();
         let token = draft.target_field(Field::Name);

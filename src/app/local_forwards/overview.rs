@@ -155,7 +155,7 @@ impl TerminalApp {
                 route: route.id,
             };
             let mut details = Vec::new();
-            if let Some(name) = route.preset_name(&tab.source) {
+            if let Some(name) = self.forward_display_name(tab, origin, route) {
                 details.push(KeyedView::new(
                     "name",
                     TextBlock::new()
@@ -204,6 +204,7 @@ impl TerminalApp {
                             .is_enabled(status.running && !route.stopping)
                             .on_click(ctx.callback(move |_| action(id, Edit::Copy(target))))
                             .content("Copy address"),
+                        self.save_forward_button(id, origin, tab, route, ctx),
                         Button::new()
                             .automation_name(format!("Stop forwarding port {port}"))
                             .is_enabled(status.running && !route.stopping)

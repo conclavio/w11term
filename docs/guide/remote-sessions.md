@@ -16,9 +16,13 @@ You can also start from [Open files and handles](processes.md#descriptors-and-so
 
 Choose **More → SSH & profiles → Active port forwards** or find the same action in the command palette to see listeners across the current window, including background tabs. Each row shows its SSH pane, Windows and remote endpoints, and active client count. Copy the Windows address, focus the owning pane, or stop that listener from the list.
 
+To keep a working pair, choose the **Save forward to profile** icon beside **Copy address** in either forwarding view. It opens the owning pane's saved SSH profile at the new pair. If Windows assigned the port, the preset keeps that exact number. Give it an optional name and choose **Save changes**. **Start on connect** is off by default. Return to **Local port forwards** to use the updated picker. Editing the preset leaves the running listener and its clients connected.
+
+The icon appears for unsaved pairs on a matching saved profile. Finish any pending profile edits first. If you change the SSH destination, reopen the connection before saving a forward there.
+
 The OpenSSH profile importer recognizes loopback port pairs such as `LocalForward 15432 127.0.0.1:5432`. The import preview lists the saved pairs and identifies rules it skips by alias and source line. In the profile's SSH pane, choose **Forward a local port… → Use saved forward… → Windows 15432 → remote 5432** to fill in both ports. Choose **Start forwarding** when you need the connection. Existing and imported pairs default to manual start. [OpenSSH LocalForward](https://man.openbsd.org/ssh_config#LocalForward)
 
-To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Give a pair an optional name such as **Dev dashboard** to identify it in the preset picker, active forwards, and CLI replies. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to use the updated list.
+To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Give a pair an optional name such as **Dev dashboard** to identify it in the preset picker, active forwards, and CLI replies. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to apply changes to automatic startup and CLI presets.
 
 If you leave a port pair unfinished, the profile action bar explains which port needs attention, flags a duplicate, or reminds you to add the pair. **Show forward** returns to the fields even when the section is collapsed. **Clear ports** discards just the two input fields. Add or clear the pair before testing, saving or connecting.
 

@@ -62,6 +62,39 @@ function Wait-ForwardDraft([string]$WindowsPort) {
     }
 }
 
+function Test-SaveListenerForward([int]$Port) {
+    $tab = [System.Windows.Automation.ControlType]::TabItem
+    $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $pair = "Windows $Port " + [char]0x2192 + " remote $destinationPort"
+    $name = 'Health listener'
+    $original = [IO.File]::ReadAllText($profiles)
+    Click-Capture 'Save forward to profile'
+    $field = Wait-Until "profile editor opens Saved local forwards with $pair" {
+        $editor = Find-Element 'Edit palette-ssh' $tab
+        if ($editor -and $editor.GetCurrentPattern($select).Current.IsSelected -and
+            (Get-NativeExpander 'Saved local forwards').Current.ExpandCollapseState -eq 'Expanded') {
+            Find-Element "Saved forward name: $pair" $edit
+        }
+    }
+    $null = Wait-CheckBox "Start on connect: $pair" 'Off'
+    $inputName = $field.GetCurrentPattern($value)
+    if ($inputName.Current.Value -cne '') { throw 'A new forward should have no name by default' }
+    $inputName.SetValue($name)
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Staging the listener saved the profile' }
+    Click-Capture 'Save profile changes'
+    $null = Wait-Until 'the profile save completed' { Find-Element 'Changes saved.' }
+    $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.local_forwards
+    if ($saved.Count -ne 1 -or $saved[0].local_port -ne $Port -or $saved[0].remote_port -ne $destinationPort -or
+        $saved[0].name -cne $name -or $saved[0].start_on_connect) {
+        throw "Expected one manual preset for $pair, got $($saved | ConvertTo-Json -Compress)"
+    }
+    $manager = Wait-Until 'the existing forwarding tab' { Find-Element 'Local port forwards' $tab }
+    $manager.GetCurrentPattern($select).Select()
+    $null = Wait-Until 'the saved listener still offers Stop without a duplicate save action' {
+        (Find-Element "Stop forwarding port $Port" $button) -and !(Find-Element 'Save forward to profile' $button)
+    }
+}
+
 function Test-ListenerForward {
     $sourceRoutes = @('list-local-forwards','--pane',"$sourcePane",'--connection-generation',"$sourceGeneration")
     $otherRoutes = @('list-local-forwards','--pane',"$other",'--connection-generation',"$otherGeneration")
@@ -91,16 +124,23 @@ function Test-ListenerForward {
         throw 'Opening or restoring a Health draft started forwarding'
     }
     Click-Capture 'Start forwarding'
-    $port = Wait-Until 'Windows assigned a port on the original SSH connection' {
+    $listener = Wait-Until 'Windows assigned a port on the original SSH connection' {
         $routes = (Control $sourceRoutes).forwards
         if ($routes.Count -eq 1 -and $routes[0].remote_address -ceq "127.0.0.1:$destinationPort") {
             $assigned = $routes[0].local_port
-            if ($assigned -gt 0 -and $routes[0].local_address -ceq "127.0.0.1:$assigned") { $assigned }
+            if ($assigned -gt 0 -and $routes[0].local_address -ceq "127.0.0.1:$assigned") { $routes[0] }
         }
     }
     if (@((Control $otherRoutes).forwards).Count) { throw 'Another login inherited the Health forward' }
+    $port = $listener.local_port
     $held = Open-Client $port
+    Test-SaveListenerForward $port
     Confirm-HttpEcho $held
+    $routes = (Control $sourceRoutes).forwards
+    if ($routes.Count -ne 1 -or $routes[0].id -ne $listener.id -or $routes[0].stopping -or
+        @((Control $otherRoutes).forwards).Count) {
+        throw 'Saving the profile changed the running listener or started another forward'
+    }
     Click-Capture "Stop forwarding port $port"
     $null = Wait-Until 'Stop removes the Health listener' { !(Find-Element "Stop forwarding port $port" $button) }
     Expect-Closed $held

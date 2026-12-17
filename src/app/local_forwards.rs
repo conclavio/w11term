@@ -10,6 +10,7 @@ use w11term::ssh::{ConnectionShare, LocalForward, LocalForwardStatus};
 mod automatic;
 mod control;
 pub(super) mod overview;
+mod save;
 
 pub(super) const LABEL: &str = "Forward a local port…";
 const TITLE: &str = "Local port forwards";
@@ -507,6 +508,7 @@ impl Panel {
 }
 
 pub enum Action {
+    SavePreset(TabId, Origin, u64, String),
     Open(Origin, Option<NonZeroU16>),
     Panel(TabId, Origin, Edit),
     Retry(TabId, Origin, (u16, u16)),
@@ -812,6 +814,17 @@ impl TerminalApp {
                 listeners.push(watch);
             }
         }
+        // A profile edit can add a manual preset while this tab is in the
+        // background. Refresh only the picker, never the running SSH login.
+        if let Some((_, profile)) = self.forward_profile(tab, origin)
+            && panel.presets != profile.local_forwards
+        {
+            let presets = profile.local_forwards.clone();
+            if let Some(Page::LocalForwards(panel)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
+                panel.presets = presets;
+                panel.preset_button.get_mut().take();
+            }
+        }
         self.finish_stopped_forwards(id, source);
         self.forward_watch = watch_updates(ctx, connections, listeners, move || {
             edit(id, origin, Edit::Refresh)
@@ -839,6 +852,10 @@ impl TerminalApp {
 
     pub(super) fn forward_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let (id, origin, action) = match action {
+            Action::SavePreset(id, origin, route, profile) => {
+                self.save_forward_preset(id, origin, route, &profile, ctx);
+                return;
+            }
             Action::Open(origin, port) => {
                 if self.forward_origin() != Some(origin) {
                     return;
@@ -1109,7 +1126,7 @@ impl TerminalApp {
                 let status = route.handle.status();
                 let state = route.state_label(&status);
                 let mut details = Vec::new();
-                if let Some(name) = route.preset_name(&tab.source) {
+                if let Some(name) = self.forward_display_name(tab, origin, route) {
                     details.push(KeyedView::new(
                         "name",
                         TextBlock::new()
@@ -1144,6 +1161,7 @@ impl TerminalApp {
                                 .is_enabled(status.running && !route.stopping)
                                 .on_click(ctx.callback(move |_| action(Edit::Copy(key))))
                                 .content("Copy address"),
+                            self.save_forward_button(id, origin, tab, route, ctx),
                             Button::new()
                                 .automation_name(format!("Stop forwarding port {local}"))
                                 .is_enabled(!route.stopping)
