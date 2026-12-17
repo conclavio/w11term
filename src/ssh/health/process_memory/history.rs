@@ -74,6 +74,22 @@ impl History {
             .expect("validated memory history")
     }
 
+    /// Freeze the elapsed watch slots in chronological order. Include gaps,
+    /// but omit unused slots before the watch started. Slot positions determine
+    /// elapsed time even when the local clock changes during the watch.
+    pub fn from_watch(buckets: &[Option<Report>]) -> Result<Self> {
+        ensure!(
+            (2..=HISTORY_SLOTS).contains(&buckets.len()),
+            "A process memory watch requires 2 to {HISTORY_SLOTS} slots"
+        );
+        ensure!(
+            buckets.iter().flatten().count() >= 2,
+            "At least two process memory readings are needed to review the watch"
+        );
+        let seconds = (buckets.len() - 1) as u64 * HISTORY_INTERVAL.as_secs();
+        Self::new(seconds, buckets.to_vec(), None)
+    }
+
     pub(super) fn new(
         recording_seconds: u64,
         buckets: Vec<Option<Report>>,
@@ -184,6 +200,68 @@ mod tests {
     use crate::ssh::health::ProcessRecordingEndReason;
     use chrono::DateTime;
     use std::{num::NonZeroU32, sync::Arc};
+
+    fn watch_report(host: &str, start_ticks: u64, rss: u64) -> Result<Report> {
+        let data = format!("w11term-health-process-memory-v1\nVmRSS\t{rss}\nVmSwap\t0\nend\n");
+        Ok(Report::new(
+            (host, "user", 22),
+            (NonZeroU32::new(42).unwrap(), start_ticks),
+            DateTime::parse_from_rfc3339("2026-11-01T01:59:58.625-07:00")?,
+            false,
+            Arc::new(super::super::parse(data.as_bytes())?),
+        ))
+    }
+
+    #[test]
+    fn watch_needs_two_fresh_readings_of_the_same_process_in_a_bounded_window() -> Result<()> {
+        let first = watch_report("host", 7, 4)?;
+        let mut stale = first.clone();
+        stale.stale = true;
+        for slots in [
+            vec![],
+            vec![Some(first.clone())],
+            vec![None, None],
+            vec![None, Some(first.clone()), None],
+            vec![Some(first.clone()); HISTORY_SLOTS + 1],
+            vec![Some(first.clone()), Some(stale)],
+            vec![Some(first.clone()), Some(watch_report("other", 7, 8)?)],
+            vec![Some(first.clone()), Some(watch_report("host", 8, 8)?)],
+        ] {
+            assert!(History::from_watch(&slots).is_err());
+        }
+        let short = History::from_watch(&[Some(first), Some(watch_report("host", 7, 8)?)])?;
+        assert_eq!(short.recording_seconds(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_watch_round_trips_gaps_and_original_timestamps_across_a_clock_change() -> Result<()> {
+        let mut slots = vec![None; HISTORY_SLOTS];
+        slots[1] = Some(watch_report("host", 7, 0)?);
+        let mut last = watch_report("host", 7, 16)?;
+        last.sampled_at = DateTime::parse_from_rfc3339("2026-11-01T01:01:43.625-08:00")?;
+        let last_index = HISTORY_SLOTS - 2;
+        slots[last_index] = Some(last);
+        let history = History::from_watch(&slots)?;
+        slots.fill(None);
+
+        let file = tempfile::NamedTempFile::new()?;
+        history.write(file.reopen()?)?;
+        let reopened = History::open(file.path())?;
+        assert_eq!(reopened.recording_seconds(), 115);
+        assert_eq!(reopened.termination(), None);
+        assert_eq!(reopened.buckets().len(), HISTORY_SLOTS);
+        assert_eq!(reopened.buckets().iter().flatten().count(), 2);
+        for (index, timestamp, rss) in [
+            (1, "2026-11-01T01:59:58.625-07:00", 0),
+            (last_index, "2026-11-01T01:01:43.625-08:00", 16 * 1024),
+        ] {
+            let sample = reopened.buckets()[index].as_ref().unwrap();
+            assert_eq!(sample.sampled_at.to_rfc3339(), timestamp);
+            assert_eq!(sample.memory.usage().rss_bytes, Some(rss));
+        }
+        Ok(())
+    }
 
     #[test]
     fn analysis_tracks_measured_zero_gaps_and_process_group_changes_without_names() {

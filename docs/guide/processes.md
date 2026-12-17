@@ -26,6 +26,10 @@ From process details or a service’s main process, choose **Inspect process mem
 
 Choose **Watch process memory** in the memory inspector for a rolling two-minute view. Each five-second sample updates the counters and open cgroup sections. RSS and PSS share a scale. Private swap uses its own scale. Dots mark missing measurements, including intervals when Linux no longer exposes PSS.
 
+If you spot a spike, choose **Inspect memory history** beside the chart heading. It becomes available after two measured intervals. The watch pauses and opens the retained readings at peak RSS. Choose a sample to see its full counters, compare it with another sample, or review the history with your configured model. **Save process memory recording…** saves the displayed history with its original timestamps and gaps. You can review these readings even while a separate timed recording runs.
+
+Choose **Return to SSH Health** to get back to the paused watch. The sample viewer and saved file cover only the intervals since the watch began, up to the most recent 24 slots.
+
 **Pause memory history** keeps the current view. **Resume memory history** takes a fresh reading. Starting a timed memory recording pauses the watch so the two readers do not compete. Resume it after the recording ends. Leaving the inspector ends the watch.
 
 The watch stops after three consecutive timeouts or a probe error, including a change of process identity. A failed reading leaves the previous snapshot on screen and marks it as stale in saved reports and review requests.

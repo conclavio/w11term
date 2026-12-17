@@ -79,6 +79,7 @@ pub enum Action {
     Refresh(Arc<()>),
     ExpandMemory(Arc<()>, MemorySection, bool),
     SaveMemory(Arc<()>),
+    InspectMemoryHistory(Arc<()>),
     ReviewMemory(Arc<()>, Arc<ProcessMemory>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
@@ -86,7 +87,7 @@ pub enum Action {
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
     ThreadSample(Arc<()>, Result<Option<ThreadSnapshot>, String>),
-    MemorySample(Arc<()>, Result<Option<Arc<ProcessMemory>>, String>),
+    MemorySample(Arc<()>, Result<Option<Box<MemoryReport>>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -312,7 +313,7 @@ impl Browser {
         match self.kind {
             Kind::Io => views.extend(self.watch.view()),
             Kind::Threads => views.extend(self.watch.thread_caption()),
-            Kind::Memory => views.extend(self.watch.memory_rows()),
+            Kind::Memory => views.extend(self.watch.memory_rows(&self.visit, ctx)),
         }
         if let Some(reading) = &self.reading {
             let review = if let Details::Memory(memory) = &reading.details {
@@ -664,6 +665,10 @@ impl TerminalApp {
             }
             return;
         }
+        if let Action::InspectMemoryHistory(visit) = action {
+            self.inspect_watched_memory(&visit);
+            return;
+        }
         let Some(inspection) = &mut self.health.process_inspection else {
             return;
         };
@@ -707,11 +712,8 @@ impl TerminalApp {
             }
             Action::MemorySample(ticket, result) if matches!(inspection.kind, Kind::Memory) => {
                 match inspection.watch.finish_memory(&ticket, result) {
-                    Some(Ok(memory)) => {
-                        inspection.reading = Some(Box::new(Reading {
-                            details: Details::Memory(memory),
-                            sampled_at: Local::now().fixed_offset(),
-                        }));
+                    Some(Ok(reading)) => {
+                        inspection.reading = Some(Box::new(reading));
                         inspection.error = None;
                     }
                     Some(Err(error)) => inspection.error = Some(error),

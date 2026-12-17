@@ -134,6 +134,14 @@ impl State {
         self.recording_review().map(|(visit, _)| visit)
     }
 
+    pub(in crate::app::health) fn recording_for_save(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<Arc<History>> {
+        let (visit, review) = self.recording_review()?;
+        (Arc::ptr_eq(visit, expected) && review.baseline.idle()).then(|| review.history.clone())
+    }
+
     fn recording_review(&self) -> Option<(&Arc<()>, &history::Review)> {
         let Self::Ready { visit, loaded } = self else {
             return None;
@@ -196,7 +204,7 @@ impl State {
                             "\u{e74e}",
                             enabled,
                             ctx.callback(move |_| {
-                                recording::message(recording::Action::Save(save.clone()))
+                                recording::message(recording::Action::SaveInspection(save.clone()))
                             }),
                         ),
                     )),

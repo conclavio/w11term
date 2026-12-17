@@ -2,7 +2,7 @@ use super::*;
 use w11term::ssh::health::{
     HISTORY_SLOTS,
     process_io::history::{Observation, Report, Status},
-    process_memory::MemoryUsage,
+    process_memory::history::History as MemoryHistory,
 };
 
 const SAVE: &str = "Save storage history…";
@@ -23,7 +23,7 @@ pub(super) struct State {
     baseline: Option<(u64, StorageSample)>,
     missed: u8,
     history: History<Observation>,
-    memory: Option<Box<History<MemoryUsage>>>,
+    memory: Option<Box<History<MemoryReport>>>,
     threads: threads::History,
     error: Option<String>,
 }
@@ -43,6 +43,15 @@ impl<T> Default for History<T> {
 }
 
 impl<T> History<T> {
+    // The chart is right aligned. Keep gaps since the watch began, but
+    // exclude the visual padding that predates the first scheduled sample.
+    fn retained(&self) -> &[Option<T>] {
+        let len = self.last.map_or(0, |slot| {
+            slot.saturating_add(1).min(HISTORY_SLOTS as u64) as usize
+        });
+        &self.points[HISTORY_SLOTS - len..]
+    }
+
     fn observe(&mut self, slot: u64, sample: Option<T>) {
         let advance = self.last.map_or(1, |last| slot.saturating_sub(last));
         if advance == 0 {
@@ -163,47 +172,78 @@ impl State {
     pub(super) fn finish_memory(
         &mut self,
         ticket: &Arc<()>,
-        result: Result<Option<Arc<ProcessMemory>>, String>,
-    ) -> Option<Result<Arc<ProcessMemory>, String>> {
+        result: Result<Option<Box<MemoryReport>>, String>,
+    ) -> Option<Result<Reading, String>> {
         let (slot, sample) = match self.accept(ticket, result, "memory") {
             Delivery::Slot(slot, sample) => (slot, sample),
             Delivery::Stopped(error) => return Some(Err(error)),
             Delivery::Retired => return None,
         };
+        let reading = sample.as_ref().map(|report| Reading {
+            sampled_at: report.sampled_at,
+            details: Details::Memory(report.memory.clone()),
+        });
         self.memory
             .get_or_insert_with(Default::default)
-            .observe(slot, sample.as_ref().map(|memory| memory.usage()));
-        Some(sample.ok_or_else(|| {
+            .observe(slot, sample.map(|report| *report));
+        Some(reading.ok_or_else(|| {
             self.error
                 .clone()
                 .unwrap_or_else(|| "Memory sample timed out".into())
         }))
     }
 
-    pub(super) fn memory_rows(&self) -> Vec<KeyedView> {
+    fn inspectable_memory(&self) -> Option<&[Option<MemoryReport>]> {
+        let samples = self.memory.as_ref()?.retained();
+        samples.iter().flatten().nth(1).map(|_| samples)
+    }
+
+    pub(super) fn memory_rows(
+        &self,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if self.origin.is_none() && !self.running() {
             return Vec::new();
         }
-        let status = if self.running() {
+        let ready = self.inspectable_memory().is_some();
+        let status = if self.running() && !ready {
+            "Collecting two readings to inspect history…"
+        } else if self.running() {
             "Last 2 minutes · 5-second samples"
         } else if self.error.is_some() {
             "Memory history stopped"
+        } else if !ready {
+            "Resume to collect two readings for inspection"
         } else {
             "Memory history paused"
         };
-        let mut rows = vec![KeyedView::new("watch-heading", caption(status))];
+        let visit = visit.clone();
+        let inspect = saved::comparison_button(
+            "Inspect memory history",
+            "\u{e9d9}",
+            ready,
+            ctx.callback(move |_| dispatch(Action::InspectMemoryHistory(visit.clone()))),
+        );
+        let mut rows = vec![KeyedView::new(
+            "watch-heading",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    caption(status).vertical_alignment(VerticalAlignment::Center),
+                    Border::new().grid_column(1).content(inspect),
+                )),
+        )];
         let Some(history) = &self.memory else {
             return rows;
         };
-        let rss = history
+        let usage = history
             .points
-            .map(|sample| sample.and_then(|usage| usage.rss_bytes));
-        let pss = history
-            .points
-            .map(|sample| sample.and_then(|usage| usage.pss_bytes));
-        let swap = history
-            .points
-            .map(|sample| sample.and_then(|usage| usage.private_swap_bytes));
+            .each_ref()
+            .map(|sample| sample.as_ref().map(|report| report.memory.usage()));
+        let rss = usage.map(|sample| sample.and_then(|usage| usage.rss_bytes));
+        let pss = usage.map(|sample| sample.and_then(|usage| usage.pss_bytes));
+        let swap = usage.map(|sample| sample.and_then(|usage| usage.private_swap_bytes));
         let scale = rss.iter().chain(&pss).flatten().copied().max().unwrap_or(0);
         let swap_scale = swap.iter().flatten().copied().max().unwrap_or(0);
         for (name, points, peak) in [
@@ -391,6 +431,51 @@ impl State {
 }
 
 impl TerminalApp {
+    pub(super) fn inspect_watched_memory(&mut self, visit: &Arc<()>) {
+        let Some(inspection) = self
+            .health
+            .process_inspection
+            .as_ref()
+            .filter(|inspection| {
+                matches!(inspection.kind, Kind::Memory)
+                    && Arc::ptr_eq(&inspection.visit, visit)
+                    && inspection.matches_live(&self.health)
+            })
+        else {
+            return;
+        };
+        let Some(samples) = inspection.watch.inspectable_memory() else {
+            return;
+        };
+        let source = inspection.source;
+        let Some(link) = self
+            .health_log_session()
+            .filter(|session| session.pane_id == source.pane)
+            .and_then(|session| session.ssh_connection_at(source.generation))
+        else {
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        let Ok(history) = MemoryHistory::from_watch(samples) else {
+            return;
+        };
+        let first = history.first_reading();
+        if first.identity() != inspection.identity || first.endpoint() != (host, user, port) {
+            return;
+        }
+        // Retire any pending watch read before reviewing this snapshot. Leave
+        // a timed recording (including an unsaved result) completely alone.
+        self.health
+            .process_inspection
+            .as_mut()
+            .unwrap()
+            .pause_memory_watch();
+        self.health.saved = Some(saved::ViewState::ProcessMemory(review::State::recording(
+            Arc::new(()),
+            Arc::new(history),
+        )));
+    }
+
     pub(super) fn save_process_storage_history(&mut self, ctx: &ComponentContext<Self>) {
         if self.export.pending.is_some() {
             return;
@@ -491,7 +576,7 @@ impl TerminalApp {
                         ticket,
                         target
                             .process_memory_watch_slot_blocking(pid, started, next, canceled)
-                            .map(|sample| sample.map(Arc::new))
+                            .map(|sample| sample.map(Box::new))
                             .map_err(|error| format!("{error:#}")),
                     ),
                 })
@@ -505,6 +590,7 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use w11term::ssh::health::process_io::StorageInterval;
+    use w11term::ssh::health::process_memory::MemoryUsage;
 
     fn schedule(state: &mut State, slot: u64) -> Arc<()> {
         let ticket = Arc::new(());
@@ -638,6 +724,21 @@ mod tests {
             matches!(state.finish_memory(&changed, Err("PID changed".into())), Some(Err(s)) if s == "PID changed")
         );
         assert!(!state.running());
+    }
+
+    #[test]
+    fn retained_slots_exclude_pre_watch_padding_but_keep_actual_gaps_and_expire_old_slots() {
+        let mut history = History::default();
+        assert!(history.retained().is_empty());
+        history.observe(0, None);
+        history.observe(1, Some(10));
+        history.observe(3, Some(12));
+        history.observe(3, Some(19));
+        assert_eq!(history.retained(), &[None, Some(10), None, Some(19)]);
+        history.observe(HISTORY_SLOTS as u64 + 1, Some(30));
+        assert_eq!(history.retained().len(), HISTORY_SLOTS);
+        assert_eq!(&history.retained()[0..2], &[None, Some(19)]);
+        assert_eq!(history.retained().last(), Some(&Some(30)));
     }
 
     #[test]

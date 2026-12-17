@@ -117,13 +117,13 @@ impl Target {
         started: u64,
         deadline: std::time::Instant,
         mut cancel: oneshot::Receiver<()>,
-    ) -> Result<Option<ProcessMemory>> {
+    ) -> Result<Option<report::Report>> {
         crate::ssh::NETWORK.block_on(async move {
             tokio::select! {
                 biased;
                 _ = &mut cancel => bail!("SSH process memory watch was canceled"),
                 result = super::record::sample_recording_slot(
-                    deadline.into(), self.process_memory(pid, started)
+                    deadline.into(), self.collect_process_memory_report(pid, started)
                 ) => result,
             }
         })

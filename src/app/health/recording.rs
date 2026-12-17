@@ -525,6 +525,9 @@ impl TerminalApp {
                 }
             }
             Action::SaveInspection(visit) => {
+                if !self.health.open {
+                    return;
+                }
                 if let Some(saved::ViewState::History(saved_view::State::Ready {
                     visit: current,
                     loaded,
@@ -535,6 +538,10 @@ impl TerminalApp {
                     && let Some(report) = loaded.recording().cloned()
                 {
                     self.save_recorded_health_history(report, ctx);
+                } else if let Some(saved::ViewState::ProcessMemory(state)) = &self.health.saved
+                    && let Some(history) = state.recording_for_save(&visit)
+                {
+                    self.save_recorded_process_memory(history, ctx);
                 }
             }
             Action::Save(ticket) => match self.health.recording.completed(&ticket) {
@@ -544,13 +551,7 @@ impl TerminalApp {
                     move |file| report.write(file),
                     ctx,
                 ),
-                Some(Completed::Memory(history)) => self.begin_text_export(
-                    text_export::Subject::SshProcessMemoryHistory(
-                        history.first_reading().identity().0.get(),
-                    ),
-                    move |file| history.write(file),
-                    ctx,
-                ),
+                Some(Completed::Memory(history)) => self.save_recorded_process_memory(history, ctx),
                 Some(Completed::Docker(recording)) => {
                     self.save_docker_usage_recording(recording, ctx)
                 }
@@ -573,6 +574,20 @@ impl TerminalApp {
         self.begin_text_export(
             text_export::Subject::SshHealthHistory,
             move |file| report.write(file),
+            ctx,
+        );
+    }
+
+    fn save_recorded_process_memory(
+        &mut self,
+        history: Arc<MemoryHistory>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::SshProcessMemoryHistory(
+                history.first_reading().identity().0.get(),
+            ),
+            move |file| history.write(file),
             ctx,
         );
     }

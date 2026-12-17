@@ -22,6 +22,56 @@ function Wait-FullHistory([string]$Action) {
     }
 }
 
+function Test-WatchRecording {
+    Click 'Inspect memory history'
+    $null = Wait-Until 'watch review opens at the new RSS peak and retains the earlier PSS peak' {
+        (Find-Element 'Process memory recording') -and (Find-Element "PID 42$($dot)Start tick 7") -and
+            (Find-Element $updated) -and (Find-Element $pss) -and (Find-Element $swap) -and
+            (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable')
+    }
+    $frozen = @(Read-LiveLogTrace $trace).Count
+    $path = Join-Path $State 'memory-watch.json'
+    Click ('Save process memory recording' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH process memory history'
+    $null = Wait-Until 'name the watch recording' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+            [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'ssh-process-memory-history-42.json')
+    }
+    $null = Wait-Until 'save the watch recording' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the watch recording was committed' { [IO.File]::Exists($path) }
+    $history = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    $start = $history.buckets[0]
+    $end = $history.buckets[-1]
+    if ($history.kind -cne 'w11term-ssh-process-memory-history' -or $history.bucket_seconds -ne 5 -or
+        $history.buckets.Count -lt 2 -or $history.recording_seconds -ne 5 * ($history.buckets.Count - 1) -or
+        !$start -or !$end -or $start.process.pid -ne 42 -or $end.process.start_time_ticks -ne 7 -or
+        $start.reading -cnotmatch '(?m)^VmRSS\t4096$' -or $start.reading -cnotmatch '(?m)^Pss\t1536$' -or
+        $end.reading -cnotmatch '(?m)^VmRSS\t8192$' -or $end.reading -cmatch '(?m)^Pss\t') {
+        throw 'Watch export must start at the first reading and end with fresh RSS and no fabricated PSS'
+    }
+
+    # The pause and shell switch can span a different number of five-second slots on each run.
+    $last = $history.recording_seconds
+    Select-NativeComboItem 'Process memory history sample' "+0 s$($dot)RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the first measured reading retains PSS' { Find-Element '1.5 MiB' }
+    Click 'Use memory sample as baseline'
+    $null = Wait-Until 'the first watch sample is pinned' { Find-Element "Baseline$($dot)+0 s$($dot)RSS 4.0 MiB" }
+    Select-NativeComboItem 'Process memory history sample' "+$last s$($dot)RSS 8.0 MiB" -Close
+    Click 'Compare memory samples'
+    $null = Wait-Until 'compare the first and last readings across the pause' {
+        (Find-Element 'SSH process memory comparison') -and
+            ((Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*')
+    }
+    Click 'Back to memory samples'
+    Click 'Return to SSH Health'
+    $null = Wait-Until 'the live inspector returns paused with the same history' {
+        (Find-Element 'Resume memory history' $button) -and (Find-Element 'Memory history paused') -and
+            (Find-Element 'Inspect memory history' $button) -and (Find-Element $updated) -and
+            (Find-Element $pss) -and (Find-Element '8.0 MiB')
+    }
+    if (@(Read-LiveLogTrace $trace).Count -ne $frozen) { throw 'Reviewing the watch restarted memory polling' }
+}
+
 [IO.File]::WriteAllText($mode, 'full')
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -48,9 +98,9 @@ try {
     $marker = 'memory-watch-live'
     $null = Control @('send-text','--pane',"$first",'--no-paste',$marker)
     $null = Control @('wait-for-text','--pane',"$first",'--timeout','3',$marker)
-    # Capture two live intervals so a quick resume cannot replace the only PSS point.
-    $null = Wait-Until 'the next automatic memory reading' {
-        @(Read-LiveLogTrace $trace | Where-Object { $_ -ceq 'full' }).Count -ge 3
+    $null = Wait-Until 'two measured intervals enable history inspection' {
+        $inspect = Find-Element 'Inspect memory history' $button
+        $inspect -and $inspect.Current.IsEnabled
     }
     Click 'Pause memory history'
     Wait-FullHistory 'Resume memory history'
@@ -71,11 +121,26 @@ try {
             !(Find-Element 'Proportional resident (PSS)') -and !(Find-Element 'Group memory used') -and
             (@(Read-LiveLogTrace $trace) -contains 'resident')
     }
+    Test-WatchRecording
+    Click 'Resume memory history'
+    $null = Wait-Until 'the watch resumes before starting the timed recorder' {
+        (Find-Element 'Pause memory history' $button) -and (Find-Element $updated)
+    }
     Invoke-Button (Get-NativeMenuAction 'Record process memory' 'Record for 115 seconds' -VisibleItem)
     $null = Wait-Until 'timed recording pauses the live watch and keeps its chart' {
         (Find-Element 'Cancel process memory recording' $button) -and
             (Find-Element 'Memory history paused') -and (Find-Element $updated) -and
             !(Find-Element 'Pause memory history' $button) -and !(Find-Element 'Resume memory history' $button)
+    }
+    Click 'Inspect memory history'
+    $null = Wait-Until 'inspect the paused watch while a separate timed recording runs' {
+        (Find-Element 'Process memory recording') -and (Find-Element $pss) -and
+            (Find-Element $updated) -and (Find-Element 'Return to SSH Health' $button)
+    }
+    Click 'Return to SSH Health'
+    $null = Wait-Until 'the timed recording and the paused watch both survive inspection' {
+        (Find-Element 'Cancel process memory recording' $button) -and
+            (Find-Element 'Memory history paused') -and (Find-Element $updated)
     }
     Click 'Cancel process memory recording'
     $null = Wait-Until 'canceling the recorder leaves the history paused' {
