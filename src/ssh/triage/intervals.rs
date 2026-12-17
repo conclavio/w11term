@@ -6,6 +6,7 @@ mod cpu;
 mod disk;
 mod memory;
 mod network;
+pub mod process;
 
 pub const CPU: &str = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat";
 pub const DISK: &str = "cat /proc/diskstats && sleep 2 && cat /proc/diskstats";

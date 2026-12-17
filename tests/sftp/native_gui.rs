@@ -2021,8 +2021,18 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
         "cpu0 4 0 0 2 0 0 0 0 0 0\n",
     ));
     let error = STANDARD.encode("mpstat: command not found\n");
+    // The new process in capture_process_fixture has the same name and PID
+    // as the recorded one but started later, at tick 800.
+    capture_process_fixture(remote.path());
+    let processes =
+        STANDARD.encode("proc-cpu-v1\t100\t5.00\t7.00\t42\n42\t200\t80\t10\t300\t40\tworker\n");
+    let pid_error = STANDARD.encode("pidstat: command not found\n");
     let response = TRIAGE_RESPONSE
         .replacen("\t2000\t124\n", "\t3000\t0\n", 1)
+        .replace(
+            "pidstat\t1000\t2000\t0\t\t\n",
+            &format!("pidstat\t1000\t3000\t127\t{processes}\t{pid_error}\t/proc/PID/stat\n"),
+        )
         .replace("sar-tcp\t1000\t-\t-", "sar-tcp\t1000\t2000\t0")
         .replace(
             "mpstat\t1000\t1010\t127\t\t\n",
@@ -2045,8 +2055,9 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
     assert!(remote.path().join("triage-command").exists());
     assert!(remote.path().join("diagnostic-tool-inspection").exists());
-    // PTY, triage and two explicit installation checks.
-    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    // PTY, triage, two explicit installation checks, trace lookup and profile review.
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    assert!(!remote.path().join("profile-captured").exists());
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();
 }

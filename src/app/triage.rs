@@ -167,6 +167,9 @@ fn detail(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
 }
 
 pub(super) fn fallback_label(source: &str) -> String {
+    if source == "/proc/PID/stat" {
+        return "Fallback stdout · /proc/PID/stat · Interval CPU usage. 100% means one logical CPU.".into();
+    }
     format!("Fallback stdout · Two {source} snapshots about 2 seconds apart")
 }
 
@@ -178,6 +181,12 @@ pub(super) fn excerpt_heading(id: &str, stream: &str, source: Option<&str>) -> S
         && let Some(source) = source
     {
         heading.push_str(&format!("[{}]\n", fallback_label(source)));
+        if source == "/proc/PID/stat" {
+            heading.push_str(
+                "[proc-cpu-v1 · ticks/s · start uptime (s) · end uptime (s) · matched process count]\n\
+                 [Active rows give PID, start ticks, user and system ticks before, user and system ticks after, then name.]\n",
+            );
+        }
     }
     heading
 }
@@ -511,7 +520,7 @@ impl Panel {
                 {
                     fields.push(detail(
                         "fallback-preview",
-                        "If vmstat, mpstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart.",
+                        "If vmstat, mpstat, pidstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart. Process readings include PIDs and names.",
                     ));
                 }
                 fields.extend([
@@ -1055,9 +1064,16 @@ impl TerminalApp {
                     .find(|process| process.pid == pid)
             {
                 if matches!(action, Action::Trace(..)) {
-                    self.lookup_triage_process(source, started, pid, process.command.clone(), ctx);
+                    self.lookup_triage_process(
+                        source,
+                        started,
+                        pid,
+                        process.command.clone(),
+                        process.start_ticks(),
+                        ctx,
+                    );
                 } else if self.flame_graph.pending.is_none() {
-                    self.show_triage_process_profile(source, pid);
+                    self.show_triage_process_profile(source, pid, process.start_ticks());
                     self.triage.profile_return = Some(owner.clone());
                 }
             }

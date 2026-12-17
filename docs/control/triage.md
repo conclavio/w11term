@@ -20,7 +20,7 @@ Findings summarize observed CPU activity and runnable tasks, available memory an
 
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
-When you reopen a report, **Busy processes during triage** lists up to five PIDs by peak recorded CPU usage. Select a row to inspect the exact `pidstat` line with nearby readings. If no busy intervals were available, the table uses the `top` snapshot and labels the column **top CPU**. Opening a saved process stays local. Profiling and syscall tracing are available from the original live report.
+**Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty. In a saved report, select a process to inspect its original evidence. Profiling and syscall tracing are available from the original live report.
 
 If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
 
@@ -31,12 +31,17 @@ If a command is absent, triage can still show activity over a short interval. Th
 | Missing check | Counter source | What the pair shows |
 | --- | --- | --- |
 | `mpstat` | `/proc/stat` | CPU busy time, I/O wait and steal time |
+| `pidstat` | `/proc/PID/stat` | CPU usage by process over one measured interval |
 | `vmstat` | `/proc/vmstat` | Paging, swap activity and major faults |
 | `iostat` | `/proc/diskstats` | Activity on the busiest observed device |
 | `sar -n DEV` | `/proc/net/dev` | Traffic, errors and drops on the busiest non-loopback interface |
 | `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
 
 The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
+
+For **Interval CPU**, 100% represents one logical CPU. A multithreaded process can exceed 100%. The collector matches the PID, kernel start time and process name across both reads. It skips processes that exit, change identity, lose counter values or cannot be read. The scan requires `awk`, `getconf` and at most 4,096 visible process entries. A report with no valid matches or a full output buffer falls back to the existing `top` snapshot when available. The process comparison and budgets still require `pidstat` for UID and interval data.
+
+The `proc-cpu-v1` header in the saved stdout gives ticks per second, the start and end uptime in seconds, and the count of matched processes including idle ones. Each active row records PID, start ticks, user and system ticks before and after, and the process name. The collector omits command arguments. Profile review and syscall trace selection check the recorded start time to catch PID reuse.
 
 In a live report, select a missing utility and choose **Check installation options**. w11term checks the original SSH connection on demand and offers a command for just that package when it recognizes the distribution. Use the copy icon to review the command in your shell. **Check again** refreshes availability without changing the recorded results. Reopened files and other connections have no installation action.
 

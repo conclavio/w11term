@@ -26,12 +26,17 @@ try {
     Invoke-Button (Wait-Until 'review discloses the paired /proc reads before collection' {
         $run = Find-Element 'Run triage' $button
         if ($run -and $run.Current.IsEnabled -and
-            (Find-Element 'If vmstat, mpstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart.')) { $run }
+            (Find-Element 'If vmstat, mpstat, pidstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart. Process readings include PIDs and names.')) { $run }
     })
     $null = Wait-Until 'fallback evidence is separate from successful utility checks' {
-        (Find-Element '8 of 10 checks complete') -and
-        (Find-Element "Paired /proc samples${dot}1") -and
+        (Find-Element '7 of 10 checks complete') -and
+        (Find-Element "Paired /proc samples${dot}2") -and
         (Find-Element 'Show evidence for /proc/stat fallback' $button)
+    }
+    $process = "Profile worker${dot}PID 42${dot}125.0% interval CPU"
+    Invoke-Button (Wait-Until 'process interval finding' { Find-Element 'Show evidence for /proc/PID/stat fallback' $button })
+    $null = Wait-Until 'measured process and source line' {
+        (Find-Element $process $button) -and (Find-Element "Evidence${dot}pidstat output line 2")
     }
     $null = Select-NativeComboItem 'Triage samples' "mpstat${dot}Utility missing${dot}/proc/stat" -Close
     $null = Wait-Until 'both CPU snapshots appear alongside the original mpstat failure' {
@@ -68,6 +73,24 @@ try {
         (Find-Element 'mpstat is available now. Run triage again to collect fresh readings.') -and
             !(Find-Element $sysstat $button) -and !(Find-Element $strace $button) -and
             (Find-Element "Utility missing${dot}Exit 127")
+    }
+    # A matching name and PID are insufficient when the new process also
+    # predates the local request. Check the recorded kernel start time.
+    Invoke-Button (Wait-Until 'verify process before starting a trace' { Find-Element 'Trace syscalls for PID 42' $button })
+    $null = Wait-Until 'a recycled process cannot be traced from the old reading' {
+        (Find-Element 'PID 42 belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Review syscall capture' $button)
+    }
+    Invoke-Button (Wait-Until 'open profile from the measured process' { Find-Element $process $button })
+    $duration = Wait-Until 'profile duration' { Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit) }
+    $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
+    Invoke-Button (Wait-Until 'review profile' {
+        $review = Find-Element 'Review CPU profile' $button
+        if ($review -and $review.Current.IsEnabled) { $review }
+    })
+    $null = Wait-Until 'a recycled process cannot be profiled from the old reading' {
+        (Find-Element 'The original PID now belongs to a different process. Enter the PID you want to profile.') -and
+            !(Find-Element 'Record CPU profile' $button)
     }
 } finally {
     Close-FixtureApp $app

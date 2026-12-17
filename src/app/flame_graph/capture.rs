@@ -89,7 +89,7 @@ enum TargetInput {
 
 #[derive(Clone, Copy)]
 enum ProcessOrigin {
-    Triage,
+    Triage { start_ticks: Option<u64> },
     Health { start_ticks: u64 },
 }
 
@@ -130,6 +130,10 @@ impl Form {
         Self {
             target: TargetInput::Process(pid.to_string()),
             source: Some((source, origin)),
+            expected_process: match origin {
+                ProcessOrigin::Triage { start_ticks } => start_ticks.map(|ticks| (source, ticks)),
+                ProcessOrigin::Health { .. } => None,
+            },
             ..Self::new()
         }
     }
@@ -657,8 +661,9 @@ impl TerminalApp {
         &mut self,
         connection: Connection,
         pid: NonZeroU32,
+        start_ticks: Option<u64>,
     ) {
-        self.show_process_profile(connection, pid, ProcessOrigin::Triage);
+        self.show_process_profile(connection, pid, ProcessOrigin::Triage { start_ticks });
     }
 
     pub(in crate::app) fn show_health_process_profile(
@@ -1088,8 +1093,11 @@ mod tests {
         let mut form = Form::from_process(
             connection,
             NonZeroU32::new(42).unwrap(),
-            ProcessOrigin::Triage,
+            ProcessOrigin::Triage {
+                start_ticks: Some(77),
+            },
         );
+        assert!(form.expected_process == Some((connection, 77)));
         assert!(matches!(form.back_action(), Action::Back));
         let Options::Process(options) = form.options().unwrap() else {
             unreachable!()

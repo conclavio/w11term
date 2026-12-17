@@ -36,6 +36,7 @@ impl TerminalApp {
         started: Instant,
         pid: NonZeroU32,
         command: String,
+        expected_start: Option<u64>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.triage.trace.pending.is_some() || self.active_triage_processes() != Some(source) {
@@ -65,6 +66,8 @@ impl TerminalApp {
                 let Some(process) = sample.matching_process_before(pid.get(), &command, started.elapsed()) else {
                     anyhow::bail!("Could not verify PID {pid} from this report. Select a current process in SSH Health.");
                 };
+                anyhow::ensure!(expected_start.is_none_or(|ticks| ticks == process.start_ticks()),
+                    "PID {pid} belongs to a different process. Select a current process in SSH Health.");
                 Ok(process.start_ticks())
             })().map_err(|error| display_output(&format!("{error:#}")));
             message(Action::TraceReady(ticket, pid, result))

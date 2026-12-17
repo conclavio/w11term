@@ -1,9 +1,12 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 use w11term::ssh::{TriagePidstatRow, TriageReport, TriageSampleStatus};
 
+const MAX_PROCESSES: usize = 5;
+
 #[derive(Clone, Copy)]
 enum Source {
-    Interval(usize),
+    Pidstat(usize),
+    Paired { line: usize, start_ticks: u64 },
     Snapshot(usize),
 }
 
@@ -18,14 +21,22 @@ impl Process {
     /// Probe ID and one-based stdout line of the displayed CPU reading.
     pub(super) fn evidence(&self) -> (&'static str, usize) {
         match self.source {
-            Source::Interval(line) => ("pidstat", line),
+            Source::Pidstat(line) | Source::Paired { line, .. } => ("pidstat", line),
             Source::Snapshot(line) => ("top", line),
+        }
+    }
+
+    pub(super) fn start_ticks(&self) -> Option<u64> {
+        match self.source {
+            Source::Paired { start_ticks, .. } => Some(start_ticks),
+            _ => None,
         }
     }
 
     pub(super) fn column(&self) -> &'static str {
         match self.source {
-            Source::Interval(_) => "Peak CPU",
+            Source::Pidstat(_) => "Peak CPU",
+            Source::Paired { .. } => "Interval CPU",
             Source::Snapshot(_) => "top CPU",
         }
     }
@@ -36,7 +47,8 @@ impl Process {
 
     pub(super) fn cpu_label(&self) -> String {
         let measurement = match self.source {
-            Source::Interval(_) => "peak CPU",
+            Source::Pidstat(_) => "peak CPU",
+            Source::Paired { .. } => "interval CPU",
             Source::Snapshot(_) => "CPU in top snapshot",
         };
         format!("{} {measurement}", self.value())
@@ -45,11 +57,28 @@ impl Process {
 
 pub(super) fn busy_processes(report: &TriageReport) -> Vec<Process> {
     let processes = rank_pidstat(report.pidstat_rows());
-    if processes.is_empty() {
-        parse_top(sample_text(report, "top"))
-    } else {
-        processes
+    if !processes.is_empty() {
+        return processes;
     }
+    // A valid idle interval supersedes any activity in the separate top snapshot.
+    if let Some(interval) = report.process_interval() {
+        return interval
+            .processes
+            .into_iter()
+            .filter(|row| row.cpu > 0.0)
+            .take(MAX_PROCESSES)
+            .map(|row| Process {
+                pid: row.pid,
+                command: row.command.to_owned(),
+                cpu: row.cpu,
+                source: Source::Paired {
+                    line: row.line,
+                    start_ticks: row.start_ticks,
+                },
+            })
+            .collect();
+    }
+    parse_top(sample_text(report, "top"))
 }
 
 fn sample_text<'a>(report: &'a TriageReport, id: &str) -> &'a str {
@@ -94,7 +123,7 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
             row.pid,
             row.cpu,
             row.command,
-            Source::Interval(row.line),
+            Source::Pidstat(row.line),
         );
     }
     rank(processes)
@@ -190,7 +219,7 @@ fn rank(processes: BTreeMap<NonZeroU32, Process>) -> Vec<Process> {
             .total_cmp(&left.cpu)
             .then(left.pid.cmp(&right.pid))
     });
-    processes.truncate(5);
+    processes.truncate(MAX_PROCESSES);
     processes
 }
 
@@ -198,6 +227,64 @@ fn rank(processes: BTreeMap<NonZeroU32, Process>) -> Vec<Process> {
 mod tests {
     use super::*;
     use w11term::ssh::parse_triage_pidstat;
+
+    fn paired_report(output: &str) -> TriageReport {
+        let probe = serde_json::json!({"id":"uptime", "command":"uptime", "sampling":""});
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "target": {
+                "connection_generation": 1, "host": "example", "user": "test", "port": 22,
+                "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
+                "max_bytes_per_stream": 16384, "probes": vec![probe; 10]
+            },
+            "collection": {
+                "started_unix_ms": 1000, "finished_unix_ms": 3000, "supervisor_status": 0,
+                "samples": [{
+                    "id": "pidstat", "status": "missing", "exit_status": 127,
+                    "started_unix_ms": 1000, "finished_unix_ms": 3000,
+                    "fallback_source": "/proc/PID/stat",
+                    "stdout": {"text": output, "at_byte_limit": false},
+                    "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
+                }, {
+                    "id": "top", "status": "ok", "exit_status": 0,
+                    "stdout": {"text": "PID %CPU COMMAND\n13 240 stale\n", "at_byte_limit": false},
+                    "stderr": {"text": "", "at_byte_limit": false}
+                }]
+            }
+        }))
+        .unwrap()
+    }
+
+    const HEADER: &str = "proc-cpu-v1\t100\t310.00\t312.00\t42\n";
+
+    #[test]
+    fn process_interval_beats_top_and_retains_identity_and_original_lines() {
+        let mut output = format!("{HEADER}77\t2000\t80\t10\t300\t40\trender worker\n");
+        for pid in 1..=6 {
+            output.push_str(&format!("{pid}\t123\t0\t0\t{pid}\t0\thelper\n"));
+        }
+        let rows = busy_processes(&paired_report(&output));
+        assert_eq!(
+            rows.iter().map(|r| r.pid.get()).collect::<Vec<_>>(),
+            [77, 6, 5, 4, 3]
+        );
+        assert_eq!(rows[0].command, "render worker");
+        assert_eq!(rows[0].start_ticks(), Some(2000));
+        assert_eq!(rows[0].column(), "Interval CPU");
+        assert_eq!(rows[0].cpu_label(), "125.0% interval CPU");
+        assert_eq!(rows[0].evidence(), ("pidstat", 2));
+        assert_eq!(rows[1].evidence(), ("pidstat", 8));
+    }
+
+    #[test]
+    fn idle_interval_hides_top_but_an_incomplete_pair_still_uses_the_snapshot() {
+        let mut report = paired_report(HEADER);
+        assert!(busy_processes(&report).is_empty());
+        report.collection.samples[0].stdout.at_byte_limit = true;
+        let rows = busy_processes(&report);
+        assert_eq!(rows[0].evidence(), ("top", 2));
+        assert_eq!(rows[0].start_ticks(), None);
+    }
 
     #[test]
     fn selects_peaks_by_pid_from_interval_rows_and_excludes_averages() {
@@ -216,6 +303,7 @@ mod tests {
         assert_eq!(processes[0].command, "two words");
         assert_eq!(processes[0].cpu_label(), "110.0% peak CPU");
         assert_eq!(processes[0].column(), "Peak CPU");
+        assert_eq!(processes[0].start_ticks(), None);
         assert_eq!(processes[0].value(), "110.0%");
         assert_eq!(processes[0].evidence(), ("pidstat", 5));
         assert_eq!(processes[1].cpu_label(), "3.0% peak CPU");

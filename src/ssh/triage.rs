@@ -310,6 +310,7 @@ pub struct Probe {
 fn paired_source(id: &str) -> Option<&'static str> {
     match id {
         "mpstat" => Some("/proc/stat"),
+        "pidstat" => Some("/proc/PID/stat"),
         "vmstat" => Some("/proc/vmstat"),
         "iostat" => Some("/proc/diskstats"),
         "sar-dev" => Some("/proc/net/dev"),
@@ -359,9 +360,19 @@ impl Report {
             .collection
             .samples
             .iter()
-            .find(|sample| sample.id == "pidstat")
+            .find(|sample| sample.id == "pidstat" && sample.fallback_source().is_none())
             .map_or("", pidstat::complete_stdout);
         pidstat::parse(output)
+    }
+
+    /// One measured interval from kernel counters. It has no UID or series
+    /// of individual periods, so it cannot stand in for pidstat comparisons.
+    pub fn process_interval(&self) -> Option<intervals::process::Interval<'_>> {
+        self.collection
+            .samples
+            .iter()
+            .find(|sample| sample.id == "pidstat")?
+            .process_interval()
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -750,6 +761,18 @@ impl Sample {
     fn valid_fallback(&self) -> bool {
         self.fallback_source.is_none() || self.fallback_source().is_some()
     }
+
+    fn complete_pair(&self) -> Option<&str> {
+        (!self.stdout.at_byte_limit && !self.stderr.at_byte_limit && self.stdout.base64.is_none())
+            .then_some(self.stdout.text.as_str())
+    }
+
+    fn process_interval(&self) -> Option<intervals::process::Interval<'_>> {
+        if self.fallback_source()? != "/proc/PID/stat" {
+            return None;
+        }
+        intervals::process::parse(self.complete_pair()?)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1004,6 +1027,55 @@ mod tests {
             Report::recheck_label(&report.recheck_command(3).unwrap()),
             Some(PROBES[3].1)
         );
+    }
+
+    #[test]
+    fn process_counters_reopen_with_evidence_but_cannot_supply_pidstat_rows() {
+        let text =
+            "proc-cpu-v1\t100\t310.00\t312.00\t42\n77\t2000\t80\t10\t300\t40\trender worker\n";
+        let wire = paired_wire().replace(
+            "pidstat\t1000\t3000\t0\t\t\n",
+            &format!(
+                "pidstat\t1000\t3000\t127\t{}\t{}\t/proc/PID/stat\n",
+                STANDARD.encode(text),
+                STANDARD.encode("pidstat: command not found\n")
+            ),
+        );
+        let mut report = paired_report();
+        report.target.probes[4].fallback_source = Some("/proc/PID/stat".into());
+        report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+        let mut saved = serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+        let finding = saved
+            .findings
+            .iter()
+            .find(|f| f.label == "/proc/PID/stat fallback")
+            .unwrap();
+        assert_eq!(finding.stdout_line, Some(2));
+        assert!(
+            finding
+                .value
+                .contains("render worker (PID 77) · 125.0% CPU")
+        );
+        assert!(finding.value.contains("42 matched over 2.00 s"));
+        assert!(!crate::triage_comparison::check_complete(&saved, 4));
+        assert_eq!(
+            saved.process_interval().unwrap().processes[0].start_ticks,
+            2000
+        );
+        saved.collection.samples[4].stdout.at_byte_limit = true;
+        assert!(saved.process_interval().is_none());
+        saved.collection.samples[4].stdout.at_byte_limit = false;
+        saved.collection.samples[4].stdout.text =
+            "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 worker\n".into();
+        assert!(saved.process_interval().is_none());
+        assert_eq!(saved.pidstat_rows().count(), 0);
+        saved.collection.samples[4].stdout.text = "proc-cpu-v1\t100\t310.00\t312.00\t42\n".into();
+        let idle = saved.validate_loaded().unwrap();
+        assert!(idle.findings.iter().any(|f| f.stdout_line == Some(1)
+            && f.value == "No CPU ticks recorded · 42 matched over 2.00 s"));
     }
 
     #[test]

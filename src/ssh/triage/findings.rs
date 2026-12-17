@@ -277,12 +277,15 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                 );
             }
             if let Some(source) = sample.fallback_source() {
-                let observation = (!sample.stdout.at_byte_limit
-                    && !sample.stderr.at_byte_limit
-                    && sample.stdout.base64.is_none())
-                .then(|| super::intervals::observation(source, &sample.stdout.text))
-                .flatten()
-                .unwrap_or_else(|| "No comparable counter pair".into());
+                let (line, observation) = if sample.id == "pidstat" {
+                    process_observation(sample)
+                } else {
+                    sample
+                        .complete_pair()
+                        .and_then(|text| super::intervals::observation(source, text))
+                        .map(|value| (None, value))
+                }
+                .unwrap_or_else(|| (None, "No comparable counter pair".into()));
                 add(
                     &mut summary,
                     if sample.id == "vmstat" {
@@ -291,7 +294,7 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                         resource
                     },
                     sample,
-                    None,
+                    line,
                     format!("{source} fallback"),
                     observation,
                 );
@@ -310,6 +313,24 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
         }
     }
     summary
+}
+
+fn process_observation(sample: &Sample) -> Option<(Option<usize>, String)> {
+    let interval = sample.process_interval()?;
+    let window = format!(
+        "{} matched over {:.2} s",
+        interval.matched, interval.elapsed_seconds
+    );
+    Some(match interval.processes.first() {
+        Some(process) => (
+            Some(process.line),
+            format!(
+                "Busiest process · {} (PID {}) · {:.1}% CPU · {window}",
+                process.command, process.pid, process.cpu,
+            ),
+        ),
+        None => (Some(1), format!("No CPU ticks recorded · {window}")),
+    })
 }
 
 fn add(
