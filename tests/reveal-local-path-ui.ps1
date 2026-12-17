@@ -92,28 +92,39 @@ function Wait-ForSelection([string]$File) {
     } while ([DateTime]::UtcNow -lt $deadline)
     return $false
 }
+function Close-FixtureView($view) {
+    $handle = $view.HWND
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
+    $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TabItem))
+    if ($handle -notin $originalHandles -and $tabs.Count -le 1) {
+        $view.Quit()
+    } else {
+        # Windows 11 can open a tab inside an existing Explorer window.
+        # Invoke only the close button of the uniquely named fixture tab.
+        $tab = $tabs | Where-Object { $_.Current.Name.Contains($leaf) } | Select-Object -First 1
+        if (!$tab) { throw 'Could not identify the fixture tab in the shared Explorer window' }
+        $buttons = $tab.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button))
+        $close = if ($buttons.Count -eq 1) { $buttons[0] } else {
+            $buttons | Where-Object { $_.Current.AutomationId -like '*Close*' -or $_.Current.Name -like 'Close tab*' } | Select-Object -First 1
+        }
+        if (!$close) { throw 'Could not identify the fixture tab close button' }
+        Invoke-Button $close
+    }
+}
 function Close-FixtureViews {
     foreach ($view in @(Get-FixtureViews)) {
-        $handle = $view.HWND
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
-        $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::TabItem))
-        if ($handle -notin $originalHandles -and $tabs.Count -le 1) {
-            $view.Quit()
-        } else {
-            # Windows 11 can open a tab inside an existing Explorer window.
-            # Invoke only the close button of the uniquely named fixture tab.
-            $tab = $tabs | Where-Object { $_.Current.Name.Contains($leaf) } | Select-Object -First 1
-            if (!$tab) { throw 'Could not identify the fixture tab in the shared Explorer window' }
-            $buttons = $tab.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                    [System.Windows.Automation.ControlType]::Button))
-            $close = if ($buttons.Count -eq 1) { $buttons[0] } else {
-                $buttons | Where-Object { $_.Current.AutomationId -like '*Close*' -or $_.Current.Name -like 'Close tab*' } | Select-Object -First 1
-            }
-            if (!$close) { throw 'Could not identify the fixture tab close button' }
-            Invoke-Button $close
+        try {
+            Close-FixtureView $view
+        } catch [Runtime.InteropServices.COMException] {
+            # Closing one view can retire another Explorer proxy in the same
+            # snapshot. Only tolerate RPC_S_SERVER_UNAVAILABLE during cleanup.
+            # The fresh enumeration below must still prove every fixture is gone.
+            if ($_.Exception.GetBaseException().HResult -ne 0x800706BA) { throw }
+            $script:lastViewError = $_.Exception.Message
         }
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
