@@ -14,6 +14,7 @@ pub(super) struct State {
     baseline: Option<(u64, StorageSample)>,
     missed: u8,
     history: History,
+    threads: threads::History,
     error: Option<String>,
 }
 
@@ -60,6 +61,28 @@ impl State {
         self.pending.is_some()
     }
 
+    pub(super) fn running(&self) -> bool {
+        self.next.is_some()
+    }
+
+    fn reserve_slot(&mut self, now: Instant, kind: Kind) -> Option<(u64, Instant)> {
+        let origin = *self.origin.get_or_insert(now);
+        let period = POLL.as_secs();
+        let slot = now.duration_since(origin).as_secs() / period;
+        let next = origin + Duration::from_secs((slot + 1) * period);
+        self.next = Some(next);
+        // The thread probe sleeps for a second between reads. A late resume
+        // should wait for a full slot instead of timing out during that sleep.
+        if matches!(kind, Kind::Threads) && next - now <= Duration::from_millis(1500) {
+            return None;
+        }
+        Some((slot, next))
+    }
+
+    pub(super) fn thread_history(&self) -> Option<&threads::History> {
+        self.origin.map(|_| &self.threads)
+    }
+
     fn can_save(&self) -> bool {
         self.history.points.iter().flatten().any(|point| {
             point.read_bytes_per_second.is_some() || point.write_bytes_per_second.is_some()
@@ -81,20 +104,56 @@ impl State {
         self.error = Some(error);
     }
 
+    fn accept<T>(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<T>, String>,
+        subject: &str,
+    ) -> Option<(u64, Option<T>)> {
+        let (_, slot) = self
+            .pending
+            .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))?;
+        match result {
+            Ok(Some(sample)) => {
+                self.missed = 0;
+                Some((slot, Some(sample)))
+            }
+            Ok(None) => {
+                self.missed += 1;
+                if self.missed >= 3 {
+                    self.fail(format!(
+                        "Three consecutive {subject} samples timed out. Resume to try again."
+                    ));
+                }
+                Some((slot, None))
+            }
+            Err(error) => {
+                self.fail(error);
+                None
+            }
+        }
+    }
+
+    pub(super) fn finish_threads(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<ThreadSnapshot>, String>,
+    ) -> Option<ThreadSnapshot> {
+        let (slot, sample) = self.accept(ticket, result, "thread CPU")?;
+        self.threads.observe(slot, sample.as_ref());
+        sample
+    }
+
     pub(super) fn finish(
         &mut self,
         ticket: &Arc<()>,
         result: Result<Option<StorageSample>, String>,
     ) {
-        let Some((_, slot)) = self
-            .pending
-            .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
-        else {
+        let Some((slot, sample)) = self.accept(ticket, result, "storage") else {
             return;
         };
-        match result {
-            Ok(Some(sample)) => {
-                self.missed = 0;
+        match sample {
+            Some(sample) => {
                 let rates = self
                     .baseline
                     .as_ref()
@@ -105,18 +164,67 @@ impl State {
                 self.history.observe(slot, rates);
                 self.baseline = Some((slot, sample));
             }
-            Ok(None) => {
+            None => {
                 self.baseline = None;
                 self.history.observe(slot, None);
-                self.missed += 1;
-                if self.missed >= 3 {
-                    self.fail(
-                        "Three consecutive storage samples timed out. Resume to try again.".into(),
-                    );
-                }
             }
-            Err(error) => self.fail(error),
         }
+    }
+
+    pub(super) fn thread_caption(&self) -> Option<KeyedView> {
+        let message = if let Some(error) = &self.error {
+            format!(
+                "Thread CPU history stopped · {}",
+                diagnostics::safe_text(error)
+            )
+        } else if !self.running() {
+            self.origin?;
+            "Thread CPU history paused".into()
+        } else if self.missed > 0 {
+            "Thread sample timed out · Showing previous reading".into()
+        } else {
+            "Last 2 minutes · 1-second readings every 5 seconds · Dots mark gaps".into()
+        };
+        Some(KeyedView::new("watch-heading", caption(&message)))
+    }
+
+    pub(super) fn toggle(
+        &self,
+        visit: &Arc<()>,
+        kind: Kind,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (start, pause, resume) = match kind {
+            Kind::Io => (
+                "Watch storage I/O",
+                "Pause storage history",
+                "Resume storage history",
+            ),
+            Kind::Threads => (
+                "Watch thread CPU",
+                "Pause thread CPU history",
+                "Resume thread CPU history",
+            ),
+            Kind::Memory => return View::empty(),
+        };
+        let running = self.running();
+        let (label, glyph) = if running {
+            (pause, "\u{e769}")
+        } else if self.origin.is_some() || self.error.is_some() {
+            (resume, "\u{e768}")
+        } else {
+            (start, "\u{e9d2}")
+        };
+        let toggle_visit = visit.clone();
+        title_tools::button(label)
+            .on_click(
+                ctx.callback(move |_| dispatch(Action::Watch(toggle_visit.clone(), !running))),
+            )
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(label)),
+            )
     }
 
     pub(super) fn buttons(
@@ -126,25 +234,7 @@ impl State {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let running = self.next.is_some();
-        let (label, glyph) = if running {
-            ("Pause storage history", "\u{e769}")
-        } else if self.origin.is_some() || self.error.is_some() {
-            ("Resume storage history", "\u{e768}")
-        } else {
-            ("Watch storage I/O", "\u{e9d2}")
-        };
-        let toggle_visit = visit.clone();
-        let toggle =
-            title_tools::button(label)
-                .on_click(ctx.callback(move |_| {
-                    dispatch(Action::WatchStorage(toggle_visit.clone(), !running))
-                }))
-                .content(
-                    FontIcon::new()
-                        .glyph(glyph)
-                        .tooltip_with(title_tools::below(label)),
-                );
+        let toggle = self.toggle(visit, Kind::Io, ctx);
         let save = if self.can_save() {
             let visit = visit.clone();
             title_tools::button(SAVE)
@@ -243,20 +333,19 @@ impl TerminalApp {
         );
     }
 
-    pub(in crate::app::health) fn poll_process_storage_watch(
-        &mut self,
-        ctx: &ComponentContext<Self>,
-    ) {
+    pub(in crate::app::health) fn poll_process_watch(&mut self, ctx: &ComponentContext<Self>) {
         let now = Instant::now();
         let Some(inspection) = &self.health.process_inspection else {
             return;
         };
-        if !matches!(inspection.kind, Kind::Io)
-            || !inspection.can_refresh()
+        if !matches!(inspection.kind, Kind::Io | Kind::Threads)
+            || !inspection.idle()
             || inspection.watch.next.is_none_or(|next| now < next)
         {
             return;
         }
+        let kind = inspection.kind;
+        let threads = matches!(kind, Kind::Threads);
         let (pid, started) = inspection.identity;
         let source = inspection.source;
         let target = self
@@ -272,11 +361,9 @@ impl TerminalApp {
                 return;
             }
         };
-        let origin = *watch.origin.get_or_insert(now);
-        let period = POLL.as_secs();
-        let slot = now.duration_since(origin).as_secs() / period;
-        let next = origin + Duration::from_secs((slot + 1) * period);
-        watch.next = Some(next);
+        let Some((slot, next)) = watch.reserve_slot(now, kind) else {
+            return;
+        };
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         watch.pending = Some((
@@ -286,12 +373,27 @@ impl TerminalApp {
             },
             slot,
         ));
-        let rejected = dispatch(Action::StorageSample(
-            ticket.clone(),
-            Err("Process storage history worker is unavailable".into()),
-        ));
+        let rejected = dispatch(if threads {
+            Action::ThreadSample(
+                ticket.clone(),
+                Err("Thread CPU history worker is unavailable".into()),
+            )
+        } else {
+            Action::StorageSample(
+                ticket.clone(),
+                Err("Process storage history worker is unavailable".into()),
+            )
+        });
         ctx.spawn_background_with_rejection(
             move |_| {
+                if threads {
+                    return dispatch(Action::ThreadSample(
+                        ticket,
+                        target
+                            .process_threads_watch_slot_blocking(pid, started, next, canceled)
+                            .map_err(|error| format!("{error:#}")),
+                    ));
+                }
                 dispatch(Action::StorageSample(
                     ticket,
                     target
@@ -398,6 +500,50 @@ mod tests {
         );
         history.observe(4 + HISTORY_SLOTS as u64, None);
         assert!(history.points.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn late_thread_resume_waits_for_a_full_interval_without_counting_a_timeout() {
+        let mut state = State::default();
+        let start = Instant::now();
+        assert_eq!(
+            state.reserve_slot(start, Kind::Threads),
+            Some((0, start + POLL))
+        );
+        state.set_running(false);
+        state.set_running(true);
+        let late = start + Duration::from_millis(4500);
+        assert!(state.reserve_slot(late, Kind::Threads).is_none());
+        assert_eq!(state.next, Some(start + POLL));
+        assert_eq!(state.missed, 0);
+        assert_eq!(
+            state.reserve_slot(start + POLL, Kind::Threads),
+            Some((1, start + POLL * 2))
+        );
+    }
+
+    #[test]
+    fn thread_watch_ignores_old_callbacks_and_stops_after_three_missing_slots() {
+        let mut state = State::default();
+        state.set_running(true);
+        let old = schedule(&mut state, 0);
+        state.cancel_pending();
+        let ticket = schedule(&mut state, 1);
+        state.finish_threads(&old, Err("old shell".into()));
+        assert!(state.pending());
+        state.finish_threads(&ticket, Ok(None));
+        assert_eq!(state.missed, 1);
+        let late = schedule(&mut state, 2);
+        state.set_running(false);
+        state.set_running(true);
+        state.finish_threads(&late, Err("paused".into()));
+        for slot in 3..6 {
+            assert!(state.running());
+            let ticket = schedule(&mut state, slot);
+            state.finish_threads(&ticket, Ok(None));
+        }
+        assert!(!state.running());
+        assert!(state.error.unwrap().contains("thread CPU"));
     }
 
     #[test]

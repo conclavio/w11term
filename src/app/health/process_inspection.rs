@@ -82,9 +82,10 @@ pub enum Action {
     ReviewMemory(Arc<()>, Arc<ProcessMemory>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
-    WatchStorage(Arc<()>, bool),
+    Watch(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
+    ThreadSample(Arc<()>, Result<Option<ThreadSnapshot>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -189,6 +190,10 @@ impl Browser {
     }
 
     fn can_refresh(&self) -> bool {
+        self.idle() && !(matches!(self.kind, Kind::Threads) && self.watch.running())
+    }
+
+    fn idle(&self) -> bool {
         self.pending.is_none() && !self.watch.pending()
     }
 
@@ -219,6 +224,9 @@ impl Browser {
                     recording.process_button(recording::ProcessMetric::Storage, &self.visit, ctx);
                 self.watch.buttons(&self.visit, record, export_idle, ctx)
             }
+            Kind::Threads if self.reading.is_some() && self.pending.is_none() => Border::new()
+                .grid_column(1)
+                .content(self.watch.toggle(&self.visit, self.kind, ctx)),
             Kind::Memory => {
                 let record =
                     recording.process_button(recording::ProcessMetric::Memory, &self.visit, ctx);
@@ -279,6 +287,8 @@ impl Browser {
         }
         if matches!(self.kind, Kind::Io) {
             views.extend(self.watch.view());
+        } else if matches!(self.kind, Kind::Threads) {
+            views.extend(self.watch.thread_caption());
         }
         if let Some(reading) = &self.reading {
             let review = if let Details::Memory(memory) = &reading.details {
@@ -659,8 +669,11 @@ impl TerminalApp {
             Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 inspection.page = page;
             }
-            Action::WatchStorage(visit, enabled)
-                if matches!(inspection.kind, Kind::Io)
+            Action::Watch(visit, enabled)
+                if (matches!(inspection.kind, Kind::Io)
+                    || (matches!(inspection.kind, Kind::Threads)
+                        && inspection.reading.is_some()
+                        && inspection.pending.is_none()))
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
             {
                 inspection.watch.set_running(enabled);
@@ -668,7 +681,18 @@ impl TerminalApp {
             Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 self.save_process_storage_history(ctx);
             }
-            Action::StorageSample(ticket, result) => inspection.watch.finish(&ticket, result),
+            Action::StorageSample(ticket, result) if matches!(inspection.kind, Kind::Io) => {
+                inspection.watch.finish(&ticket, result)
+            }
+            Action::ThreadSample(ticket, result) if matches!(inspection.kind, Kind::Threads) => {
+                if let Some(snapshot) = inspection.watch.finish_threads(&ticket, result) {
+                    inspection.reading = Some(Box::new(Reading {
+                        details: Details::Threads(snapshot),
+                        sampled_at: Local::now().fixed_offset(),
+                    }));
+                    inspection.error = None;
+                }
+            }
             Action::Loaded(ticket, result)
                 if inspection
                     .pending

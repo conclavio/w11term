@@ -1271,6 +1271,7 @@ impl TerminalApp {
                         || matches!(
                             action,
                             process_inspection::Action::StorageSample(..)
+                                | process_inspection::Action::ThreadSample(..)
                                 | process_inspection::Action::Loaded(..)
                         )) =>
             {
@@ -1519,7 +1520,7 @@ impl TerminalApp {
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
-                self.poll_process_storage_watch(ctx);
+                self.poll_process_watch(ctx);
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
@@ -1541,7 +1542,7 @@ impl TerminalApp {
         if let Some(source) = self.health.pinned_saved_log {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
-                self.poll_process_storage_watch(ctx);
+                self.poll_process_watch(ctx);
                 self.reconcile_inventory(source, ctx);
             } else {
                 self.return_from_saved_health_logs();
@@ -1589,7 +1590,7 @@ impl TerminalApp {
         }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
-        self.poll_process_storage_watch(ctx);
+        self.poll_process_watch(ctx);
         if self.health.inventory.is_some() {
             self.reconcile_inventory(connection, ctx);
             return;

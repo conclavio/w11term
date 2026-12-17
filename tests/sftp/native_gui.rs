@@ -1707,6 +1707,31 @@ async fn native_ssh_health_keeps_shared_process_io() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches thread CPU over sibling SSH channels and isolates recycled TIDs"]
+async fn native_ssh_health_watches_thread_cpu() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-thread-watch-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 3);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let count = |prefix: &str| trace.lines().filter(|s| s.starts_with(prefix)).count();
+    assert_eq!(count("process-details "), 1, "{trace}");
+    assert!(count("thread-probe ") >= 3, "{trace}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches verified process storage rates over a sibling SSH channel"]
 async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
     let accepted = Arc::new(AtomicUsize::new(0));
