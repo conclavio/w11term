@@ -103,21 +103,26 @@ impl MatchWatch {
     }
 }
 
-impl Events {
-    pub fn pane_watches(&self) -> PaneWatches {
-        let state = self.state.lock().unwrap();
-        let shell = state.command_watch.as_ref();
+impl super::State {
+    pub(super) fn pane_watches(&self) -> PaneWatches {
+        let shell = self.command_watch.as_ref();
         PaneWatches {
             output: shell.and_then(|s| s.output.trigger()),
             matching_line: shell.is_some_and(|s| s.find.armed()),
             command: shell.is_some_and(|s| s.armed.is_some()),
             automatic: AutomaticAlerts {
-                failed_commands: shell.is_some() && state.notify_failed_commands,
-                long_commands: (shell.is_some() && state.notify_long_commands)
-                    .then_some(state.long_command_seconds),
-                ssh_disconnects: state.ssh_disconnect_watch != super::SshDisconnectWatch::Off,
+                failed_commands: shell.is_some() && self.notify_failed_commands,
+                long_commands: (shell.is_some() && self.notify_long_commands)
+                    .then_some(self.long_command_seconds),
+                ssh_disconnects: self.ssh_disconnect_watch != super::SshDisconnectWatch::Off,
             },
         }
+    }
+}
+
+impl Events {
+    pub fn pane_watches(&self) -> PaneWatches {
+        self.state.lock().unwrap().pane_watches()
     }
 
     pub fn match_watch(&self) -> Option<MatchWatch> {

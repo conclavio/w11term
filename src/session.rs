@@ -374,6 +374,7 @@ impl Command {
 pub struct PaneDescription {
     pub(crate) frame: Arc<Snapshot>,
     pub(crate) activity: crate::events::activity::Snapshot,
+    pub(crate) watches: crate::events::PaneWatches,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
     pub(crate) ssh_transport_id: Option<u64>,
 }
@@ -381,6 +382,7 @@ pub struct PaneDescription {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneInspection {
     pub connection_generation: u64,
+    pub watches: crate::events::PaneWatches,
     pub modes: terminal::TerminalModes,
     /// Live parser hint. This can precede the displayed frame and is not a
     /// verified filesystem location or the running command's starting folder.
@@ -408,7 +410,12 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let (ssh_connection, ssh_interruption, ssh_setup) = events.ssh_inspection();
+        let crate::events::Inspection {
+            ssh_connection,
+            ssh_interruption,
+            ssh_setup,
+            watches,
+        } = events.inspection();
         let ssh_setup = ssh_setup.filter(|setup| {
             route.is_some() && setup.connection_generation == connection_generation
         });
@@ -429,6 +436,7 @@ impl PaneInspection {
             Self {
                 connection_generation,
                 modes: terminal::TerminalModes::read(terminal),
+                watches,
                 reported_directory,
                 running_command,
                 ssh: route,
@@ -1736,6 +1744,7 @@ async fn run(
                         let _ = reply.send(PaneDescription {
                             frame,
                             activity: events.activity_snapshot(),
+                            watches: events.pane_watches(),
                             connection: events.connection_snapshot(),
                             ssh_transport_id,
                         });

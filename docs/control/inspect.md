@@ -10,6 +10,8 @@
 
 `inspect --pane ID` reads the selected pane’s local terminal parser once. It works on background and read-only panes and preserves keyboard focus. During a synchronized update, `inspect` can already show the new modes while `get-text` still returns the last committed screen.
 
+When a pane has automatic alerts or one-shot watches, the reply includes the same [`notifications` object as `list`](instances.md#armed-notifications). Reading a watch leaves it armed.
+
 ```powershell
 $reply = & $ctl --pid 12345 inspect --pane $pane | ConvertFrom-Json
 if (!$reply.ok) { throw $reply.error }

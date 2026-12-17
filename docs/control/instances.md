@@ -4,6 +4,7 @@
 
 - [Launch and select a pane](#launch-and-select-a-pane)
 - [Progress and activity](#progress-and-activity)
+- [Armed notifications](#armed-notifications)
 - [Attention inbox](#attention-inbox)
 
 ## Launch and select a pane
@@ -43,6 +44,28 @@ $listing.result.sessions |
 ```
 
 Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activity](inspect.md#waiting-for-pane-activity) to follow changes without polling or switching tabs.
+
+## Armed notifications
+
+`list` and [`inspect --pane ID`](inspect.md#live-pane-inspection) include a `notifications` object only when the pane has an active rule or watch. Both read the live pane, including overrides made since opening its profile. They leave the rules armed, preserve focus and omit empty groups. Check that the pane is available before treating an absent field as disabled.
+
+```json
+{
+  "notifications": {
+    "automatic": { "failed_commands": true, "long_command_seconds": 75, "ssh_disconnects": true },
+    "one_shot": { "command_finish": true, "matching_line": true, "output": "quiet", "quiet_seconds": 60 }
+  }
+}
+```
+
+- `automatic` reports enabled [recurring rules](../guide/alerts.md#watch-output-commands-and-disconnections). The presence of `long_command_seconds` means the rule is enabled at that cutoff. Command rules require a live shell. The SSH disconnect rule can remain armed between connections.
+- `one_shot` reports pending command, matching-line and output watches. The optional `output` field is `next-output`, `program-input`, `program-finish` or `quiet`. Only `quiet` includes `quiet_seconds`. The object excludes search terms, commands and terminal output. Each watch disappears after it fires or is canceled.
+
+```powershell
+(& $ctl --pid 12345 list | ConvertFrom-Json).result.sessions |
+    Where-Object { $_.notifications.automatic.failed_commands } |
+    Select-Object id, window_id, label
+```
 
 ## Attention inbox
 

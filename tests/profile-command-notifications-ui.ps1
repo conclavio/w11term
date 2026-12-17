@@ -121,6 +121,21 @@ try {
     $null = Wait-Until 'automatic rule search includes the two configured panes' {
         @(Get-PickerRows).Count -eq 2
     }
+    $panes = @(Sessions)
+    $listed = $panes | Where-Object id -eq $remote
+    $inspected = Control @('inspect','--pane',"$remote")
+    foreach ($report in @($listed, $inspected)) {
+        $rules = $report.notifications.automatic
+        if ($rules.long_command_seconds -ne 75 -or $rules.failed_commands -or
+            $rules.ssh_disconnects -ne $true -or $report.notifications.one_shot) {
+            throw 'SSH notification reports should reflect the live rules and custom cutoff'
+        }
+    }
+    $localRules = ($panes | Where-Object id -eq $local).notifications.automatic
+    if ($localRules.failed_commands -ne $true -or $localRules.long_command_seconds -or
+        ($panes | Where-Object id -eq $original).PSObject.Properties['notifications']) {
+        throw 'Unconfigured panes and disabled rules must not advertise notifications'
+    }
     Press-Key 27
     Wait-Focus $local
     if (@(Failures $original).Count -ne 0 -or @(Failures $remote).Count -ne 1 -or @(Failures $local).Count -ne 1) {

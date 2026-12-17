@@ -260,6 +260,13 @@ pub(crate) struct PaneExit {
     pub ssh_connection: Option<SshConnectionPhase>,
 }
 
+pub(crate) struct Inspection {
+    pub ssh_connection: Option<SshConnectionPhase>,
+    pub ssh_interruption: Option<SshInterruption>,
+    pub ssh_setup: Option<ssh_setup::SshSetup>,
+    pub watches: PaneWatches,
+}
+
 #[derive(Debug, Default)]
 struct State {
     next: u64,
@@ -658,19 +665,14 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
-    pub(crate) fn ssh_inspection(
-        &self,
-    ) -> (
-        Option<SshConnectionPhase>,
-        Option<SshInterruption>,
-        Option<ssh_setup::SshSetup>,
-    ) {
+    pub(crate) fn inspection(&self) -> Inspection {
         let state = self.state.lock().unwrap();
-        (
-            state.ssh_connection_phase.clone(),
-            state.ssh_interruption,
-            state.ssh_setup(),
-        )
+        Inspection {
+            ssh_connection: state.ssh_connection_phase.clone(),
+            ssh_interruption: state.ssh_interruption,
+            ssh_setup: state.ssh_setup(),
+            watches: state.pane_watches(),
+        }
     }
 
     pub fn ssh_disconnect_notifications(&self) -> bool {

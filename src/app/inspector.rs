@@ -637,6 +637,7 @@ mod tests {
         };
         let observation = PaneInspection {
             connection_generation: 0,
+            watches: Default::default(),
             modes,
             reported_directory: None,
             running_command: None,

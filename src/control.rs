@@ -38,6 +38,7 @@ mod find_command_output;
 pub use find::FindResults;
 mod group_files;
 mod local_forwards;
+mod notifications;
 mod pane_text;
 pub use pane_text::{PaneTextComparison, PaneTextReference};
 mod registry;
@@ -3800,6 +3801,7 @@ impl Registry {
                         Ok(PaneDescription {
                             frame,
                             activity,
+                            watches,
                             connection,
                             ssh_transport_id,
                         }) => {
@@ -3812,6 +3814,7 @@ impl Registry {
                                 "connection_generation": frame.connection_generation,
                             });
                             session["activity_id"] = activity.id.into();
+                            notifications::add_to(&mut session, watches);
                             if let Some(report) = activity.report {
                                 session["activity"] = json!(report);
                             }
@@ -4056,6 +4059,7 @@ impl Registry {
                     .context("pane inspection timed out")?
                     .context("pane closed before inspection")?;
                 let mut report = inspection.modes.as_json();
+                notifications::add_to(&mut report, inspection.watches);
                 report["pane"] = pane.into();
                 report["connection_generation"] = inspection.connection_generation.into();
                 if let Some(directory) = inspection.reported_directory {

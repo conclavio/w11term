@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn inspection_only_reports_setup_for_the_current_ssh_login() {
         let events = Events::default();
-        let setup = || events.ssh_inspection().2;
+        let setup = || events.inspection().ssh_setup;
         events.set_ssh_connection_phase(SshConnectionPhase::Connecting);
         events.record_dotfile_sync(DotfileSyncReport {
             generation: 3,
@@ -127,6 +127,6 @@ mod tests {
         let events = Events::default();
         events.command_stream(Some(1));
         events.terminal_connected(1, false);
-        assert!(events.ssh_inspection().2.is_none());
+        assert!(events.inspection().ssh_setup.is_none());
     }
 }
