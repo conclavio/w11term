@@ -106,7 +106,7 @@ enum MenuKind {
 }
 
 const SHELL_MENU: &str = "Open shell in command directory";
-const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
+pub(super) const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
     ("tab", "New tab", directory_split::Destination::Tab),
     (
         "right",

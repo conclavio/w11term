@@ -148,6 +148,8 @@ Press **Ctrl+Shift+C** or choose **Copy selected running command** beside the se
 
 Use the folder icon beside the search box to open the directory where the highlighted command **started**. SSH directories open in Files on the command’s connection. The window’s **Back** arrow retraces folders from this visit, then returns to your original pane and search. If the same command is still in the results, its selection and open output preview return too. **Close files** stays in the SSH pane. Local PowerShell and WSL folders open in Explorer. The folder icon requires a usable directory report from the shell.
 
+To investigate a running job from a second shell, use the arrow beside the folder icon. Choose **New tab**, **Split right of source pane**, or **Split below source pane**. The new shell starts in the command’s original folder. Splits appear beside the source even when you started the search from another tab. An SSH shell shares the same login. The original job keeps running, and w11term sends no command text to the new shell.
+
 Choose **Show recent command output** or press **F9** to preview up to six terminal rows from the highlighted command, including its current unfinished line. The preview updates about once a second and labels omitted rows. It leaves focus in your current pane and pauses during synchronized updates. Alternate-screen applications can be viewed in their source pane.
 
 Scripts can read the same sample with `w11term-cli get-running-output` using the command's `start_token` from `inspect` or the `command-started` event. [Running command output](../control/inspect.md#running-command-output)

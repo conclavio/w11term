@@ -3929,6 +3929,38 @@ async fn history_shell_setup(script: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a shell beside a live SSH command and a tab at a running PowerShell command"]
+async fn native_running_command_opens_shells_without_rerunning_the_command() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let state = tempfile::tempdir().unwrap();
+    let exec = root.join("workspace-exec.bin");
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(&exec, []).unwrap();
+    fs::write(root.join("copy-history.vt"), concat!(
+        "\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work%3B%23\x07",
+        "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C;cmdline_url=build-release\x07",
+        "\x1b]7;file:///srv/later\x07live-build-ready\r\n",
+    )).unwrap();
+    drive_mixed_gui("running-shell-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work;#".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "launches shells at recorded SSH and local command directories without repeating the command"]
 async fn native_history_opens_shells_in_the_selected_command_directory() {
     let accepted = Arc::new(AtomicUsize::new(0));

@@ -75,6 +75,7 @@ try {
     Assert-RunningSearch
     $null = Wait-Until 'the replacement has no inherited preview or trusted working directory' {
         (Find-Element 'Show recent command output' $button) -and !(Find-Element $folder $button) -and
+            !(Find-Element 'Open shell in running command directory' $button) -and
             !(Find-Element 'Hide recent command output' $button)
     }
     Press-Key 0x1b

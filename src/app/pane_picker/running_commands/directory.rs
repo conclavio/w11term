@@ -1,8 +1,10 @@
 use super::*;
 use command_history::DirectoryNavigation;
+use directory_split::{Destination, Directory};
 
 pub enum Action {
     Open(Arc<()>, u64, RunningCommandTarget),
+    Shell(Arc<()>, u64, RunningCommandTarget, Destination),
     Back(Arc<Visit>),
 }
 
@@ -35,8 +37,17 @@ impl Picker {
             _ => "Open running command directory in Explorer",
         };
         let path = w11term::diagnostic_text::approval_text_preview(&directory.display(), 160);
-        title_tools::button(label)
-            .grid_column(3)
+        let shell = if app.live_shell_folder(&launch, pane, target).is_some() {
+            View::component::<ShellMenu>(ShellInput {
+                launch: launch.clone(),
+                pane,
+                target,
+                sender: ctx.sender(),
+            })
+        } else {
+            View::empty()
+        };
+        let browse = title_tools::button(label)
             .height(32.0)
             .width(32.0)
             .is_enabled(navigation.is_some())
@@ -44,11 +55,94 @@ impl Picker {
                 Message::RunningDirectory(Action::Open(launch.clone(), pane, target))
             }))
             .content(FontIcon::new().glyph("\u{e838}"))
-            .tooltip_with(title_tools::below(format!("{label} · {path}")))
+            .tooltip_with(title_tools::below(format!("{label} · {path}")));
+        StackPanel::new()
+            .grid_column(3)
+            .orientation(Orientation::Horizontal)
+            .children((browse, shell))
+    }
+}
+
+// Keep the menu alive when the elapsed-time label updates every second.
+#[derive(Clone)]
+struct ShellInput {
+    launch: Arc<()>,
+    pane: u64,
+    target: RunningCommandTarget,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for ShellInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.launch, &other.launch)
+            && self.pane == other.pane
+            && self.target == other.target
+    }
+}
+
+struct ShellMenu;
+
+impl Component for ShellMenu {
+    type Input = ShellInput;
+    type Message = ();
+
+    fn create(_: &ShellInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &ShellInput, _: &mut ViewContext<Self>) -> View {
+        use command_history::SHELL_TARGETS;
+        const LABEL: &str = "Open shell in running command directory";
+        let ShellInput {
+            launch,
+            pane,
+            target,
+            sender,
+        } = input.clone();
+        title_tools::button(LABEL)
+            .width(20.0)
+            .height(32.0)
+            .content(
+                TextBlock::new()
+                    .text("▾")
+                    .tooltip_with(title_tools::below(LABEL)),
+            )
+            .menu(Menu::new(
+                SHELL_TARGETS.map(|(key, label, _)| MenuItem::item(key, label)),
+                sender.callback(move |label: String| {
+                    SHELL_TARGETS
+                        .into_iter()
+                        .find(|(_, text, _)| *text == label)
+                        .map_or(Message::ControlIdle, |(_, _, destination)| {
+                            Message::RunningDirectory(Action::Shell(
+                                launch.clone(),
+                                pane,
+                                target,
+                                destination,
+                            ))
+                        })
+                }),
+            ))
     }
 }
 
 impl TerminalApp {
+    fn live_shell_folder(
+        &self,
+        launch: &Arc<()>,
+        pane: u64,
+        target: RunningCommandTarget,
+    ) -> Option<(TabId, Directory)> {
+        let command = self.selected_running_snapshot(launch, pane, target)?;
+        let tab = self.tab_for_pane(pane)?;
+        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let directory =
+            live.shell_at_report(target.generation, command.reported_directory.as_deref())?;
+        Some((tab, directory))
+    }
+
     fn running_directory(
         &self,
         launch: &Arc<()>,
@@ -84,6 +178,15 @@ impl TerminalApp {
         let (launch, pane, target) = match action {
             Action::Open(launch, pane, target) => (launch, pane, target),
             Action::Back(visit) => return self.restore_running_search(visit, ctx),
+            Action::Shell(launch, pane, target, destination) => {
+                if let Some(folder) = self.live_shell_folder(&launch, pane, target)
+                    && let Err(error) =
+                        self.launch_command_shell(pane, target.generation, folder, destination, ctx)
+                {
+                    self.window_error = Some(error.to_string());
+                }
+                return;
+            }
         };
         let Some((_, Some(navigation))) = self.running_directory(&launch, pane, target) else {
             return;
