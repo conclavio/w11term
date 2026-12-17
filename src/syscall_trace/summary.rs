@@ -273,6 +273,9 @@ impl Summary {
                     })
                     .collect(),
                 pid: self.pid,
+                capture_outcome: trace
+                    .capture_outcome()
+                    .filter(|outcome| outcome.thread_only.is_some()),
                 sort,
                 calls: self.calls,
                 errors: self.errors,
@@ -296,6 +299,8 @@ struct Report<'a> {
     schema_version: u8,
     file_names: Vec<std::borrow::Cow<'a, str>>,
     pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_outcome: Option<CaptureOutcome>,
     sort: SummarySort,
     calls: usize,
     errors: usize,

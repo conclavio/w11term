@@ -433,6 +433,30 @@ pub struct CaptureOutcome {
     bytes: u64,
     sha256: String,
     pub preset: SyscallFilter,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_only: Option<CapturedThread>,
+}
+
+/// Scope from a capture or verified report, independent of any PID filter
+/// applied to the trace after loading it.
+#[derive(Clone, Copy, Serialize)]
+pub struct CapturedThread {
+    pub pid: u32,
+    pub tid: u32,
+    pub process_start_ticks: u64,
+    pub thread_start_ticks: u64,
+}
+
+impl CapturedThread {
+    pub fn from_report(report: &SyscallCaptureReport) -> Option<Self> {
+        let review = &report.reviewed;
+        Some(Self {
+            pid: review.options.target_pid?,
+            tid: review.options.target_tid?,
+            process_start_ticks: review.process_start_ticks?,
+            thread_start_ticks: review.thread_start_ticks?,
+        })
+    }
 }
 
 impl From<&SyscallCaptureReport> for CaptureOutcome {
@@ -443,6 +467,7 @@ impl From<&SyscallCaptureReport> for CaptureOutcome {
             bytes: report.bytes,
             sha256: report.sha256.clone(),
             preset: report.reviewed.options.filter,
+            thread_only: CapturedThread::from_report(report),
         }
     }
 }
@@ -1305,6 +1330,56 @@ mod tests {
             bytes: text.as_bytes().into(),
         }])
         .unwrap()
+    }
+
+    #[test]
+    fn thread_scope_survives_both_comparisons_without_changing_process_capture_output() {
+        let records = "1700000000.000000 close(3) = 0 <0.000001>\n";
+        let mut process = parse(records);
+        let mut thread = parse(records);
+        let mut outcome = CaptureOutcome {
+            stop_reason: "detached".into(),
+            command_exit_status: None,
+            bytes: records.len() as u64,
+            sha256: "a".repeat(64),
+            preset: SyscallFilter::All,
+            thread_only: None,
+        };
+        process.capture_outcome = Some(outcome.clone());
+        outcome.thread_only = Some(CapturedThread {
+            pid: 42,
+            tid: 43,
+            process_start_ticks: 700,
+            thread_start_ticks: 710,
+        });
+        thread.capture_outcome = Some(outcome);
+
+        let mut bytes = Vec::new();
+        process
+            .summarize(None)
+            .write_json(&process, SummarySort::Total, &mut bytes)
+            .unwrap();
+        let legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(legacy.get("capture_outcome").is_none());
+        let traces = [Arc::new(process), Arc::new(thread)];
+        assert!(CaptureCoverage::new(&traces).inconclusive());
+        let summaries =
+            SummaryComparison::new(traces.clone(), [None, None], SummarySort::Total, "").unwrap();
+        let [working, failing] = traces;
+        let comparison = Comparison::build(working, failing);
+        let mut calls = Vec::new();
+        let mut timings = Vec::new();
+        comparison.write_json("", false, None, &mut calls).unwrap();
+        summaries.write_json(&mut timings).unwrap();
+        for report in [calls, timings] {
+            let json: serde_json::Value = serde_json::from_slice(&report).unwrap();
+            let mut expected = json["working"]["capture_outcome"].clone();
+            assert!(expected.get("thread_only").is_none());
+            expected["thread_only"] = serde_json::json!({
+                "pid": 42, "tid": 43, "process_start_ticks": 700, "thread_start_ticks": 710
+            });
+            assert_eq!(json["failing"]["capture_outcome"], expected);
+        }
     }
 
     #[test]

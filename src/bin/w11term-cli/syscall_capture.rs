@@ -19,11 +19,12 @@ use w11term::{
 };
 
 pub(super) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] preview-syscall-capture --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH)\n",
-    "w11term-cli [--pid PID] capture-syscalls --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH) ",
+    "w11term-cli [--pid PID] preview-syscall-capture --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH)\n",
+    "w11term-cli [--pid PID] capture-syscalls --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-syscall-capture --pane ID --connection-generation N --job-id HEX\n",
-    "TRACE OPTIONS: [--arg ARG ...] [--directory PATH] [--seconds N] [--max-mib N] ",
+    "TARGET: --program PROGRAM [--arg ARG ...] [--directory PATH] | --attach-pid PID [--attach-tid TID]\n",
+    "TRACE OPTIONS: [--seconds N] [--max-mib N] ",
     "[--string-size N] [--filter all|files|processes|network]",
 );
 
@@ -60,6 +61,7 @@ pub(super) fn verify_report(args: &[String], stdout: &mut dyn Write) -> Result<(
 const TRACE_FLAGS: &[&str] = &[
     "--program",
     "--attach-pid",
+    "--attach-tid",
     "--arg",
     "--directory",
     "--seconds",
@@ -90,12 +92,13 @@ pub(super) fn save_settings(args: &[String], output: &mut dyn Write) -> Result<(
 pub(super) const INSPECT_VERB: &str = "inspect-syscall-trace";
 pub(super) const INSPECT_HELP: &str = concat!(
     "w11term-cli inspect-syscall-trace --trace PATH [--trace PATH ...] ",
-    "[--pid PID] [--sort total|slowest|calls|errors|p95] [--output-file PATH]",
+    "[--report PATH] [--pid PID] [--sort total|slowest|calls|errors|p95] [--output-file PATH]",
 );
 
 pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut args = args.iter();
     let mut traces = Vec::new();
+    let mut report = None;
     let mut pid = None;
     let mut sort = None;
     let mut output_file = None;
@@ -106,6 +109,10 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         };
         match flag.as_str() {
             "--trace" => traces.push(path::absolute(value()?)?),
+            "--report" => {
+                ensure!(report.is_none(), "specify {flag} only once");
+                report = Some(path::absolute(value()?)?);
+            }
             "--pid" => {
                 ensure!(pid.is_none(), "specify {flag} only once");
                 pid = Some(parse_pid(flag, value()?)?.get());
@@ -122,7 +129,9 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         }
     }
     ensure!(!traces.is_empty(), "provide at least one --trace file");
-    let trace = Trace::open(traces).context("Reading the syscall trace")?;
+    let trace = TraceInput::new(traces, report)
+        .open()
+        .context("Reading the syscall trace")?;
     let summary = trace.summarize(pid);
     offline::write_report(stdout, output_file, |dest| {
         summary.write_json(&trace, sort.unwrap_or_default(), dest)
@@ -577,6 +586,15 @@ fn capture_options(
         .map(|pid| pid.parse())
         .transpose()
         .context("Invalid Linux process ID")?;
+    let target_tid = flags
+        .remove("--attach-tid")
+        .map(|tid| tid.parse())
+        .transpose()
+        .context("Invalid Linux thread ID")?;
+    ensure!(
+        target_tid.is_none() || target_pid.is_some(),
+        "--attach-tid requires --attach-pid"
+    );
     let program = if target_pid.is_some() {
         ensure!(
             !flags.contains_key("--program")
@@ -592,6 +610,7 @@ fn capture_options(
     };
     SyscallOptions {
         target_pid,
+        target_tid,
         program,
         arguments,
         directory: flags.remove("--directory").unwrap_or_default(),
@@ -643,14 +662,62 @@ mod tests {
             panic!()
         };
         assert_eq!(options.target_pid, Some(42));
+        assert_eq!(options.target_tid, None);
         assert_eq!(options.seconds, 7);
         assert!(options.settings_json().is_err());
         for invalid in ["0", "-1", "42,43", "42;exit", "99999999"] {
             assert!(review(&["--attach-pid", invalid]).is_err());
         }
+        for invalid in ["0", "-1", "43,44", "43;exit", "4194305", "4294967296"] {
+            assert!(review(&["--attach-pid", "42", "--attach-tid", invalid]).is_err());
+        }
+        assert!(review(&["--attach-tid", "43"]).is_err());
+        assert!(review(&["--program", "/bin/true", "--attach-tid", "43"]).is_err());
+        let thread =
+            |flag, value| review(&["--attach-pid", "42", "--attach-tid", "43", flag, value]);
+        assert!(thread("--attach-tid", "44").is_err());
         for flag in ["--program", "--directory", "--arg"] {
             assert!(review(&["--attach-pid", "42", flag, "/bin/true"]).is_err());
+            assert!(thread(flag, "/bin/true").is_err());
         }
+    }
+
+    #[test]
+    fn preview_and_capture_send_both_ids_for_a_single_thread() {
+        let args = ["--attach-tid", "4194304", "--attach-pid", "42"];
+        let Request::PreviewSyscallCapture { options, .. } = parse(
+            "preview-syscall-capture",
+            args.into_iter().map(String::from),
+            Some(7),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(options.target_pid, Some(42));
+        assert_eq!(options.target_tid, Some(4_194_304));
+        assert!(options.program.is_empty());
+        assert!(options.clone().settings_json().is_err());
+        let capture = parse(
+            "capture-syscalls",
+            args.into_iter()
+                .chain([
+                    "--connection-generation",
+                    "6",
+                    "--review-id",
+                    "fresh-review",
+                    "--job-id",
+                    "1234567890abcdef1234567890abcdef",
+                    "--output-file",
+                    "thread.strace",
+                ])
+                .map(String::from),
+            Some(7),
+        )
+        .unwrap();
+        let capture = serde_json::to_value(capture).unwrap();
+        assert_eq!(capture["options"]["target_pid"], 42);
+        assert_eq!(capture["options"]["target_tid"], 4_194_304);
+        assert_eq!(capture["options"], serde_json::to_value(options).unwrap());
     }
 
     #[test]
@@ -685,6 +752,7 @@ mod tests {
         let settings = directory.path().join("syscall settings.json");
         let options = SyscallOptions {
             target_pid: None,
+            target_tid: None,
             program: "/bin/cat".into(),
             arguments: vec!["--".into(), "a 'file'\n$".into(), String::new()],
             directory: "/var/tmp".into(),

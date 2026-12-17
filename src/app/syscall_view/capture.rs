@@ -90,6 +90,10 @@ impl Default for Inputs {
 
 impl Inputs {
     fn from_options(options: SyscallOptions) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            options.target_tid.is_none(),
+            "Select a current thread in SSH Health before tracing it again."
+        );
         Ok(Self {
             attach: options.target_pid.is_some(),
             pid: String::new(), // PIDs are local to one host and short-lived.
@@ -114,6 +118,7 @@ impl Inputs {
                 .context("Arguments must be a JSON array of strings")?
         };
         SyscallOptions {
+            target_tid: None,
             target_pid: if self.attach {
                 Some(
                     self.pid
@@ -1283,6 +1288,18 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeating_a_thread_report_cannot_create_a_process_wide_draft() {
+        let inputs = Inputs {
+            attach: true,
+            pid: "42".into(),
+            ..Inputs::default()
+        };
+        let mut options = inputs.options().unwrap();
+        options.target_tid = Some(43);
+        assert!(Inputs::from_options(options).is_err());
+    }
 
     #[test]
     fn leaving_a_trace_draft_discards_the_selected_process_and_keeps_the_duration() {

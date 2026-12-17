@@ -36,9 +36,9 @@ def missing_strace():
         script = SCRIPT.replace("/usr/sbin:/usr/bin:/sbin:/bin", tmp).replace(
             "/etc/os-release", str(release)
         )
-        for suffix, target in (("", "/bin/true"), ("-pid", str(os.getpid()))):
+        for suffix, target in (("", "/bin/true"), ("-pid", str(os.getpid())), ("-thread", str(os.getpid()))):
             for mode in ("inspect", "capture"):
-                cmd = command(mode + suffix, "", target, [])
+                cmd = command(mode + suffix, "", target, [target] if suffix == "-thread" else [])
                 cmd[2] = script
                 result = subprocess.run(cmd, capture_output=True, timeout=5)
                 if mode == "inspect":
@@ -116,6 +116,80 @@ def dead(pid):
         return state == "Z"
     except FileNotFoundError:
         return True
+
+
+def thread_smoke():
+    # Give the worker and its leader unmistakably different syscall streams.
+    workload = """
+import ctypes, os, threading, time
+ctypes.CDLL(None).prctl(0x59616d61, os.getppid(), 0, 0, 0)
+until = time.monotonic() + 45
+def loop(path):
+    while time.monotonic() < until:
+        os.stat(path)
+        time.sleep(.005)
+def worker_loop():
+    # Where the runner permits CLONE_FS, give this worker its own cwd.
+    if ctypes.CDLL(None).unshare(0x00000200) == 0:
+        os.chdir("/proc")
+    print(threading.get_native_id(), flush=True)
+    loop("/proc/self/status")
+worker = threading.Thread(target=worker_loop, daemon=True)
+worker.start()
+loop("/proc/self/cmdline")
+"""
+    with subprocess.Popen([sys.executable, "-c", workload], stdout=subprocess.PIPE) as target:
+        try:
+            tid = read_line(target)
+            pid = str(target.pid)
+            assert tid.isdigit() and tid != pid
+
+            def detached():
+                return target.poll() is None and all(
+                    re.search(r"TracerPid:\s+0\b", Path(f"/proc/{pid}/task/{task}/status").read_text())
+                    for task in (pid, tid)
+                )
+
+            # PID must be the actual process leader and own TID.
+            for owner, task in ((pid, str(os.getpid())), (tid, tid)):
+                result = subprocess.run(command("inspect-thread", "", owner, [task]),
+                                        capture_output=True, timeout=8)
+                assert result.returncode == 2 and detached(), result
+
+            for task in (tid, pid, None):
+                suffix, args = ("-thread", [task]) if task else ("-pid", [])
+                preview = subprocess.run(command("inspect" + suffix, "", pid, args),
+                                         capture_output=True, timeout=8, check=True)
+                token, *plan = preview.stdout.decode().rstrip("\n").split("\t")
+                assert token == "w11term-syscall-plan-v1" and len(plan) == 3 and detached()
+                assert plan[0] == os.readlink(f"/proc/{pid}/task/{task or pid}/cwd")
+                if task:
+                    process_ticks, kind, reviewed_tid, ticks, exe = plan[2].split(":", 4)
+                    assert kind == "thread" and reviewed_tid == task
+                    assert ticks.isdecimal() and process_ticks.isdecimal() and exe
+                    changed = f"{process_ticks}:thread:{task}:{int(ticks)+1}:{exe}"
+                    stale = subprocess.run(command("capture-thread", "", pid, args,
+                                                   job=uuid.uuid4().hex, plan=(*plan[:2], changed)),
+                                           capture_output=True, timeout=5)
+                    assert stale.returncode == 2 and detached()
+                job = uuid.uuid4().hex
+                work = Path(f"/tmp/w11term-strace-{job}")
+                cmd = command("capture" + suffix, "", pid, args, job=job, plan=plan, seconds=1)
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as capture:
+                    token, reason, status, size, digest = read_line(capture).split("\t")
+                    assert (token, reason, status) == ("w11term-syscall-ready-v1", "time", "-")
+                    data = (work / "trace.strace").read_bytes()
+                    assert len(data) == int(size) and hashlib.sha256(data).hexdigest() == digest
+                    out, err = capture.communicate(b"verified\n", timeout=5)
+                    assert capture.returncode == 0 and out == b"w11term-syscall-complete-v1\n", err
+                assert not work.exists() and detached()
+                assert (b"/proc/self/status" in data) == (task != pid)
+                assert (b"/proc/self/cmdline" in data) == (task != tid)
+            print("Single-thread strace isolated the worker and leader. Process capture included both.")
+        finally:
+            target.terminate()
+            target.wait(timeout=5)
 
 
 def attach_smoke():
@@ -270,3 +344,4 @@ if __name__ == "__main__":
     missing_strace()
     smoke()
     attach_smoke()
+    thread_smoke()

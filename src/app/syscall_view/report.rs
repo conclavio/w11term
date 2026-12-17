@@ -1,6 +1,6 @@
 use super::capture::text;
 use super::*;
-use trace::CaptureReportAttachment;
+use trace::{CaptureReportAttachment, CapturedThread};
 use w11term::control::SyscallOptions;
 use w11term::ssh::{SyscallCapture, SyscallCaptureReport};
 
@@ -43,7 +43,8 @@ impl TerminalApp {
                     .filter(|page| page.pending.is_none() && !page.capture.open)
                     .and_then(|page| {
                         let trace = page.loaded.clone()?;
-                        let options = page.report.options(&trace)?;
+                        let verified = trace.verified_capture_report();
+                        let options = page.report.repeat_options(verified.as_ref())?.clone();
                         Some((trace, options))
                     });
                 if let Some((original, options)) = source
@@ -143,15 +144,21 @@ impl TerminalApp {
 }
 
 impl ViewState {
-    fn options(&self, trace: &Trace) -> Option<SyscallOptions> {
+    fn repeat_options<'a>(
+        &'a self,
+        verified: Option<&'a (PathBuf, Arc<SyscallCaptureReport>)>,
+    ) -> Option<&'a SyscallOptions> {
+        // Repeat clears process identities. Never silently turn a thread-only
+        // recording into a draft for an entire process.
+        let saved = verified.map(|(_, report)| &report.reviewed.options);
+        if saved.is_some_and(|options| options.target_tid.is_some()) {
+            return None;
+        }
         self.capture
             .as_deref()
-            .map(|capture| capture.options().clone())
-            .or_else(|| {
-                trace
-                    .verified_capture_report()
-                    .map(|(_, report)| report.reviewed.options.clone())
-            })
+            .map(SyscallCapture::options)
+            .or(saved)
+            .filter(|options| options.target_tid.is_none())
     }
 
     pub(super) fn view(
@@ -179,7 +186,8 @@ impl ViewState {
                 .on_click(ctx.callback(move |_| send(super::Action::Report(Action::Verify(id)))))
                 .content("Verify capture report…"),
         ));
-        if self.capture.is_some() || verified.is_some() {
+        let repeatable = self.repeat_options(verified.as_ref()).is_some();
+        if repeatable {
             buttons.push(KeyedView::new(
                 "repeat",
                 Button::new()
@@ -197,6 +205,12 @@ impl ViewState {
                 .spacing(8.0)
                 .keyed_children(buttons),
         )];
+        if !repeatable && (self.capture.is_some() || verified.is_some()) {
+            fields.push(text(
+                "thread-scope",
+                "To trace one thread again, select its current PID and TID for a fresh review.",
+            ));
+        }
         if let Some((path, verified)) = &verified {
             fields.push(KeyedView::new(
                 "details",
@@ -252,7 +266,15 @@ pub(super) fn coverage_label(trace: &Trace, label: &str) -> Option<String> {
         "Partial"
     };
     let reason = capture::outcome_label(&outcome.stop_reason, outcome.command_exit_status);
-    Some(format!("{label} · {coverage} · {reason}"))
+    let mut summary = format!("{label} · {coverage} · {reason}");
+    if let Some(thread) = outcome.thread_only {
+        summary.push_str(&format!(" · {}", thread_label(thread)));
+    }
+    Some(summary)
+}
+
+fn thread_label(thread: CapturedThread) -> String {
+    format!("PID {} · TID {} only", thread.pid, thread.tid)
 }
 
 fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
@@ -279,9 +301,16 @@ fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
         ),
         text(
             "program",
-            match options.target_pid {
-                Some(pid) => format!("PID {pid} · {}", preview(&reviewed.program, 512)),
-                None => format!("Executable {}", preview(&reviewed.program, 512)),
+            match (CapturedThread::from_report(report), options.target_pid) {
+                (Some(thread), _) => format!(
+                    "{} · {}\nStart ticks · Process {} · Thread {}",
+                    thread_label(thread),
+                    preview(&reviewed.program, 512),
+                    thread.process_start_ticks,
+                    thread.thread_start_ticks,
+                ),
+                (_, Some(pid)) => format!("PID {pid} · {}", preview(&reviewed.program, 512)),
+                (_, None) => format!("Executable {}", preview(&reviewed.program, 512)),
             },
         ),
         text(
@@ -315,4 +344,35 @@ fn preview(value: &str, limit: usize) -> String {
         text.push('…');
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reopened_thread_report_cannot_repeat_as_a_whole_process() {
+        let report: SyscallCaptureReport = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "kind": "syscall-capture", "file_name": "trace.strace",
+            "bytes": 42, "sha256": "a".repeat(64), "stop_reason": "detached",
+            "reviewed": {
+                "host": "example.test", "user": "test", "port": 22, "host_key_fingerprint": "fixture",
+                "program": "/bin/worker", "directory": "/tmp", "strace_arguments": ["-p", "43"],
+                "process_start_ticks": 700, "thread_start_ticks": 710,
+                "options": {"target_pid": 42, "target_tid": 43, "seconds": 15,
+                            "max_mib": 1, "string_size": 128, "filter": "all"}
+            }
+        }))
+        .unwrap();
+        let thread = CapturedThread::from_report(&report).unwrap();
+        assert_eq!(thread_label(thread), "PID 42 · TID 43 only");
+        let state = ViewState::default();
+        let mut saved = (PathBuf::from("trace.json"), Arc::new(report));
+        assert!(state.repeat_options(Some(&saved)).is_none());
+        let review = &mut Arc::get_mut(&mut saved.1).unwrap().reviewed;
+        review.options.target_tid = None;
+        review.process_start_ticks = None;
+        review.thread_start_ticks = None;
+        assert!(state.repeat_options(Some(&saved)).is_some());
+    }
 }

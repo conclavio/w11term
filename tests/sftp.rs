@@ -43,6 +43,18 @@ fn capture_probe_response(root: &Path, tool: &str, normal: impl Into<Vec<u8>>) -
     normal.into()
 }
 
+fn syscall_thread_identity(root: &Path) -> String {
+    let ticks = |name, default| {
+        fs::read_to_string(root.join(name))
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(default)
+    };
+    let process = ticks("profile-start-ticks", 7);
+    let thread = ticks("thread-start-ticks", 8);
+    format!("{process}:thread:43:{thread}:fixture-identity")
+}
+
 fn trace_session_channel(root: &Path, event: &str, channel: ChannelId) -> anyhow::Result<()> {
     let trace = root.join("session-channel-trace");
     if trace.is_file() {
@@ -3561,8 +3573,23 @@ impl server::Handler for Peer {
             .and_then(|command| command.rsplit_once("' w11term-syscall-capture "))
         {
             s.channel_success(c)?;
-            if args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
-                let identity = if args.starts_with("inspect-pid ") {
+            let inspect_thread = args.starts_with("inspect-thread ");
+            if inspect_thread || args.starts_with("capture-thread ") {
+                let fields = args.split_ascii_whitespace().collect::<Vec<_>>();
+                anyhow::ensure!(fields.len() == 12 && fields[6] == "'42'" && fields[11] == "'43'");
+                if inspect_thread {
+                    anyhow::ensure!(fields[7..11] == ["''"; 4]);
+                } else {
+                    anyhow::ensure!(
+                        fields[9] == format!("'{}'", syscall_thread_identity(&self.root))
+                    );
+                }
+            }
+            if inspect_thread || args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
+                let identity = if inspect_thread {
+                    fs::read_to_string(self.root.join("syscall-thread-identity"))
+                        .unwrap_or_else(|_| syscall_thread_identity(&self.root))
+                } else if args.starts_with("inspect-pid ") {
                     let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
@@ -6070,18 +6097,23 @@ async fn packet_capture_verifies_review_and_sftp_bytes_before_acknowledging_clea
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
-    for attach in [false, true] {
-        exercise_syscall_capture(attach).await;
-    }
+    Box::pin(exercise_syscall_capture(None, None)).await;
+    Box::pin(exercise_syscall_capture(Some(42), None)).await;
 }
 
-async fn exercise_syscall_capture(attach: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syscall_capture_attaches_only_to_the_reviewed_thread() {
+    Box::pin(exercise_syscall_capture(Some(42), Some(43))).await;
+}
+
+async fn exercise_syscall_capture(target_pid: Option<u32>, target_tid: Option<u32>) {
     let (pane, _, remote, _, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
     let registry = registry(&pane);
     let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
     let mut options = control::SyscallOptions {
-        target_pid: None,
+        target_pid,
+        target_tid,
         program: "/bin/sh".into(),
         arguments: vec!["-c".into(), "printf '%s' '$literal'".into()],
         directory: "/home/test".into(),
@@ -6090,8 +6122,7 @@ async fn exercise_syscall_capture(attach: bool) {
         string_size: 128,
         filter: control::SyscallFilter::Files,
     };
-    if attach {
-        options.target_pid = Some(42);
+    if target_pid.is_some() {
         options.program.clear();
         options.arguments.clear();
         options.directory.clear();
@@ -6101,21 +6132,44 @@ async fn exercise_syscall_capture(attach: bool) {
         fs::write(&settings, options.settings_json().unwrap()).unwrap();
         options = control::SyscallOptions::load_settings(&settings).unwrap();
     }
-    let preview = registry
-        .execute(
-            Request::PreviewSyscallCapture {
-                pane: 1,
-                options: options.clone(),
-            },
+    let review = |options| {
+        registry.execute(
+            Request::PreviewSyscallCapture { pane: 1, options },
             callback.clone(),
         )
-        .await
-        .unwrap();
+    };
+    if target_tid.is_some() {
+        let mut orphan = options.clone();
+        orphan.target_pid = None;
+        assert!(review(orphan).await.is_err());
+        let path = remote.path().join("syscall-thread-identity");
+        for identity in [
+            "",
+            "7:fixture-identity",
+            "7:thread:44:8:fixture-identity",
+            "7:thread:43::fixture-identity",
+        ] {
+            fs::write(&path, identity).unwrap();
+            assert!(review(options.clone()).await.is_err(), "{identity}");
+        }
+        fs::remove_file(path).unwrap();
+        // Keep the parent identity identical for the wrong-scope check below.
+        fs::write(remote.path().join("profile-start-ticks"), "7").unwrap();
+    }
+    let preview = review(options.clone()).await.unwrap();
     let plan = &preview["plan"];
-    if attach {
+    if let Some(pid) = target_pid {
         let argv = plan["strace_arguments"].as_array().unwrap();
-        assert_eq!(&argv[argv.len() - 2..], &[json!("-p"), json!("42")]);
+        let target = target_tid.unwrap_or(pid).to_string();
+        assert_eq!(&argv[argv.len() - 2..], &[json!("-p"), json!(target)]);
+        assert_eq!(argv.contains(&json!("-f")), target_tid.is_none());
         assert!(!argv.contains(&json!("--kill-on-exit")));
+        if let Some(tid) = target_tid {
+            assert_eq!(plan["options"]["target_pid"], pid);
+            assert_eq!(plan["options"]["target_tid"], tid);
+            assert_eq!(plan["process_start_ticks"], 7);
+            assert_eq!(plan["thread_start_ticks"], 8);
+        }
     } else {
         assert_eq!(
             plan["strace_arguments"].as_array().unwrap().last().unwrap(),
@@ -6153,7 +6207,11 @@ async fn exercise_syscall_capture(attach: bool) {
     assert_eq!(fs::read(&report_file).unwrap(), b"previous report");
     fs::remove_file(&report_file).unwrap();
     let mut edited = options.clone();
-    let changed = if attach {
+    let changed = if target_tid.is_some() {
+        // A review of a single thread cannot authorize a process-wide attach.
+        edited.target_tid = None;
+        edited
+    } else if target_pid.is_some() {
         edited.target_pid = Some(43);
         edited
     } else {
@@ -6168,13 +6226,29 @@ async fn exercise_syscall_capture(attach: bool) {
         .unwrap_err();
     assert!(format!("{error:#}").contains("Review again"));
     let started = remote.path().join("syscall-started");
+    if target_tid.is_some() {
+        for (file, original) in [("thread-start-ticks", "8"), ("profile-start-ticks", "7")] {
+            let path = remote.path().join(file);
+            fs::write(&path, "99").unwrap();
+            let error = registry
+                .execute(request(options.clone(), &report_file), callback.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("Review again"),
+                "{file}: {error:#}"
+            );
+            fs::write(path, original).unwrap();
+        }
+        assert!(!output_file.exists() && !report_file.exists());
+    }
     assert!(!started.exists());
     let stop = |job_id: &str| Request::StopSyscallCapture {
         pane: 1,
         connection_generation: generation,
         job_id: job_id.into(),
     };
-    let capture = registry.execute(request(options, &report_file), callback.clone());
+    let capture = Box::pin(registry.execute(request(options, &report_file), callback.clone()));
     let stop = async {
         while !started.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -6224,7 +6298,14 @@ async fn exercise_syscall_capture(attach: bool) {
         assert!(saved["reviewed"].get(field).is_none(), "{saved}");
     }
     assert!(remote.path().join("syscall-verified").exists());
-    if attach {
+    if let Some(tid) = target_tid {
+        let args = fs::read_to_string(started).unwrap();
+        assert!(args.starts_with("capture-thread 7 "), "{args}");
+        assert!(args.ends_with(&format!("'{job}' '{tid}'")), "{args}");
+        assert_eq!(saved["reviewed"]["process_start_ticks"], 7);
+        assert_eq!(saved["reviewed"]["thread_start_ticks"], 8);
+        assert_eq!(saved["reviewed"]["options"]["target_tid"], tid);
+    } else if target_pid.is_some() {
         assert!(
             fs::read_to_string(started)
                 .unwrap()

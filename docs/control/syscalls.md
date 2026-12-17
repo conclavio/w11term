@@ -20,7 +20,24 @@ Both modes show the reviewed endpoint, executable and strace arguments before yo
 
 From a live SSH Health process or service Main PID, choose **Trace this process** to set up a trace in the Health sidebar. The draft keeps the original connection and PID fixed. Review checks the process start time against the Health reading. Select the process again after reconnecting or if the PID was reused. Adjust duration and filters, review, then choose **Trace and save…** and choose a destination. Cancel keeps the reviewed draft in Health. Confirming the destination opens a viewer tab with the running trace and Stop control. Back from results returns to the original process in Health.
 
-On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg` and `--directory` for both preview and capture. The global `--pid` still selects the Windows w11term instance. A natural detach reports `detached` without a command exit status.
+On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg` and `--directory` for both preview and capture. This traces the process and follows its threads and children. The global `--pid` selects the Windows w11term instance. A natural detach reports `detached` without a command exit status.
+
+To isolate one busy Linux thread, add `--attach-tid` to both commands. Supply the owning process ID and its thread ID, each from 1 to 4194304. For example, to trace TID 4251 in process 4242 for ten seconds, first review the target.
+
+```powershell
+$plan = (& $ctl --pid 12345 preview-syscall-capture --pane 1 --attach-pid 4242 --attach-tid 4251 --seconds 10 | ConvertFrom-Json).result.plan
+$plan.options | Select-Object target_pid, target_tid
+$plan | Select-Object process_start_ticks, thread_start_ticks, strace_arguments
+```
+
+Check that `options.target_tid` is 4251. The plan records both start times in kernel ticks and rechecks them before attaching. The `strace_arguments` list includes `-p 4251` and omits `-f`, [limiting the trace to that thread](https://man7.org/linux/man-pages/man1/strace.1.html). After reviewing the plan, use the same IDs and limits to capture.
+
+```powershell
+$job = [guid]::NewGuid().ToString('N')
+$threadTrace = ".\thread-4251-$job.strace"
+$threadReport = ".\thread-4251-$job.json"
+& $ctl --pid 12345 capture-syscalls --pane 1 --attach-pid 4242 --attach-tid 4251 --seconds 10 --connection-generation $plan.connection_generation --review-id $plan.review_id --job-id $job --output-file $threadTrace --report-file $threadReport
+```
 
 Use **Save settings…** to export the capture inputs to JSON. **Load settings…** restores those inputs from either a Windows export or a CLI settings file. Review the loaded setup on the selected SSH pane before starting a new trace.
 
@@ -44,7 +61,7 @@ $plan = (& $ctl --pid 12345 preview-syscall-capture @traceOptions | ConvertFrom-
 & $ctl --pid 12345 capture-syscalls @traceOptions --connection-generation $plan.connection_generation --review-id $plan.review_id --job-id ([guid]::NewGuid().ToString('N')) --output-file '.\working.strace'
 ```
 
-The original PID-tagged trace includes per-call timing and decoded descriptor details. One byte budget covers the full stream across descendants. w11term checks the SFTP download's size and SHA-256 before acknowledging remote cleanup and saving a new local file. [strace manual](https://github.com/strace/strace/blob/master/doc/strace.1.in)
+The trace includes per-call timing and decoded descriptor details. When following descendants, one byte budget covers the full stream. w11term checks the SFTP download's size and SHA-256 before acknowledging remote cleanup and saving a new local file. [strace manual](https://github.com/strace/strace/blob/master/doc/strace.1.in)
 
 Add `--report-file '.\working report.json'` to `capture-syscalls` to save a JSON report alongside the trace. It records the reviewed SSH endpoint, the resolved executable and working directory, the literal strace arguments, the stop reason, and the trace's byte count and SHA-256. The reply gives `result.report_path` on success. If the report cannot be written after capture, the trace is still available and `result.report_error` explains the report failure.
 
@@ -54,13 +71,13 @@ Add `--report-file '.\working report.json'` to `capture-syscalls` to save a JSON
 
 Verification works offline and accepts a renamed trace with matching bytes. The verified JSON includes the saved capture details at `result.report`.
 
-Use `--save-settings PATH` to write the original capture options to a new settings file and get its absolute path in `result.settings_path`. Load that file in the viewer or pass it to `preview-syscall-capture --settings-file PATH` for a fresh review.
+For a launched command, use `--save-settings PATH` to write the original capture options to a new settings file and get its absolute path in `result.settings_path`. Load that file in the viewer or pass it to `preview-syscall-capture --settings-file PATH` for a fresh review. Process and thread attachments cannot be saved or restored as portable settings. Select live IDs and review them again.
 
 In the Windows syscall viewer, expand **Capture report** after a capture to save its report. Open a single trace file and choose **Verify capture report…** to check the file on disk and view the recorded command, limits, SSH endpoint, and outcome. The viewer accepts the same reports as the CLI.
 
 The viewer shows whether the command ran to completion or the capture stopped early. When comparing saved runs, expand **Capture reports** to verify a report for either side. The report must match the file on disk and the loaded trace. Coverage follows each run when you swap sides, compare summaries, or export the comparison. A just-completed capture carries its outcome automatically.
 
-Choose **Repeat capture…** on a completed capture or verified report to prefill a new capture tab with the original inputs. The original trace stays open. Select a live SSH pane and review the command and limits again. w11term resolves the executable and working directory on the selected host before you choose a new output file and start the capture.
+Choose **Repeat capture…** on a completed process or command capture or its verified report to prefill a new capture tab with the original inputs. The original trace stays open. Select a live SSH pane and review the command and limits again. w11term resolves the executable and working directory on the selected host before you choose a new output file and start the capture. For a single-thread trace, select a current PID and TID for a fresh review.
 
 After the repeated capture finishes, **Compare with original trace** opens both runs in a comparison tab. The original appears under **Working** and the repeat under **Failing**. The comparison uses the records already loaded in the viewer, and both trace tabs stay open.
 
@@ -90,6 +107,12 @@ Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for t
 
 ```powershell
 & $ctl inspect-syscall-trace --trace '.\trace.42' --trace '.\trace.43' --pid 42 --sort slowest
+```
+
+For a single trace, pass its capture report with `--report PATH` to verify the file size and SHA-256 before summarizing. For a thread capture, the summary’s `capture_outcome.thread_only` object identifies the Linux `pid`, `tid`, `process_start_ticks` and `thread_start_ticks`. The trace alone cannot identify which thread was selected. To inspect the thread capture above, run the following command.
+
+```powershell
+& $ctl inspect-syscall-trace --trace $threadTrace --report $threadReport --sort slowest
 ```
 
 ## Compare summaries

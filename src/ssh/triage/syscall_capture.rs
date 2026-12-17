@@ -56,6 +56,9 @@ impl SyscallFilter {
 pub struct SyscallOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_pid: Option<u32>,
+    /// An optional *single* task in target_pid. Absence means process-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tid: Option<u32>,
     #[serde(default)]
     pub program: String,
     #[serde(default)]
@@ -83,13 +86,23 @@ impl SyscallOptions {
 
     fn portable(self) -> Result<Self> {
         ensure!(
-            self.target_pid.is_none(),
+            self.target_pid.is_none() && self.target_tid.is_none(),
             "A running PID cannot be saved or restored as a portable command"
         );
         self.validate()
     }
 
     pub fn validate(self) -> Result<Self> {
+        if let Some(tid) = self.target_tid {
+            ensure!(
+                self.target_pid.is_some(),
+                "A thread requires its Linux process ID"
+            );
+            ensure!(
+                (1..=4_194_304).contains(&tid),
+                "Enter a valid Linux thread ID"
+            );
+        }
         if let Some(pid) = self.target_pid {
             ensure!(
                 (1..=4_194_304).contains(&pid),
@@ -141,6 +154,35 @@ impl SyscallOptions {
     fn max_bytes(&self) -> u64 {
         u64::from(self.max_mib) * 1024 * 1024
     }
+
+    fn strace_arguments(&self, program: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.target_tid.is_none() {
+            args.push("-f".into());
+        }
+        args.extend(["-I".into(), "1".into()]);
+        if self.target_pid.is_none() {
+            args.push("--kill-on-exit".into());
+        }
+        args.extend([
+            "-ttt".into(),
+            "-T".into(),
+            "-yy".into(),
+            "-s".into(),
+            self.string_size.to_string(),
+            "-e".into(),
+            format!("trace={}", self.filter.strace()),
+            "-o".into(),
+            "<private trace stream>".into(),
+        ]);
+        if let Some(id) = self.target_tid.or(self.target_pid) {
+            args.extend(["-p".into(), id.to_string()]);
+        } else {
+            args.extend(["--".into(), program.into()]);
+            args.extend(self.arguments.iter().cloned());
+        }
+        args
+    }
 }
 
 fn safe_path(value: &str) -> bool {
@@ -166,6 +208,10 @@ pub struct Plan {
     pub directory: String,
     #[serde(skip)]
     identity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_start_ticks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
     pub options: SyscallOptions,
     pub strace_arguments: Vec<String>,
     review_id: String,
@@ -197,6 +243,22 @@ fn process_start(identity: &str) -> Option<u64> {
         return None;
     }
     ticks.parse().ok()
+}
+
+// A thread review must identify the exact task and both lifetimes. A
+// process-only reply (including one from an older helper) is not sufficient.
+fn thread_identity(identity: &str, tid: u32) -> Result<(u64, u64)> {
+    const INVALID: &str = "Invalid thread identity in syscall capture review";
+    let fields = identity.splitn(5, ':').collect::<Vec<_>>();
+    let [process, "thread", task, thread, metadata] = fields.as_slice() else {
+        bail!(INVALID);
+    };
+    ensure!(*task == tid.to_string() && !metadata.is_empty(), INVALID);
+    let ticks = |s: &str| -> Result<u64> {
+        ensure!(s.bytes().all(|b| b.is_ascii_digit()), INVALID);
+        s.parse().context(INVALID)
+    };
+    Ok((ticks(process)?, ticks(thread)?))
 }
 
 impl Capture {
@@ -263,27 +325,12 @@ impl Target {
             "Invalid executable or directory metadata"
         );
         let (host, user, port, fingerprint) = self.link.verified_endpoint();
-        let mut arguments = vec![
-            "-f".into(),
-            "-I".into(),
-            "1".into(),
-            "-ttt".into(),
-            "-T".into(),
-            "-yy".into(),
-            "-s".into(),
-            options.string_size.to_string(),
-            "-e".into(),
-            format!("trace={}", options.filter.strace()),
-            "-o".into(),
-            "<private trace stream>".into(),
-        ];
-        if let Some(pid) = options.target_pid {
-            arguments.extend(["-p".into(), pid.to_string()]);
-        } else {
-            arguments.insert(3, "--kill-on-exit".into());
-            arguments.extend(["--".into(), (*program).into()]);
-            arguments.extend(options.arguments.iter().cloned());
-        }
+        let (process_start_ticks, thread_start_ticks) = options
+            .target_tid
+            .map(|tid| thread_identity(identity, tid))
+            .transpose()?
+            .unzip();
+        let arguments = options.strace_arguments(program);
         let mut plan = Plan {
             connection_generation: self.generation,
             host: host.into(),
@@ -293,6 +340,8 @@ impl Target {
             program: (*program).into(),
             directory: (*directory).into(),
             identity: (*identity).into(),
+            process_start_ticks,
+            thread_start_ticks,
             options,
             strace_arguments: arguments,
             review_id: String::new(),
@@ -374,6 +423,7 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
         None => ("inspect", "", "", "", ""),
     };
     let (mode, target) = match options.target_pid {
+        Some(pid) if options.target_tid.is_some() => (format!("{mode}-thread"), pid.to_string()),
         Some(pid) => (format!("{mode}-pid"), pid.to_string()),
         None => (mode.into(), options.program.clone()),
     };
@@ -391,6 +441,10 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
         quote(identity),
         quote(job),
     );
+    if let Some(tid) = options.target_tid {
+        command.push(' ');
+        command.push_str(&quote(&tid.to_string()));
+    }
     for argument in &options.arguments {
         command.push(' ');
         command.push_str(&quote(argument));
@@ -490,6 +544,26 @@ mod tests {
         );
         for malformed in ["", "7", "7:", ":7", "pid:7", "18446744073709551616:7"] {
             assert_eq!(process_start(malformed), None);
+        }
+    }
+
+    #[test]
+    fn thread_review_requires_both_start_times_and_the_requested_task() {
+        assert_eq!(
+            thread_identity("4294967297:thread:43:4294967298:12:34:executable", 43).unwrap(),
+            (4294967297, 4294967298)
+        );
+        for identity in [
+            "7:exe",
+            "7:thread:44:9:exe",
+            "7:thread:43:9:",
+            "7:thread:43:9",
+            "7:pid:43:9:exe",
+            "x:thread:43:9:exe",
+            "7:thread:43:+9:exe",
+            "7:thread:43:18446744073709551616:exe",
+        ] {
+            assert!(thread_identity(identity, 43).is_err(), "{identity}");
         }
     }
 
