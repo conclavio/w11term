@@ -7,6 +7,8 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $checkName = 'Check installation options'
 $sysstat = 'Copy apt-get install sysstat'
 $strace = 'Copy apt-get install strace'
+$inspect = 'Inspect PID 42 in SSH Health'
+$trace = Join-Path $fixture 'health-trace'
 
 function Wait-InstallCheck {
     Wait-Until 'on-demand installation help for the live mpstat sample' {
@@ -52,7 +54,9 @@ try {
     $process = "Profile worker${dot}PID 42${dot}125.0% interval CPU"
     Invoke-Button (Wait-Until 'process interval finding' { Find-Element 'Show evidence for /proc/PID/stat fallback' $button })
     $null = Wait-Until 'measured process and source line' {
-        (Find-Element $process $button) -and (Find-Element "Evidence${dot}pidstat output line 2")
+        $link = Find-Element $inspect $button
+        $link -and $link.Current.IsEnabled -and (Find-Element $process $button) -and
+            (Find-Element "Evidence${dot}pidstat output line 2")
     }
     $null = Select-NativeComboItem 'Triage samples' "mpstat${dot}Utility missing${dot}/proc/stat" -Close
     $null = Wait-Until 'both CPU snapshots appear alongside the original mpstat failure' {
@@ -90,9 +94,11 @@ try {
     }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
-    $null = Wait-Until 'SSH installation help is unavailable on the local pane' {
+    $null = Wait-Until 'SSH installation help and live inspection are unavailable on the local pane' {
         $link = Find-Element $checkName
-        (!$link -or !$link.Current.IsEnabled) -and !(Find-Element $sysstat $button) -and
+        $inspection = Find-Element $inspect $button
+        $inspection -and !$inspection.Current.IsEnabled -and
+            (!$link -or !$link.Current.IsEnabled) -and !(Find-Element $sysstat $button) -and
             !(Find-Element 'apt-get install sysstat')
     }
     $null = Control @('focus-pane','--pane',"$remote")
@@ -123,6 +129,33 @@ try {
         (Find-Element 'The original PID now belongs to a different process. Enter the PID you want to profile.') -and
             !(Find-Element 'Record CPU profile' $button)
     }
+    Invoke-Button (Wait-Until 'back to the original report' { Find-Element 'Go back in active view' $button })
+    Invoke-Button (Wait-Until 'verify the measured process before inspecting it' { Find-Element $inspect $button })
+    $null = Wait-Until 'a recycled PID is rejected before requesting details' {
+        (Find-Element 'PID 42 belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Inspect process memory' $button) -and
+            @((Get-Content -LiteralPath $trace) -match '^process-probe ').Count -eq 2
+    }
+    if ((Get-Content -LiteralPath $trace) -match '^process-details ') {
+        throw 'The inspector requested details for a replacement process'
+    }
+    # The original worker is now visible. Only its start tick differs from the rejected sample.
+    $sample = Join-Path $fixture 'health-process-sample'
+    $rows = [IO.File]::ReadAllText($sample)
+    [IO.File]::WriteAllText($sample, $rows.Replace("process-linked`t42`t1`t800`t", "process-linked`t42`t1`t7`t"))
+    Invoke-Button (Wait-Until 'inspect the matching worker' { Find-Element $inspect $button })
+    $null = Wait-Until 'the verified worker opens directly in SSH Health' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
+            (Find-Element 'Inspect process memory' $button) -and
+            @((Get-Content -LiteralPath $trace) -match '^process-details ').Count -eq 1
+    }
+    Invoke-Button (Wait-Until 'return from live process inspection' { Find-Element 'Back to Linux triage' $button })
+    $null = Wait-Until 'the same report and selected mpstat sample return without another collection' {
+        (Find-Element $process $button) -and (Find-Element $inspect $button) -and
+            (Find-Element "Fallback stdout${dot}Two /proc/stat snapshots about 2 seconds apart") -and
+            !(Find-Element 'Run triage' $button) -and !(Find-Element 'Inspect process memory' $button)
+    }
+    Wait-Focus $remote
 } finally {
     Close-FixtureApp $app
 }

@@ -69,8 +69,8 @@ pub enum Action {
     Finding(usize),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
-    Trace(NonZeroU32, Weak<TriageReport>),
-    TraceReady(Arc<()>, NonZeroU32, Result<u64, String>),
+    Lookup(NonZeroU32, Weak<TriageReport>, trace::Destination),
+    LookupReady(Arc<()>, NonZeroU32, trace::Destination, Result<u64, String>),
     ReturnFromTrace(TabId),
     OpenRouter,
     OpenRouterComparison,
@@ -824,10 +824,10 @@ impl Panel {
                 "Select a process to inspect its CPU reading in the saved report."
             } else if ready {
                 self.trace.notice.as_deref().unwrap_or(
-                    "Select a row for CPU profiling or the trace icon for a timed syscall trace.",
+                    "Select a row to profile CPU. Use the icons to inspect the process or trace syscalls.",
                 )
             } else {
-                "Select the original SSH connection to profile or trace a process."
+                "Select the original SSH connection to inspect, profile or trace a process."
             },
         ));
         fields.push(KeyedView::new(
@@ -835,6 +835,7 @@ impl Panel {
             trace::row(
                 health::ranking_row("PID", "Name", first.column(), true),
                 View::empty(),
+                saved,
             ),
         ));
         for process in &self.busy_processes {
@@ -862,8 +863,32 @@ impl Panel {
                     View::empty(),
                 )
             } else {
-                let trace_owner = owner.clone();
-                let trace = format!("Trace syscalls for PID {pid}");
+                let tool = |label: String, glyph: &'static str, destination| {
+                    let owner = owner.clone();
+                    title_tools::button(&label)
+                        .is_enabled(ready && self.trace.pending.is_none())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Lookup(pid, owner.clone(), destination))
+                        }))
+                        .content(FontIcon::new().glyph(glyph))
+                        .tooltip_with(title_tools::below(label))
+                };
+                let tools = StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        tool(
+                            format!("Inspect PID {pid} in SSH Health"),
+                            "\u{e946}",
+                            trace::Destination::Health,
+                        ),
+                        tool(
+                            format!("Trace syscalls for PID {pid}"),
+                            "\u{e9d9}",
+                            trace::Destination::Trace,
+                        ),
+                    ));
                 (
                     health::process_button(
                         row,
@@ -871,19 +896,12 @@ impl Panel {
                         ready,
                         ctx.callback(move |_| message(Action::Profile(pid, owner.clone()))),
                     ),
-                    title_tools::button(&trace)
-                        .grid_column(1)
-                        .is_enabled(ready && self.trace.pending.is_none())
-                        .on_click(
-                            ctx.callback(move |_| message(Action::Trace(pid, trace_owner.clone()))),
-                        )
-                        .content(FontIcon::new().glyph("\u{e9d9}"))
-                        .tooltip_with(title_tools::below(trace)),
+                    tools,
                 )
             };
             fields.push(KeyedView::new(
                 format!("profile-pid-{pid}"),
-                trace::row(content, action),
+                trace::row(content, action, saved),
             ));
         }
     }
@@ -1033,8 +1051,8 @@ impl TerminalApp {
             self.triage.find_event(event, ctx);
             return;
         }
-        if let Action::TraceReady(ticket, pid, result) = action {
-            self.finish_triage_trace_lookup(ticket, pid, result);
+        if let Action::LookupReady(ticket, pid, destination, result) = action {
+            self.finish_triage_process_lookup(ticket, pid, destination, result, ctx);
             return;
         }
         if matches!(action, Action::OpenRouterComparison) {
@@ -1056,7 +1074,7 @@ impl TerminalApp {
             }
             return;
         }
-        if let Action::Profile(pid, ref owner) | Action::Trace(pid, ref owner) = action {
+        if let Action::Profile(pid, ref owner) | Action::Lookup(pid, ref owner, _) = action {
             if let Some((current, _, _)) = self.triage.report_selection()
                 && let Some(report) = owner.upgrade()
                 && Arc::ptr_eq(current, &report)
@@ -1069,13 +1087,13 @@ impl TerminalApp {
                     .iter()
                     .find(|process| process.pid == pid)
             {
-                if matches!(action, Action::Trace(..)) {
+                if let Action::Lookup(_, _, destination) = action {
                     self.lookup_triage_process(
-                        source,
-                        started,
+                        (source, started),
                         pid,
                         process.command.clone(),
                         process.start_ticks(),
+                        destination,
                         ctx,
                     );
                 } else if self.flame_graph.pending.is_none() {

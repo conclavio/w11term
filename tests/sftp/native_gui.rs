@@ -2374,8 +2374,9 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     // The new process in capture_process_fixture has the same name and PID
     // as the recorded one but started later, at tick 800.
     capture_process_fixture(remote.path());
+    fs::write(remote.path().join("process-details-mode"), "same-directory").unwrap();
     let processes =
-        STANDARD.encode("proc-cpu-v1\t100\t5.00\t7.00\t42\n42\t200\t80\t10\t300\t40\tworker\n");
+        STANDARD.encode("proc-cpu-v1\t100\t5.00\t7.00\t42\n42\t7\t80\t10\t300\t40\tworker\n");
     let pid_error = STANDARD.encode("pidstat: command not found\n");
     let load = STANDARD.encode("1.25 0.75 0.50 2/120 188\n");
     let uptime_error = STANDARD.encode("uptime: command not found\n");
@@ -2420,8 +2421,16 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
     assert!(remote.path().join("triage-command").exists());
     assert!(remote.path().join("diagnostic-tool-inspection").exists());
-    // PTY, triage, two explicit installation checks, trace lookup and profile review.
-    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    // PTY, triage, two installation checks, profile review and one details
+    // request. The process probes also include automatic live Health samples
+    // while the selected process is open.
+    let trace = fs::read_to_string(remote.path().join("health-trace")).unwrap();
+    let probes = trace
+        .lines()
+        .filter(|line| line.starts_with("probe "))
+        .count();
+    assert!(probes >= 3, "{trace}");
+    assert_eq!(channels.load(Ordering::Relaxed), 6 + probes, "{trace}");
     assert!(!remote.path().join("profile-captured").exists());
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();

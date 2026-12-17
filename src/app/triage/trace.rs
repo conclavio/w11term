@@ -11,9 +11,18 @@ pub(in crate::app) struct State {
     pub(in crate::app) viewer: Option<TabId>,
 }
 
-pub(super) fn row(content: View, action: View) -> View {
+#[derive(Clone, Copy)]
+pub enum Destination {
+    Trace,
+    Health,
+}
+
+pub(super) fn row(content: View, action: View, saved: bool) -> View {
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Pixel(36.0)])
+        .columns([
+            GridLength::STAR,
+            GridLength::Pixel(if saved { 0.0 } else { 76.0 }),
+        ])
         .column_spacing(4.0)
         .children((content, action))
 }
@@ -32,11 +41,11 @@ impl TerminalApp {
 
     pub(super) fn lookup_triage_process(
         &mut self,
-        source: Connection,
-        started: Instant,
+        (source, started): (Connection, Instant),
         pid: NonZeroU32,
         command: String,
         expected_start: Option<u64>,
+        destination: Destination,
         ctx: &ComponentContext<Self>,
     ) {
         if self.triage.trace.pending.is_some() || self.active_triage_processes() != Some(source) {
@@ -49,9 +58,10 @@ impl TerminalApp {
         let ticket = Arc::new(());
         self.triage.trace.pending = Some(ticket.clone());
         self.triage.trace.notice = Some(format!("Checking the name and start time of PID {pid}…"));
-        let rejected = message(Action::TraceReady(
+        let rejected = message(Action::LookupReady(
             ticket.clone(),
             pid,
+            destination,
             Err("Process lookup unavailable.".into()),
         ));
         ctx.spawn_background_with_rejection(move |_| {
@@ -70,15 +80,17 @@ impl TerminalApp {
                     "PID {pid} belongs to a different process. Select a current process in SSH Health.");
                 Ok(process.start_ticks())
             })().map_err(|error| display_output(&format!("{error:#}")));
-            message(Action::TraceReady(ticket, pid, result))
+            message(Action::LookupReady(ticket, pid, destination, result))
         }, rejected);
     }
 
-    pub(super) fn finish_triage_trace_lookup(
+    pub(super) fn finish_triage_process_lookup(
         &mut self,
         ticket: Arc<()>,
         pid: NonZeroU32,
+        destination: Destination,
         result: Result<u64, String>,
+        ctx: &ComponentContext<Self>,
     ) {
         if self
             .triage
@@ -94,6 +106,11 @@ impl TerminalApp {
             return;
         };
         match result {
+            Ok(started) if matches!(destination, Destination::Health) => {
+                if let Some(process) = self.triage.busy_processes.iter().find(|p| p.pid == pid) {
+                    self.inspect_triage_process(source, pid, started, process.command.clone(), ctx);
+                }
+            }
             Ok(started) => {
                 self.triage.search = None;
                 self.triage.trace.draft =

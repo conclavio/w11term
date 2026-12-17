@@ -105,6 +105,14 @@ fn dispatch(action: Action) -> Message {
     message(super::Action::Details(action))
 }
 
+impl Browser {
+    fn returns_to_triage(&self, panel: &triage::Panel) -> bool {
+        panel
+            .report_source()
+            .is_some_and(|report| self.triage_return.ptr_eq(&Arc::downgrade(report)))
+    }
+}
+
 impl Inspection {
     pub(in crate::app::health) fn back_action(&self) -> super::Action {
         super::Action::Details(Action::Back(self.visit.clone()))
@@ -164,13 +172,12 @@ impl Inspection {
         } else {
             format!("{} · PID {}", self.target.name, self.target.pid)
         };
-        let back = match app
-            .health
-            .processes
-            .as_ref()
-            .and_then(|list| list.inspection_path.last())
-        {
+        let browser = app.health.processes.as_ref();
+        let back = match browser.and_then(|list| list.inspection_path.last()) {
             Some(child) => format!("Back to PID {}", child.target.pid),
+            None if browser.is_some_and(|list| list.returns_to_triage(&app.triage)) => {
+                "Back to Linux triage".into()
+            }
             None if self.from_overview => "Back to Health".into(),
             None => "Back to processes".into(),
         };
@@ -379,6 +386,46 @@ enum Open {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn inspect_triage_process(
+        &mut self,
+        source: flame_graph::Connection,
+        pid: NonZeroU32,
+        started: u64,
+        name: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(report) = self.triage.report_source() else {
+            return;
+        };
+        let owner = Arc::downgrade(report);
+        let connection = Connection {
+            pane: source.pane,
+            generation: source.generation,
+        };
+        self.start_live_health(ctx);
+        self.select_health_connection(connection, ctx);
+        if self.health.connection != Some(connection) {
+            self.close_health();
+            self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
+            return;
+        }
+        self.inspect_health_process(
+            ProcessTarget {
+                source: connection,
+                pid,
+                started,
+                name,
+            },
+            Open::Overview,
+            ctx,
+        );
+        // Keep the link with this process path, never with a later list or
+        // an unrelated report loaded into the same diagnostics drawer.
+        if let Some(browser) = &mut self.health.processes {
+            browser.triage_return = owner;
+        }
+    }
+
     pub(in crate::app::health) fn process_details_action(
         &mut self,
         action: Action,
@@ -441,6 +488,10 @@ impl TerminalApp {
                         // Retired callbacks cannot act on a restored snapshot.
                         child.visit = Arc::new(());
                         browser.inspection = Some(child);
+                        return;
+                    } else if browser.returns_to_triage(&self.triage) {
+                        self.close_health();
+                        self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
                         return;
                     } else if current.from_overview {
                         self.health.processes = None;
@@ -547,6 +598,7 @@ impl TerminalApp {
             }
             Open::List | Open::Overview => {
                 browser.inspection_path.clear();
+                browser.triage_return = Default::default();
                 matches!(open, Open::Overview)
             }
             Open::Refresh(from_overview) => from_overview,
