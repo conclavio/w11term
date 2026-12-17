@@ -373,15 +373,13 @@ impl Panel {
         self.history = resource_history::History::default();
         self.network_history = None;
         self.disk_history = None;
+        self.service_preferences = Default::default();
         self.error = None;
         self.reset_pane(connection, endpoint);
     }
 
     fn reset_pane(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.trace_draft = None;
-        if connection.is_none() || self.connection != connection {
-            self.service_preferences = Default::default();
-        }
         self.connection = connection;
         self.handles = None;
         self.process_inspection = None;
@@ -392,7 +390,9 @@ impl Panel {
         {
             self.inventory = None;
         } else if let Some(inventory) = &mut self.inventory {
-            inventory.reset();
+            // While a split connects, keep the old preferences private. Only
+            // a verified sibling can reuse them, with a new inventory read.
+            inventory.reset(connection.map(|_| &self.service_preferences));
         }
         if let Some(processes) = &mut self.processes
             && (self.reading.is_none() || processes.inspection().is_some())

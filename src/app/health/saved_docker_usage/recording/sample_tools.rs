@@ -63,7 +63,7 @@ impl Browser {
         let mut inventory = *self.sample_return_inventory.take()?;
         if inventory.pending() {
             // A request completed while the recording owned the drawer cannot update this browser.
-            inventory.reset();
+            inventory.reset(None);
         }
         Some(inventory)
     }

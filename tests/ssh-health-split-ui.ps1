@@ -12,6 +12,32 @@ function Get-RamPeaks($pane) {
     (Control @('ssh-health-history','--pane',"$pane")).history.buckets |
         ForEach-Object { $_.peaks.memory.ram_used_percent }
 }
+function Click-Health([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+function Get-ServiceChoice([string]$Name) {
+    $field = Find-Element $Name ([System.Windows.Automation.ControlType]::ComboBox)
+    if ($field) {
+        $pattern = $field.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+        $pattern.Current.GetSelection() | ForEach-Object { $_.Current.Name }
+    }
+}
+function Wait-FilteredServices([int]$Total) {
+    $null = Wait-Until "both running workers in recent order out of $Total services" {
+        if (!(Find-Element "2 of $Total services")) { return }
+        $recent = Find-Element 'Inspect service z-restarted.service' $button
+        $older = Find-Element 'Inspect service overlay-worker.service' $button
+        $field = Find-Element 'Filter systemd services'
+        $recent -and $older -and $recent.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top -and
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'worker' -and
+            (Get-ServiceChoice 'Service status') -ceq 'Running' -and
+            (Get-ServiceChoice 'Service order') -ceq 'Recent starts'
+    }
+}
+$value = [System.Windows.Automation.ValuePattern]::Pattern
 Write-Sample '100.00' 2048
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -22,19 +48,48 @@ try {
     $null = Wait-Until 'the first sample' { Find-Element '2.0 MiB available of 8.0 MiB' }
     Write-Sample '105.00' 6144
     $null = Wait-Until 'a cooler sample in another time interval' { (Get-RamPeaks $first) -contains 25 } 20
+    # Split while the terminal has keyboard focus, before editing service filters.
     Press-Key 0x7d # F14, split the focused SSH shell without specifying a profile
     $sibling = Wait-Until 'the second shell' {
         ((Control @('list')).sessions | Where-Object id -ne $first | Select-Object -First 1).id
     }
     $null = Control @('wait-ssh-connected','--pane',"$sibling",'--timeout','15')
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Click-Health 'Systemd services'
+    $null = Wait-Until 'the original unfiltered inventory' { Find-Element '4 of 4 services' }
+    Select-NativeComboItem 'Service status' 'Running' -Close
+    Select-NativeComboItem 'Service order' 'Recent starts' -Close
+    (Find-Element 'Filter systemd services').GetCurrentPattern($value).SetValue('worker')
+    Wait-FilteredServices 4
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'return to the overview' { Find-Element '6.0 MiB available of 8.0 MiB' }
     foreach ($pane in $sibling,$first,$sibling) {
         $null = Control @('focus-pane','--pane',"$pane")
         Wait-Focus $pane
         if ((Get-RamPeaks $pane) -notcontains 75) { throw "Lost the original RAM peak on pane $pane" }
     }
+    Click-Health 'Systemd services'
+    Wait-FilteredServices 4
+    # The unrelated fifth service proves the pane fetched a fresh inventory.
+    # Running excludes the failed worker, and the query excludes this daemon.
+    $output = Join-Path $fixture 'services-output'
+    $fresh = [IO.File]::ReadAllText($output).Replace("`nstarts`n", "`nother.service loaded active running Other daemon`nstarts`n")
+    [IO.File]::WriteAllText($output, $fresh)
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-FilteredServices 5
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')
     Wait-Focus $separate
+    $null = Wait-Until 'a separate connection to the same endpoint starts with default service controls' {
+        if (!(Find-Element '5 of 5 services')) { return }
+        $field = Find-Element 'Filter systemd services'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
+            (Get-ServiceChoice 'Service status') -ceq 'All states' -and
+            (Get-ServiceChoice 'Service order') -ceq 'Failures first'
+    }
+    Click-Health 'Back to Health'
     $null = Wait-Until 'a new reading' { Find-Element '6.0 MiB available of 8.0 MiB' }
     $null = Wait-Until 'the independent SSH connection has its own samples' {
         $peaks = Get-RamPeaks $separate

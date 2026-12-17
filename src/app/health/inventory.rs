@@ -165,6 +165,83 @@ mod tests {
     }
 
     #[test]
+    fn service_list_navigation_survives_only_verified_siblings_and_refreshes_the_rows() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let sibling = Connection {
+            pane: 2,
+            generation: 1,
+        };
+        let login = |panel: &mut Panel, pane, transport| {
+            panel.select_live(pane, "dev@host:22".into(), transport);
+        };
+        login(&mut panel, first, 10);
+        let mut browser = filtered_services(&mut panel.service_preferences);
+        browser.matches = (0..3 * PAGE).collect();
+        let visit = browser.visit.clone();
+        browser.edit_listing(
+            Action::Page(visit.clone(), 1),
+            &mut panel.service_preferences,
+        );
+        let (_, mut canceled) = start_request(&mut browser);
+        panel.inventory = Some(browser);
+        panel.suspend_live();
+        let waiting = panel.inventory.as_ref().unwrap();
+        assert!(waiting.query.is_empty());
+        assert_eq!(waiting.page, 0);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+
+        login(&mut panel, sibling, 10);
+        let restored = panel.inventory.as_mut().unwrap();
+        assert!(restored.rows.is_empty() && restored.pending.is_none());
+        assert!(matches!(
+            restored.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+        assert_eq!(restored.query, "worker");
+        assert!(restored.service_status == ServiceStatus::Running);
+        assert!(restored.service_order == ServiceOrder::Recent);
+        restored.edit_listing(Action::Page(visit, 0), &mut panel.service_preferences);
+        assert_eq!(restored.page, 1);
+        login(&mut panel, first, 10);
+        let current = panel.inventory.as_mut().unwrap();
+        assert_eq!(current.query, "worker");
+        assert_eq!(current.page, 1);
+        current.update_matches();
+        assert_eq!(current.page, 0);
+        login(&mut panel, sibling, 20);
+        let separate = panel.inventory.as_ref().unwrap();
+        assert_eq!(separate.page, 0);
+        assert!(separate.query.is_empty());
+        assert!(separate.service_status == ServiceStatus::All);
+        assert!(separate.service_order == ServiceOrder::Failures);
+    }
+
+    #[test]
+    fn temporary_service_lookups_do_not_change_the_remembered_page() {
+        let mut prefs = ServicePreferences::default();
+        let mut browser = filtered_services(&mut prefs);
+        browser.matches = (0..2 * PAGE).collect();
+        browser.edit_listing(Action::Page(browser.visit.clone(), 1), &mut prefs);
+        browser.filter_selection("unit:other.service".into());
+        browser.edit_listing(Action::Page(browser.visit.clone(), 0), &mut prefs);
+        assert_eq!(prefs.open(Kind::Systemd).page, 1);
+        assert_eq!(prefs.open(Kind::Docker).page, 0);
+        let mut next = prefs.open(Kind::Systemd);
+        next.edit_listing(
+            Action::Filter(next.filter_ticket.clone(), "fresh".into()),
+            &mut prefs,
+        );
+        assert_eq!(prefs.open(Kind::Systemd).page, 0);
+    }
+
+    #[test]
     fn leaving_the_connection_or_closing_health_forgets_service_controls() {
         let source = Connection {
             pane: 1,
@@ -615,7 +692,7 @@ pub enum Action {
     Back,
     Refresh,
     Filter(Arc<()>, String),
-    Page(usize),
+    Page(Arc<()>, usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
     OpenComposeDependencies(Arc<()>),
@@ -775,6 +852,7 @@ pub(super) struct ServicePreferences {
     status: ServiceStatus,
     order: ServiceOrder,
     query: String,
+    page: usize,
 }
 
 impl ServicePreferences {
@@ -784,6 +862,8 @@ impl ServicePreferences {
             browser.service_status = self.status;
             browser.service_order = self.order;
             browser.query.clone_from(&self.query);
+            // update_matches clamps this page when the new rows arrive.
+            browser.page = self.page;
         }
         browser
     }
@@ -1486,8 +1566,11 @@ impl Browser {
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        *self = Self::new(self.kind);
+    pub(super) fn reset(&mut self, preferences: Option<&ServicePreferences>) {
+        *self = match preferences {
+            Some(prefs) => prefs.open(self.kind),
+            None => Self::new(self.kind),
+        };
     }
 
     pub(super) fn filter_timer_selection(&mut self, query: String) {
@@ -1525,6 +1608,23 @@ impl Browser {
             self.section() == Some(Section::Services) && self.interval_services.is_none();
         let services = self.kind == Kind::Systemd && !self.lists_journal_services();
         match action {
+            Action::Page(visit, page)
+                if Arc::ptr_eq(&visit, &self.visit)
+                    && !self.shows_compose_services()
+                    && !self.shows_compose_index() =>
+            {
+                self.page = page.min(self.matches.len().saturating_sub(1) / PAGE);
+                // A one-off lookup from selected terminal text can have its
+                // own query and status. Do not remember a page from it.
+                if remember
+                    && self.query == preferences.query
+                    && self.service_status == preferences.status
+                    && self.service_order == preferences.order
+                {
+                    preferences.page = self.page;
+                }
+                return;
+            }
             Action::Filter(ticket, query)
                 if Arc::ptr_eq(&self.filter_ticket, &ticket)
                     && !self.shows_compose_index()
@@ -1553,6 +1653,9 @@ impl Browser {
                 }
             }
             _ => return,
+        }
+        if remember {
+            preferences.page = 0;
         }
         self.page = 0;
         self.update_matches();
@@ -3014,9 +3117,10 @@ impl Browser {
         ));
         if pages > 1 {
             let button = |name, enabled, page| {
+                let visit = self.visit.clone();
                 Button::new()
                     .is_enabled(enabled)
-                    .on_click(ctx.callback(move |_| message(Action::Page(page))))
+                    .on_click(ctx.callback(move |_| message(Action::Page(visit.clone(), page))))
                     .content(name)
             };
             body.push(KeyedView::new(
@@ -3597,17 +3701,11 @@ impl TerminalApp {
                 browser.started = false;
                 browser.action_review = None;
             }
-            Action::Filter(..) | Action::ServiceStatus(..) | Action::ServiceOrder(..) => {
+            Action::Filter(..)
+            | Action::ServiceStatus(..)
+            | Action::ServiceOrder(..)
+            | Action::Page(..) => {
                 browser.edit_listing(action, &mut self.health.service_preferences);
-            }
-            Action::Page(page)
-                if browser.inspection.is_none()
-                    && browser.timers.is_none()
-                    && browser.listing()
-                    && !browser.shows_compose_services()
-                    && !browser.shows_compose_index() =>
-            {
-                browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
             }
             Action::OpenComposeConfiguration(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)

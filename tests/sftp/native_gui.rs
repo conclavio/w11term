@@ -621,8 +621,18 @@ async fn native_ssh_health_peak_processes_follow_the_selected_interval() {
     server.abort();
 }
 
+const SERVICE_FILTER_FIXTURE: &str = concat!(
+    "w11term-systemd-services-v1\nloaded\n",
+    "overlay-worker.service loaded active running Overlay worker\n",
+    "z-restarted.service loaded active running Restarted worker\n",
+    "a-once.service loaded active exited One shot\n",
+    "bad.service loaded failed failed Broken worker\n",
+    "starts\noverlay-worker.service 100\nz-restarted.service 200\nbad.service 300\n",
+    "installed\noverlay-worker.service enabled enabled\nend\n",
+);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "checks live Health history on shared and independent SSH shells"]
+#[ignore = "checks live Health history and service filters on shared and independent SSH shells"]
 async fn native_ssh_health_follows_shared_shells_only() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -634,9 +644,15 @@ async fn native_ssh_health_follows_shared_shells_only() {
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(root.join("health-mode"), "sample").unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("services-mode"), "ok").unwrap();
+    fs::write(root.join("services-trace"), []).unwrap();
+    fs::write(root.join("services-output"), SERVICE_FILTER_FIXTURE).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-split-ui.ps1", &ssh, state.path());
+    // Initial list, reopened on the split, then a fresh list for each switch.
+    let requests = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(requests.lines().count(), 4, "{requests}");
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(
         fs::read_to_string(root.join("pty-trace"))
@@ -711,18 +727,7 @@ async fn native_ssh_health_returns_to_the_completed_service_inventory() {
         ),
         ("services-mode", "hold"),
         ("services-trace", ""),
-        (
-            "services-output",
-            concat!(
-                "w11term-systemd-services-v1\nloaded\n",
-                "overlay-worker.service loaded active running Overlay worker\n",
-                "z-restarted.service loaded active running Restarted worker\n",
-                "a-once.service loaded active exited One shot\n",
-                "bad.service loaded failed failed Broken worker\n",
-                "starts\noverlay-worker.service 100\nz-restarted.service 200\nbad.service 300\n",
-                "installed\noverlay-worker.service enabled enabled\nend\n",
-            ),
-        ),
+        ("services-output", SERVICE_FILTER_FIXTURE),
     ] {
         fs::write(root.join(name), content).unwrap();
     }
