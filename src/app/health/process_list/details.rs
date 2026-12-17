@@ -223,6 +223,7 @@ impl Inspection {
             parent,
             app.can_reveal_health_path(self.source()),
             ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
+            app,
             ctx,
         ));
         body
@@ -235,6 +236,7 @@ pub(in crate::app::health) fn ready_fields(
     parent: Option<KeyedView>,
     can_browse: bool,
     browse: windows_reactor::Callback<()>,
+    app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
     let directory_available = details.files_directory().is_some();
@@ -242,7 +244,7 @@ pub(in crate::app::health) fn ready_fields(
     let mut body = vec![
         KeyedView::new(
             "process-tools",
-            process_tools::toolbar(owner, directory, ctx),
+            process_tools::toolbar(owner, directory, app, ctx),
         ),
         parent.unwrap_or_else(|| field("Parent PID", details.parent_pid.to_string())),
         field(
@@ -362,6 +364,13 @@ impl Panel {
             && !current.loading()
             && Arc::ptr_eq(&current.visit, visit))
         .then_some(current)
+    }
+
+    pub(in crate::app::health) fn process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        let State::Ready(details) = &self.active_details(visit)?.state else {
+            return None;
+        };
+        details.files_directory()
     }
 
     fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {
@@ -522,14 +531,8 @@ impl TerminalApp {
                 }
             }
             Action::Browse(visit) => {
-                let Some(current) = self.health.active_details(&visit) else {
-                    return;
-                };
-                let State::Ready(details) = &current.state else {
-                    return;
-                };
-                let source = current.source();
-                if let Some(directory) = details.files_directory()
+                if let Some(source) = self.health.connection
+                    && let Some(directory) = self.health.process_directory(&visit)
                     && self.can_reveal_health_path(source)
                 {
                     let directory = directory.to_owned();

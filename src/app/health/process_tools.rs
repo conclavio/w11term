@@ -55,6 +55,34 @@ impl TerminalApp {
         }
     }
 
+    fn inspected_shell_target(
+        &self,
+        owner: &Arc<()>,
+    ) -> Option<(directory_split::SharedSshOrigin, &str)> {
+        // Recheck the active inspection and login on click. Never fall back
+        // to the active prompt's directory or start a new SSH transport.
+        self.inspected_process(owner)?;
+        if self.health.trace_draft.is_some() {
+            return None;
+        }
+        let directory = match &self.health.inventory {
+            Some(browser) => browser.main_process_directory(owner)?,
+            None => self.health.process_directory(owner)?,
+        };
+        Some((self.shared_ssh_origin()?, directory))
+    }
+
+    pub(super) fn open_inspected_shell(&mut self, owner: &Arc<()>, ctx: &ComponentContext<Self>) {
+        if let Some((origin, path)) = self.inspected_shell_target(owner) {
+            self.open_on_ssh_connection(
+                directory_split::Destination::Split(Axis::Columns),
+                origin,
+                Some(path.to_owned()),
+                ctx,
+            );
+        }
+    }
+
     pub(super) fn open_inspected_journal(&mut self, owner: &Arc<()>) {
         if self.health.inventory.is_none()
             && let Some((_, pid, started)) = self.inspected_process(owner)
@@ -141,9 +169,21 @@ pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<(
 pub(super) fn toolbar(
     owner: &Arc<()>,
     directory: Option<(bool, Callback<()>)>,
+    app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let [memory, threads, io] = process_inspection::buttons(owner, ctx);
+    let shell = if app.inspected_shell_target(owner).is_some() {
+        let owner = owner.clone();
+        button(
+            "Open shell in working directory",
+            "\u{e756}",
+            true,
+            ctx.callback(move |_| Message::Health(Action::InspectedShell(owner.clone()))),
+        )
+    } else {
+        View::empty()
+    };
     let (separator, folder) = directory.map_or_else(
         || (View::empty(), View::empty()),
         |(enabled, callback)| {
@@ -151,7 +191,7 @@ pub(super) fn toolbar(
                 Border::new()
                     .width(1.0)
                     .height(18.0)
-                    .margin(Thickness::xy(3.0, 0.0))
+                    .margin(Thickness::xy(1.0, 0.0))
                     .vertical_alignment(VerticalAlignment::Center)
                     .background(Color::rgb(80, 81, 84))
                     .into(),
@@ -167,7 +207,7 @@ pub(super) fn toolbar(
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .horizontal_alignment(HorizontalAlignment::Left)
-        .spacing(3.0)
+        .spacing(1.0)
         .children((
             process_handles::button(owner.clone(), ctx),
             memory,
@@ -175,5 +215,6 @@ pub(super) fn toolbar(
             io,
             separator,
             folder,
+            shell,
         ))
 }

@@ -2221,6 +2221,13 @@ impl Browser {
         self.inspection.as_ref()?.main_process_visit()
     }
 
+    pub(super) fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        self.inspection.as_ref()?.main_process_directory(visit)
+    }
+
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         self.inspection.as_ref()?.handle_identity(owner)
     }
@@ -4583,9 +4590,7 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
-            .filter(|browser| !browser.pending() && browser.action_review.is_none())
-            .and_then(|browser| browser.inspection.as_ref())
-            .and_then(|inspection| inspection.main_process_directory(visit));
+            .and_then(|browser| browser.main_process_directory(visit));
         if let (Some(source), Some(directory)) = (source, directory) {
             let action = FileAction::Reveal(source.pane, source.generation, directory.into(), None);
             self.show_files_from_health(source, action, ctx);

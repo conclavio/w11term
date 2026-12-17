@@ -8603,7 +8603,7 @@ impl Component for TerminalApp {
                 self.open_in_directory(destination, origin, context)
             }
             Message::OpenOnSshConnection(destination, origin) => {
-                self.open_on_ssh_connection(destination, origin, context);
+                self.open_on_ssh_connection(destination, origin, None, context);
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::SaveFolderShortcut(origin) => {

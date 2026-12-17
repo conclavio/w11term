@@ -1756,6 +1756,61 @@ async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens right splits at the inspected process and service directories without another login"]
+async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_shared_service_fixture(
+        root,
+        "MainPID=42\nInvocationID=0123456789abcdef0123456789abcdef\n",
+    );
+    prepare_storage_inspector_fixture(root);
+    fs::write(root.join("process-details-mode"), "other-filesystem").unwrap();
+    fs::write(root.join("service-main-process-mode"), "changed").unwrap();
+    let inputs = root.join("split-inputs");
+    fs::create_dir(&inputs).unwrap();
+    let exec = root.join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-process-shell-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let expected = w11term::workspace::SshStartup::new(&ssh, "/work area".into(), String::new())
+        .unwrap()
+        .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(2));
+    let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let streams: Vec<_> = ptys
+        .lines()
+        .map(|id| fs::read_to_string(inputs.join(id)).unwrap())
+        .collect();
+    assert_eq!(
+        streams,
+        ["report-currentparent-live", "process-live", "service-live"]
+    );
+    // One unavailable read and one explicit refresh per inspector. Switching
+    // to the sibling shell must preserve the original inspection.
+    for (trace, request) in [
+        ("health-trace", "process-details "),
+        ("services-trace", "main-process "),
+    ] {
+        let trace = fs::read_to_string(root.join(trace)).unwrap();
+        assert_eq!(
+            trace.lines().filter(|s| s.starts_with(request)).count(),
+            2,
+            "{trace}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "keeps the process I/O inspector and watch across sibling SSH shells"]
 async fn native_ssh_health_keeps_shared_process_io() {
     let accepted = Arc::new(AtomicUsize::new(0));

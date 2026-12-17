@@ -471,12 +471,13 @@ impl TerminalApp {
         &mut self,
         destination: Destination,
         target: SharedSshOrigin,
+        directory: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(id) = self.move_source() else {
             return;
         };
-        match self.shared_ssh_child(id, target, None) {
+        match self.shared_ssh_child(id, target, directory.map(SshShellDirectory::Path)) {
             Ok(child) => self.insert_child(id, child, destination, ctx),
             Err(error) => self.window_error = Some(error.to_string()),
         }

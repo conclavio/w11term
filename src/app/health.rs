@@ -87,6 +87,7 @@ pub enum Action {
     ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
+    InspectedShell(Arc<()>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
     SavedProcessMemory(process_inspection::review::Action),
@@ -1328,6 +1329,7 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),

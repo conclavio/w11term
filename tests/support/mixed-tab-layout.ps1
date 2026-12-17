@@ -15,7 +15,7 @@ function Assert-ProcessToolRow {
     if ($dpi -eq 0) { throw 'Could not read the process toolbar window DPI' }
     $scale = $dpi / 96.0
     $tools = @('Open files and handles', 'Inspect process memory', 'Inspect process threads',
-               'Inspect process I/O', 'Open working directory in Files')
+               'Inspect process I/O', 'Open working directory in Files', 'Open shell in working directory')
     $null = Wait-Until 'process icons share one row at the window DPI' {
         $profile = Find-Element 'Profile this process' $button -Visible
         if (!$profile -or !$profile.Current.IsEnabled) { return }
@@ -48,7 +48,7 @@ function Assert-ProcessToolRow {
             if (!$first) { $first = $box }
             $previous = $box
         }
-        ($previous.Right - $first.Left) -le 215 * $scale -and $capture.Bottom -le ($first.Top + 2)
+        ($previous.Right - $first.Left) -le 228 * $scale -and $capture.Bottom -le ($first.Top + 2)
     }
     return $dpi
 }

@@ -1129,6 +1129,7 @@ impl MainProcess {
                     ctx.callback(move |_| {
                         message(Action::BrowseMainProcessDirectory(visit.clone()))
                     }),
+                    app,
                     ctx,
                 ));
             }

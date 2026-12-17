@@ -24,6 +24,8 @@ Open **SSH Health** on a connected Linux pane. Use the tabs above the readings t
 
 In **Services**, combine search with **Running** to exclude stopped units and completed one-shot services. **Active** includes running and exited active units. **Recent starts** sorts by the most recent main process start in the current boot, including restarts. It falls back to the time the unit became active. Units without timestamps sort last by name.
 
+In process details or a service’s **Main PID**, choose **Open shell in working directory** beside the folder icon. This opens a right-hand split in the directory shown in the snapshot and keeps the inspector open. The new shell uses your SSH account on the same connection. The original shell keeps its directory and input. The process may move or exit after sampling. Refresh its details if you need the latest path. The button requires a usable absolute path and a direct SSH shell, and the server must allow SSH exec.
+
 If a graph shows a spike, open **SSH Health options** and choose **Review Linux performance triage…** on the live Overview. Check the endpoint and [sampling commands](../control/triage.md) before choosing **Run triage**. Leaving the preview without running keeps your previous report.
 
 Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. You can switch panes during review or collection and read the resulting report from another pane. Keep triage open and choose **Return to source pane** in the review or report, then **Back** to restore Health. **Back** on another pane opens Diagnostics. Reconnecting ends the return path.
