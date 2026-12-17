@@ -776,8 +776,11 @@ try {
 
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
-    $null = Wait-Until 'the process sample is back on the focused SSH pane' {
-        (Find-Element '28 of 28 processes') -and (Find-Element 'Filter processes' $editType)
+    $null = Wait-Until 'the SSH process filter and matching row return after PowerShell' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '444' -and
+            (Find-Element '1 of 28 processes') -and (Find-Element 'replacement process') -and
+            (Find-Element 'Inspect PID 444' $button)
     }
     Filter-Processes '42'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
