@@ -297,6 +297,20 @@ impl ProcessDraft {
 }
 
 impl TerminalApp {
+    // A promoted capture can outlive a tab switch. Keeping its parent
+    // suspended is separate from offering Back on the active viewer.
+    pub(in crate::app) fn live_trace_return(
+        &self,
+        viewer: TabId,
+        pane: u64,
+        generation: u64,
+    ) -> bool {
+        matches!(
+            self.tabs.get(viewer).map(|tab| &tab.page),
+            Some(Page::SyscallTrace(_))
+        ) && self.history_log_session(pane, generation).is_some()
+    }
+
     pub(in crate::app) fn syscall_capture_targets(&self) -> Vec<Candidate> {
         self.tabs
             .entries()

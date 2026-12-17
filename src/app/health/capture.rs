@@ -85,10 +85,7 @@ impl TerminalApp {
                     && !self.packet_capture.open
                     && !self.flame_graph.open
                     && self.tabs.active_id() == Some(tab)
-                    && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
-                    && self
-                        .history_log_session(source.pane, source.generation)
-                        .is_some())
+                    && self.live_trace_return(tab, source.pane, source.generation))
                 .then_some(tool);
             }
         };
@@ -110,7 +107,16 @@ impl TerminalApp {
             Capture::Triage => self.triage.health_review_source(),
             Capture::Cpu => self.flame_graph.health_review_source(),
             Capture::Packets => self.packet_capture.health_review_source(),
-            Capture::Trace(_) => None,
+            Capture::Trace(viewer) => {
+                if !self.health.open
+                    && self.health.connection.is_some_and(|source| {
+                        self.live_trace_return(viewer, source.pane, source.generation)
+                    })
+                {
+                    return;
+                }
+                None
+            }
         };
         if let Some(review) = review
             && self.health.can_resume(tool, Some(review))
@@ -125,10 +131,8 @@ impl TerminalApp {
         if tool == Capture::Triage
             && (self.triage_profile_back().is_some()
                 || self
-                    .tabs
-                    .active_id()
-                    .and_then(|tab| self.triage_trace_back(tab))
-                    .is_some())
+                    .triage_trace_return()
+                    .is_some_and(|(_, source)| self.health.can_resume(tool, Some(source))))
         {
             return;
         }

@@ -183,6 +183,21 @@ try {
         (Find-Element 'To trace one thread again, select its current PID and TID for a fresh review.') -and
             !(Find-Element ('Repeat capture' + [char]0x2026) $button)
     }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'switching to the shell leaves Health suspended and the trace tab open' {
+        (Find-Element 'Syscall trace viewer' $tabItem) -and !(Find-Element 'Syscall groups') -and
+            !(Find-Element 'Filter process threads' $edit) -and !(Find-Element 'Close SSH Health' $button)
+    }
+    Run-Palette 'Diagnostics overview'
+    Wait-DiagnosticArtifact 'Saved syscall trace' $destination 'Stopped by request'
+    Click 'Open Syscall capture activity'
+    $null = Wait-Until 'the activity resumes the same thread trace with its report still expanded' {
+        (Test-ThreadRow $actor) -and
+            (Find-Element 'To trace one thread again, select its current PID and TID for a fresh review.') -and
+            !(Find-Element 'Filter process threads' $edit)
+    }
+    if ((Get-ThreadProbeCount) -ne $paused) { throw 'Switching away from the viewer restarted the paused thread watch' }
     Click 'Go back in active view'
     Wait-Focus $remote
     Wait-PausedThread

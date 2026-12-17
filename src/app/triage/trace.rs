@@ -129,16 +129,18 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn triage_trace_back(&self, viewer: TabId) -> Option<Message> {
+    pub(in crate::app) fn triage_trace_return(&self) -> Option<(TabId, Connection)> {
+        let viewer = self.triage.trace.viewer?;
         let source = self.triage.profile_source?.connection;
-        (self.triage.trace.viewer == Some(viewer)
-            && self.tabs.active_id() == Some(viewer)
-            && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
-            && self.triage.report_source().is_some()
-            && self
-                .history_log_session(source.pane, source.generation)
-                .is_some())
-        .then(|| message(Action::ReturnFromTrace(viewer)))
+        self.triage.report_source()?;
+        self.live_trace_return(viewer, source.pane, source.generation)
+            .then_some((viewer, source))
+    }
+
+    pub(in crate::app) fn triage_trace_back(&self, viewer: TabId) -> Option<Message> {
+        let (owner, _) = self.triage_trace_return()?;
+        (owner == viewer && self.tabs.active_id() == Some(viewer))
+            .then(|| message(Action::ReturnFromTrace(viewer)))
     }
 
     pub(super) fn resume_triage_from_trace(&mut self, viewer: TabId, ctx: &ComponentContext<Self>) {
