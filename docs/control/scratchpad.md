@@ -77,7 +77,17 @@ If the same report has other missing utilities, **Add check ▾** offers their s
 
 The alternatives collect different measurements. For example, `/proc/stat` supplies two readings of cumulative counters in place of `mpstat`. The `ps` snapshot shows CPU averaged over process lifetimes in place of `pidstat` or `top`. **Undo replacement** restores the original command until you edit the replacement. Review the command and destination before choosing **Run on SSH**. Opening the draft, undoing or canceling sends nothing.
 
-**Local snapshot** appears above the raw output of two built-in checks. Run `cat /proc/meminfo` to see available memory, total memory and swap usage when reported. The summary requires `MemAvailable`. Run `cat /proc/loadavg` for the 1-, 5- and 15-minute load averages. This file cannot tell you uptime or the number of logged-in users.
+**Local snapshot** appears above recognized readings. Run `cat /proc/meminfo` to see available memory, total memory and swap usage when reported. The summary requires `MemAvailable`. Run `cat /proc/loadavg` for the 1-, 5- and 15-minute load averages. This file cannot tell you uptime or the number of logged-in users.
+
+To check [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), review any of these commands separately or paste several into one **New SSH scratchpad check**. Use one command per line and list each file once.
+
+```sh
+cat /proc/pressure/cpu
+cat /proc/pressure/memory
+cat /proc/pressure/io
+```
+
+The summary shows the percentage of time tasks stalled over 10 seconds, one minute and five minutes. **Some** means at least one task was stalled. **Full** means all non-idle tasks were stalled and is shown for memory and I/O. The system-wide CPU full placeholder and cumulative microsecond totals stay out of the summary. A block produces one result. If a file is missing or the rows cannot be matched to every requested resource, review the raw output or run the checks separately.
 
 **Local interval** shows changes across a recognized pair of counter readings. Both kinds of summary cite the original stdout line numbers. You can edit the summary and raw lines independently. Removing text is permanent for that result. Editing a row does not recalculate the summary. A failed, incomplete, truncated or ambiguous check keeps its raw output without a summary.
 

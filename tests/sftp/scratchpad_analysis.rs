@@ -171,10 +171,10 @@ async fn exercise(scenario: Scenario) {
         );
         assert!(fs::read(peer.join("scratchpad-exec")).unwrap().is_empty());
     } else if snapshots {
-        assert_eq!(channels.load(Ordering::Relaxed), 4);
+        assert_eq!(channels.load(Ordering::Relaxed), 5);
         assert_eq!(
             fs::read(peer.join("scratchpad-exec")).unwrap(),
-            b"cat /proc/meminfo\ncat /proc/loadavg\n"
+            b"cat /proc/meminfo\ncat /proc/loadavg\ncat /proc/pressure/cpu\ncat /proc/pressure/memory\ncat /proc/pressure/io\n"
         );
     } else if counters {
         assert_eq!(channels.load(Ordering::Relaxed), 3);

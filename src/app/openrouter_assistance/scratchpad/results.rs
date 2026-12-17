@@ -443,10 +443,11 @@ impl Results {
         };
         // Summarize once so edits and redactions cannot be reconstructed
         // when the user selects, excerpts or sends this reading later.
-        let summary_span = super::intervals::summarize(command, &check).map(|summary| {
+        let observation = super::intervals::summarize(command, &check);
+        let summary_span = observation.as_ref().map(|summary| {
             text.push('\n');
             let start = text.len();
-            text.push_str(&summary);
+            text.push_str(&summary.text);
             start..text.len()
         });
         stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
@@ -463,7 +464,10 @@ impl Results {
         .then_some(range);
         self.entries.push(Entry {
             ticket: Arc::new(()),
-            label: Entry::label(&text, &status),
+            label: observation.and_then(|item| item.label).map_or_else(
+                || Entry::label(&text, &status),
+                |label| format!("{label} · {status}"),
+            ),
             local_name: String::new(),
             timing: format!(
                 "Collected {} · Elapsed {}",
@@ -770,6 +774,16 @@ impl Results {
         Ok(selected)
     }
 
+    pub(super) fn mixed_summaries(&self) -> Option<(usize, usize)> {
+        let mut selected = 0;
+        let mut ready = 0;
+        for entry in self.entries.iter().filter(|entry| entry.included) {
+            selected += 1;
+            ready += usize::from(entry.summary_span.is_some());
+        }
+        (ready > 0 && ready < selected).then_some((ready, selected))
+    }
+
     pub(super) fn summaries(&self, limit: usize) -> Option<String> {
         let mut text = String::new();
         for (i, entry) in self.entries.iter().enumerate().filter(|(_, e)| e.included) {
@@ -777,7 +791,7 @@ impl Results {
             if !text.is_empty() {
                 text.push_str(SEPARATOR);
             }
-            write!(text, "Result {} · {summary}", i + 1).ok()?;
+            write!(text, "Result {} · {}", i + 1, visible(summary)).ok()?;
             if text.len() > limit {
                 return None;
             }

@@ -6,7 +6,9 @@ mod cpu;
 mod disk;
 mod memory;
 mod network;
+mod pressure;
 pub mod process;
+pub use pressure::PressureSnapshot;
 
 pub const CPU: &str = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat";
 pub const DISK: &str = "cat /proc/diskstats && sleep 2 && cat /proc/diskstats";
@@ -30,6 +32,12 @@ fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {
         && !check.stderr_truncated
         && check.stderr.is_empty())
     .then_some(check.stdout.as_str())
+}
+
+/// A command block can contain several distinct pressure files. Only
+/// summarize it if every requested resource has a complete reading.
+pub fn summarize_pressure(command: &str, check: &ReviewedCheck) -> Option<PressureSnapshot> {
+    pressure::summarize(command, clean_stdout(check)?)
 }
 
 /// A single reading can describe current state but cannot measure a delta.
@@ -83,6 +91,41 @@ mod tests {
             stderr_truncated: false,
             partial: false,
             exit_status: Some(0),
+        }
+    }
+
+    #[test]
+    fn pressure_requires_a_clean_successful_capture() {
+        let command = "cat /proc/pressure/cpu";
+        let ok = || complete("some avg10=1.00 avg60=0.50 avg300=0.13 total=104283\n");
+        assert!(summarize_pressure(command, &ok()).is_some());
+        for check in [
+            ReviewedCheck {
+                exit_status: None,
+                ..ok()
+            },
+            ReviewedCheck {
+                exit_status: Some(1),
+                ..ok()
+            },
+            ReviewedCheck {
+                partial: true,
+                ..ok()
+            },
+            ReviewedCheck {
+                stdout_truncated: true,
+                ..ok()
+            },
+            ReviewedCheck {
+                stderr_truncated: true,
+                ..ok()
+            },
+            ReviewedCheck {
+                stderr: "warning".into(),
+                ..ok()
+            },
+        ] {
+            assert!(summarize_pressure(command, &check).is_none());
         }
     }
 

@@ -1,9 +1,26 @@
 pub(super) use triage_intervals::{CPU, DISK, INTERFACE, LOADAVG, MEMINFO, MEMORY, TCP};
 use w11term::ssh::triage_intervals;
 
-pub(super) fn summarize(command: &str, check: &super::ReviewedCheck) -> Option<String> {
-    if let Some((line, summary)) = triage_intervals::summarize_snapshot(command, check) {
-        return Some(format!("Local snapshot · {summary} (stdout line {line})"));
+pub(super) struct Observation {
+    pub text: String,
+    pub label: Option<String>,
+}
+
+pub(super) fn summarize(command: &str, check: &super::ReviewedCheck) -> Option<Observation> {
+    if let Some(pressure) = triage_intervals::summarize_pressure(command, check) {
+        return Some(Observation {
+            text: format!("Local snapshot · {}", pressure.summary),
+            // The usual first-line preview would hide other resources in a block.
+            label: Some(format!("Pressure · {}", pressure.resources)),
+        });
     }
-    triage_intervals::summarize(command, check).map(|summary| format!("Local interval · {summary}"))
+    let text = if let Some((line, summary)) = triage_intervals::summarize_snapshot(command, check) {
+        format!("Local snapshot · {summary} (stdout line {line})")
+    } else {
+        format!(
+            "Local interval · {}",
+            triage_intervals::summarize(command, check)?
+        )
+    };
+    Some(Observation { text, label: None })
 }

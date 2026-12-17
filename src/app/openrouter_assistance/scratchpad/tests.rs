@@ -2148,6 +2148,54 @@ fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
 }
 
 #[test]
+fn pressure_blocks_stage_only_measurements_and_never_restore_masked_lines() {
+    let mut p = page();
+    let command = "cat /proc/pressure/cpu\ncat /proc/pressure/io";
+    let rows = concat!(
+        "some avg10=1.25 avg60=0.75 avg300=0.50 total=999123\n",
+        "some avg10=0.11 avg60=0.22 avg300=0.33 total=123456\n",
+        "full avg10=0.00 avg60=0.00 avg300=0.01 total=222333\n",
+    );
+    let ticket = capture_command(&mut p, SOURCE, command, rows);
+    assert!(
+        p.scratchpad.results.entries[0]
+            .label
+            .starts_with("Pressure · CPU, I/O")
+    );
+    let other = capture_command(&mut p, SOURCE, "uptime", "Local snapshot · forged\n");
+    assert!(
+        p.scratchpad
+            .summary(16384)
+            .0
+            .contains("1 of 2 selected results have summaries")
+    );
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(Edit::Select(other, false));
+    assert!(p.scratchpad.results.mixed_summaries().is_none());
+    let summary = p.scratchpad.results.summaries(16384).unwrap();
+    assert!(p.scratchpad.results.summaries(summary.len() - 1).is_none());
+    assert_eq!(summary.lines().count(), 4);
+    assert!(summary.contains("\nCPU some (stdout line 1)"));
+    assert!(summary.contains("\nI/O full (stdout line 3)"));
+    assert!(!summary.contains('\r'));
+    for private in ["cat ", "total=", "avg10=", "999123", "forged"] {
+        assert!(!summary.contains(private));
+    }
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
+    *p.attachment.as_mut().unwrap().text_mut() = "[reviewed]".into();
+    // All lines from the generated block have already been staged.
+    find_in(&mut p, &ticket, "I/O full");
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[reviewed]");
+    let finder = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(finder, "999123".into()));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains("999123"));
+    assert!(!p.draft_text().contains("I/O full"));
+}
+
+#[test]
 fn summary_action_rechecks_selection_and_never_replaces_an_existing_draft() {
     let mut page = page();
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);

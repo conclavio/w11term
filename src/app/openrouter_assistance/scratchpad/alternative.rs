@@ -470,6 +470,7 @@ mod tests {
             assert!(
                 intervals::summarize(option.command, &reading)
                     .unwrap()
+                    .text
                     .contains(expected)
             );
         }

@@ -318,6 +318,30 @@ function Test-SnapshotScratchpad {
         (Read-AnalysisField 'Scratchpad results') -ceq "Result 2$dot$($checks[1].Summary)" -and
             !(Find-Element $send $button)
     }
+    Click 'Remove scratchpad results'
+    (Wait-CheckBox 'Include scratchpad result 2' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    Click 'New SSH scratchpad check'
+    $pressure = "cat /proc/pressure/cpu`ncat /proc/pressure/memory`ncat /proc/pressure/io"
+    Set-Field 'Scratchpad command' ($pressure.Replace("`n", "`r"))
+    $null = Wait-Until 'all three pressure files are reviewed as one SSH check' {
+        $run = Find-Element 'Run on SSH' $button
+        $run -and $run.Current.IsEnabled -and
+            ((Read-AnalysisField 'Scratchpad command') -replace '\r\n?', "`n") -ceq $pressure
+    }
+    if ([IO.File]::ReadAllLines($trace).Count -ne 2) { throw 'Pressure check ran before SSH approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'approve-pressure'), '')
+    Click 'Run on SSH'
+    $null = Wait-CheckBox 'Include scratchpad result 3' On
+    Click $summaries
+    $null = Wait-Until 'one multiline pressure summary omits commands and raw counters' {
+        $draft = (Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n"
+        $draft.StartsWith("Result 3${dot}Local snapshot${dot}Pressure stalls (10 s, 1 min, 5 min)") -and
+            $draft.Contains("`n") -and [regex]::Matches($draft, '(?m)^Result \d+').Count -eq 1 -and
+            $draft.Contains("CPU some (stdout line 1)${dot}1.25% / 0.75% / 0.50%") -and
+            $draft.Contains('Memory full (stdout line 4)') -and $draft.Contains('I/O full (stdout line 6)') -and
+            $draft -notmatch 'total=|avg10=|\bcat\b|/proc/pressure/' -and !(Find-Element $send $button)
+    }
 }
 
 function Test-CounterScratchpad {

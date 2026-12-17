@@ -196,13 +196,18 @@ impl State {
         {
             return (summary.caption.clone(), summary.excerpt);
         }
-        let (caption, excerpt) = match self.results.combined(limit) {
+        let (mut caption, excerpt) = match self.results.combined(limit) {
             Ok(text) => (
                 format!("{} bytes selected · {} KiB limit", text.len(), limit / 1024),
                 Some(false),
             ),
             Err(reason) => (reason, self.results.excerpt(limit).ok().map(|_| true)),
         };
+        if let Some((ready, selected)) = self.results.mixed_summaries() {
+            caption.push_str(&format!(
+                " · {ready} of {selected} selected results have summaries. Uncheck the others to share just the summaries."
+            ));
+        }
         self.summary.replace(Some(Summary {
             revision: self.revision.clone(),
             limit,

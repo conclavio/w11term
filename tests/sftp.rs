@@ -3859,6 +3859,18 @@ impl server::Handler for Peer {
                     0,
                 ),
                 b"cat /proc/loadavg" => ("approve-loadavg", "1.25 0.50 0.20 2/50 123\n", 0),
+                b"cat /proc/pressure/cpu\ncat /proc/pressure/memory\ncat /proc/pressure/io" => (
+                    "approve-pressure",
+                    concat!(
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                    ),
+                    0,
+                ),
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
                 b"uptime -p" => ("first-run", "uptime-result\n", 0),
