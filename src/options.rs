@@ -97,8 +97,62 @@ pub enum CommandNotifications {
 }
 
 impl CommandNotifications {
+    pub fn includes_long(self) -> bool {
+        matches!(self, Self::Long | Self::FailedOrLong)
+    }
+
     pub(crate) fn is_off(&self) -> bool {
         *self == Self::Off
+    }
+}
+
+/// Minimum elapsed time for an automatic long-command notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "u32")]
+pub struct LongCommandSeconds(u32);
+
+impl LongCommandSeconds {
+    pub const MAX: u32 = 86_400;
+
+    pub fn duration(self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.0))
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for LongCommandSeconds {
+    fn default() -> Self {
+        Self(10)
+    }
+}
+
+impl std::fmt::Display for LongCommandSeconds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl TryFrom<u32> for LongCommandSeconds {
+    type Error = anyhow::Error;
+
+    fn try_from(value: u32) -> Result<Self> {
+        ensure!(
+            (1..=Self::MAX).contains(&value),
+            "Enter a whole number of seconds from 1 to {} for long commands",
+            Self::MAX
+        );
+        Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for LongCommandSeconds {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        value.trim().parse::<u32>().unwrap_or(0).try_into()
     }
 }
 
@@ -496,6 +550,8 @@ pub struct SshOptions {
     pub terminal_type: TerminalType,
     #[serde(default, skip_serializing_if = "CommandNotifications::is_off")]
     pub command_notifications: CommandNotifications,
+    #[serde(default, skip_serializing_if = "LongCommandSeconds::is_default")]
+    pub long_command_seconds: LongCommandSeconds,
     #[serde(default, skip_serializing_if = "ScrollbackLines::is_default")]
     pub scrollback_lines: ScrollbackLines,
     #[serde(default, skip_serializing_if = "ColorScheme::is_default")]
@@ -707,6 +763,7 @@ impl From<JumpHost> for SshOptions {
             keepalive: hop.keepalive,
             terminal_type: TerminalType::default(),
             command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: ScrollbackLines::default(),
             color_scheme: ColorScheme::default(),
             font_size: None,
@@ -1313,6 +1370,14 @@ impl Source {
             Self::Local(shell) => shell.command_notifications,
             Self::Ssh(ssh) => ssh.command_notifications,
             _ => CommandNotifications::Off,
+        }
+    }
+
+    pub fn long_command_seconds(&self) -> LongCommandSeconds {
+        match self {
+            Self::Local(shell) => shell.long_command_seconds,
+            Self::Ssh(ssh) => ssh.long_command_seconds,
+            _ => LongCommandSeconds::default(),
         }
     }
 
@@ -4330,6 +4395,7 @@ mod tests {
             font_size: None,
             tab_color: Default::default(),
             command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: ScrollbackLines::default(),
             player: PlayerOptions::default(),
             proxy_jump: Vec::new(),

@@ -58,6 +58,7 @@ impl SshOptions {
             port: explicit_port.or(port).unwrap_or_else(default_port),
             terminal_type: Default::default(),
             command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
             connect_timeout_seconds: None,

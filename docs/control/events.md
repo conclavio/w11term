@@ -250,7 +250,8 @@ the originating pane. Its data is `{"exit_code":17}` for a reported status or
 out of this event.
 
 Automatic command alerts include integer `duration_ms`. **Notify for long commands**
-matches commands that ran for at least 10 seconds. **Notify for failed commands**
+matches commands that ran for at least the profile’s [minimum duration](../guide/alerts.md#watch-output-commands-and-disconnections)
+(`long_command_seconds`, default 10). **Notify for failed commands**
 matches an unambiguous command with a nonzero exit code, even if it finished
 quickly. A completion that matches several rules or a one-shot watch produces
 a single event.

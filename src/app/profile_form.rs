@@ -41,9 +41,10 @@ impl Field {
             | Self::Identity
             | Self::Certificate
             | Self::AgentFingerprint => None,
-            Self::ScrollbackLines | Self::FontSize | Self::CustomTerminal => {
-                Some(Section::Terminal)
-            }
+            Self::ScrollbackLines
+            | Self::LongCommandSeconds
+            | Self::FontSize
+            | Self::CustomTerminal => Some(Section::Terminal),
             Self::Bell => Some(Section::Game),
             Self::KeepaliveInterval
             | Self::KeepaliveMax
@@ -319,6 +320,7 @@ impl ProfileDraft {
             && self.tab_color == base.tab_color
             && self.scrollback_lines == base.scrollback_lines
             && self.command_notifications == base.command_notifications
+            && self.long_command_seconds == base.long_command_seconds
             && self.terminal_preset == base.terminal_preset
             && self.custom_terminal == base.custom_terminal
             && self.identity == base.identity
@@ -932,6 +934,15 @@ impl Form<'_> {
                     draft.command_notifications,
                     draft.durable,
                     context,
+                    || {
+                        long_command_editor(
+                            draft.input_for(Field::LongCommandSeconds),
+                            &draft.long_command_seconds,
+                            context.callback(move |value| {
+                                Message::Edit(id, Field::LongCommandSeconds, value)
+                            }),
+                        )
+                    },
                 ),
             ),
             KeyedView::new(
@@ -1249,6 +1260,34 @@ mod tests {
     }
 
     #[test]
+    fn hidden_command_threshold_preserves_a_valid_cutoff_without_blocking_save() {
+        let mut draft = ProfileDraft {
+            host: "host.test".into(),
+            user: "ops".into(),
+            command_notifications: CommandNotifications::Long,
+            ..Default::default()
+        };
+        draft.edit(Field::LongCommandSeconds, "45".into());
+        draft.command_notifications = CommandNotifications::Failed;
+        assert_eq!(
+            draft
+                .ssh_options()
+                .unwrap()
+                .long_command_seconds
+                .to_string(),
+            "45"
+        );
+        draft.edit(Field::LongCommandSeconds, String::new());
+        assert_eq!(
+            draft.ssh_options().unwrap().long_command_seconds,
+            LongCommandSeconds::default()
+        );
+        draft.command_notifications = CommandNotifications::Long;
+        assert!(draft.ssh_options().is_err());
+        assert!(profile_long_command_seconds("", draft.command_notifications, true).is_ok());
+    }
+
+    #[test]
     fn invalid_settings_point_to_the_field_in_the_correct_section() {
         let base = ProfileDraft {
             host: "host.test".into(),
@@ -1266,18 +1305,21 @@ mod tests {
             (Field::AgentPipe, "invalid"),
             (Field::ReconnectWindow, "0"),
             (Field::ScrollbackLines, "-1"),
+            (Field::LongCommandSeconds, "0"),
             (Field::FontSize, "bad"),
             (Field::CustomTerminal, ""),
             (Field::Bell, "bad/name"),
         ] {
             let mut draft = base.clone();
             draft.player.reconnect = true;
+            draft.command_notifications = CommandNotifications::Long;
             draft.terminal_preset = 2;
             draft.custom_terminal = "xterm".into();
             let section = match field {
-                Field::ScrollbackLines | Field::FontSize | Field::CustomTerminal => {
-                    Section::Terminal
-                }
+                Field::ScrollbackLines
+                | Field::LongCommandSeconds
+                | Field::FontSize
+                | Field::CustomTerminal => Section::Terminal,
                 Field::Bell => Section::Game,
                 _ => Section::Connection,
             };

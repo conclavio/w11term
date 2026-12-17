@@ -931,6 +931,14 @@ impl ProfileStore {
                     serde_json::to_value(shell.command_notifications)?,
                 );
             }
+            if shell.long_command_seconds.is_default() {
+                fields.remove("long_command_seconds");
+            } else {
+                fields.insert(
+                    "long_command_seconds".into(),
+                    serde_json::to_value(shell.long_command_seconds)?,
+                );
+            }
             if shell.scrollback_lines.is_default() {
                 fields.remove("scrollback_lines");
             } else {
@@ -1200,6 +1208,9 @@ impl ProfileStore {
             }
             if options.command_notifications.is_off() {
                 object.remove("command_notifications");
+            }
+            if options.long_command_seconds.is_default() {
+                object.remove("long_command_seconds");
             }
             if options.scrollback_lines.is_default() {
                 object.remove("scrollback_lines");
@@ -1691,6 +1702,7 @@ mod tests {
         let options = SshOptions {
             host: "new.test".into(),
             command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
             connect_timeout_seconds: None,
@@ -2632,6 +2644,36 @@ mod order_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn long_command_thresholds_are_bounded_and_reset_independently_of_the_alert_mode() {
+        use crate::options::LongCommandSeconds;
+        let (_dir, store) = fixture();
+        for bad in ["0", "86401", "-3", "4294967296", "2.5", "null", "false", ""] {
+            assert!(bad.parse::<LongCommandSeconds>().is_err());
+            assert!(serde_json::from_str::<LongCommandSeconds>(bad).is_err());
+        }
+        for seconds in [1, 86400, 10] {
+            let value = LongCommandSeconds::try_from(seconds).unwrap();
+            let old = store.inspect("Alpha").unwrap().1;
+            let mut ssh = old.options.clone();
+            ssh.long_command_seconds = value;
+            store.edit("Alpha", "Alpha", &ssh, &old.options).unwrap();
+            let previous = store.inspect_local("Lima").unwrap();
+            let mut shell = previous.options.clone();
+            shell.long_command_seconds = value;
+            store.save_local(Some(&previous), "Lima", &shell).unwrap();
+            let catalog = store.catalog().unwrap();
+            let document = disk(&store);
+            for name in ["Alpha", "Lima"] {
+                assert_eq!(catalog.source(name).unwrap().long_command_seconds(), value);
+                assert_eq!(
+                    document["profiles"][name].get("long_command_seconds"),
+                    (seconds != 10).then(|| Value::from(seconds)).as_ref()
+                );
+            }
+        }
     }
 
     #[test]

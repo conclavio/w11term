@@ -25,6 +25,23 @@ function Failures([int]$Pane) {
     (Control @('list-alerts','--window',"$owner",'--pane',"$Pane",'--filter','exit:failed')).alerts
 }
 
+function Threshold-Field {
+    Find-Element 'Minimum duration (seconds)' ([System.Windows.Automation.ControlType]::Edit)
+}
+
+function Set-Threshold([string]$Seconds) {
+    $field = Wait-Until 'editable minimum duration' { Threshold-Field }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -cne '10') { throw 'Expected a ten-second default' }
+    $field.SetFocus()
+    $null = Wait-Until 'threshold field focused' { $field.Current.HasKeyboardFocus }
+    $value.SetValue($Seconds)
+    $null = Wait-Until "threshold changed to $Seconds" {
+        $field = Threshold-Field
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Seconds
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','132','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -35,15 +52,22 @@ try {
     Run-Palette 'Settings'
     Click 'Edit local profile Palette PowerShell'
     Set-NativeExpansion 'Terminal and appearance' $true
+    if (Threshold-Field) { throw 'Off should hide the duration field' }
     Select-NativeComboItem 'Command notifications' 'Failed or long commands' -Close
+    Set-Threshold '1'
     Click 'Save profile'
     Click 'Edit profile palette-ssh'
     Set-NativeExpansion 'Terminal and appearance' $true
+    Select-NativeComboItem 'Command notifications' 'Long commands' -Close
+    Set-Threshold '75'
     Select-NativeComboItem 'Command notifications' 'Failed commands' -Close
+    $null = Wait-Until 'failures alone hide the threshold' { !(Threshold-Field) }
     Click 'Save profile changes'
     $null = Wait-Until 'SSH profile changes saved' { Find-Element 'Changes saved.' }
     $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
     if ($saved.'palette-ssh'.command_notifications -cne 'failed' -or
+        $saved.'palette-ssh'.long_command_seconds -ne 75 -or
+        $saved.'Palette PowerShell'.long_command_seconds -ne 1 -or
         $saved.'Palette PowerShell'.command_notifications -cne 'failed_or_long') {
         throw 'The editors failed to save independent command notification choices'
     }
@@ -62,6 +86,13 @@ try {
     Wait-Text $local 'PS '
     Send-Bytes $local ('cmd.exe /d /c exit 17' + [char]13)
     $null = Wait-Until 'PowerShell reports the failure through shell integration' { (Failures $local).exit_code -eq 17 }
+    $after = (Failures $local).arrival_id
+    Send-Bytes $local ('Start-Sleep -Milliseconds 1300; cmd.exe /d /c exit 0' + [char]13)
+    $completed = (Control @('list-alerts','--window',"$owner",'--pane',"$local",'--filter','exit:0',
+        '--after-arrival',"$after",'--timeout','15')).alerts
+    if ($completed.Count -ne 1 -or $null -eq $completed[0].command_id) {
+        throw 'A successful PowerShell command should alert after the profile cutoff'
+    }
     Run-Palette 'Notify for long commands: On'
     if (@(Failures $original).Count -ne 0 -or @(Failures $remote).Count -ne 1 -or @(Failures $local).Count -ne 1) {
         throw 'An existing shell inherited a new setting or a live override was lost'

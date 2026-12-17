@@ -222,6 +222,7 @@ fn child_options(
     SshOptions {
         terminal_type: pane.terminal_type.clone(),
         command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         local_forwards: pane.local_forwards.clone(),
@@ -256,6 +257,7 @@ pub(super) fn fresh_shell_options(
         proxy_jump: connection.proxy_jump.clone(),
         terminal_type: pane.terminal_type.clone(),
         command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         font_size: pane.font_size,

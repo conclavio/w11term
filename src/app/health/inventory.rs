@@ -3452,6 +3452,7 @@ impl TerminalApp {
         let options = SshOptions {
             terminal_type: pane.terminal_type.clone(),
             command_notifications: pane.command_notifications,
+            long_command_seconds: pane.long_command_seconds,
             scrollback_lines: pane.scrollback_lines,
             color_scheme: live.color_scheme,
             font_size: pane.font_size,

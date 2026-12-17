@@ -22,8 +22,8 @@ use w11term::{
     },
     options::{
         AgentPipe, Authentication, ColorScheme, CommandNotifications, LocalOptions,
-        ProfileTextSize, Profiles, ScrollbackLines, Source, SshKeepalive, SshOptions, TabColor,
-        TerminalType,
+        LongCommandSeconds, ProfileTextSize, Profiles, ScrollbackLines, Source, SshKeepalive,
+        SshOptions, TabColor, TerminalType,
     },
     pane_layout::{Arrangement, Axis, Direction},
     profiles::{ProfileSnapshot, ProfileStore},
@@ -712,6 +712,7 @@ struct ProfileDraft {
     font_size: String,
     tab_color: TabColor,
     command_notifications: CommandNotifications,
+    long_command_seconds: String,
     scrollback_lines: String,
     terminal_preset: usize,
     custom_terminal: String,
@@ -765,6 +766,7 @@ impl Default for ProfileDraft {
             font_size: String::new(),
             tab_color: TabColor::default(),
             command_notifications: Default::default(),
+            long_command_seconds: LongCommandSeconds::default().to_string(),
             scrollback_lines: ScrollbackLines::default().to_string(),
             terminal_preset: 0,
             custom_terminal: String::new(),
@@ -798,6 +800,7 @@ impl ProfileDraft {
             Field::KeepaliveMax => &mut self.keepalive_max,
             Field::ReconnectWindow => &mut self.reconnect_window,
             Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::LongCommandSeconds => &mut self.long_command_seconds,
             Field::FontSize => &mut self.font_size,
             Field::CustomTerminal => &mut self.custom_terminal,
             Field::Identity => &mut self.identity,
@@ -814,7 +817,10 @@ impl ProfileDraft {
         *target = text;
         if changed {
             match field {
-                Field::Name | Field::FontSize | Field::ScrollbackLines => {
+                Field::Name
+                | Field::FontSize
+                | Field::ScrollbackLines
+                | Field::LongCommandSeconds => {
                     self.presentation_changed();
                 }
                 _ => {
@@ -870,6 +876,12 @@ impl ProfileDraft {
                 .map_err(|e| Field::FontSize.invalid(e))?,
             tab_color: self.tab_color,
             command_notifications: self.command_notifications,
+            long_command_seconds: profile_long_command_seconds(
+                &self.long_command_seconds,
+                self.command_notifications,
+                self.durable,
+            )
+            .map_err(|e| Field::LongCommandSeconds.invalid(e))?,
             scrollback_lines: self
                 .scrollback_lines
                 .parse()
@@ -957,6 +969,7 @@ impl ProfileDraft {
                 .unwrap_or_default(),
             tab_color: options.tab_color,
             command_notifications: options.command_notifications,
+            long_command_seconds: options.long_command_seconds.to_string(),
             scrollback_lines: options.scrollback_lines.to_string(),
             terminal_preset: match options.terminal_type.as_str() {
                 TerminalType::DEFAULT => 0,
@@ -1178,11 +1191,47 @@ fn color_scheme_editor(id: TabId, scheme: ColorScheme, context: &ViewContext<Ter
     ))
 }
 
+fn profile_long_command_seconds(
+    value: &str,
+    mode: CommandNotifications,
+    durable: bool,
+) -> anyhow::Result<LongCommandSeconds> {
+    let parsed = value.parse();
+    if mode.includes_long() && !durable {
+        parsed
+    } else {
+        // Preserve a valid cutoff for the live toggle. An unfinished edit in
+        // a hidden field must never block saving a profile.
+        Ok(parsed.unwrap_or_default())
+    }
+}
+
+fn long_command_editor(input: TextBox, value: &str, changed: Callback<String>) -> View {
+    let hint = TextBlock::new()
+        .font_size(12.0)
+        .text_wrapping(TextWrapping::Wrap);
+    let hint = match value.parse::<LongCommandSeconds>() {
+        Ok(_) => hint.text("Notify on completion if the command ran at least this long."),
+        Err(error) => hint
+            .text(error.to_string())
+            .foreground(Color::rgb(255, 160, 150)),
+    };
+    StackPanel::new().spacing(5.0).children((
+        TextBlock::new().text("Minimum duration (seconds)"),
+        input
+            .automation_name("Minimum duration (seconds)")
+            .text(value)
+            .on_text_changed(changed),
+        hint,
+    ))
+}
+
 fn command_notification_editor(
     id: TabId,
     current: CommandNotifications,
     durable: bool,
     context: &ViewContext<TerminalApp>,
+    threshold_editor: impl FnOnce() -> View,
 ) -> View {
     use CommandNotifications::*;
     let choices = [
@@ -1194,9 +1243,9 @@ fn command_notification_editor(
     let hint = if durable {
         "Command alerts are unavailable in durable sessions."
     } else {
-        "Requires shell integration. Long commands run for at least 10 seconds."
+        "Requires shell integration."
     };
-    StackPanel::new().spacing(5.0).children((
+    let mode = StackPanel::new().spacing(5.0).children((
         TextBlock::new().text("Command notifications"),
         ComboBox::new()
             .automation_name("Command notifications")
@@ -1215,7 +1264,12 @@ fn command_notification_editor(
             .text(hint)
             .font_size(12.0)
             .text_wrapping(TextWrapping::Wrap),
-    ))
+    ));
+    let mut fields = vec![KeyedView::new("mode", mode)];
+    if current.includes_long() && !durable {
+        fields.push(KeyedView::new("threshold", threshold_editor()));
+    }
+    StackPanel::new().spacing(5.0).keyed_children(fields)
 }
 
 fn tab_color_editor(id: TabId, color: TabColor, context: &ViewContext<TerminalApp>) -> View {
@@ -1575,6 +1629,7 @@ pub enum Field {
     KeepaliveMax,
     ReconnectWindow,
     ScrollbackLines,
+    LongCommandSeconds,
     FontSize,
     CustomTerminal,
     Identity,
@@ -11728,6 +11783,7 @@ mod profile_ui_tests {
                 font_size: Some(22.try_into().unwrap()),
                 tab_color: TabColor::Purple,
                 command_notifications: Default::default(),
+                long_command_seconds: Default::default(),
                 scrollback_lines: "0".parse().unwrap(),
                 user: "pilot+character".into(),
                 port: 6792,

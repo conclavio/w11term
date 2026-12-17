@@ -1,5 +1,5 @@
 //! Bounded per-pane event journal with monotonic cursors and loss detection.
-use crate::options::GroupPromptPattern;
+use crate::options::{GroupPromptPattern, LongCommandSeconds};
 use crate::sftp::{TransferId, TransferOperation, TransferOutcome};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -52,6 +52,7 @@ pub use ssh_attempt::{
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 
 const CAPACITY: usize = 4096;
+#[cfg(test)]
 const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +283,7 @@ struct State {
     group_serial: u64,
     next_prompt: u64,
     notify_long_commands: bool,
+    long_command_seconds: LongCommandSeconds,
     notify_failed_commands: bool,
     ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
@@ -531,13 +533,15 @@ impl Events {
     pub(crate) fn for_pane(
         pattern: Option<GroupPromptPattern>,
         notifications: crate::options::CommandNotifications,
+        long_command_seconds: LongCommandSeconds,
     ) -> Self {
-        use crate::options::CommandNotifications::{Failed, FailedOrLong, Long};
+        use crate::options::CommandNotifications::{Failed, FailedOrLong};
         Self {
             state: Arc::new(Mutex::new(State {
                 group_prompt_pattern: pattern,
                 notify_failed_commands: matches!(notifications, Failed | FailedOrLong),
-                notify_long_commands: matches!(notifications, Long | FailedOrLong),
+                notify_long_commands: notifications.includes_long(),
+                long_command_seconds,
                 ..State::default()
             })),
             changed: Arc::new(Notify::new()),
@@ -1493,6 +1497,7 @@ impl Events {
         use wezterm_term::FinalTermSemanticPrompt::*;
         let previous = state.watch_state();
         let notify_long_commands = state.notify_long_commands;
+        let long_command_threshold = state.long_command_seconds.duration();
         let notify_failed_commands = state.notify_failed_commands;
         let State {
             command_watch,
@@ -1581,7 +1586,7 @@ impl Events {
             watch.reviewed_results.push_back((input.prompt, link));
         }
         let elapsed = now.saturating_duration_since(running.started);
-        let automatic = (notify_long_commands && elapsed >= LONG_COMMAND_THRESHOLD)
+        let automatic = (notify_long_commands && elapsed >= long_command_threshold)
             || (notify_failed_commands
                 && running.linkable
                 && exit_code.is_some_and(|code| code != 0));
@@ -2968,6 +2973,48 @@ mod tests {
     }
 
     #[test]
+    fn a_panes_long_command_threshold_is_inclusive_and_survives_reconnects() {
+        use crate::options::CommandNotifications::Long;
+        use wezterm_term::FinalTermSemanticPrompt::{
+            CommandStatus, MarkEndOfInputAndStartOfOutput,
+        };
+        let start = MarkEndOfInputAndStartOfOutput {
+            aid: None,
+            command: None,
+        };
+        let end = CommandStatus {
+            aid: None,
+            status: Some(0),
+        };
+        for seconds in [1_u32, 120] {
+            let events = Events::for_pane(None, Long, seconds.try_into().unwrap());
+            let threshold = Duration::from_secs(u64::from(seconds));
+            let mut now = Instant::now();
+            for generation in 1..=2 {
+                events.command_stream(Some(generation));
+                events.semantic_prompt_at(&start, None, now);
+                events.semantic_prompt_at(
+                    &end,
+                    Some(1),
+                    now + threshold - Duration::from_millis(1),
+                );
+                assert_eq!(events.since(0).events.len() as u64, generation - 1);
+                now += threshold;
+                events.semantic_prompt_at(&start, None, now);
+                events.semantic_prompt_at(&end, Some(2), now + threshold);
+                let batch = events.since(0);
+                assert_eq!(batch.events.len() as u64, generation);
+                assert_eq!(
+                    batch.events.last().unwrap().data["duration_ms"],
+                    seconds * 1000
+                );
+                events.command_stream(None);
+                now += threshold;
+            }
+        }
+    }
+
+    #[test]
     fn profile_notifications_seed_new_panes_once_and_wait_for_a_live_stream() {
         use crate::options::CommandNotifications::*;
         for (mode, failed, long) in [
@@ -2976,7 +3023,7 @@ mod tests {
             (Long, false, true),
             (FailedOrLong, true, true),
         ] {
-            let events = Events::for_pane(None, mode);
+            let events = Events::for_pane(None, mode, Default::default());
             let rule = CommandNotification::Failed;
             assert_eq!(events.command_notification(rule), None);
             events.command_stream(Some(1));

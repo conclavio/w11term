@@ -66,8 +66,10 @@ To start new panes with this watch on, open **Connection settings** in the SSH p
 
 Turn on **Panes → Notifications → Notify for failed commands** to get alerts for nonzero exits even from short commands. The shell must report an unambiguous start and a nonzero exit code. Successful commands and missing exit codes stay quiet under this rule. In **Find alert**, use `is:unread exit:failed` to review failures across panes.
 
-Turn on **Notify for long commands** for alerts after commands that run for at least 10 seconds. A command that matches both rules or also has a one-shot watch creates one inbox entry.
+Turn on **Notify for long commands** to receive an alert when a command finishes after running for at least 10 seconds by default. A command that matches both rules or also has a one-shot watch creates one inbox entry.
 
 In an SSH or local profile, expand **Terminal and appearance → Command notifications**. Choose **Off** (the default), **Failed commands**, **Long commands**, or **Failed or long commands**. The choice applies when opening a new pane. Existing panes keep their own settings, including after reconnecting. Toggling either rule in the pane leaves the profile unchanged. The optional `command_notifications` field in `profiles.json` accepts `off`, `failed`, `long`, or `failed_or_long`.
+
+Choose either long-command option to reveal **Minimum duration (seconds)**. Enter a whole number from 1 to 86,400. For example, set a build profile to 120 to hear about commands taking two minutes or longer. The cutoff stays with the profile even if you switch to **Off** and later enable long-command notifications in a pane. In `profiles.json`, the optional `long_command_seconds` field defaults to `10`.
 
 Command alerts work in direct SSH and local ConPTY sessions with shell integration that emits **OSC 133 C** when execution starts. **OSC 133 D** reports completion and an optional exit code. A fresh prompt can also report completion with an unknown exit code. Local PowerShell profiles can supply these markers with the checkbox above. Disconnecting or resetting the terminal clears the one-shot watch and the current timing. Durable viewers and VT replays can repeat old output and do not offer these actions. [OSC 133 shell integration markers](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
