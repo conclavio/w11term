@@ -26,7 +26,7 @@ pub enum Action {
     Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Forward(Arc<Snapshot>, u32),
-    RevealPath(Arc<Snapshot>, u32),
+    RevealPath(Arc<Snapshot>, u32, reveal::PathAction),
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
     WatchCount(Arc<()>, bool),
@@ -604,7 +604,7 @@ impl Browser {
                                 title_tools::below(format!("Forward 127.0.0.1:{port} to Windows…")),
                             ))
                     } else {
-                        self.reveal_button(row.current, snapshot, can_reveal_path, ctx)
+                        self.path_actions(row.current, snapshot, can_reveal_path, ctx)
                     };
                     let header = Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
@@ -809,8 +809,8 @@ impl TerminalApp {
             self.save_process_handles(visit, comparison, ctx);
             return;
         }
-        if let Action::RevealPath(snapshot, number) = action {
-            self.reveal_process_handle(snapshot, number, ctx);
+        if let Action::RevealPath(snapshot, number, action) = action {
+            self.reveal_process_handle(snapshot, number, action, ctx);
             return;
         }
         if let Action::PathRead(ticket, result) = action {

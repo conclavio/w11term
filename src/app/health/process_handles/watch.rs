@@ -417,7 +417,7 @@ mod tests {
                 .count,
             12
         );
-        let (path_ticket, _path) = browser.reveal.begin(7);
+        let (path_ticket, _path) = browser.reveal.begin(7, reveal::PathAction::Follow);
         let location = || HandleLocation {
             directory: "/tmp".into(),
             name: Some("test.log".into()),
@@ -475,7 +475,7 @@ mod tests {
             1,
         ));
         let mut reveal = reveal::State::default();
-        let (path, mut path_canceled) = reveal.begin(7);
+        let (path, mut path_canceled) = reveal.begin(7, reveal::PathAction::Show);
         let browser = Browser {
             visit: visit.clone(),
             live: Some(LiveProcess {

@@ -1212,6 +1212,11 @@ try {
         (Get-NativeTextLabels | Where-Object { $_.Contains('Could not show FD 3 in SSH Files') -and $_.Contains('no longer resolves to the captured path') }) -and
             (Find-Element '4 of 4 handles')
     }
+    Click-ProcessView 'Follow FD 3 in SSH Files'
+    $null = Wait-Until 'a stale descriptor cannot start a log follow' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('Could not follow FD 3') -and $_.Contains('no longer resolves to the captured path') }) -and
+            (Find-Element '4 of 4 handles') -and !(Find-Element 'Log lines')
+    }
     [IO.File]::WriteAllText($pathMode, 'valid')
     Click-ProcessView 'Set baseline'
     $handles = Wait-Until 'filter the new baseline' {
@@ -1226,19 +1231,39 @@ try {
         (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
             $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
     }
-    Click-ProcessView 'Close files'
-    $null = Wait-Until 'closing Files preserves the descriptor baseline and filter' {
-        $field = Find-Element 'Filter open files and handles' $editType
-        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'working-note' -and
-            (Find-Element '1 of 4 descriptor numbers') -and (Find-Element 'Clear baseline' $button) -and
-            (Find-Element "0 added${dot}0 removed${dot}0 changed target") -and (Find-Element 'Show FD 3 in SSH Files' $button)
+    function Close-DescriptorFiles {
+        Click-ProcessView 'Close files'
+        $null = Wait-Until 'closing Files preserves the descriptor baseline and filter' {
+            $field = Find-Element 'Filter open files and handles' $editType
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'working-note' -and
+                (Find-Element '1 of 4 descriptor numbers') -and (Find-Element 'Clear baseline' $button) -and
+                (Find-Element "0 added${dot}0 removed${dot}0 changed target") -and (Find-Element 'Show FD 3 in SSH Files' $button)
+        }
     }
+    Close-DescriptorFiles
+    Click-ProcessView 'Follow FD 3 in SSH Files'
+    $null = Wait-Until 'following a verified file opens its log at the current end' {
+        $text = Read-NativeDocumentText (Find-Element 'Log lines')
+        $text -and $text.Contains('process directory fixture') -and (Find-Element 'Pause follow' $button)
+    }
+    [IO.File]::AppendAllText((Join-Path $fixture 'work area/working-note.txt'), "`nworker event after follow`n")
+    $null = Wait-Until 'the log receives a live append without a manual refresh' {
+        $text = Read-NativeDocumentText (Find-Element 'Log lines')
+        $text -and $text.Contains('worker event after follow')
+    }
+    Click-ProcessView 'Pause follow'
+    $null = Wait-Until 'following the descriptor can be paused' { Find-Element 'Follow log' $button }
+    Click-ProcessView 'Close log'
+    $null = Wait-Until 'closing the log returns to its directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and !(Find-Element 'Close log' $button)
+    }
+    Close-DescriptorFiles
     if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests) {
         throw 'Returning from Files read the descriptor snapshot again'
     }
     Click-ProcessView 'Back to process details'
     Click-ProcessView 'Back to processes'
-    $null = Wait-Until 'both Files visits preserve the original process filter' {
+    $null = Wait-Until 'all Files visits preserve the original process filter' {
         $field = Find-Element 'Filter processes' $editType
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and (Find-Element 'Inspect PID 42' $button)
     }
@@ -1315,7 +1340,7 @@ try {
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
             !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button) -and
-            !(Find-Element 'Show FD 3 in SSH Files' $button)
+            !(Find-Element 'Show FD 3 in SSH Files' $button) -and !(Find-Element 'Follow FD 3 in SSH Files' $button)
     }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $offlineFilter = Find-Element 'Filter open files and handles' $editType

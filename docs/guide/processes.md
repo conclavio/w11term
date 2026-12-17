@@ -138,6 +138,8 @@ From process details or a systemd service’s main process, choose **Open files 
 
 Use the folder icon beside a live descriptor with an absolute path to show it in SSH Files. The client rechecks the process and descriptor against the current Linux path before opening the directory or selecting the regular file in its containing folder. If the path is gone or resolves to a different object, Health keeps the snapshot visible and shows the reason.
 
+To watch an open text log, choose the play icon beside the folder. **Follow FD** checks the process and file identity again, then opens the [log viewer](logs.md) at the end of the file. After that it follows the path over SFTP. When a log rotates, the viewer picks up the new file at that path. Choose **Pause follow** to read earlier lines. Directories can only be browsed.
+
 Close Files to return to the same snapshot, filter and comparison baseline. A running descriptor watch resumes sampling when you return. Choose **Refresh open files and handles** to check for changes since you opened Files.
 
 **Open descriptors** counts the visible descriptors independently of the 256 detail rows. The count is a lower bound when the scan reaches its 65,536-descriptor limit or enumeration ends early. **Open-file limits** shows the process's soft and hard Linux limits when available. Comparisons show the change in count when both counts are complete. The JSON report preserves the count, its coverage, and both limits for each sample.
