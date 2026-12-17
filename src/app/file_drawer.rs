@@ -317,6 +317,7 @@ pub(super) struct FileDrawer {
     generation: u64,
     directory: Option<String>,
     history: FolderHistory,
+    command_visit: Option<Arc<()>>,
     bookmarks: Option<bookmarks::List>,
     search: Option<find::Panel>,
     search_focus: Option<u64>,
@@ -1792,9 +1793,19 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn begin_health_visit(&mut self) {
+    pub(super) fn begin_parent_visit(&mut self) {
+        self.command_visit = None;
         self.saved_search = None;
         self.history.begin_visit();
+    }
+
+    pub(super) fn begin_command_visit(&mut self) -> Weak<()> {
+        self.begin_parent_visit();
+        Arc::downgrade(self.command_visit.insert(Arc::new(())))
+    }
+
+    pub(super) fn command_visit(&self) -> Option<&Arc<()>> {
+        self.command_visit.as_ref()
     }
 
     fn save_search_for_reveal(&mut self) {
@@ -1804,7 +1815,7 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn back_message(&self, pane: u64, from_health: bool) -> Option<Message> {
+    pub(super) fn back_message(&self, pane: u64, has_parent: bool) -> Option<Message> {
         if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
             return None;
         }
@@ -1822,7 +1833,7 @@ impl FileDrawer {
                 return None;
             }
             FileAction::Search(pane, generation, find::Action::Restore(saved.serial))
-        } else if (!from_health || self.history.has_previous_in_visit())
+        } else if (!has_parent || self.history.has_previous_in_visit())
             && self
                 .history_target(generation, revision, direction)
                 .is_some()
@@ -2605,6 +2616,7 @@ impl FileDrawer {
 
     fn close(&mut self) {
         self.open = false;
+        self.command_visit = None;
         self.options_expanded = false;
         self.marked_downloads = None;
         self.close_search();
@@ -5216,6 +5228,7 @@ impl TerminalApp {
                     };
                     if !files.busy() {
                         files.bookmarks = None;
+                        files.command_visit = None;
                         files.open = true;
                         files.following = false;
                         self.initial_grid.set(None);
@@ -6519,7 +6532,7 @@ mod tests {
             ..Default::default()
         };
         drawer.accept_listing(None, "/prior".into(), vec![]);
-        drawer.begin_health_visit();
+        drawer.begin_parent_visit();
         drawer.accept_listing(None, "/work".into(), vec![]);
         drawer.accept_listing(None, "/work".into(), vec![]); // Refresh
         assert!(matches!(
@@ -6546,7 +6559,7 @@ mod tests {
         // A second reveal may resolve to the same folder while forward
         // history still exists. Neither it nor a failed listing should
         // make toolbar Back fall through to /prior.
-        drawer.begin_health_visit();
+        drawer.begin_parent_visit();
         assert!(matches!(
             drawer.back_message(2, true),
             Some(Message::Files(FileAction::Close(2)))

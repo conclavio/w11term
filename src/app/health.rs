@@ -1203,7 +1203,7 @@ impl TerminalApp {
             && live.session.pane_id == source.pane
             && live.files.open
         {
-            live.files.begin_health_visit();
+            live.files.begin_parent_visit();
             self.health.files_return = Some(source);
         } else {
             self.health.open = true;

@@ -33,6 +33,7 @@ pub enum ReferenceFile {
 
 pub(super) struct HistoryPage {
     pane: u64,
+    directory_visit: Option<(CommandLink, Weak<()>)>,
     setup_menu: std::cell::OnceCell<Menu>,
     setup_review: Option<setup::Review>,
     setup_return: Option<openrouter_assistance::ConversationTarget>,
@@ -53,6 +54,16 @@ pub(super) struct HistoryPage {
 }
 
 impl HistoryPage {
+    fn owns_directory_visit(&self, pane: u64, visit: &Arc<()>) -> Option<CommandLink> {
+        let (link, owner) = self.directory_visit.as_ref()?;
+        (owner.ptr_eq(&Arc::downgrade(visit))
+            && self.shows_command(pane, *link)
+            && self.browser.is_none()
+            && self.setup_review.is_none()
+            && self.save.is_none())
+        .then_some(*link)
+    }
+
     pub(super) fn back_message(&self, source_open: impl FnOnce(u64) -> bool) -> Option<Message> {
         if self.save.is_some() {
             return None;
@@ -195,6 +206,7 @@ struct SaveDraft {
 
 pub enum Action {
     Open,
+    ReturnFromFiles(u64, TabId),
     AttachOutput {
         page: TabId,
         target: openrouter_assistance::FollowUpTarget,
@@ -1227,6 +1239,7 @@ impl TerminalApp {
         let existing = self.history_tab_for_pane(pane);
         let page = Page::CommandHistory(HistoryPage {
             pane,
+            directory_visit: None,
             setup_menu: Default::default(),
             setup_review: None,
             setup_return: None,
@@ -1256,7 +1269,36 @@ impl TerminalApp {
         true
     }
 
+    pub(super) fn history_from_files(&self, live: &LiveTab) -> Option<TabId> {
+        let visit = live.files.command_visit()?;
+        let pane = live.session.pane_id;
+        let id = self.history_tab_for_pane(pane)?;
+        let Page::CommandHistory(page) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let link = page.owns_directory_visit(pane, visit)?;
+        (live.session.ssh_connection_generation() == Some(link.generation)
+            && live.session.frames.load().has_command(link))
+        .then_some(id)
+    }
+
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReturnFromFiles(pane, tab) = action {
+            if !matches!(self.toolbar_back(),
+                Some(Message::History(Action::ReturnFromFiles(source, page))) if (source, page) == (pane, tab))
+            {
+                return;
+            }
+            self.file_action(FileAction::Close(pane), ctx);
+            if matches!(self.tabs.active().map(|source| &source.page),
+                Some(Page::Terminal(live)) if live.session.pane_id == pane && !live.files.open)
+                && self.tabs.select(tab)
+            {
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
+            return;
+        }
         if let Action::AttachOutput { page, target, hit } = action {
             if self.tabs.active_id() != Some(page) {
                 return;
@@ -1666,6 +1708,24 @@ impl TerminalApp {
                     }
                     Some(DirectoryNavigation::Sftp(tab, path)) if self.tabs.select(tab) => {
                         self.file_action(FileAction::Reveal(pane, target.0, path, None), ctx);
+                        if let Some(Page::Terminal(live)) =
+                            self.tabs.get_mut(tab).map(|tab| &mut tab.page)
+                            && live.files.open
+                            && live.session.ssh_connection_generation() == Some(target.0)
+                        {
+                            let visit = live.files.begin_command_visit();
+                            if let Some(Page::CommandHistory(page)) =
+                                self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                            {
+                                page.directory_visit = Some((
+                                    CommandLink {
+                                        generation: target.0,
+                                        id: target.1,
+                                    },
+                                    visit,
+                                ));
+                            }
+                        }
                         self.sync_selection(ctx);
                         self.activate(ctx);
                     }
@@ -2345,6 +2405,7 @@ mod tests {
     fn history_page() -> HistoryPage {
         HistoryPage {
             pane: 4,
+            directory_visit: None,
             setup_menu: Default::default(),
             setup_review: None,
             setup_return: None,
@@ -2363,6 +2424,25 @@ mod tests {
             showing: None,
             comparison: None,
         }
+    }
+
+    #[test]
+    fn back_from_files_requires_the_original_history_page_visit_and_command() {
+        let mut page = history_page();
+        let link = CommandLink {
+            generation: 7,
+            id: 15,
+        };
+        let visit = Arc::new(());
+        page.directory_visit = Some((link, Arc::downgrade(&visit)));
+        assert_eq!(page.owns_directory_visit(4, &visit), Some(link));
+        assert_eq!(page.owns_directory_visit(3, &visit), None);
+        assert_eq!(page.owns_directory_visit(4, &Arc::new(())), None);
+        assert_eq!(history_page().owns_directory_visit(4, &visit), None);
+        page.selected = Some((7, 16));
+        assert_eq!(page.owns_directory_visit(4, &visit), None);
+        page.selected = Some((8, 15));
+        assert_eq!(page.owns_directory_visit(4, &visit), None);
     }
 
     #[test]

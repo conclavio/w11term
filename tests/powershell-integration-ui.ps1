@@ -178,15 +178,37 @@ try {
     }
     $field.SetFocus()
     Press-Key 0x0d
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
     $null = Wait-Until 'history preview opens after the first 8 KiB at the output match' {
-        $text = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Text)
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text) |
             Where-Object { (Find-Element 'Output page 3 of 3') -and $_.Current.Name.Contains('remote result [42]') } |
             Select-Object -First 1
     }
-    Click 'Back to search results'
+    Click 'Open command directory'
+    Wait-Focus $remote
+    $fileButton = [System.Windows.Automation.ControlType]::Button
+    $null = Wait-Until 'the working directory for the matching output opens' {
+        (Find-Element '/remote history start') -and (Find-Element 'history-proof' $fileButton)
+    }
+    Click 'reports/'
+    Click 'Open folder'
+    $null = Wait-Until 'browse a second folder from the command' {
+        Find-Element 'nested.txt' $fileButton
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'window Back returns to the command directory first' {
+        (Find-Element '/remote history start') -and (Find-Element 'history-proof' $fileButton)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back returns to the original history output page and occurrence' {
+        (Find-Element 'Output page 3 of 3') -and (Find-Element 'Back to search results' $fileButton) -and
+            !(Find-Element 'Close files' $fileButton) -and
+            ($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text) |
+                Where-Object { $_.Current.Name.Contains('remote result [42]') } | Select-Object -First 1)
+    }
+    Click 'Go back in active view'
     Wait-PickerEditor $picker 'the reopened window history'
     $null = Wait-Until 'return restores the output query, filter, and order' {
         $field = Find-Element $picker ([System.Windows.Automation.ControlType]::Edit)
@@ -227,6 +249,11 @@ try {
     $null = Wait-Until 'the original command directory opens in SFTP' {
         (Find-Element '/remote history start') -and (Find-Element 'history-proof' ([System.Windows.Automation.ControlType]::Button))
     }
+    Click 'Close files'
+    $null = Wait-Until 'closing Files explicitly leaves the terminal active' {
+        !(Find-Element 'Close files' $fileButton) -and !(Find-Element $selectedRemote)
+    }
+    Wait-Focus $remote
 
     $null = Control @('send-text','--pane',"$remote",'--no-paste','neighbor-ok')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','neighbor-ok')

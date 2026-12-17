@@ -32,8 +32,8 @@ fn reopenable(path: &str) -> bool {
 }
 
 impl FolderHistory {
-    // Files keeps its own Back/Forward history across visits. When Health
-    // opens a directory, the window Back button should only walk entries
+    // Files keeps its own Back/Forward history across visits. When another
+    // view opens a directory, window Back should only walk entries
     // added on this visit. The next successful listing sets its start,
     // even if REALPATH resolves to the already displayed directory.
     pub(super) fn begin_visit(&mut self) {
@@ -44,7 +44,7 @@ impl FolderHistory {
         self.visit_start.is_some_and(|start| self.current > start)
     }
 
-    // A revealed result may be inside a Health visit. The window Back
+    // A revealed result may be inside a visit. The window Back
     // arrow must stop at the result before walking the outer visit.
     pub(super) fn begin_search_reveal(&mut self) {
         self.search_start = None;

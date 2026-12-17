@@ -4231,6 +4231,14 @@ async fn native_powershell_shell_integration_records_history_and_completion() {
     fs::write(&trace, []).unwrap();
     let command = format!("inspect-history {} window-remote-needle", "s".repeat(132));
     fs::create_dir(remote.path().join("remote history start")).unwrap();
+    fs::create_dir(remote.path().join("remote history start/reports")).unwrap();
+    fs::write(
+        remote
+            .path()
+            .join("remote history start/reports/nested.txt"),
+        b"nested report",
+    )
+    .unwrap();
     fs::write(
         remote.path().join("remote history start/history-proof"),
         b"original folder",

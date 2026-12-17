@@ -295,10 +295,23 @@ impl TerminalApp {
                 .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
             Page::Terminal(live) if live.files.open => {
                 let pane = live.session.pane_id;
-                live.files.back_message(
-                    pane,
-                    self.files_from_health(pane, live.session.health_connection_generation()),
-                )
+                let health =
+                    self.files_from_health(pane, live.session.health_connection_generation());
+                let history = if health {
+                    None
+                } else {
+                    self.history_from_files(live)
+                };
+                let back = live.files.back_message(pane, health || history.is_some())?;
+                if let Some(tab) = history
+                    && matches!(back, Message::Files(FileAction::Close(_)))
+                {
+                    Some(Message::History(command_history::Action::ReturnFromFiles(
+                        pane, tab,
+                    )))
+                } else {
+                    Some(back)
+                }
             }
             _ => None,
         }

@@ -2292,7 +2292,7 @@ mod tests {
             ..Default::default()
         };
         drawer.accept_listing(None, "/prior".into(), vec![]);
-        drawer.begin_health_visit();
+        drawer.begin_parent_visit();
         drawer.accept_listing(None, "/work".into(), vec![]);
         drawer.search = Some(Panel::new(4, "/work".into()));
         drawer.save_search_for_reveal();
@@ -2346,7 +2346,7 @@ mod tests {
             ));
             drawer.accept_listing(None, "/work".into(), vec![]);
         }
-        drawer.begin_health_visit();
+        drawer.begin_parent_visit();
         assert!(drawer.saved_search.is_none());
         assert!(matches!(
             drawer.back_message(2, true),
