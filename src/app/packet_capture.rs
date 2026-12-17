@@ -51,6 +51,7 @@ pub enum Action {
     Open,
     Close,
     NewCapture,
+    ReturnToSource(flame_graph::Connection, u64),
     EditReview,
     Edit(Field, String),
     ListInterfaces,
@@ -320,12 +321,15 @@ struct Review {
 }
 
 impl Review {
+    fn source(&self) -> flame_graph::Connection {
+        flame_graph::Connection {
+            pane: self.pane,
+            generation: self.plan.connection_generation,
+        }
+    }
+
     fn matches(&self, active: Option<flame_graph::Connection>) -> bool {
-        active
-            == Some(flame_graph::Connection {
-                pane: self.pane,
-                generation: self.plan.connection_generation,
-            })
+        active == Some(self.source())
     }
 }
 
@@ -660,6 +664,21 @@ impl Panel {
         self.health_source.and_then(|source| source.scope)
     }
 
+    fn source_away_from(
+        &self,
+        active: Option<flame_graph::Connection>,
+    ) -> Option<flame_graph::Connection> {
+        if self.comparison.is_some() || self.pending.is_some() || self.discovery.is_some() {
+            return None;
+        }
+        let source = self.review.as_ref().map(Review::source).or_else(|| {
+            self.health_source
+                .filter(|_| self.status.is_none())
+                .map(|s| s.connection)
+        })?;
+        (active != Some(source)).then_some(source)
+    }
+
     fn is_socket_capture(&self) -> bool {
         matches!(self.capture_scope(), Some(PacketCaptureScope::Socket(_)))
     }
@@ -948,12 +967,6 @@ impl Panel {
                     "Keep up to {} files · {} bytes per file. The oldest file is replaced when the buffer fills.",
                     rotation.files, rotation.bytes_per_file
                 )));
-            }
-            if !ready && self.health_source.is_none() {
-                review_details.push(text(
-                    "stale",
-                    "Return to the reviewed SSH connection or review the selected pane.",
-                ));
             }
         }
         let mut files = Vec::new();
@@ -1334,11 +1347,33 @@ impl Panel {
             ));
         } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
+        } else if let Some(source) = self.source_away_from(active) {
+            if app.capture_source_tab(source).is_some() {
+                let epoch = app.selection_epoch;
+                let pane = source.pane;
+                bar.push(KeyedView::new(
+                    "capture-source",
+                    HyperlinkButton::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name(format!("Return to packet capture source pane {pane}"))
+                        .on_click(
+                            ctx.callback(move |_| message(Action::ReturnToSource(source, epoch))),
+                        )
+                        .content(format!("Return to source pane {pane}")),
+                ));
+            } else {
+                let hint = if self.is_socket_capture() {
+                    "The original SSH session ended. Select the socket again in Health or start a new capture."
+                } else if self.health_source.is_some() {
+                    "The original SSH session ended. Choose an interface on the current connection."
+                } else {
+                    "The original SSH session ended. Review the settings on the current connection."
+                };
+                bar.push(text("source-ended", hint));
+            }
         } else if self.stop.is_none() && self.status.is_none() {
             if active.is_none() {
                 bar.push(text("choose-pane", "Select a connected Linux SSH pane."));
-            } else if !self.can_review_from(active) {
-                bar.push(text("choose-pane", self.source_hint()));
             } else if inputs.interface.trim().is_empty() {
                 bar.push(text(
                     "choose-interface",
@@ -1771,10 +1806,33 @@ impl TerminalApp {
             .filter(|offer| offer.source == active)
     }
 
+    fn capture_source_tab(&self, source: flame_graph::Connection) -> Option<TabId> {
+        let tab = self.tab_for_pane(source.pane)?;
+        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        (live.session.health_connection_generation()? == source.generation).then_some(tab)
+    }
+
     fn packet_capture_input(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
         match action {
+            Action::ReturnToSource(source, epoch) => {
+                // A delayed click must still refer to this draft and live SSH session.
+                if epoch == self.selection_epoch
+                    && panel.source_away_from(active) == Some(source)
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && self.can_open_window_dialog()
+                    && let Some(tab) = self.capture_source_tab(source)
+                    && self.tabs.active_id() != Some(tab)
+                    && self.tabs.select(tab)
+                {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+            }
             Action::EditReview => {
                 panel.review = None;
                 panel.status = None;
