@@ -10,6 +10,7 @@ use w11term::search::{
 };
 use w11term::ssh::SshTransport;
 
+mod address;
 mod match_list;
 mod surrounding;
 use match_list::MatchList;
@@ -27,16 +28,18 @@ pub enum Scope {
     Tab,
     Pane,
     Login,
+    Address,
     Profile,
     Folder,
 }
 
-const SCOPES: [(Scope, &str); 7] = [
+const SCOPES: [(Scope, &str); 8] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
     (Scope::Pane, "This pane"),
     (Scope::Login, "This SSH login"),
+    (Scope::Address, "This SSH address"),
     (Scope::Profile, "This profile"),
     (Scope::Folder, "This folder"),
 ];
@@ -62,7 +65,7 @@ impl Scope {
         SCOPES
             .into_iter()
             .filter(|&(scope, _)| match scope {
-                Self::Login => ssh || self == scope,
+                Self::Login | Self::Address => ssh || self == scope,
                 Self::Profile => named || self == scope,
                 Self::Folder => folder || self == scope,
                 _ => true,
@@ -96,6 +99,7 @@ enum SearchRange {
     Tab(TabId),
     Pane(clipboard_paste::Origin),
     Folder(Arc<here::FolderPanes>),
+    Address(Arc<address::Panes>),
     Profile {
         name: String,
         endpoint: Option<String>,
@@ -122,7 +126,7 @@ impl SearchRange {
             Self::Profile { name, endpoint } => {
                 profile == Some((name.as_str(), endpoint.as_deref()))
             }
-            Self::Login { .. } | Self::Folder(_) => self.still_in_scope(pane),
+            Self::Login { .. } | Self::Address(_) | Self::Folder(_) => self.still_in_scope(pane),
         }
     }
 
@@ -136,6 +140,7 @@ impl SearchRange {
                     && login.pane_ids.contains(&pane)
             }
             Self::Folder(panes) => panes.includes(pane),
+            Self::Address(panes) => panes.includes(pane),
             _ => true,
         }
     }
@@ -410,6 +415,7 @@ pub(super) struct Results {
     epoch: u64,
     scope: Scope,
     pane_origin: Option<clipboard_paste::Origin>,
+    address_origin: Option<Arc<address::Origin>>,
     initial_match: Option<usize>,
     newest_first: bool,
     show_context: bool,
@@ -437,6 +443,7 @@ impl Default for Results {
             epoch: instance,
             scope: Scope::default(),
             pane_origin: None,
+            address_origin: None,
             initial_match: None,
             newest_first: false,
             show_context: false,
@@ -1154,13 +1161,25 @@ impl TerminalApp {
         }
         // Keep edits, refreshes and delayed results scoped to the same split
         // and login that opened the list, even if the connection is replaced.
-        if picker.text.scope == Scope::Pane
-            && (origin.is_none() || origin != picker.text.pane_origin)
-            && !matches!(
-                action,
-                Action::Close(_) | Action::Scope(..) | Action::Revealed(..)
-            )
-        {
+        let stale_origin = match picker.text.scope {
+            Scope::Pane => {
+                (origin.is_none() || origin != picker.text.pane_origin)
+                    && !matches!(action, Action::Revealed(..))
+            }
+            Scope::Address => picker
+                .text
+                .address_origin
+                .as_deref()
+                .is_none_or(|expected| {
+                    self.tabs
+                        .active()
+                        .and_then(address::Origin::capture)
+                        .as_ref()
+                        != Some(expected)
+                }),
+            _ => false,
+        };
+        if stale_origin && !matches!(action, Action::Close(_) | Action::Scope(..)) {
             picker.text.cancel();
             picker.text.rows.clear();
             picker.text.status = "Original pane unavailable. Close search or change scope.".into();
@@ -1191,6 +1210,14 @@ impl TerminalApp {
                 if !picker.text.revealing && scope != picker.text.scope {
                     picker.text.scope = scope;
                     picker.text.pane_origin = origin;
+                    picker.text.address_origin = if scope == Scope::Address {
+                        self.tabs
+                            .active()
+                            .and_then(address::Origin::capture)
+                            .map(Arc::new)
+                    } else {
+                        None
+                    };
                     let query = picker.query.clone();
                     self.edit_text_query(query, ctx);
                     self.focus_picker_input(0, ctx);
@@ -1257,6 +1284,12 @@ impl TerminalApp {
                             return;
                         };
                         SearchRange::Pane(origin)
+                    }
+                    Scope::Address => {
+                        let Some(origin) = picker.text.address_origin.clone() else {
+                            return;
+                        };
+                        SearchRange::Address(Arc::new(address::Panes::capture(self, origin)))
                     }
                     Scope::Folder => {
                         let Some(panes) = here::FolderPanes::capture(self) else {
@@ -1675,6 +1708,15 @@ impl TerminalApp {
         {
             return None;
         }
+        if let SearchRange::Address(panes) = range
+            && !panes.matches_target(
+                pane,
+                &live.source,
+                live.session.frames.load().connection_generation,
+            )
+        {
+            return None;
+        }
         // Splits can move and profiles can be renamed while a result is on screen.
         let key = live_profile_key(live);
         range
@@ -1821,9 +1863,12 @@ mod tests {
     #[test]
     fn search_scope_order_tracks_the_active_source_and_keeps_the_selected_scope() {
         assert_eq!(Scope::All.available(false, false, false), SCOPES[..4]);
-        assert_eq!(Scope::All.available(true, false, false), SCOPES[..5]);
-        assert_eq!(Scope::All.available(true, true, false), SCOPES[..6]);
+        assert_eq!(Scope::All.available(true, false, false), SCOPES[..6]);
+        assert_eq!(Scope::All.available(true, true, false), SCOPES[..7]);
         assert_eq!(Scope::All.available(true, true, true), SCOPES);
+        let retained = Scope::Address.available(false, false, false);
+        assert_eq!(retained[4], (Scope::Address, "This SSH address"));
+        assert_eq!(retained.len(), 5);
         let local = Scope::All.available(false, true, false);
         assert_eq!(Scope::Profile.index(&local), 4);
         assert_eq!(Scope::Profile.available(false, false, false), local);

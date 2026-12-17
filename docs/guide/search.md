@@ -64,7 +64,7 @@ To widen a search you already have open, choose the panes icon beside the arrows
 
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
 
-Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.
+Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This SSH address**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.
 
 Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. For long logs, **Newest first** searches from the bottom and retains the latest 10,000 matches per pane. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
 
@@ -72,7 +72,9 @@ Press **F8** or use the arrow beside the scope to switch between oldest and newe
 
 **This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
 
-**This profile** searches panes opened from the same named local or SSH profile in any window. It includes independent SSH logins with the same username, host and port. Other profiles at that address stay out of the results. The profile scope appears in panes with a profile, and the login scope appears in SSH panes.
+**This SSH address** searches across windows for SSH panes with the same username, host and port. It includes separate logins, different named profiles and Quick Connect sessions. Hostnames ignore ASCII case. Usernames are case-sensitive. Press **F5** to pick up new panes at that address. If the starting session is replaced, choose the scope again to search from the new session.
+
+**This profile** searches panes opened from the same named local or SSH profile in any window. It includes independent SSH logins with the same username, host and port. Other profiles at that address stay out of the results. The profile scope appears in panes with a profile. Both SSH scopes appear in SSH panes.
 
 Press **F5** or choose **Refresh** to include later output. The same pane stays highlighted if it still matches, even if its position changes. Otherwise the first remaining result is selected. Refresh leaves the terminal views alone until you open a result.
 
