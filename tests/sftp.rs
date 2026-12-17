@@ -781,7 +781,10 @@ impl server::Handler for Peer {
                 } else {
                     root.join(format!("live-log{suffix}-output"))
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                // A reader can pause and resume several times before the
+                // sidebar stops following. Keep feeding it until channel
+                // close, with a backstop for an abandoned UI test.
+                let _ = tokio::time::timeout(Duration::from_secs(120), async {
                     let mut sent = 0;
                     if docker {
                         handle

@@ -43,6 +43,15 @@ enum Lines {
 }
 
 impl Snapshot {
+    fn tail(snapshot: w11term::ssh::health::LogFollowSnapshot) -> Self {
+        Self {
+            lines: Lines::InMemory(snapshot.lines),
+            first: snapshot.first,
+            shortened: snapshot.shortened,
+            from_follow: true,
+        }
+    }
+
     pub(super) fn new(output: &str) -> Self {
         Self {
             lines: Lines::InMemory(if output.trim().is_empty() {
@@ -275,6 +284,9 @@ impl SearchHits {
 
 pub(super) struct Follow {
     stream: LogFollow,
+    // Each follow owns its own channel. Readers only see the last tail
+    // accepted by the sidebar, including its precise pause-on-match cutoff.
+    readers: tokio::sync::watch::Sender<Option<w11term::ssh::health::LogFollowSnapshot>>,
     query_ticket: Arc<()>,
     received: bool,
     filter: Option<Box<live_filter::Filter>>,
@@ -291,6 +303,7 @@ impl Follow {
         .ok();
         Self {
             stream,
+            readers: tokio::sync::watch::channel(None).0,
             query_ticket: Arc::new(()),
             received: false,
             filter: None,
@@ -472,12 +485,10 @@ impl Document {
 
     fn install_tail(&mut self, snapshot: w11term::ssh::health::LogFollowSnapshot) {
         self.disk_page = None;
-        self.snapshot = Snapshot {
-            lines: Lines::InMemory(snapshot.lines),
-            first: snapshot.first,
-            shortened: snapshot.shortened,
-            from_follow: true,
-        };
+        if let Some(follow) = &self.follow {
+            follow.readers.send_replace(Some(snapshot.clone()));
+        }
+        self.snapshot = Snapshot::tail(snapshot);
         if self.live_filter().is_none() {
             self.page_view.take();
         }
@@ -495,12 +506,12 @@ impl Document {
         // the next tick. Dropping Follow retires only its tool channels.
         if let Some((capture, byte)) = follow.stream.take_pause() {
             let line = capture.lines.len() - 1;
-            self.follow = None;
             self.follow_status = Some(format!(
                 "Paused on match · line {}",
                 capture.first + line + 1
             ));
             self.install_tail(capture);
+            self.follow = None;
             self.first = line.saturating_sub(log_text::LINE_CONTEXT);
             self.selected_line = Some(line);
             self.paused_hit = Some(Hit { line, byte });

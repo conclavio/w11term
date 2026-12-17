@@ -11,7 +11,11 @@
 
 ## Pop out a snapshot
 
-Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading. The snapshot stays fixed while the sidebar follows new events. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
+Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading and stays there by default. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
+
+If the sidebar was following a live log when you opened the reader, choose **Follow sidebar** to watch the newest 32 lines in the larger window. Both views share one SSH stream. **Pause reader** freezes only this window. Paging, editing the filter or jump field, and copying a page also pause the reader. Resuming clears the reader’s search and navigation history and catches up to the latest entries.
+
+When the original follow session stops, the reader shows **Sidebar follow ended**. A live reader keeps the final entries, including the line that triggered **Pause on next match**. A paused reader keeps its place. To follow a different log or a restarted stream, pop out a new reader.
 
 **Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position.
 

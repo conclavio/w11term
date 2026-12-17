@@ -89,7 +89,11 @@ impl Reader {
     fn log_view(&self) -> View {
         if self.error.is_some() || self.page.rows.is_empty() {
             return TextBlock::new()
-                .text(self.error.as_deref().unwrap_or("No matching lines"))
+                .text(self.error.as_deref().unwrap_or(if self.live.following() {
+                    "Waiting for live log entries…"
+                } else {
+                    "No matching lines"
+                }))
                 .foreground(if self.error.is_some() {
                     Color::rgb(255, 157, 161)
                 } else {
@@ -123,6 +127,22 @@ impl Reader {
         } else {
             TextWrapping::NoWrap
         });
+        let content = if self.live.available() || self.live.ended() {
+            // Keep the text in the same scroll container when pausing.
+            let end = if self.live.following() || self.live.ended() {
+                Grid::new()
+                    .element_ref(&self.live.end)
+                    .height(1.0)
+                    .width(1.0)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .into()
+            } else {
+                View::empty()
+            };
+            StackPanel::new().children((text, end))
+        } else {
+            text.into()
+        };
         ScrollViewer::new()
             .horizontal_scroll_bar_visibility(if self.wrap {
                 ScrollBarVisibility::Disabled
@@ -130,11 +150,13 @@ impl Reader {
                 ScrollBarVisibility::Auto
             })
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(text)
+            .content(content)
     }
 
     pub(super) fn reader_view(&self, ctx: &mut ViewContext<Self>) -> View {
-        ctx.window_title(format!("w11term · {} · Snapshot", self.source.title));
+        let following = self.live.following();
+        let mode = if following { "Live" } else { "Snapshot" };
+        ctx.window_title(format!("w11term · {} · {mode}", self.source.title));
         ctx.window_visuals(
             WindowVisuals::new()
                 .client_size(1000.0, 640.0)
@@ -185,6 +207,30 @@ impl Reader {
                         .tooltip_with(title_tools::below(label)),
                 )
         };
+        let follow = if self.live.available() {
+            let (name, glyph, tip) = if following {
+                (
+                    "Pause reader",
+                    "\u{e769}",
+                    "Pause reader and keep the sidebar following",
+                )
+            } else {
+                (
+                    "Follow sidebar",
+                    "\u{e768}",
+                    "Follow all lines from this sidebar stream · Clears search and navigation history and jumps to the latest line",
+                )
+            };
+            title_tools::button(name)
+                .on_click(ctx.callback(move |_| Edit::SetFollow(!following)))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(tip)),
+                )
+        } else {
+            View::empty()
+        };
         let header = Grid::new()
             .columns([
                 GridLength::Auto,
@@ -210,6 +256,7 @@ impl Reader {
                             Travel::Forward,
                             self.history.can_forward(),
                         ),
+                        follow,
                     )),
                 StackPanel::new().grid_column(1).spacing(2.0).children((
                     TextBlock::new()
@@ -219,6 +266,11 @@ impl Reader {
                         .text_trimming(TextTrimming::CharacterEllipsis)
                         .tooltip_with(title_tools::below(self.source.title.clone())),
                     caption(&self.summary()),
+                    if self.live.ended() {
+                        caption("Sidebar follow ended").into()
+                    } else {
+                        View::empty()
+                    },
                 )),
                 toggle,
                 Button::new()

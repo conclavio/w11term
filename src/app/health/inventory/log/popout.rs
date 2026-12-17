@@ -1,5 +1,5 @@
-//! Detached, immutable Health log reader. Keep the data alive without retaining
-//! a terminal, SSH connection or follow stream.
+//! Detached Health log reader. Follow an existing sidebar feed on request
+//! without retaining a terminal, SSH connection or cancellation handle.
 use super::*;
 use filtered::Filtered;
 use history::Location;
@@ -7,6 +7,7 @@ use history::Location;
 mod filtered;
 mod history;
 mod keys;
+mod live;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -40,7 +41,7 @@ impl Row {
 }
 
 #[derive(Clone)]
-struct Input(Arc<Source>);
+struct Input(Arc<Opening>, Option<live::Feed>);
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
@@ -48,10 +49,15 @@ impl PartialEq for Input {
     }
 }
 
+#[derive(Clone)]
 struct Source {
     title: String,
     snapshot: Snapshot,
     timestamps: TimestampFormat,
+}
+
+struct Opening {
+    source: Source,
     first: usize,
     focus: Option<usize>,
     rows: Rows,
@@ -80,10 +86,14 @@ impl Document {
         let Some(source) = self.popout_source(title) else {
             return;
         };
-        let _ = ctx.open_window(View::component::<Reader>(Input(source)));
+        let feed = self
+            .follow
+            .as_ref()
+            .map(|follow| follow.readers.subscribe());
+        let _ = ctx.open_window(View::component::<Reader>(Input(source, feed)));
     }
 
-    fn popout_source(&self, title: String) -> Option<Arc<Source>> {
+    fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
         // Preserve the exact range in the drawer, including tail pages that
         // don't start on a multiple of PAGE. Never seek on the UI thread.
         let (first, rows) = match &self.snapshot.lines {
@@ -107,10 +117,12 @@ impl Document {
         let focus = self
             .highlighted_line()
             .filter(|line| (first..first + rows.len()).contains(line));
-        Some(Arc::new(Source {
-            title,
-            snapshot: self.snapshot.clone(),
-            timestamps: self.timestamps,
+        Some(Arc::new(Opening {
+            source: Source {
+                title,
+                snapshot: self.snapshot.clone(),
+                timestamps: self.timestamps,
+            },
             first,
             focus,
             rows,
@@ -251,7 +263,8 @@ impl Read {
 
 struct Reader {
     keys: keys::Bindings,
-    source: Arc<Source>,
+    source: Source,
+    live: live::Live,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
     position: usize,
@@ -269,6 +282,8 @@ struct Reader {
 }
 
 enum Edit {
+    SetFollow(bool),
+    Poll,
     Shortcut(keys::Action),
     Filter(String),
     Regex(bool),
@@ -285,7 +300,7 @@ enum Edit {
 }
 
 impl Reader {
-    fn new(source: Arc<Source>) -> Self {
+    fn new(source: Arc<Opening>) -> Self {
         Self {
             keys: keys::Bindings::default(),
             page: Page {
@@ -297,7 +312,8 @@ impl Reader {
             },
             position: source.first,
             focus: source.focus,
-            source,
+            source: source.source.clone(),
+            live: live::Live::default(),
             query: Query::default(),
             wrap: true,
             jump: String::new(),
@@ -363,6 +379,7 @@ impl Reader {
     }
 
     fn begin(&mut self, travel: Option<Travel>) -> Arc<()> {
+        self.live.pause();
         self.travel = travel;
         self.delay = None;
         let ticket = Arc::new(());
@@ -446,6 +463,7 @@ impl Reader {
         if self.jump == value {
             return;
         }
+        self.live.pause();
         if self.travel.is_some() {
             // Drop the cancel guard and reject a late reply for an edited time.
             self.pending = None;
@@ -476,8 +494,18 @@ impl Reader {
 impl Component for Reader {
     type Input = Input;
     type Message = Edit;
-    fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        Self::new(input.0.clone())
+    fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
+        let mut reader = Self::new(input.0.clone());
+        if let Some(feed) = input.1.clone() {
+            match live::Live::attach(feed, ctx.sender()) {
+                Ok(live) => reader.live = live,
+                Err(_) => {
+                    reader.notice =
+                        Some("Could not watch the sidebar. This snapshot stays fixed.".into())
+                }
+            }
+        }
+        reader
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
@@ -490,6 +518,9 @@ impl Component for Reader {
             edit
         };
         match edit {
+            Edit::SetFollow(true) => self.resume_tail(),
+            Edit::SetFollow(false) => self.live.pause(),
+            Edit::Poll => self.poll_tail(),
             Edit::Filter(text) if self.query.text != text => {
                 self.query.text = text;
                 self.refresh(ctx);
@@ -534,6 +565,7 @@ impl Component for Reader {
                 }
             }
             Edit::Copy if self.ready() && !self.page.rows.is_empty() => {
+                self.live.pause();
                 let text = self
                     .page
                     .rows

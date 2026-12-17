@@ -1,6 +1,7 @@
 use super::*;
 
 mod history;
+mod live_feed;
 
 fn document(dropped: usize) -> Document {
     let text = (0..100)
