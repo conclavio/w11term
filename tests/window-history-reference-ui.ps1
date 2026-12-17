@@ -61,7 +61,7 @@ try {
         (Find-Element 'No matching commands in this window') -and
             !(Find-Element 'Include retained command output').Current.IsEnabled
     }
-    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here out:trace-key')
+    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here exit:0 out:trace-key')
     $null = Wait-Until 'output navigation is available for the selected SSH capture' {
         Find-Element 'Next output match' $button -Visible
     }
@@ -150,7 +150,7 @@ try {
     Click 'Back to search results'
     $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
     $null = Wait-Until 'return keeps the specific match and scoped search' {
-        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here out:trace-key' -and
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here exit:0 out:trace-key' -and
             !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
     }
     Click 'Previous output match'
@@ -337,7 +337,7 @@ try {
     }
     Wait-Focus $local
     $allWindows = 'Search command history in all windows'
-    $crossQuery = 'out:earlier'
+    $crossQuery = 'exit:5 out:earlier'
     function Open-LocalHistory {
         Run-Palette $find
         $field = Wait-PickerEditor 'Search commands across panes' 'a fresh history search'

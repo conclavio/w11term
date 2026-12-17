@@ -1,0 +1,110 @@
+use super::CompletedCommand;
+
+/// Leading metadata filters. Malformed or quoted terms remain searchable
+/// shell text. Once the command or output query begins, consume no more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Filters {
+    exit: Option<i32>,
+    min_ms: Option<u64>,
+    max_ms: Option<u64>,
+}
+
+impl Filters {
+    pub(super) fn parse(mut text: &str) -> (Self, &str) {
+        let mut filters = Self::default();
+        while let Some((next, rest)) = filters.consume(text) {
+            filters = next;
+            text = rest;
+        }
+        (filters, text)
+    }
+
+    fn consume(mut self, text: &str) -> Option<(Self, &str)> {
+        let (key, rest) = text.split_once(':')?;
+        let (value, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if key.eq_ignore_ascii_case("exit") && self.exit.is_none() {
+            self.exit = Some(value.parse().ok()?);
+        } else if key.eq_ignore_ascii_case("duration") {
+            let (op, amount) = value.split_at(value.find(|c: char| c.is_ascii_digit())?);
+            let ms = milliseconds(amount)?;
+            let (min, max) = match op {
+                ">" => (Some(ms.checked_add(1)?), None),
+                ">=" => (Some(ms), None),
+                "<" => (None, Some(ms.checked_sub(1)?)),
+                "<=" => (None, Some(ms)),
+                "" | "=" => (Some(ms), Some(ms)),
+                _ => return None,
+            };
+            if let Some(lower) = min {
+                self.min_ms = Some(self.min_ms.unwrap_or(0).max(lower));
+            }
+            if let Some(upper) = max {
+                self.max_ms = Some(self.max_ms.unwrap_or(u64::MAX).min(upper));
+            }
+        } else {
+            return None;
+        }
+        Some((self, tail.trim_start()))
+    }
+
+    pub(super) fn matches(self, entry: &CompletedCommand) -> bool {
+        self.exit.is_none_or(|code| entry.exit_code == Some(code))
+            && self
+                .min_ms
+                .is_none_or(|min| entry.timing.duration_ms.is_some_and(|ms| ms >= min))
+            && self
+                .max_ms
+                .is_none_or(|max| entry.timing.duration_ms.is_some_and(|ms| ms <= max))
+    }
+}
+
+fn milliseconds(value: &str) -> Option<u64> {
+    let (count, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit())?);
+    let scale = if unit.eq_ignore_ascii_case("ms") {
+        1
+    } else if unit.eq_ignore_ascii_case("s") {
+        1_000
+    } else if unit.eq_ignore_ascii_case("m") {
+        60_000
+    } else if unit.eq_ignore_ascii_case("h") {
+        3_600_000
+    } else {
+        return None;
+    };
+    count.parse::<u64>().ok()?.checked_mul(scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_are_checked_in_milliseconds_and_stop_at_shell_text() {
+        let (filters, rest) = Filters::parse("duration:>2s EXIT:-1 Duration:<1M out:exit:2");
+        assert_eq!(
+            filters,
+            Filters {
+                exit: Some(-1),
+                min_ms: Some(2001),
+                max_ms: Some(59999)
+            }
+        );
+        assert_eq!(rest, "out:exit:2");
+        assert_eq!(Filters::parse("duration:1h").0.min_ms, Some(3_600_000));
+        assert_eq!(Filters::parse("duration:<=0ms").0.max_ms, Some(0));
+        for input in [
+            "exit:",
+            "exit:2147483648",
+            "exit:2x",
+            "git exit:1",
+            "雪:1",
+            "duration:30",
+            "duration:5d",
+            "duration:1.2s",
+            "duration:18446744073709551615h",
+            "duration:>18446744073709551615ms",
+        ] {
+            assert_eq!(Filters::parse(input), (Filters::default(), input));
+        }
+    }
+}

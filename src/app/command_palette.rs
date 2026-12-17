@@ -2819,7 +2819,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches a prefix. :2290$ matches a suffix. !debug excludes a term. build | test matches either term.",
-                "With Fuzzy search off, use out:error to search only command output.",
+                "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
             ],
         ),
         Search::RunningCommands => (

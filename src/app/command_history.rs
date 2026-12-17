@@ -11,6 +11,7 @@ mod assistance;
 pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
+mod filters;
 mod matching_lines;
 pub(super) mod navigation;
 mod pages;
@@ -353,30 +354,35 @@ pub(super) const ORDER_OPTIONS: [(HistoryOrder, &str); 2] = [
     (HistoryOrder::Slowest, "Slowest first"),
 ];
 
-/// Literal history searches can restrict matching to the command's output.
-/// Strip the operator only at the start, after any window scope filters.
+/// Window scope comes first, then command metadata, then the text query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct HistoryTerms<'a> {
+    filters: filters::Filters,
     pub(super) text: &'a str,
     pub(super) output_only: bool,
 }
 
 impl<'a> HistoryTerms<'a> {
     fn parse(text: &'a str, fuzzy: bool) -> Self {
+        let (filters, text) = filters::Filters::parse(text);
         let prefixed = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("out:"));
         if !fuzzy && prefixed(text) {
             return Self {
+                filters,
                 text: text[4..].trim_start(),
                 output_only: true,
             };
         }
-        let text = if !fuzzy && let Some(literal) = text.strip_prefix('\'').filter(|s| prefixed(s))
-        {
+        let text = if !fuzzy
+            && let Some(literal) = text.strip_prefix('\'').filter(|s| {
+                prefixed(s) || filters::Filters::parse(s).0 != filters::Filters::default()
+            }) {
             literal
         } else {
             text
         };
         Self {
+            filters,
             text,
             output_only: false,
         }
@@ -431,9 +437,9 @@ impl HistorySearch {
     fn update_matcher(&mut self) {
         let terms = HistoryTerms::parse(&self.query, self.fuzzy);
         self.needle = terms.text.to_lowercase();
-        self.matcher = if self.fuzzy && !self.query.trim().is_empty() {
+        self.matcher = if self.fuzzy && !terms.text.trim().is_empty() {
             Some(HistoryMatcher::Command(
-                command_palette::query::Query::names_and_details(&self.query),
+                command_palette::query::Query::names_and_details(terms.text),
             ))
         } else if (self.include_output || terms.output_only)
             && !self.fuzzy
@@ -450,9 +456,11 @@ impl HistorySearch {
         let matcher = self.matcher.as_ref()?;
         let mut cache = self.cache.borrow_mut();
         if cache.history.as_ptr() != Arc::as_ptr(&frame.command_history) {
+            let filters = self.terms().filters;
             cache.entries = frame
                 .command_history
                 .iter()
+                .filter(|entry| filters.matches(entry))
                 .filter_map(|entry| {
                     let matched = match matcher {
                         HistoryMatcher::Command(pattern) => {
@@ -483,8 +491,18 @@ impl HistorySearch {
     }
 
     fn includes(&self, frame: &Snapshot, entry: &CompletedCommand, status: CommandStatus) -> bool {
-        let terms = self.terms();
+        self.matches_terms(frame, entry, status, self.terms())
+    }
+
+    fn matches_terms(
+        &self,
+        frame: &Snapshot,
+        entry: &CompletedCommand,
+        status: CommandStatus,
+        terms: HistoryTerms<'_>,
+    ) -> bool {
         status.matches(entry.exit_code)
+            && terms.filters.matches(entry)
             && if self.fuzzy {
                 self.matcher.is_none() || self.cached_match(frame, entry.id).is_some()
             } else if terms.output_only {
@@ -599,7 +617,9 @@ pub(super) fn window_history_rows(
             .frame
             .command_history
             .iter()
-            .filter(move |command| options.status.matches(command.exit_code))
+            .filter(move |command| {
+                options.status.matches(command.exit_code) && terms.filters.matches(command)
+            })
             .map(move |command| (capture, command, source_matches))
     });
     for (capture, command, source_matches) in commands {
@@ -859,12 +879,13 @@ fn history_matches<'a>(
     status: CommandStatus,
     order: HistoryOrder,
 ) -> Vec<&'a CompletedCommand> {
+    let terms = search.terms();
     let mut matches: Vec<_> = frame
         .command_history
         .iter()
         .rev()
         .map(AsRef::as_ref)
-        .filter(|entry| search.includes(frame, entry, status))
+        .filter(|entry| search.matches_terms(frame, entry, status, terms))
         .collect();
     if order == HistoryOrder::Slowest {
         matches.sort_unstable_by_key(|entry| Reverse((entry.timing.duration_ms, entry.id)));
@@ -2335,7 +2356,7 @@ impl TerminalApp {
                             116.0,
                             "Pane command history search syntax",
                             [
-                                "out:error searches only output. Check Fuzzy search for command operators.",
+                                "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
                                 "gst matches git status by letters in order.",
                                 "^git matches a prefix. 'status' matches a whole word.",
                                 "!debug excludes a term. git | cargo accepts either term.",
@@ -2612,10 +2633,37 @@ mod tests {
         };
         assert_eq!(ordered(HistoryOrder::Newest), [5, 3, 2, 1]);
         assert_eq!(ordered(HistoryOrder::Slowest), [3, 1, 2, 5]);
+        let ids = |query: &str, fuzzy| {
+            let mut search = HistorySearch {
+                query: query.to_owned(),
+                fuzzy,
+                ..Default::default()
+            };
+            search.update_matcher();
+            history_matches(&frame, &search, CommandStatus::All, HistoryOrder::Newest)
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("exit:1", false), [5, 3, 2, 1]);
+        assert_eq!(ids("duration:>=45ms exit:1 timed", false), [3, 1]);
+        assert_eq!(ids("duration:>=45ms duration:<900ms", false), [3, 1]);
+        assert_eq!(ids("duration:<=0ms", false), [2]);
+        assert_eq!(ids("duration:>45ms ^timed", true), [4]);
+        assert!(ids("exit:2", false).is_empty());
     }
 
     #[test]
     fn output_only_is_a_literal_history_operator_after_scope_filters() {
+        let terms = HistoryTerms::window("addr:here exit:2 duration:>5s out: timeout", false);
+        assert!(terms.output_only);
+        assert_eq!(terms.text, "timeout");
+        assert_eq!(HistoryTerms::parse("'exit:2", false).text, "exit:2");
+        assert_eq!(
+            HistoryTerms::parse("'duration:>1s", false).text,
+            "duration:>1s"
+        );
+        assert_eq!(HistoryTerms::parse("out:exit:2", false).text, "exit:2");
         let terms = HistoryTerms::window("ssh:here cwd:here Out: retry failed", false);
         assert!(terms.output_only);
         assert_eq!(terms.text, "retry failed");
@@ -2623,6 +2671,7 @@ mod tests {
         assert_eq!(
             HistoryTerms::window("ssh:here 'out:ready", false),
             HistoryTerms {
+                filters: Default::default(),
                 text: "out:ready",
                 output_only: false
             }
@@ -2636,6 +2685,7 @@ mod tests {
             assert_eq!(
                 HistoryTerms::parse(input, fuzzy),
                 HistoryTerms {
+                    filters: Default::default(),
                     text: input,
                     output_only: false
                 }
@@ -3022,6 +3072,11 @@ mod tests {
         let all = CommandStatus::All;
         assert_eq!(results("log | head", false, all), [(1, false)]);
         assert_eq!(results("out:logs", false, all), [(1, true)]);
+        assert_eq!(results("exit:1 out:logs", false, all), [(1, true)]);
+        assert_eq!(results("exit:0 ^git", true, all), [(2, false)]);
+        assert!(results("exit:0 out:logs", false, all).is_empty());
+        assert!(results("exit:1", false, CommandStatus::Succeeded).is_empty());
+        assert!(results("duration:>=0ms", false, all).is_empty());
         assert_eq!(results("OUT: pipeline |!", false, all), [(2, true)]);
         assert!(results("out:git", false, all).is_empty());
         assert!(results("out:/srv", false, all).is_empty());

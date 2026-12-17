@@ -46,6 +46,20 @@ try {
     $quickLabel = "Selected, timing quick${dot}exit 0"
     $slowLabel = "Selected, timing slow${dot}exit 2"
     $null = Wait-Until 'the newest command is selected by default' { Find-Element $quickLabel $button }
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Find-Element 'Search command history' $edit
+    $field.GetCurrentPattern($value).SetValue('exit:2 duration:>=200ms out:timing-started')
+    $null = Wait-Until 'pane history combines actual exit, duration and output' {
+        (Find-Element $slowLabel $button) -and !(Find-Element 'Include command output' ([System.Windows.Automation.ControlType]::CheckBox)).Current.IsEnabled -and
+            !(Find-Element "timing quick${dot}exit 0" $button)
+    }
+    (Find-Element 'Search command history' $edit).GetCurrentPattern($value).SetValue('exit:0')
+    $null = Wait-Until 'exit zero selects the successful capture' { Find-Element $quickLabel $button }
+    (Find-Element 'Search command history' $edit).GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'clearing the filter restores the failure' {
+        (Find-Element $quickLabel $button) -and (Find-Element "timing slow${dot}exit 2" $button)
+    }
     $order = Wait-Until 'command order combo' { Find-Element 'Command order' $combo }
     $order.GetCurrentPattern($expand).Expand()
     $choice = Wait-Until 'slowest-first choice' { Find-Element 'Slowest first' $listItem -Visible }
@@ -105,6 +119,35 @@ try {
             $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
             $second.Current.BoundingRectangle.Top -lt $last.Current.BoundingRectangle.Top
     }
+    $slowQuery = "addr:here duration:>=${ms}ms exit:2 timing"
+    (Find-Element 'Search commands across panes' $edit).GetCurrentPattern($value).SetValue($slowQuery)
+    $null = Wait-Until 'the exact lower duration bound includes only the slow capture' {
+        (Find-Element $slowWithDuration $button -Visible) -and
+            !(Find-Element "$quickRow    $quickDuration" $button) -and
+            !(Find-Element "$unknownRow    Duration unavailable" $button)
+    }
+    (Find-Element 'Search commands across panes' $edit).SetFocus()
+    Press-Key 0x0d
+    $null = Wait-Until 'the scoped duration search opens the correct result' {
+        (Find-Element $slowLabel $button) -and (Find-Element 'Back to search results' $button)
+    }
+    Invoke-Button (Find-Element 'Back to search results' $button)
+    $field = Wait-PickerEditor 'Search commands across panes' 'the restored duration query'
+    $null = Wait-Until 'return preserves the filters and duration order' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $slowQuery -and
+            (Find-Element $slowWithDuration $button -Visible) -and !(Find-Element "$quickRow    $quickDuration" $button)
+    }
+    $field.GetCurrentPattern($value).SetValue('duration:>=0ms')
+    $null = Wait-Until 'zero includes short commands but excludes missing timing' {
+        (Find-Element "$quickRow    $quickDuration" $button -Visible) -and
+            (Find-Element $slowWithDuration $button -Visible) -and
+            !(Find-Element "$unknownRow    Duration unavailable" $button)
+    }
+    (Find-Element 'Search commands across panes' $edit).GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'clear duration to include unknown timing again' {
+        Find-Element "$unknownRow    Duration unavailable" $button -Visible
+    }
+    (Find-Element 'Search commands across panes' $edit).SetFocus()
     Press-Key 0x76 # F7 cycles to Failed
     $null = Wait-Until 'failed history retains both failures and hides the success' {
         (Find-Element $slowWithDuration $button -Visible) -and
