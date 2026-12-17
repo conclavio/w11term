@@ -2007,7 +2007,7 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "checks paired /proc/stat evidence for a missing mpstat in the native triage report"]
+#[ignore = "checks paired /proc/stat evidence and on-demand installation help for missing mpstat"]
 async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -2029,10 +2029,25 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
             &format!("mpstat\t1000\t3000\t127\t{samples}\t{error}\t/proc/stat\n"),
         );
     fs::write(remote.path().join("triage-response"), response).unwrap();
+    fs::write(
+        remote.path().join("missing-diagnostic-tool"),
+        "mpstat sar strace",
+    )
+    .unwrap();
+    let wire = remote.path().join("keyboard-input.bin");
+    fs::write(&wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("fixture-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
     assert!(remote.path().join("triage-command").exists());
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert!(remote.path().join("diagnostic-tool-inspection").exists());
+    // PTY, triage and two explicit installation checks.
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    assert!(fs::read(wire).unwrap().is_empty());
     server.abort();
 }
 

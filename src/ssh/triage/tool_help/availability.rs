@@ -1,5 +1,5 @@
 use super::{Packages, Tool};
-use crate::ssh::triage::{Target, quote};
+use crate::ssh::triage::{PROBES, Target, quote};
 use anyhow::{Context, Result, ensure};
 use std::time::Duration;
 
@@ -22,6 +22,50 @@ pub struct DiagnosticTools {
     pub available: Vec<&'static str>,
     pub missing: Vec<&'static str>,
     pub install_commands: Vec<String>,
+    #[serde(skip)]
+    packages: Option<Packages>,
+}
+
+impl DiagnosticTools {
+    /// Resolve only reviewed triage IDs. The two network checks share sar.
+    pub fn triage_tool(probe_id: &str) -> Option<&'static str> {
+        let &(id, ..) = PROBES.iter().find(|(id, ..)| *id == probe_id)?;
+        Some(match id {
+            "sar-dev" | "sar-tcp" => "sar",
+            _ => id,
+        })
+    }
+
+    /// Find the exact local suggestion for a tool missing from this inventory.
+    pub fn install_index(&self, tool: &str) -> Option<usize> {
+        if !self.missing.contains(&tool) {
+            return None;
+        }
+        let expected = self.packages?.install_for(tool)?;
+        self.install_commands
+            .iter()
+            .position(|cmd| *cmd == expected)
+    }
+}
+
+impl Packages {
+    fn install_for(self, name: &str) -> Option<String> {
+        Some(match name {
+            "perf" => self.command(Tool::Perf),
+            "tcpdump" => self.command(Tool::Tcpdump),
+            "strace" => self.command(Tool::Strace),
+            "mpstat" | "pidstat" | "iostat" | "sar" => self.install("sysstat"),
+            "vmstat" | "free" | "top" | "uptime" => {
+                self.install(if self.installer == "apt-get install" {
+                    "procps"
+                } else {
+                    "procps-ng"
+                })
+            }
+            // dmesg can be split into different utility packages.
+            _ => return None,
+        })
+    }
 }
 
 impl Target {
@@ -64,6 +108,7 @@ fn parse(bytes: &[u8]) -> Result<DiagnosticTools> {
         available: vec![],
         missing: vec![],
         install_commands: vec![],
+        packages,
     };
     for &name in CHECKS {
         let (returned, present) = lines
@@ -84,22 +129,9 @@ fn parse(bytes: &[u8]) -> Result<DiagnosticTools> {
     ensure!(lines.next().is_none(), "{invalid}");
     if let Some(packages) = packages {
         for &name in &report.missing {
-            let command = match name {
-                "perf" => packages.command(Tool::Perf),
-                "tcpdump" => packages.command(Tool::Tcpdump),
-                "strace" => packages.command(Tool::Strace),
-                "mpstat" | "pidstat" | "iostat" | "sar" => packages.install("sysstat"),
-                "vmstat" | "free" | "top" | "uptime" => {
-                    packages.install(if packages.installer == "apt-get install" {
-                        "procps"
-                    } else {
-                        "procps-ng"
-                    })
-                }
-                // dmesg can be split into different utility packages.
-                _ => continue,
-            };
-            if !report.install_commands.contains(&command) {
+            if let Some(command) = packages.install_for(name)
+                && !report.install_commands.contains(&command)
+            {
                 report.install_commands.push(command);
             }
         }
@@ -118,6 +150,18 @@ mod tests {
             result.push_str(&format!("{name}\t{present}\n"));
         }
         result
+    }
+
+    #[test]
+    fn only_exact_triage_probe_ids_resolve_to_inventory_tools() {
+        for (id, command, _) in PROBES {
+            let name = DiagnosticTools::triage_tool(id).unwrap();
+            assert!(CHECKS.contains(&name));
+            assert_eq!(Some(name), command.split_ascii_whitespace().next());
+        }
+        for id in ["", "sar", "sar-dev ", "sar-other", "perf", "mpstat -P ALL"] {
+            assert_eq!(DiagnosticTools::triage_tool(id), None);
+        }
     }
 
     #[test]
@@ -149,6 +193,38 @@ mod tests {
                 "dnf install procps-ng"
             ]
         );
+        for inventory in [&report, &rpm] {
+            assert_eq!(inventory.install_index("strace"), Some(0));
+            for name in ["mpstat", "pidstat", "iostat", "sar"] {
+                assert_eq!(inventory.install_index(name), Some(1));
+            }
+            for name in ["free", "top"] {
+                assert_eq!(inventory.install_index(name), Some(2));
+            }
+            // Other procps programs are already available.
+            for name in ["vmstat", "uptime", "procps", "sar-dev", "stat", "sar "] {
+                assert_eq!(inventory.install_index(name), None);
+            }
+        }
+    }
+
+    #[test]
+    fn install_lookup_requires_the_complete_suggestion_and_keeps_wire_fields() {
+        let mut report =
+            parse(response("debian\tapt-get\t0", &["vmstat", "dmesg"]).as_bytes()).unwrap();
+        assert_eq!(report.install_index("dmesg"), None);
+        assert_eq!(report.install_index("vmstat"), Some(0));
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "distribution": "Debian",
+                "available": report.available,
+                "missing": ["vmstat", "dmesg"],
+                "install_commands": ["apt-get install procps"],
+            })
+        );
+        report.install_commands[0].push_str("-ng");
+        assert_eq!(report.install_index("vmstat"), None);
     }
 
     #[test]
@@ -156,6 +232,7 @@ mod tests {
         let report = parse(response("unknown\tapt-get\t0", &["perf"]).as_bytes()).unwrap();
         assert!(report.install_commands.is_empty());
         assert_eq!(report.missing, ["perf"]);
+        assert_eq!(report.install_index("perf"), None);
         assert!(report.distribution.is_none());
         let all = parse(response("debian\tapt-get\t0", &[]).as_bytes()).unwrap();
         assert_eq!(all.available, CHECKS);

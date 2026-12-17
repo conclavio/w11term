@@ -333,6 +333,7 @@ impl Panel {
         active: Option<Connection>,
         export_idle: bool,
         attachments: (View, Option<View>),
+        tool_help: Option<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
@@ -558,7 +559,7 @@ impl Panel {
                             }),
                         )),
                 ));
-                self.report_view(report, active, attachments, &mut fields, ctx);
+                self.report_view(report, active, attachments, tool_help, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
@@ -609,6 +610,7 @@ impl Panel {
         report: &TriageReport,
         active: Option<Connection>,
         attachments: (View, Option<View>),
+        tool_help: Option<KeyedView>,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -727,6 +729,7 @@ impl Panel {
                 |exit| format!("{} · Exit {exit}", status_label(sample.status)),
             ),
         ));
+        fields.extend(tool_help);
         if let Some(Focus::Finding(line)) = self.evidence_line()
             && let Some(text) = sample.stdout.text.lines().nth(line.saturating_sub(1))
         {
@@ -987,6 +990,7 @@ impl TerminalApp {
                 active,
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
+                self.triage_tool_help(ctx),
                 ctx,
             )
         };
