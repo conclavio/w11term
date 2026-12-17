@@ -2772,7 +2772,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Search open sources by message or name. Newest first.",
                 "Try is:unread type:ssh. For commands use exit:failed, exit:17 or exit:unknown.",
                 "Filter by pane:17, run:3 or local date with on:2026-12-13, before: or after:.",
-                "F9 previews command output. F6 marks read or unread. Ctrl+Shift+C copies the message.",
+                "F9 previews output. Ctrl+Enter opens command history. F6 marks read or unread. Ctrl+Shift+C copies.",
                 "Enter focuses the source without marking it read. Esc goes back.",
             ],
         ),
@@ -4223,7 +4223,11 @@ pub(super) fn view(
             history_actions,
             running_controls,
             if show_alert_output {
-                TerminalApp::alert_output_view(alert_entry.as_deref())
+                app.alert_output_view(
+                    rows.get(selected).map(|row| &row.id),
+                    alert_entry.as_deref(),
+                    ctx,
+                )
             } else {
                 View::empty()
             },

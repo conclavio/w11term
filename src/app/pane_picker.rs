@@ -39,6 +39,7 @@ pub enum CommandAction {
     CopySftpPath,
     CopyAlert,
     ToggleAlertRead,
+    ViewAlertCommand,
     FolderShell(directory_split::Destination),
     FollowLog,
     EditProfile,
@@ -467,9 +468,9 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
-            CommandAction::CopyAlert | CommandAction::ToggleAlertRead => {
-                self == Self::Commands(Search::Alerts)
-            }
+            CommandAction::CopyAlert
+            | CommandAction::ToggleAlertRead
+            | CommandAction::ViewAlertCommand => self == Self::Commands(Search::Alerts),
             CommandAction::CopySftpPath => matches!(self, Self::Commands(Search::SftpFolders(..))),
             CommandAction::FolderShell(_) => matches!(
                 self,
@@ -2368,7 +2369,9 @@ impl TerminalApp {
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
             if matches!(
                 action,
-                CommandAction::CopyAlert | CommandAction::ToggleAlertRead
+                CommandAction::CopyAlert
+                    | CommandAction::ToggleAlertRead
+                    | CommandAction::ViewAlertCommand
             ) {
                 // A delayed button click must never act on the replacement at the same index.
                 if let command_palette::CommandId::FocusAlert(arrival, target) = id
@@ -2378,7 +2381,23 @@ impl TerminalApp {
                         .get(picker.selected)
                         .is_some_and(|current| current.id == id)
                 {
-                    if action == CommandAction::CopyAlert {
+                    if action == CommandAction::ViewAlertCommand {
+                        if let w11term::events::NoticeTarget::Pane { pane, .. } = target
+                            && let Some(origin) = self.tabs.active_id()
+                            && let Some(link) = self.inbox.arrival_command(arrival, target)
+                        {
+                            let saved = attention::HistoryReturn::Search {
+                                origin,
+                                arrival,
+                                target,
+                                query: picker.query.clone(),
+                                preview: picker.alert_output,
+                            };
+                            if self.open_alert_history(pane, link, saved, ctx) {
+                                return;
+                            }
+                        }
+                    } else if action == CommandAction::CopyAlert {
                         self.copy_alert_message(arrival, target);
                     } else if self.inbox.toggle_arrival_unread(arrival, target) {
                         self.refresh_open_commands();
@@ -2776,6 +2795,27 @@ impl TerminalApp {
             Mode::Placement { .. } => PickerStage::Placement,
         }));
         self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn restore_alert_search(
+        &mut self,
+        arrival: u64,
+        target: w11term::events::NoticeTarget,
+        query: String,
+        preview: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.open_alert_search(ctx);
+        self.filter_picker(query, ctx);
+        if let Some(picker) = &mut self.picker
+            && let Some(index) =
+                picker.commands.rows.iter().position(|row| {
+                    row.id == command_palette::CommandId::FocusAlert(arrival, target)
+                })
+        {
+            picker.selected = index;
+            picker.alert_output = preview;
+        }
     }
 
     pub(super) fn toggle_alert_output(&mut self, ctx: &ComponentContext<Self>) {

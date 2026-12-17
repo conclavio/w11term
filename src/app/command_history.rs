@@ -46,6 +46,7 @@ pub(super) struct HistoryPage {
     browser: Option<Box<browser::Browser>>,
     stepping: Option<navigation::Step>,
     window_search: Option<Box<pane_picker::WindowHistoryReturn>>,
+    alert_return: Option<Box<attention::HistoryReturn>>,
     status: CommandStatus,
     order: HistoryOrder,
     feedback: String,
@@ -76,6 +77,12 @@ impl HistoryPage {
             browser.back()
         } else if self.window_search.is_some() {
             HistoryAction::ReturnToWindowSearch
+        } else if self
+            .alert_return
+            .as_deref()
+            .is_some_and(attention::HistoryReturn::available)
+        {
+            HistoryAction::ReturnToAlerts
         } else if let Some(target) = self.setup_return {
             HistoryAction::ReturnToAnalysis(target)
         } else if source_open(self.pane) {
@@ -273,6 +280,7 @@ pub enum HistoryAction {
     CancelSave((u64, u64)),
     Return,
     ReturnToWindowSearch,
+    ReturnToAlerts,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1216,6 +1224,28 @@ impl TerminalApp {
         self.open_command_history_preview(pane, target, None, None, ctx)
     }
 
+    pub(super) fn open_alert_history(
+        &mut self,
+        pane: u64,
+        link: CommandLink,
+        origin: attention::HistoryReturn,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.has_pending_history_save(pane) || !self.open_command_history(pane, Some(link), ctx)
+        {
+            return false;
+        }
+        let Some(id) = self.tabs.active_id() else {
+            return false;
+        };
+        let Some(Page::CommandHistory(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+        else {
+            return false;
+        };
+        page.alert_return = Some(Box::new(origin));
+        true
+    }
+
     pub(super) fn open_command_history_preview(
         &mut self,
         pane: u64,
@@ -1266,6 +1296,7 @@ impl TerminalApp {
             browser: None,
             stepping: None,
             window_search: window_search.map(Box::new),
+            alert_return: None,
             status: CommandStatus::All,
             order: HistoryOrder::Newest,
             feedback: String::new(),
@@ -1543,6 +1574,12 @@ impl TerminalApp {
             self.history_compare(id, pane, request, ctx);
             return;
         }
+        if matches!(action, HistoryAction::ReturnToAlerts) {
+            if let Some(saved) = history.alert_return.as_deref().cloned() {
+                self.restore_command_alert(saved, ctx);
+            }
+            return;
+        }
         if matches!(action, HistoryAction::ReturnToWindowSearch) {
             if let Some(saved) = history.window_search.as_deref().cloned() {
                 self.restore_window_history(saved, ctx);
@@ -1610,6 +1647,7 @@ impl TerminalApp {
             | HistoryAction::OutputPage(..)
             | HistoryAction::Browse(_)
             | HistoryAction::ReturnToWindowSearch
+            | HistoryAction::ReturnToAlerts
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {
                 page.search.query = query;
@@ -2448,6 +2486,7 @@ mod tests {
             browser: None,
             stepping: None,
             window_search: None,
+            alert_return: None,
             status: CommandStatus::All,
             order: HistoryOrder::Newest,
             feedback: String::new(),
@@ -2505,6 +2544,29 @@ mod tests {
             page.back_message(|_| true),
             Some(Message::History(Action::InPane(4, HistoryAction::Return)))
         ));
+    }
+
+    #[test]
+    fn history_back_follows_the_original_inbox_visit_only_while_it_is_open() {
+        let mut page = history_page();
+        let visit = Arc::new(());
+        page.alert_return = Some(Box::new(attention::HistoryReturn::Inbox {
+            tab: 17,
+            visit: Arc::downgrade(&visit),
+        }));
+        assert!(matches!(
+            page.back_message(|_| false),
+            Some(Message::History(Action::InPane(
+                4,
+                HistoryAction::ReturnToAlerts
+            )))
+        ));
+        drop(visit);
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+        assert!(page.back_message(|_| false).is_none());
     }
 
     #[test]

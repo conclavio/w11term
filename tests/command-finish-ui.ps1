@@ -273,6 +273,19 @@ try {
     }
     $filter.SetValue("exit:17 pane:$remote")
     $null = Wait-Until 'preview follows the selected alert' { $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
+    $selected = "Selected, $buildCommand $dot exit 17"
+    Invoke-Button (Wait-Until 'open full command history from alert search' { Find-Element 'Open full command output' })
+    $null = Wait-Until 'the full command is selected without marking the alert read' {
+        (Find-Element $selected) -and (Find-Element 'Attention inbox, 1 unread')
+    }
+    Invoke-Button (Wait-Until 'return from history to Find alert' { Find-Element 'Go back in active view' })
+    $editor = Wait-PickerEditor 'Search alerts' 'restore the original alert search'
+    $filter = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $null = Wait-Until 'Back restores the same filter and preview' {
+        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+        $filter.Current.Value -ceq "exit:17 pane:$remote" -and $text -and $text.Current.Name.Contains('preview-update')
+    }
+    Wait-Focus $local
     Invoke-Button (Wait-Until 'hide the alert preview' { Find-Element 'Hide alert command output' })
     $null = Wait-Until 'preview hidden again' { !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
     Press-Key 0x1b
@@ -286,12 +299,16 @@ try {
     $alertQuery.SetValue('is:unread exit:failed exit:17')
     $view = "View command $($first.id) for palette-ssh, pane $remote"
     $null = Wait-Until 'the failed command matches in the inbox' { Find-Element $view }
-    $alertQuery.SetValue('')
+    $alertQuery.SetValue('exit:17')
     Invoke-Button (Wait-Until $view { Find-Element $view })
-    $selected = "Selected, $buildCommand $dot exit 17"
     $null = Wait-Until 'older failed command selected' { Find-Element $selected }
     $null = Wait-Until 'newer success shown beside the selected command' { Find-Element "build $dot exit 0" }
     $null = Wait-Until 'command notification acknowledged' { Find-Element 'Attention inbox, 0 unread' }
+    Invoke-Button (Wait-Until 'return to the filtered inbox' { Find-Element 'Go back in active view' })
+    $field = Wait-Until 'inbox restored' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $alertQuery = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($alertQuery.Current.Value -cne 'exit:17') { throw 'Back lost the inbox filter' }
+    Invoke-Button (Wait-Until 'reopen command after returning to the inbox' { Find-Element $view })
     Invoke-Button (Wait-Until 'return from command history' { Find-Element 'Return to pane' })
     Wait-Focus $remote
 

@@ -459,6 +459,7 @@ pub enum Shortcut {
     PickerCopyAlert,
     PickerToggleAlertRead,
     PickerAlertOutput,
+    PickerViewAlertCommand,
     PickerTextStep { previous: bool },
     PickerHistoryStep { previous: bool },
     HistoryStep { page: u64, previous: bool },
@@ -2320,6 +2321,9 @@ impl State {
                         | PickerStage::RecentSftpLogs,
                         0x0d,
                     ) if modifiers() == KeyModifiers::CTRL => Shortcut::PickerPinAction,
+                    (PickerStage::Alerts, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerViewAlertCommand
+                    }
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
@@ -4234,6 +4238,11 @@ mod tests {
     #[test]
     fn text_picker_ctrl_enter_lists_matches_once_and_enter_still_reveals() {
         assert_picker_ctrl_enter(PickerStage::TextSearch, Shortcut::PickerTextList);
+    }
+
+    #[test]
+    fn alert_ctrl_enter_opens_the_capture_once_and_enter_still_focuses() {
+        assert_picker_ctrl_enter(PickerStage::Alerts, Shortcut::PickerViewAlertCommand);
     }
 
     #[test]

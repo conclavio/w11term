@@ -144,6 +144,7 @@ pub enum Action {
     ViewGroupOutput(NoticeTarget),
     BackFromGroupOutput(NoticeTarget),
     ViewCommand {
+        arrival: u64,
         pane: u64,
         sequence: u64,
     },
@@ -173,10 +174,35 @@ pub enum LoginReportAction {
 }
 
 pub(super) struct AttentionState {
+    visit: Arc<()>,
     scope: InboxScope,
     page: AttentionPage,
     filter: filter::Filter,
     row_menus: RefCell<BTreeMap<u64, Callback<String>>>,
+}
+
+#[derive(Clone)]
+pub(super) enum HistoryReturn {
+    Inbox {
+        tab: TabId,
+        visit: std::sync::Weak<()>,
+    },
+    Search {
+        origin: TabId,
+        arrival: u64,
+        target: NoticeTarget,
+        query: String,
+        preview: bool,
+    },
+}
+
+impl HistoryReturn {
+    pub(super) fn available(&self) -> bool {
+        match self {
+            Self::Inbox { visit, .. } => visit.strong_count() > 0,
+            Self::Search { .. } => true,
+        }
+    }
 }
 
 const MARK_READ: &str = "Mark as read";
@@ -338,6 +364,7 @@ impl TerminalApp {
                     return;
                 }
                 let state = AttentionState {
+                    visit: Arc::new(()),
                     scope,
                     page: AttentionPage::Inbox,
                     filter: Default::default(),
@@ -490,11 +517,27 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::ViewCommand { pane, sequence } => {
-                if let Some(link) = self.inbox.command_link(pane, sequence)
-                    && self.open_command_history(pane, Some(link), ctx)
+            Action::ViewCommand {
+                arrival,
+                pane,
+                sequence,
+            } => {
+                let target = NoticeTarget::Pane { pane, sequence };
+                if let Some(tab) = self.tabs.active_id()
+                    && let Some(Page::Attention(state)) = self.tabs.get(tab).map(|t| &t.page)
+                    && self.active_inbox_includes(target)
+                    && let Some(link) = self.inbox.arrival_command(arrival, target)
+                    && self.open_alert_history(
+                        pane,
+                        link,
+                        HistoryReturn::Inbox {
+                            tab,
+                            visit: Arc::downgrade(&state.visit),
+                        },
+                        ctx,
+                    )
                 {
-                    self.inbox.mark_read(pane, sequence);
+                    self.inbox.set_arrival_unread(arrival, target, false);
                 }
                 return;
             }
@@ -830,6 +873,7 @@ impl TerminalApp {
                                     .content(action),
                             ))
                     } else if let Some(command) = command {
+                        let saving = self.has_pending_history_save(pane);
                         Grid::new()
                             .columns([GridLength::STAR, GridLength::Auto])
                             .column_spacing(8.0)
@@ -842,10 +886,16 @@ impl TerminalApp {
                                         "View command {} for {source}, pane {pane}",
                                         command.id
                                     ))
+                                    .is_enabled(!saving)
                                     .on_click(ctx.callback(move |_| {
-                                        Message::Attention(Action::ViewCommand { pane, sequence })
+                                        Message::Attention(Action::ViewCommand { arrival, pane, sequence })
                                     }))
-                                    .content("View command"),
+                                    .content("View command")
+                                    .tooltip_with(title_tools::below(if saving {
+                                        "Finish saving the command in History first"
+                                    } else {
+                                        "Open this command and mark the alert read"
+                                    })),
                             ))
                     } else {
                         visit
@@ -987,7 +1037,43 @@ impl TerminalApp {
         if let Some(id) = self.tabs.active_id()
             && let Some(Page::Attention(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
         {
+            page.visit = Arc::new(());
             page.page = next;
+        }
+    }
+
+    pub(super) fn restore_command_alert(
+        &mut self,
+        saved: HistoryReturn,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
+        match saved {
+            HistoryReturn::Inbox { tab, visit } => {
+                if let Some(Page::Attention(state)) = self.tabs.get(tab).map(|t| &t.page)
+                    && matches!(state.page, AttentionPage::Inbox)
+                    && visit.ptr_eq(&Arc::downgrade(&state.visit))
+                    && self.tabs.select(tab)
+                {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+            }
+            HistoryReturn::Search {
+                origin,
+                arrival,
+                target,
+                query,
+                preview,
+            } => {
+                if self.tabs.select(origin) {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+                self.restore_alert_search(arrival, target, query, preview, ctx);
+            }
         }
     }
 
@@ -1305,6 +1391,7 @@ mod tests {
         };
         let offered: Arc<[FailedLogin]> = Arc::from([]);
         let mut state = AttentionState {
+            visit: Arc::new(()),
             scope: InboxScope::Window,
             page: AttentionPage::Reconnect {
                 target,

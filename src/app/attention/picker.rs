@@ -95,13 +95,20 @@ impl TerminalApp {
     }
 
     pub(in crate::app) fn alert_output_view(
+        &self,
+        id: Option<&CommandId>,
         entry: Option<&wezterm_term::CompletedCommand>,
+        ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let Some(entry) = entry else {
+        let (Some(id @ CommandId::FocusAlert(_, NoticeTarget::Pane { pane, .. })), Some(entry)) =
+            (id, entry)
+        else {
             return TextBlock::new()
                 .text("Select a command alert with retained output.")
                 .into();
         };
+        let saving = self.has_pending_history_save(*pane);
+        let id = id.clone();
         let title = entry.command.as_deref().map_or_else(
             || format!("Command {}", entry.id),
             |line| approval_text_preview(line, 180),
@@ -111,13 +118,34 @@ impl TerminalApp {
             Err(reason) => (*reason).to_owned(),
         };
         StackPanel::new().spacing(4.0).children((
-            TextBlock::new()
-                .automation_id("alert-command-title")
-                .text(format!(
-                    "{} · {title}",
-                    command_history::command_status(entry)
-                ))
-                .text_trimming(TextTrimming::CharacterEllipsis),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .automation_id("alert-command-title")
+                        .text(format!(
+                            "{} · {title}",
+                            command_history::command_status(entry)
+                        ))
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    title_tools::button("Open full command output")
+                        .grid_column(1)
+                        .height(28.0)
+                        .width(28.0)
+                        .is_enabled(!saving)
+                        .on_click(ctx.callback(move |_| {
+                            Message::PaletteChoose(
+                                id.clone(),
+                                pane_picker::CommandAction::ViewAlertCommand,
+                            )
+                        }))
+                        .content(FontIcon::new().glyph("\u{e8a7}"))
+                        .tooltip_with(title_tools::below(if saving {
+                            "Finish saving the command in History first"
+                        } else {
+                            "Open full command output · Ctrl+Enter"
+                        })),
+                )),
             ScrollViewer::new()
                 .max_height(92.0)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)

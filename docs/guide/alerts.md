@@ -16,6 +16,10 @@ Choose **Find alert** from the command palette or bind `find_alert` (unassigned 
 
 Press **F9** in **Find alert** to preview the highlighted command and the last six lines of its retained output, limited to the final 4 KiB. Move between results to compare them. The preview uses the command that triggered the alert, even after a newer command finishes. Previewing keeps your current pane active and leaves read status unchanged. Press **F9** again to hide it.
 
+In **Find alert**, press **Ctrl+Enter** on a command alert or use **Open full command output** in the preview to review its retained history. The alert keeps its read status. Toolbar **Back** returns to the original pane and restores your search. If the alert still matches, its selection and preview return too.
+
+Choosing **View command** in the inbox acknowledges the alert. Toolbar **Back** returns to the same filtered inbox while it remains open. **Return to pane** goes straight to the terminal that ran the command.
+
 In **Find alert**, press F6 to mark the selected alert read or unread. The results update in place, so you can work through `is:unread` without leaving your current pane. Ctrl+Shift+C or the copy icon copies only the message as plain text. Ctrl+C still copies selected search text. In the inbox, right-click an alert and choose **Copy message**. Copying leaves read status unchanged.
 
 Choose **Focus next unread source** or **Focus previous unread source** in the command palette to cycle through panes and SSH groups with unread alerts in this window. They follow tab and split order, wrap around and skip closed sources. Each pane appears once, even with several alerts. Focusing leaves alerts unread and sends no notification action to the server. Use **Mark current source read** to acknowledge alerts for just the focused pane or SSH group. Other splits keep their unread alerts and the inbox retains the messages. All three shortcuts start unassigned in **Settings → Keyboard**.
