@@ -77,6 +77,25 @@ pub(super) fn catalog(
         [
             link_peak(window, links, "RX", |(receive, _)| receive),
             link_peak(window, links, "TX", |(_, transmit)| transmit),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    peaks.extend(PACKET_COUNTERS.into_iter().filter_map(|(name, read)| {
+        peak(
+            window,
+            |slot| {
+                slot.packet_problem_peaks
+                    .iter()
+                    .map(|(link, &counts)| (read(counts), link))
+                    .filter(|&(value, _)| value > 0)
+                    .max_by_key(|&(value, _)| value)
+            },
+            |value, link| link_label(links, link, name, value),
+        )
+    }));
+    peaks.extend(
+        [
             disk_peak(
                 window,
                 disks,
@@ -169,20 +188,27 @@ fn link_peak(
                 .map(|(link, &rates)| (measurement(rates), link))
                 .max_by_key(|&(value, _)| value)
         },
-        |value, link| {
-            let name = display(&String::from_utf8_lossy(&link.name));
-            let mut label = format!("{direction} {name} · {}", bytes_per_second(value));
-            if links
-                .iter()
-                .any(|other| other != link && other.name == link.name)
-            {
-                label.push_str(&format!(" · Interface index {}", link.index));
-            }
-            (
-                label,
-                links.binary_search(link).ok().map(ChartSource::Network),
-            )
-        },
+        |value, link| link_label(links, link, direction, bytes_per_second(value)),
+    )
+}
+
+fn link_label(
+    links: &[network::InterfaceId],
+    link: &network::InterfaceId,
+    metric: &str,
+    value: impl std::fmt::Display,
+) -> (String, Option<ChartSource>) {
+    let name = display(&String::from_utf8_lossy(&link.name));
+    let mut label = format!("{metric} {name} · {value}");
+    if links
+        .iter()
+        .any(|other| other != link && other.name == link.name)
+    {
+        label.push_str(&format!(" · Interface index {}", link.index));
+    }
+    (
+        label,
+        links.binary_search(link).ok().map(ChartSource::Network),
     )
 }
 
@@ -350,6 +376,68 @@ mod tests {
     }
 
     #[test]
+    fn packet_jumps_skip_quiet_and_missing_values_and_find_the_latest_tied_interval_across_gaps() {
+        let links = [network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 5,
+        }];
+        let mut history = History::default();
+        let now = Instant::now();
+        let add = |history: &mut History, index: u32, counts| {
+            history.advance(now + POLL * index, 100 + u64::from(index) * 5);
+            history.add(Some(1), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            slot.network.insert(links[0].clone(), (0, 0));
+            if let Some(counts) = counts {
+                slot.packet_problem_peaks.insert(links[0].clone(), counts);
+            }
+        };
+        add(&mut history, 0, None);
+        add(&mut history, 1, Some(PacketProblems::default()));
+        let quiet = catalog(&history.window(), &links, &[]);
+        assert_eq!(
+            quiet
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Total CPU · 1%", "RX eth0 · 0 B/s", "TX eth0 · 0 B/s"]
+        );
+        add(
+            &mut history,
+            2,
+            Some(PacketProblems {
+                receive_errors: 2,
+                receive_drops: 1,
+                transmit_errors: 1,
+                transmit_drops: 3,
+            }),
+        );
+        // Slot 3 is a gap. Slot 5 has rates but no comparable counters.
+        add(
+            &mut history,
+            4,
+            Some(PacketProblems {
+                receive_errors: 2,
+                receive_drops: 7,
+                ..Default::default()
+            }),
+        );
+        add(&mut history, 5, None);
+        let peaks = catalog(&history.window(), &links, &[]);
+        assert_eq!(peaks.len(), quiet.len() + 4);
+        for (label, interval) in [
+            ("RX errors eth0 · 2", SLOTS - 2),
+            ("RX drops eth0 · 7", SLOTS - 2),
+            ("TX errors eth0 · 1", SLOTS - 4),
+            ("TX drops eth0 · 3", SLOTS - 4),
+        ] {
+            let peak = peaks.iter().find(|entry| entry.label == label).unwrap();
+            assert_eq!(peak.interval, interval);
+            assert_eq!(peak.source, Some(ChartSource::Network(0)));
+        }
+    }
+
+    #[test]
     fn identical_names_keep_the_interface_index_and_disk_sequence_on_each_peak() {
         let links = [12, 35].map(|index| network::InterfaceId {
             name: (&b"eth0"[..]).into(),
@@ -375,6 +463,14 @@ mod tests {
             let slot = history.current_slot().unwrap();
             let (rx, tx) = if i == 0 { (100, 5) } else { (25, 75) };
             slot.add_network([(link, (rx, tx))].into_iter());
+            slot.packet_problem_peaks.insert(
+                link.clone(),
+                PacketProblems {
+                    receive_errors: 1,
+                    transmit_drops: if i == 0 { 8 } else { 1 },
+                    ..Default::default()
+                },
+            );
             slot.add_block(
                 [(
                     disk,
@@ -393,6 +489,21 @@ mod tests {
             );
         }
         let peaks = catalog(&history.window(), &links, &disks);
+        for (label, source, interval) in [
+            (
+                "RX errors eth0 · 1 · Interface index 35",
+                ChartSource::Network(1),
+                SLOTS - 1,
+            ),
+            (
+                "TX drops eth0 · 8 · Interface index 12",
+                ChartSource::Network(0),
+                SLOTS - 2,
+            ),
+        ] {
+            let peak = peaks.iter().find(|entry| entry.label == label).unwrap();
+            assert_eq!((peak.interval, peak.source), (interval, Some(source)));
+        }
         for (metric, source, suffix, interval) in [
             (
                 "RX ",

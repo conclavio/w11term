@@ -360,6 +360,16 @@ try {
         (Find-Element "eth0${dot}No errors or drops") -and
             (Find-Element $packetPeak) -and (Find-Element $rxHistory)
     }
+    Click-Health "Inspect network peak${dot}eth0${dot}RX drops 7"
+    $null = Wait-Until 'live network peak selects the older spike after a quiet refresh' {
+        (Find-Element 'Recent SSH Health history') -and
+            (Find-Element "Packet drops interval history${dot}RX 7${dot}TX 3") -and
+            (Find-Element "Network interval history${dot}eth0${dot}Interface index 2${dot}RX 2.0 KiB/s${dot}TX 0 B/s")
+    }
+    Click-Health 'Return to SSH Health'
+    $null = Wait-Until 'return keeps the live interface history open' {
+        (Find-Element 'Hide history for eth0' $button) -and (Find-Element $packetPeak)
+    }
     Set-NativeExpansion 'Network' $false
     [IO.File]::WriteAllText($mode, 'sample')
     [IO.File]::WriteAllText($release, '')

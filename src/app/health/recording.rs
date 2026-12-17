@@ -490,7 +490,9 @@ impl TerminalApp {
                     && let Some(report) = self.health.recording.completed(&ticket)
                 {
                     match report {
-                        Completed::Health(report) => self.open_recorded_health_history(report, ctx),
+                        Completed::Health(report) => {
+                            self.open_recorded_health_history(report, None, ctx)
+                        }
                         Completed::Storage(report) => {
                             self.health.saved = Some(saved::ViewState::ProcessStorageHistory(
                                 process_storage_history::State::recording(ticket, report),

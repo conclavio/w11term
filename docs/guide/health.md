@@ -50,7 +50,9 @@ Choose **Show history** beside an interface to compare its last two minutes of r
 
 An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
 
-In a saved history, select a network interface on the timeline to inspect spikes alongside CPU, memory and traffic. The error and drop plots appear when the selected interface recorded an increase. You can compare two intervals or drag across a range. Older files without packet counters still show throughput.
+When a recent error or drop is still in history, expand **Network** and select **Peak at** to inspect the largest increase across all interfaces. The shortcut shows the Windows local time, interface and count. It pauses live sampling and selects the original interface and interval, even if Linux has since reused the name. **Return to SSH Health** resumes sampling.
+
+In recent or saved history, use **Jump to peak** to find the highest RX or TX error or drop count. The menu only lists counters with increases. Ties open the most recent interval. You can compare the spike with CPU, memory and traffic, pin a baseline or drag across a range. Older files without packet counters still show throughput.
 
 Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
 

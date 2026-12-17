@@ -658,6 +658,7 @@ try {
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
     }, [pscustomobject]@{
         name = 'eth1'; ifindex = 24; receive_bytes_per_second = 0; transmit_bytes_per_second = 2048
+        packet_problem_peaks = @{ receive_errors = 0; receive_drops = 7; transmit_errors = 0; transmit_drops = 0 }
     })
     $older.peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
@@ -666,6 +667,9 @@ try {
     })
     $inspection.buckets[-1].peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 8192; transmit_bytes_per_second = 0
+    }, [pscustomobject]@{
+        # The replacement reuses the name but has no packet measurements.
+        name = 'eth1'; ifindex = 25; receive_bytes_per_second = 0; transmit_bytes_per_second = 1024
     })
     $inspection.buckets[-1].peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 22
@@ -793,7 +797,7 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
-    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s${dot}Interface index 24" -VisibleItem)
     $null = Wait-Until 'the transmit peak switches the network chart without changing the disk or baseline' {
         (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
             (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
@@ -809,6 +813,28 @@ try {
     Click-HealthSnapshot 'Hide CPU cores'
     Click-HealthSnapshot 'Hide pressure stalls'
     $null = Wait-Until 'the pressure chart closes' { Find-Element 'Show pressure stalls' $button }
+    Select-NativeComboItem 'Timeline network interface' "eth1${dot}Interface index 25" -Close
+    $drops = "Packet drops interval history${dot}RX 7${dot}TX 0"
+    $null = Wait-Until 'the replacement link has no packet history from its namesake' {
+        (Find-Element "Network interval history${dot}eth1${dot}Interface index 25${dot}RX 0 B/s${dot}TX 1.0 KiB/s") -and
+            !(Find-Element $drops)
+    }
+    $jump = Get-ScrollableMenuAction 'Jump to peak' "RX drops eth1${dot}7${dot}Interface index 24" -VisibleItem
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    foreach ($metric in 'RX errors', 'TX errors', 'TX drops') {
+        if ((Find-Element "$metric eth1${dot}0${dot}Interface index 24" $menuItem) -or
+            (Find-Element "$metric eth1${dot}0${dot}Interface index 25" $menuItem) -or
+            (Find-Element "$metric eth0${dot}0" $menuItem)) {
+            throw "Jump to peak offered a zero or unavailable $metric reading"
+        }
+    }
+    Invoke-Button $jump
+    $null = Wait-Until 'the drop peak restores the earlier link, interval and packet counters' {
+        (Find-Element $drops) -and (Find-Element "Last sample in interval${dot}$olderStamp") -and
+            (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
     Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "I/O some${dot}9.75%" -VisibleItem)
     $null = Wait-Until 'the pressure peak opens its resource and preserves the pinned baseline' {
         (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%")) -and (Find-Element "Baseline${dot}$olderStamp")

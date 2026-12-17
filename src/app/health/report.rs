@@ -242,11 +242,25 @@ impl TerminalApp {
     pub(super) fn inspect_recent_health(
         &mut self,
         source: flame_graph::Connection,
+        peak: Option<Arc<resource_history::NetworkPeak>>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.health.section() != Some(Section::Overview)
             || self.health.baseline_picker.is_some()
             || self.export.pending.is_some()
+        {
+            return;
+        }
+        // A refresh may have shifted the marked column or replaced the link
+        // between drawing the shortcut and receiving the click.
+        if let Some(expected) = &peak
+            && (!self.health.resource_is_open(Resource::Network, source)
+                || self
+                    .health
+                    .reading
+                    .as_ref()
+                    .and_then(|reading| reading.network_peak.as_ref())
+                    .is_none_or(|actual| !Arc::ptr_eq(actual, expected)))
         {
             return;
         }
@@ -258,6 +272,7 @@ impl TerminalApp {
                     report,
                     timed: None,
                 }),
+                peak,
                 ctx,
             );
         }

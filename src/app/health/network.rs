@@ -6,7 +6,11 @@ use w11term::{
 
 pub(super) fn summary(reading: &Reading) -> String {
     let (Some(sample), Some(rows)) = (&reading.snapshot.network, &reading.network) else {
-        return "Network counters unavailable".into();
+        return if reading.network_peak.is_some() {
+            "Counters unavailable · Recent errors or drops".into()
+        } else {
+            "Network counters unavailable".into()
+        };
     };
     let count = rows.data.len();
     let label = if count == 1 {
@@ -20,6 +24,8 @@ pub(super) fn summary(reading: &Reading) -> String {
             "{count} {label}{coverage} · {} with errors or drops",
             rows.with_problems
         )
+    } else if reading.network_peak.is_some() {
+        format!("{count} {label}{coverage} · Recent errors or drops")
     } else {
         format!("{count} {label}{coverage}")
     }
@@ -224,26 +230,66 @@ pub(super) fn view(
     reading: &Reading,
     panel: &Panel,
     capture_idle: bool,
+    can_export: bool,
     sender: LocalSender<Message>,
 ) -> View {
-    let (Some(rows), Some(Connection { pane, generation })) = (&reading.network, panel.connection)
-    else {
-        return caption("This Linux host did not report network counters.").into();
+    let Some(Connection { pane, generation }) = panel.connection else {
+        return View::empty();
     };
-    if rows.data.is_empty() {
-        return caption("This sample contains no interface readings.").into();
-    }
     let source = flame_graph::Connection { pane, generation };
-    StackPanel::new().spacing(5.0).children((
-        caption("Traffic rates and packet counts since the previous sample"),
-        ItemsRepeater::new().virtual_source(rows.source(
-            source,
-            capture_idle,
-            panel.network_history.clone(),
-            reading.history.clone(),
-            sender,
+    let shortcut = reading
+        .network_peak
+        .clone()
+        .map_or_else(View::empty, |peak| {
+            let name = diagnostics::safe_text(&String::from_utf8_lossy(&peak.link.name));
+            let detail = format!("{name} · {} {}", peak.metric, peak.count);
+            let when = peak
+                .sampled
+                .with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string();
+            let hint = format!(
+                "Inspect peak at {when} · Interface index {} · Pauses live sampling",
+                peak.link.index
+            );
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .padding(Thickness::new(3., 2., 3., 2.))
+                .is_enabled(can_export && panel.baseline_picker.is_none())
+                .automation_name(format!("Inspect network peak · {detail}"))
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::InspectRecent(source, Some(peak.clone())))
+                }))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            FontIcon::new().glyph("\u{e9d9}"),
+                            caption(&format!("Peak at {when} · {detail}"))
+                                .text_wrapping(TextWrapping::Wrap)
+                                .grid_column(1)
+                                .tooltip_with(title_tools::below(hint)),
+                        )),
+                )
+        });
+    let current: View = match &reading.network {
+        None => caption("This Linux host did not report network counters.").into(),
+        Some(rows) if rows.data.is_empty() => {
+            caption("This sample contains no interface readings.").into()
+        }
+        Some(rows) => StackPanel::new().spacing(5.0).children((
+            caption("Traffic rates and packet counts since the previous sample"),
+            ItemsRepeater::new().virtual_source(rows.source(
+                source,
+                capture_idle,
+                panel.network_history.clone(),
+                reading.history.clone(),
+                sender,
+            )),
         )),
-    ))
+    };
+    StackPanel::new().spacing(5.0).children((shortcut, current))
 }
 
 impl TerminalApp {

@@ -8,6 +8,21 @@ use w11term::ssh::health::{
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
+type PacketCounter = (&'static str, fn(PacketProblems) -> u64);
+const PACKET_COUNTERS: [PacketCounter; 4] = [
+    ("RX errors", |p| p.receive_errors),
+    ("RX drops", |p| p.receive_drops),
+    ("TX errors", |p| p.transmit_errors),
+    ("TX drops", |p| p.transmit_drops),
+];
+
+pub struct NetworkPeak {
+    pub(super) link: network::InterfaceId,
+    pub(super) metric: &'static str,
+    pub(super) count: u64,
+    pub(super) sampled: DateTime<FixedOffset>,
+    interval: usize,
+}
 
 mod export;
 mod import;

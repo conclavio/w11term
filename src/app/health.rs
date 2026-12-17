@@ -101,7 +101,10 @@ pub enum Action {
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
-    InspectRecent(flame_graph::Connection),
+    InspectRecent(
+        flame_graph::Connection,
+        Option<Arc<resource_history::NetworkPeak>>,
+    ),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -165,6 +168,7 @@ struct Reading {
     cpu: Option<u8>,
     core_usage: Arc<[(u32, Option<u8>)]>,
     history: resource_history::Window,
+    network_peak: Option<Arc<resource_history::NetworkPeak>>,
     oom_increase: Option<w11term::ssh::health::OomIncrease>,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
@@ -724,6 +728,7 @@ impl Reading {
             previous_timestamp: previous.map(|before| before.timestamp),
             cpu: sample.total,
             core_usage: sample.cores,
+            network_peak: sample.window.network_peak().map(Arc::new),
             history: sample.window,
             oom_increase,
             mounts,
@@ -1258,7 +1263,7 @@ impl TerminalApp {
             }
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
-            Action::InspectRecent(source) => self.inspect_recent_health(source, ctx),
+            Action::InspectRecent(source, peak) => self.inspect_recent_health(source, peak, ctx),
             Action::Recording(action) => self.health_recording_action(action, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
@@ -1691,6 +1696,7 @@ impl TerminalApp {
                     health,
                     reading,
                     self.packet_capture.pending.is_none(),
+                    can_export,
                     files_allowed,
                     ctx,
                 ));
@@ -1863,7 +1869,7 @@ fn sampling_label(
             .horizontal_alignment(HorizontalAlignment::Left)
             .is_enabled(can_export && health.baseline_picker.is_none())
             .automation_name("Inspect recent SSH Health history")
-            .on_click(ctx.callback(move |_| Message::Health(Action::InspectRecent(source))))
+            .on_click(ctx.callback(move |_| Message::Health(Action::InspectRecent(source, None))))
             .content(
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR])
@@ -1901,6 +1907,7 @@ fn health_resources(
     health: &Panel,
     reading: &Reading,
     capture_idle: bool,
+    can_export: bool,
     files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
@@ -2026,7 +2033,7 @@ fn health_resources(
             Resource::Network,
             "Network",
             network::summary(reading),
-            &|| network::view(reading, health, capture_idle, ctx.sender()),
+            &|| network::view(reading, health, capture_idle, can_export, ctx.sender()),
         ),
         KeyedView::new(
             "load",

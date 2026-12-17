@@ -31,6 +31,35 @@ impl Slot {
 }
 
 impl Window {
+    // Compute once when the sample arrives, including interfaces that have
+    // since disappeared. A newer interval wins if two peaks are equal.
+    pub(in crate::app::health) fn network_peak(&self) -> Option<NetworkPeak> {
+        self.intervals()
+            .enumerate()
+            .filter_map(|(interval, (_, slot))| {
+                let slot = slot?;
+                let sampled = slot.last_sampled_at?;
+                let (link, metric, count) = slot
+                    .packet_problem_peaks
+                    .iter()
+                    .flat_map(|(id, &values)| {
+                        PACKET_COUNTERS
+                            .into_iter()
+                            .map(move |(metric, read)| (id, metric, read(values)))
+                    })
+                    .max_by_key(|&(_, _, count)| count)?;
+                (count > 0).then_some((interval, sampled, link, metric, count))
+            })
+            .max_by_key(|&(_, _, _, _, count)| count)
+            .map(|(interval, sampled, link, metric, count)| NetworkPeak {
+                interval,
+                sampled,
+                link: link.clone(),
+                metric,
+                count,
+            })
+    }
+
     pub(super) fn packet_series(
         &self,
         id: &network::InterfaceId,
@@ -83,10 +112,9 @@ impl Window {
                 ));
             }
         };
-        append("RX errors", |p| p.receive_errors);
-        append("RX drops", |p| p.receive_drops);
-        append("TX errors", |p| p.transmit_errors);
-        append("TX drops", |p| p.transmit_drops);
+        for (title, read) in PACKET_COUNTERS {
+            append(title, read);
+        }
         StackPanel::new().spacing(3.0).keyed_children(rows)
     }
 }
@@ -127,6 +155,47 @@ mod tests {
             },
         );
         history.current_slot().unwrap()
+    }
+
+    #[test]
+    fn live_shortcut_uses_the_biggest_counter_then_the_latest_interval_and_exact_link() {
+        let at = Instant::now();
+        let mut history = History::default();
+        let add = |history: &mut History, number: u32, index, errors, drops| {
+            let slot = slot(
+                history,
+                at + POLL * number,
+                100 + u64::from(number) * POLL.as_secs(),
+            );
+            slot.last_sampled_at = Some(
+                DateTime::UNIX_EPOCH.fixed_offset() + chrono::Duration::seconds(number.into()),
+            );
+            let counters = PacketProblems {
+                receive_errors: errors,
+                transmit_drops: drops,
+                ..Default::default()
+            };
+            slot.add_traffic(
+                [(
+                    &interface(index),
+                    point(PacketProblemReading::Counted(counters)),
+                )]
+                .into_iter(),
+            );
+        };
+        add(&mut history, 0, 1, 0, 0);
+        assert!(history.window().network_peak().is_none());
+        add(&mut history, 1, 1, 4, 2);
+        add(&mut history, 3, 2, 1, 4);
+        add(&mut history, 4, 3, 3, 3);
+        let peak = history.window().network_peak().unwrap();
+        assert_eq!(peak.link, interface(2));
+        assert_eq!(peak.metric, "TX drops");
+        assert_eq!(peak.count, 4);
+        assert_eq!(peak.sampled.timestamp(), 3);
+        assert_eq!(peak.interval, SLOTS - 2);
+        add(&mut history, 4 + SLOTS as u32, 3, 0, 0);
+        assert!(history.window().network_peak().is_none());
     }
 
     #[test]
