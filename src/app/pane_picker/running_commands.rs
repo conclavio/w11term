@@ -1,4 +1,5 @@
 use super::*;
+use command_history::filters::Filters;
 use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{
@@ -226,6 +227,7 @@ impl TerminalApp {
 
     pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
         let (scope, query) = Here::command_query(query, fuzzy);
+        let (duration, query) = Filters::running(query, fuzzy);
         let Some(filter) = scope.filter(self) else {
             return Vec::new();
         };
@@ -240,7 +242,14 @@ impl TerminalApp {
                 continue;
             };
             let pane = live.session.pane_id;
-            if !filter.includes_command(pane, &live.source, running.reported_directory.as_deref()) {
+            let elapsed = running.elapsed_ms();
+            if !duration.matches_elapsed(elapsed)
+                || !filter.includes_command(
+                    pane,
+                    &live.source,
+                    running.reported_directory.as_deref(),
+                )
+            {
                 continue;
             }
             let name = tab
@@ -303,7 +312,7 @@ impl TerminalApp {
                         RunningCommandTarget::new(generation, &running),
                     ),
                     label: format!("{origin} · {command}"),
-                    chord: format!("{} s", running.elapsed_ms() / 1000),
+                    chord: format!("{} s", elapsed / 1000),
                     enabled: true,
                 },
             ));
@@ -322,19 +331,22 @@ impl TerminalApp {
             return None;
         };
         let (generation, running) = live.session.running_command_snapshot()?;
-        // A new folder report can invalidate a selection between timer ticks,
-        // including while a preview or interrupt confirmation is open.
+        // A duration ceiling or new folder report can invalidate a selection
+        // between ticks, even with an interrupt confirmation open.
         if let Some(picker) = self
             .picker
             .as_ref()
             .filter(|picker| picker.mode == Mode::Commands(Search::RunningCommands))
         {
-            let (scope, _) = Here::command_query(&picker.query, picker.fuzzy_search);
-            if !scope.filter(self)?.includes_command(
-                pane,
-                &live.source,
-                running.reported_directory.as_deref(),
-            ) {
+            let (scope, query) = Here::command_query(&picker.query, picker.fuzzy_search);
+            let (duration, _) = Filters::running(query, picker.fuzzy_search);
+            if !duration.matches_elapsed(running.elapsed_ms())
+                || !scope.filter(self)?.includes_command(
+                    pane,
+                    &live.source,
+                    running.reported_directory.as_deref(),
+                )
+            {
                 return None;
             }
         }
@@ -373,9 +385,13 @@ impl TerminalApp {
         target: RunningCommandTarget,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some((id, _)) = self.running_command_session(pane, target)
-            && self.tabs.select(id)
-        {
+        let Some((id, _)) = self.running_command_session(pane, target) else {
+            self.refresh_open_commands();
+            self.refresh_running_command_output(false);
+            return;
+        };
+        self.close_picker(ctx);
+        if self.tabs.select(id) {
             self.sync_selection(ctx);
             self.activate(ctx);
         }

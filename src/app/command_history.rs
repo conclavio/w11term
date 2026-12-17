@@ -11,7 +11,7 @@ mod assistance;
 pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
-mod filters;
+pub(super) mod filters;
 mod matching_lines;
 pub(super) mod navigation;
 mod pages;

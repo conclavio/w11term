@@ -69,6 +69,36 @@ try {
     $null = Wait-Until 'the running command started in this folder on this SSH login' {
         Find-Element 'Show recent command output'
     }
+    # Derive boundaries from the live capture so startup time is irrelevant.
+    $now = (Control @('inspect','--pane',"$remote")).running_command
+    $floor = [int64]$now.elapsed_ms + 5000
+    $query.SetValue("cwd:here ssh:here duration:>=${floor}ms build")
+    $null = Wait-Until 'a short command is below the duration filter' {
+        (Find-Element 'No matching running commands started in the current folder') -and
+            !(Find-Element 'Notify when selected command finishes')
+    }
+    $null = Wait-Until 'the same command enters the time range without typing' {
+        Find-Element 'Show recent command output'
+    }
+    $now = (Control @('inspect','--pane',"$remote")).running_command
+    $ceiling = [int64]$now.elapsed_ms + 7000
+    $query.SetValue("ssh:here duration:>=${floor}ms duration:<${ceiling}ms build")
+    Press-Key 0x79 # F10
+    $button = [System.Windows.Automation.ControlType]::Button
+    $null = Wait-Until 'a command within the range can be reviewed' {
+        $item = Find-Element 'Send Ctrl+C' $button
+        $item -and $item.Current.IsEnabled
+    }
+    $null = Wait-Until 'a command outside the range cannot be interrupted' {
+        $item = Find-Element 'Send Ctrl+C' $button
+        $item -and !$item.Current.IsEnabled
+    }
+    Press-Key 0x1b
+    Wait-PickerEditor 'Search running commands' 'return from the expired interrupt review'
+    $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('cwd:here ssh:here duration:>=0ms build')
+    $null = Wait-Until 'widening the time range restores the match' { Find-Element 'Show recent command output' }
     Send-PeerOutput 'changed-folder'
     $null = Wait-Until 'changing folder hides the running command and its actions' {
         (Find-Element 'No matching running commands started in the current folder') -and
@@ -76,7 +106,7 @@ try {
     }
     $query.SetValue('ssh:here build')
     $null = Wait-Until 'the command still belongs to this login' { Find-Element 'Show recent command output' }
-    $query.SetValue('ssh:here cwd:here bld ^test@')
+    $query.SetValue('ssh:here cwd:here duration:>=0ms bld ^test@')
     Press-Key 0x75
     $null = Wait-CheckBox 'Fuzzy running command search' On
     $null = Wait-Until 'fuzzy terms still require the start folder' {
