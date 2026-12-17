@@ -240,6 +240,12 @@ mod tests {
             "Tcp: CurrEstab MaxConn InErrs RetransSegs OutSegs InSegs\nTcp: 4 -1 3 5 40 31\n";
         let text = format!("{first}{last}");
         assert_eq!(
+            super::super::observation("/proc/net/snmp", &text)
+                .unwrap()
+                .pairs,
+            [[1, 3], [2, 4]]
+        );
+        assert_eq!(
             tcp(&text).unwrap(),
             "TCP · Segments in 11 · Segments out 10 · Retransmitted 2 · Input errors 1 · stdout lines 2 and 4"
         );

@@ -16,6 +16,7 @@ pub(super) struct Observation {
     pub value: String,
     pub line: Option<usize>,
     pub subject: Option<Subject>,
+    pub pairs: Vec<[usize; 2]>,
 }
 
 pub(super) enum Subject {
@@ -29,6 +30,7 @@ impl Observation {
             value: value.into(),
             line,
             subject: None,
+            pairs: Vec::new(),
         }
     }
 
@@ -37,7 +39,13 @@ impl Observation {
             value,
             line,
             subject: Some(Subject::Withheld { measurement }),
+            pairs: Vec::new(),
         }
+    }
+
+    fn paired(mut self, pairs: impl Into<Vec<[usize; 2]>>) -> Self {
+        self.pairs = pairs.into();
+        self
     }
 }
 
@@ -101,13 +109,16 @@ pub(super) fn observation(source: &str, stdout: &str) -> Option<Observation> {
     match source {
         "/proc/stat" => cpu::summarize(stdout),
         "/proc/diskstats" => disk::summarize(stdout),
-        "/proc/vmstat" => memory::summarize(stdout).map(|value| Observation::plain(None, value)),
+        "/proc/vmstat" => memory::summarize(stdout),
         "/proc/net/dev" => network::interface(stdout).map(|pair| Observation {
             line: Some(pair.last),
+            pairs: vec![[pair.first, pair.last]],
             value: pair.description(),
             subject: Some(Subject::Interface(Box::new(pair))),
         }),
-        "/proc/net/snmp" => network::tcp(stdout).map(|value| Observation::plain(None, value)),
+        // Each TCP reading has its own header. Columns can move between snapshots.
+        "/proc/net/snmp" => network::tcp(stdout)
+            .map(|value| Observation::plain(None, value).paired([[1, 3], [2, 4]])),
         _ => None,
     }
 }

@@ -26,6 +26,14 @@ function Wait-TriageReturnLink {
     }
 }
 
+function Test-InterfaceEvidence([string[]]$Labels) {
+    # eth0 changes position. Require individual evidence rows, not a match in the full stdout block.
+    ($Labels -ccontains "Evidence${dot}sar-dev") -and
+        ($Labels -ccontains "Before${dot}Line 3") -and ($Labels -ccontains "After${dot}Line 9") -and
+        ($Labels -ccontains 'eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0') -and
+        ($Labels -ccontains 'eth0: 1100 2 0 0 0 0 0 0 2200 4 0 0 0 0 0 0')
+}
+
 function Assert-ToolIsolation([string]$PaneName) {
     $null = Wait-Until "SSH installation help and live inspection are unavailable on the $PaneName" {
         $link = Find-Element $checkName
@@ -73,13 +81,13 @@ try {
     }
     $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
     Invoke-Button (Wait-Until 'interface counter finding' { Find-Element 'Show evidence for /proc/net/dev fallback' $button })
-    $networkEvidence = "Evidence${dot}sar-dev output line 9"
     $captureName = 'Review packet capture on eth0'
-    $capture = Wait-Until 'the non-loopback delta selects the second eth0 row and preserves the sar error' {
+    $capture = Wait-Until 'the non-loopback delta identifies both eth0 readings and preserves the sar error' {
         $action = Find-Element $captureName $button
-        if ($action -and $action.Current.IsEnabled -and (Find-Element $networkEvidence) -and
-            (Find-Element "Fallback stdout${dot}Two /proc/net/dev snapshots about 2 seconds apart") -and
-            ((Get-NativeTextLabels) -match 'sar: command not found')) { $action }
+        $labels = Get-NativeTextLabels
+        if ($action -and $action.Current.IsEnabled -and (Test-InterfaceEvidence $labels) -and
+            ($labels -contains "Fallback stdout${dot}Two /proc/net/dev snapshots about 2 seconds apart") -and
+            ($labels -match 'sar: command not found')) { $action }
     }
     # Check both paths without running an install command or starting a capture.
     $missing = Join-Path $fixture 'missing-diagnostic-tool'
@@ -100,16 +108,25 @@ try {
             (Find-Element 'Review packet capture' $button).Current.IsEnabled -and !(Find-Element $copyTcpdump $button)
     }
     Invoke-Button (Wait-Until 'return from capture draft' { Find-Element 'Go back in active view' $button })
-    $null = Wait-Until 'the selected network evidence returns' {
-        (Find-Element $networkEvidence) -and (Find-Element $captureName $button)
+    $null = Wait-Until 'Back restores both eth0 readings and the capture action' {
+        (Test-InterfaceEvidence (Get-NativeTextLabels)) -and (Find-Element $captureName $button)
     }
     $null = Select-NativeComboItem 'Triage resources' 'CPU' -Close
+    Invoke-Button (Wait-Until 'CPU interval finding' { Find-Element 'Show evidence for /proc/stat fallback' $button })
+    $null = Wait-Until 'both aggregate and busiest CPU readings have their own numbered evidence rows' {
+        $labels = Get-NativeTextLabels
+        ($labels -ccontains "Evidence${dot}mpstat") -and
+            ($labels -ccontains "Before${dot}Line 1") -and ($labels -ccontains "After${dot}Line 3") -and
+            ($labels -ccontains 'cpu 1 0 0 1 0 0 0 0 0 0') -and ($labels -ccontains 'cpu 4 0 0 2 0 0 0 0 0 0') -and
+            ($labels -ccontains "Before${dot}Line 2") -and ($labels -ccontains "After${dot}Line 4") -and
+            ($labels -ccontains 'cpu0 1 0 0 1 0 0 0 0 0 0') -and ($labels -ccontains 'cpu0 4 0 0 2 0 0 0 0 0 0')
+    }
     $process = "Profile worker${dot}PID 42${dot}125.0% interval CPU"
     Invoke-Button (Wait-Until 'process interval finding' { Find-Element 'Show evidence for /proc/PID/stat fallback' $button })
     $null = Wait-Until 'measured process and source line' {
         $link = Find-Element $inspect $button
         $link -and $link.Current.IsEnabled -and (Find-Element $process $button) -and
-            (Find-Element "Evidence${dot}pidstat output line 2")
+            (Find-Element "Evidence${dot}pidstat output line 2") -and !(Find-Element "Evidence${dot}mpstat")
     }
     $null = Select-NativeComboItem 'Triage samples' "mpstat${dot}Utility missing${dot}/proc/stat" -Close
     $null = Wait-Until 'both CPU snapshots appear alongside the original mpstat failure' {

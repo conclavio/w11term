@@ -1024,6 +1024,8 @@ mod tests {
             .unwrap();
         assert_eq!(finding.peak_traffic_interface(), Some("private0"));
         assert_eq!(finding.evidence_lines().collect::<Vec<_>>(), [3, 8]);
+        assert_eq!(finding.evidence_pairs(), [[3, 8]]);
+        assert_eq!(finding.evidence_anchor(), Some(8));
         assert!(finding.measurement(Metric::InterfaceTraffic).is_none());
         // A summary lists changes only. Compare with the earlier report
         // which had no /proc/net/dev observation.

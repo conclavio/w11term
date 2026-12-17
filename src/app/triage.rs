@@ -849,20 +849,38 @@ impl Panel {
             ),
         ));
         fields.extend(tool_help);
-        if let Some(Focus::Finding(line)) = self.evidence_line()
-            && let Some(text) = sample.stdout.text.lines().nth(line.saturating_sub(1))
-        {
-            fields.push(detail(
-                "evidence-line",
-                format!("Evidence · {} output line {line}", sample.id),
-            ));
-            fields.push(KeyedView::new(
-                "evidence",
-                TextBlock::new()
-                    .text(self.sample_stdout(report, &log_text::preview(text.trim().into(), None)))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .is_text_selection_enabled(true),
-            ));
+        if let Some(Focus::Finding(line)) = self.evidence_line() {
+            let pairs = report
+                .findings
+                .iter()
+                .find(|f| f.sample_id == sample.id && f.evidence_anchor() == Some(line))
+                .map_or(&[][..], |f| f.evidence_pairs());
+            if !pairs.is_empty() {
+                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
+            }
+            let mut row = |n: usize, label: String| {
+                if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
+                    fields.push(detail(format!("evidence-label-{n}"), label));
+                    fields.push(KeyedView::new(
+                        format!("evidence-{n}"),
+                        TextBlock::new()
+                            .text(self.sample_stdout(
+                                report,
+                                &log_text::preview(text.trim().into(), None),
+                            ))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ));
+                }
+            };
+            if pairs.is_empty() {
+                row(line, format!("Evidence · {} output line {line}", sample.id));
+            } else {
+                for &[before, after] in pairs {
+                    row(before, format!("Before · Line {before}"));
+                    row(after, format!("After · Line {after}"));
+                }
+            }
         }
         for ((key, label, output), pages) in [
             ("stdout", "Output", &sample.stdout),
@@ -1572,7 +1590,7 @@ impl TerminalApp {
                         .iter()
                         .position(|sample| sample.id == finding.sample_id)
                 {
-                    panel.select_sample(sample, finding.stdout_line.map(Focus::Finding));
+                    panel.select_sample(sample, finding.evidence_anchor().map(Focus::Finding));
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {

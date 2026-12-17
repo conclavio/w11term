@@ -36,7 +36,9 @@ If you select a process in the report to prepare a CPU profile, you can switch p
 
 In a live report, choose **Network** under **Findings by resource**. Beside **Peak interface traffic**, choose **Review packet capture on eth0** (the name follows the measured device). w11term checks the interface list on the original SSH connection. If that name is missing, refresh the list or explicitly choose a different interface. A saved report only shows the evidence.
 
-If the host lacks `sar`, look for **/proc/net/dev fallback**. The shortcut uses the non-loopback interface with the largest increase in received and transmitted bytes across two readings. Choose **Show evidence** to see the second reading. The finding lists both line numbers. Idle, incomplete or invalid readings leave the shortcut hidden.
+If the host lacks `sar`, look for **/proc/net/dev fallback**. The shortcut uses the non-loopback interface with the largest increase in received and transmitted bytes across two readings. Choose **Show evidence** to see both rows for that interface, even if its position changed. Idle, incomplete or invalid readings leave the shortcut hidden.
+
+Triage also shows the before and after lines for the busiest CPU and overall CPU counters, the busiest disk, memory counters and TCP statistics when it uses paired kernel readings. Line numbers refer to the original check output. You can select and copy each reading separately.
 
 If `tcpdump` is missing, you can copy the suggested install command. After installing it on the host, refresh the interface list to continue.
 

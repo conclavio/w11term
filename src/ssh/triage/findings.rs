@@ -49,6 +49,9 @@ pub struct Finding {
     // A procfs observation is separate from the missing utility's metrics.
     #[serde(skip)]
     subject: Option<Subject>,
+    /// Matched before/after stdout lines, derived again when opening a report.
+    #[serde(skip)]
+    pairs: Vec<[usize; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
@@ -213,13 +216,23 @@ impl Finding {
             .as_deref()
     }
 
+    pub fn evidence_pairs(&self) -> &[[usize; 2]] {
+        &self.pairs
+    }
+
+    /// Keep the sample view's single focus line stable across navigation.
+    pub fn evidence_anchor(&self) -> Option<usize> {
+        self.stdout_line
+            .or_else(|| self.pairs.last().map(|pair| pair[1]))
+    }
+
     /// Include both readings when selecting evidence for a limited excerpt.
     pub fn evidence_lines(&self) -> impl Iterator<Item = usize> {
-        let first = match &self.subject {
-            Some(Subject::Interface(pair)) => Some(pair.first),
-            _ => None,
-        };
-        first.into_iter().chain(self.stdout_line)
+        self.pairs
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.stdout_line.filter(|_| self.pairs.is_empty()))
     }
 
     pub(crate) fn anonymous_value(&self) -> String {
@@ -333,7 +346,9 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                     format!("{source} fallback"),
                     observation.value,
                 );
-                summary.last_mut().expect("just added finding").subject = observation.subject;
+                let finding = summary.last_mut().expect("just added finding");
+                finding.subject = observation.subject;
+                finding.pairs = observation.pairs;
             }
             continue;
         }
@@ -389,6 +404,7 @@ fn add(
         stdout_line,
         measurement: None,
         subject: None,
+        pairs: Vec::new(),
     });
 }
 
