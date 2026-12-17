@@ -27,7 +27,11 @@ $plan = (& $ctl --pid 12345 preview-packet-capture --pane 1 --settings $settings
 & $ctl --pid 12345 capture-packets --pane 1 --settings $settings --connection-generation $plan.connection_generation --review-id $plan.review_id --output-file '.\after.pcap'
 ```
 
-Choose **Save capture report…** on a completed capture to keep a JSON report alongside the PCAP. It is available from the completed result after the SSH pane closes. The report includes the filename, byte count, SHA-256, stop reason, available packet counters, and rolling-buffer outcome. Its `reviewed` section records the verified SSH endpoint and host key fingerprint, the settings, the resolved scratch location, and the effective tcpdump arguments.
+To save a PCAP and its report in one step, select **Save JSON report alongside capture** during review. This option starts off for each new review. The JSON includes the SSH endpoint, host key fingerprint, filter, settings, scratch location and tcpdump arguments. It also records the capture filename, byte count, SHA-256, stop reason, available packet counters and rolling-buffer outcome.
+
+For `traffic.pcap`, w11term saves `traffic.pcap.json` in the same folder. If that name is taken, it tries `traffic.pcap-2.json`, then `traffic.pcap-3.json`. It verifies the report against the PCAP before linking it in Recent. If saving or verification fails, the capture remains available.
+
+Choose **Save capture report…** on a completed capture to pick another location or save a report later. This also works after the SSH pane closes.
 
 Choose **Reuse capture settings** on a completed capture or after verifying a report with recorded settings. The command fills the editable capture form and leaves the displayed capture available. Select the SSH pane for the new run, review the interface and limits, and choose a new output file to start it.
 

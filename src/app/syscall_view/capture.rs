@@ -473,6 +473,7 @@ impl TerminalApp {
                         self.remember_diagnostic_capture(
                             w11term::diagnostic_history::Kind::SyscallTrace,
                             path,
+                            None,
                             ctx,
                         );
                     }

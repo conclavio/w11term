@@ -89,6 +89,36 @@ pub enum Status {
     Unavailable(String),
 }
 
+pub(super) fn save_companion(capture: &PacketCapture) -> Status {
+    let path = match file_picker::save_companion(&capture.path, |file| capture.save_report(file)) {
+        Ok(path) => path,
+        Err(error) => {
+            return Status::Unavailable(format!(
+                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
+            ));
+        }
+    };
+    match verify_saved(capture, &path) {
+        Ok(report) => Status::Verified(path, report),
+        Err(error) => Status::Unavailable(format!(
+            "Saved the report but could not verify it · {} · {error:#}",
+            path.display()
+        )),
+    }
+}
+
+pub(super) fn verify_saved(
+    capture: &PacketCapture,
+    path: &Path,
+) -> anyhow::Result<CaptureReportVerification> {
+    let verified = verify_packet_capture_report(&capture.path, path)?;
+    anyhow::ensure!(
+        verified.sha256 == capture.sha256,
+        "The capture changed before the report could be verified."
+    );
+    Ok(verified)
+}
+
 impl Status {
     pub(super) fn verified(&self) -> Option<&CaptureReportVerification> {
         match self {

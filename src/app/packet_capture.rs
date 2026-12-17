@@ -71,6 +71,7 @@ pub enum Action {
     LimitConversationInterval(PathBuf, bool),
     Tmpfs(bool),
     Review,
+    Companion(Arc<()>, bool),
     Save,
     SaveReport,
     VerifyReport,
@@ -119,8 +120,8 @@ pub enum Outcome {
     Reviewed(u64, Box<PacketCapturePlan>),
     TcpdumpMissing(flame_graph::Connection, ToolUnavailable),
     Destination(PathBuf),
-    Saved(PacketCapture),
-    ReportSaved(PathBuf, anyhow::Result<()>),
+    Saved(PacketCapture, Option<Arc<report::Status>>),
+    ReportSaved(PathBuf, anyhow::Result<CaptureReportVerification>),
     ReportVerified(
         PathBuf,
         CaptureReportVerification,
@@ -186,20 +187,21 @@ struct SavedCaptureFile {
     path: PathBuf,
     bytes: u64,
     sha256: String,
+    report: Option<Arc<report::Status>>,
 }
 
 impl SavedCaptureFile {
-    fn open(self) -> anyhow::Result<LocalPacketCapture> {
-        LocalPacketCapture::open_verified(self.path, self.bytes, &self.sha256)
+    fn open_verified(self) -> anyhow::Result<OpenedCapture> {
+        let capture = LocalPacketCapture::open_verified(self.path, self.bytes, &self.sha256)?;
+        Ok(OpenedCapture::with_report(Arc::new(capture), self.report))
     }
-}
 
-impl From<&PacketCapture> for SavedCaptureFile {
-    fn from(capture: &PacketCapture) -> Self {
+    fn from_capture(capture: &PacketCapture, report: Option<Arc<report::Status>>) -> Self {
         Self {
             path: capture.path.clone(),
             bytes: capture.bytes,
             sha256: capture.sha256.clone(),
+            report,
         }
     }
 }
@@ -308,6 +310,8 @@ impl From<PacketCaptureOptions> for Inputs {
 struct Review {
     pane: u64,
     plan: PacketCapturePlan,
+    ticket: Arc<()>,
+    companion: bool,
 }
 
 impl Review {
@@ -566,6 +570,7 @@ impl Panel {
                     path: loaded.path().to_owned(),
                     bytes,
                     sha256: sha256.to_owned(),
+                    report: self.report.clone(),
                 });
                 self.inputs = options.into();
                 self.health_source = None;
@@ -873,6 +878,7 @@ impl Panel {
         if let Some(review) = &self.review {
             let plan = &review.plan;
             let ready = review.matches(active);
+            let ticket = review.ticket.clone();
             let limit = plan.effective_packet_limit.map_or_else(
                 || "No packet limit".into(),
                 |count| format!("Packet ceiling {count}"),
@@ -884,6 +890,20 @@ impl Panel {
                         "{}@{}:{}\nHost key {}",
                         plan.user, plan.host, plan.port, plan.host_key_fingerprint
                     ),
+                ),
+                KeyedView::new(
+                    "companion",
+                    CheckBox::new()
+                        .is_checked(review.companion)
+                        .is_enabled(idle && ready)
+                        .on_is_checked_changed(ctx.callback(move |checked| {
+                            message(Action::Companion(ticket.clone(), checked))
+                        }))
+                        .content("Save JSON report alongside capture"),
+                ),
+                text(
+                    "companion-details",
+                    "Includes SSH endpoint, filter, packet counters and SHA-256.",
                 ),
                 text(
                     "reviewed-scratch",
@@ -1793,6 +1813,14 @@ impl TerminalApp {
                 }
             }
             Action::Review => self.review_packet_capture(ctx),
+            Action::Companion(ticket, checked) => {
+                if let Some(review) = &mut panel.review
+                    && Arc::ptr_eq(&ticket, &review.ticket)
+                    && review.matches(active)
+                {
+                    review.companion = checked;
+                }
+            }
             Action::Save => self.choose_capture_file(FileChoice::Save, ctx),
             Action::SaveReport => self.save_packet_report(ctx),
             Action::VerifyReport => self.verify_packet_report(ctx),
@@ -2202,9 +2230,10 @@ impl TerminalApp {
                     Arc::clone(capture),
                     panel.report.clone(),
                 )),
-                LoadedCapture::Captured(capture) => {
-                    Err((SavedCaptureFile::from(capture), panel.report.clone()))
-                }
+                LoadedCapture::Captured(capture) => Err(SavedCaptureFile::from_capture(
+                    capture,
+                    panel.report.clone(),
+                )),
             })
         } else {
             None
@@ -2219,15 +2248,12 @@ impl TerminalApp {
                 FileChoice::Compare => {
                     let before = match before.context("Open a before capture first")? {
                         Ok(before) => before,
-                        Err((source, report)) => {
-                            let capture = if report.is_some() {
-                                source.open()
-                            } else {
-                                LocalPacketCapture::open(source.path)
-                            }
-                            .context("Opening the before capture")?;
-                            OpenedCapture::with_report(Arc::new(capture), report)
+                        Err(source) => if source.report.is_some() {
+                            source.open_verified()
+                        } else {
+                            LocalPacketCapture::open(source.path).map(OpenedCapture::plain)
                         }
+                        .context("Opening the before capture")?,
                     };
                     compare_captures(before, file.path.into(), ComparisonSource::CurrentBaseline)?
                 }
@@ -2267,7 +2293,7 @@ impl TerminalApp {
                 return Ok(None);
             };
             capture.save_report(&file.path)?;
-            let verification = verify_packet_capture_report(&capture.path, &file.path).map(|_| ());
+            let verification = report::verify_saved(&capture, &file.path);
             Ok(Some(Outcome::ReportSaved(file.path, verification)))
         });
     }
@@ -2280,13 +2306,15 @@ impl TerminalApp {
         let Some(LoadedCapture::Captured(repeated)) = &panel.loaded else {
             return;
         };
-        let repeated = SavedCaptureFile::from(repeated);
+        let repeated = SavedCaptureFile::from_capture(repeated, panel.report.clone());
         let ticket = panel.begin("Comparing the original and repeated captures…");
         work(ctx, ticket, move || {
-            let before =
-                OpenedCapture::plain(original.open().context("Opening the original capture")?);
-            let after =
-                OpenedCapture::plain(repeated.open().context("Opening the repeated capture")?);
+            let before = original
+                .open_verified()
+                .context("Opening the original capture")?;
+            let after = repeated
+                .open_verified()
+                .context("Opening the repeated capture")?;
             Ok(Some(build_capture_comparison(
                 before,
                 after,
@@ -2354,10 +2382,16 @@ impl TerminalApp {
         self.diagnostic_control.finish(&ticket, &result);
         if let Some(activity) = &mut panel.activity {
             activity.finish(&ticket, &result, |outcome| match outcome {
-                Outcome::Saved(capture) => Some(format!(
-                    "Saved packet capture\n{}\n{}",
+                Outcome::Saved(capture, report) => Some(format!(
+                    "Saved packet capture\n{}\n{}{}",
                     stop_reason(capture.stop_reason),
                     capture.path.display(),
+                    match report.as_deref() {
+                        Some(report::Status::Verified(path, _)) =>
+                            format!("\nVerified report · {}", path.display()),
+                        Some(report::Status::Unavailable(warning)) => format!("\n{warning}"),
+                        None => String::new(),
+                    },
                 )),
                 _ => None,
             });
@@ -2366,29 +2400,48 @@ impl TerminalApp {
             Ok(Some(Outcome::TcpdumpMissing(source, help))) => panel.missing_tcpdump(source, help),
             Ok(Some(Outcome::Reviewed(pane, plan))) => {
                 panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
-                panel.review = Some(Review { pane, plan: *plan })
+                panel.review = Some(Review {
+                    pane,
+                    plan: *plan,
+                    ticket,
+                    companion: false,
+                })
             }
             Ok(Some(Outcome::Destination(path))) if panel.open => {
                 self.save_packet_capture(path, ctx)
             }
-            Ok(Some(Outcome::Saved(capture))) => {
+            Ok(Some(Outcome::Saved(capture, report))) => {
                 let path = capture.path.clone();
                 panel.loaded = Some(LoadedCapture::Captured(capture));
-                panel.report = None;
+                let verified = match report.as_deref() {
+                    Some(report::Status::Verified(path, _)) => Some(path.clone()),
+                    _ => None,
+                };
+                panel.report = report;
                 panel.repeat_original = panel.repeat_draft.take();
                 panel.comparison = None;
                 panel.review = None;
                 panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
-                panel.status = Some("Saved packet capture".into());
-                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, ctx);
+                panel.status = Some(
+                    match panel.report.as_deref() {
+                        Some(report::Status::Unavailable(_)) => {
+                            "Saved packet capture · Check the report warning"
+                        }
+                        _ => "Saved packet capture",
+                    }
+                    .into(),
+                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, verified, ctx);
             }
             Ok(Some(Outcome::ReportSaved(path, verification))) => {
                 let saved = format!("Saved packet capture report · {}", path.display());
                 match verification {
-                    Ok(()) => {
+                    Ok(verified) => {
                         panel.status = Some(saved);
-                        if let Some(capture) = &panel.loaded {
-                            let capture = capture.path().to_owned();
+                        if let Some(LoadedCapture::Captured(capture)) = &panel.loaded {
+                            let capture = capture.path.clone();
+                            panel.report =
+                                Some(Arc::new(report::Status::Verified(path.clone(), verified)));
                             self.remember_diagnostic_file(
                                 ArtifactKind::PacketCapture,
                                 capture,
@@ -2454,7 +2507,12 @@ impl TerminalApp {
                     excerpt.packets,
                     excerpt.path.display()
                 ));
-                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, excerpt.path, ctx);
+                self.remember_diagnostic_capture(
+                    ArtifactKind::PacketCapture,
+                    excerpt.path,
+                    None,
+                    ctx,
+                );
             }
             Ok(Some(Outcome::Compared {
                 comparison,
@@ -2541,10 +2599,10 @@ impl TerminalApp {
                 .triage_session()
                 .context("Select the reviewed SSH pane")?
                 .triage_target()?;
-            Ok((target, review.pane, review.plan.clone()))
+            Ok((target, review.pane, review.plan.clone(), review.companion))
         })();
         let panel = &mut self.packet_capture;
-        let (target, pane, plan) = match result {
+        let (target, pane, plan, companion) = match result {
             Ok(job) => job,
             Err(error) => {
                 panel.status = Some(format!("{error:#}"));
@@ -2565,9 +2623,10 @@ impl TerminalApp {
         let stop = CaptureStop::default();
         panel.stop = Some(stop.clone());
         work(ctx, ticket, move || {
-            target
-                .save_packet_capture_with_stop_blocking(pane, plan, path, stop)
-                .map(|capture| Some(Outcome::Saved(capture)))
+            let capture = target.save_packet_capture_with_stop_blocking(pane, plan, path, stop)?;
+            // A report failure must never discard the verified PCAP.
+            let report = companion.then(|| Arc::new(report::save_companion(&capture)));
+            Ok(Some(Outcome::Saved(capture, report)))
         });
     }
 }

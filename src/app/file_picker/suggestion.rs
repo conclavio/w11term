@@ -6,8 +6,10 @@ use std::{
     ffi::{OsStr, OsString},
     io::ErrorKind,
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+const MAX_NAMES: u32 = 1000;
 
 pub(super) struct Suggestion {
     first: OsString,
@@ -37,7 +39,20 @@ impl Suggestion {
     }
 
     fn new(name: &OsStr, time: chrono::NaiveDateTime) -> Self {
-        let first = append_suffix(name, &time.format("-%y%m%d_%H%M").to_string());
+        Self::from_first(append_suffix(
+            name,
+            &time.format("-%y%m%d_%H%M").to_string(),
+        ))
+    }
+
+    // Keep the capture's own name, including its timestamp and extension.
+    pub(super) fn companion(capture: &Path) -> Self {
+        let mut name = capture.file_name().unwrap_or_default().to_os_string();
+        name.push(".json");
+        Self::from_first(name)
+    }
+
+    fn from_first(first: OsString) -> Self {
         Self {
             displayed: RefCell::new(first.clone()),
             first,
@@ -83,12 +98,7 @@ impl Suggestion {
         }
         // Bound the work on the dialog thread. Count directories and dangling
         // links as occupied. The actual writer still decides whether it may save.
-        for number in 1..=1000 {
-            let candidate = if number == 1 {
-                self.first.clone()
-            } else {
-                append_suffix(&self.first, &format!("-{number}"))
-            };
+        for candidate in self.candidates() {
             match folder.join(&candidate).symlink_metadata() {
                 Ok(_) => continue,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -99,6 +109,39 @@ impl Suggestion {
         }
         None
     }
+
+    fn candidates(&self) -> impl Iterator<Item = OsString> + '_ {
+        std::iter::once(self.first.clone())
+            .chain((2..=MAX_NAMES).map(|n| append_suffix(&self.first, &format!("-{n}"))))
+    }
+}
+
+/// Use the same names as Save As. The writer must publish without replacing
+/// an existing file, including one created after the directory check.
+pub(in crate::app) fn save_companion(
+    capture: &Path,
+    write_new: impl Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<PathBuf> {
+    for name in Suggestion::companion(capture).candidates() {
+        let path = capture.with_file_name(name);
+        match path.symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        match write_new(&path) {
+            Ok(()) => return Ok(path),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == ErrorKind::AlreadyExists) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    anyhow::bail!("No unused report name beside the capture")
 }
 
 #[cfg(test)]
@@ -123,6 +166,35 @@ mod tests {
             ("session", "session-260103_0405"),
         ] {
             assert_eq!(suggestion(name).first, expected);
+        }
+    }
+
+    #[test]
+    fn companion_reports_keep_capture_names_and_skip_collisions_even_at_publish_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        for capture in ["packet-capture-260103_0405.pcap", "Δ.strace", "cpu.folded"] {
+            let path = folder.join(capture);
+            let report = Suggestion::companion(&path);
+            let original = format!("{capture}.json");
+            assert_eq!(report.first, original.as_str());
+            std::fs::write(folder.join(&original), b"first").unwrap();
+            let second = report.replacement(folder, original.as_ref()).unwrap();
+            assert_eq!(second, format!("{capture}-2.json").as_str());
+            let saved = save_companion(&path, |candidate| {
+                if candidate.ends_with(&second) {
+                    std::fs::write(candidate, b"racing writer")?;
+                }
+                std::fs::File::create_new(candidate)?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(saved, folder.join(format!("{capture}-3.json")));
+            assert_eq!(std::fs::read(folder.join(&original)).unwrap(), b"first");
+            assert_eq!(
+                std::fs::read(folder.join(&second)).unwrap(),
+                b"racing writer"
+            );
         }
     }
 

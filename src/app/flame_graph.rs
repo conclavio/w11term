@@ -1545,7 +1545,7 @@ impl TerminalApp {
                         panel.load(profile, path.clone(), Some(capture));
                         panel.capture = None;
                         panel.status = Some("Captured CPU profile".into());
-                        self.remember_diagnostic_capture(ArtifactKind::CpuProfile, path, ctx);
+                        self.remember_diagnostic_capture(ArtifactKind::CpuProfile, path, None, ctx);
                     }
                     Ok(Some(Outcome::Destination(recording))) => {
                         self.start_cpu_capture(*recording, ctx);

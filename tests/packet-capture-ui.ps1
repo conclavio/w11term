@@ -19,6 +19,7 @@ $invalidCapture = Join-Path $State 'not a capture.pcap'
 $viewer = Join-Path $State 'Fixture Wireshark.exe'
 $startMarker = [IO.File]::ReadAllText((Join-Path $State 'pcap-start-marker'))
 $saveLabel = 'Capture and save' + [char]0x2026
+$autoReport = 'Save JSON report alongside capture'
 $reuseLabel = 'Reuse capture settings'
 $verifyReportLabel = 'Verify capture report' + [char]0x2026
 $repeatCompareLabel = 'Compare with original capture'
@@ -255,6 +256,35 @@ function Select-CaptureReport([string]$Path, [string]$Suggested) {
             [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'verify the selected report' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+function Read-LinkedCaptureReport([string]$CapturePath, [string]$ReportPath, [string]$Fingerprint) {
+    $null = Wait-Until "recent capture is associated with $ReportPath" {
+        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $entry = $history.entries | Where-Object {
+            $_.kind -eq 'packet-capture' -and $_.paths.Count -eq 1 -and
+                [FixtureDialog]::SameFile($_.paths[0], $CapturePath)
+        }
+        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $ReportPath)
+    }
+    $report = [IO.File]::ReadAllText($ReportPath) | ConvertFrom-Json
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($CapturePath))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha256.Dispose()
+    }
+    if ($report.schema_version -ne 1 -or $report.file_name -cne [IO.Path]::GetFileName($CapturePath) -or
+        $report.sha256 -cne $digest -or
+        $report.bytes -ne 64 -or $report.packets -ne 2 -or $report.stop_reason -cne 'stopped' -or
+        $report.dropped_by_kernel -ne 0 -or $report.rotation.overwritten_files -ne 1 -or
+        $report.reviewed.host_key_fingerprint -cne $Fingerprint -or
+        $report.reviewed.options.filter -cne 'udp and dst port 4321' -or $report.reviewed.options.seconds -ne 15 -or
+        $report.reviewed.options.rotate_files -ne 2 -or $report.reviewed.scratch_filesystem -cne 'tmpfs') {
+        throw "The report $ReportPath does not describe the verified packet capture and its reviewed settings"
+    }
+    $report
 }
 
 function Test-CaptureFile([string]$Path) {
@@ -1379,6 +1409,7 @@ try {
     $null = Wait-Until 'the reloaded packet settings receive a fresh review' {
         Find-Element 'tcpdump ["-i","lo","-nn","-p","-s","192","-c","3","-w","-","--","udp and dst port 4321"]'
     }
+    $null = Wait-CheckBox $autoReport Off
 
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
@@ -1432,6 +1463,7 @@ try {
     }
     Click 'Open Packet capture activity'
     $reportPath = $destination + '.json'
+    if ([IO.File]::Exists($reportPath)) { throw 'A report was saved without opting in' }
     Click ('Save capture report' + [char]0x2026)
     $dialog = Wait-Until 'owned packet capture report picker' { Find-OwnedDialog 'Save packet capture report' }
     $null = Wait-Until 'accept the suggested packet capture report location' {
@@ -1439,36 +1471,23 @@ try {
     }
     $null = Wait-Until 'save the packet capture report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the capture report is saved after closing SSH' {
-        [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled
+        [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled -and
+            (Find-Element "Capture matches report${dot}64 bytes verified")
     }
-    $null = Wait-Until 'saving the capture report associates it with the recent file' {
-        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
-        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
-        $entry = $history.entries | Where-Object {
-            $_.kind -eq 'packet-capture' -and [FixtureDialog]::SameFile($_.paths[0], $destination)
-        }
-        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $reportPath)
+    Click ('Save capture report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save packet capture report'
+    $nextReport = $destination + '-2.json'
+    $null = Wait-Until 'another manual report suggests the next free filename' {
+        [FixtureDialog]::SetFilename($dialog, $nextReport, [IO.Path]::GetFileName($nextReport))
     }
-    $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
-    $sha256 = [Security.Cryptography.SHA256]::Create()
-    try {
-        $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($destination))).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $sha256.Dispose()
-    }
-    if ($report.schema_version -ne 1 -or $report.file_name -cne [IO.Path]::GetFileName($destination) -or
-        $report.sha256 -cne $digest -or
-        $report.bytes -ne 64 -or $report.packets -ne 2 -or $report.stop_reason -cne 'stopped' -or
-        $report.dropped_by_kernel -ne 0 -or $report.rotation.overwritten_files -ne 1 -or
-        $report.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or
-        $report.reviewed.options.filter -cne 'udp and dst port 4321' -or
-        $report.reviewed.options.rotate_files -ne 2 -or $report.reviewed.scratch_filesystem -cne 'tmpfs') {
-        throw 'The saved report does not describe the verified packet capture and its reviewed settings'
-    }
+    $null = Wait-Until 'cancel the second manual report' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the second report dialog closed' { !(Find-OwnedDialog 'Save packet capture report') }
+    if ([IO.File]::Exists($nextReport)) { throw 'Cancelling created a second report' }
+    $report = Read-LinkedCaptureReport $destination $reportPath $plan.host_key_fingerprint
     $reportSettings = Join-Path $State 'verified packet settings.json'
     $verified = & $Cli verify-packet-capture-report $destination $reportPath --save-settings $reportSettings | ConvertFrom-Json
     $details = $verified.result.details
-    if ($LASTEXITCODE -ne 0 -or !$verified.ok -or $verified.result.sha256 -cne $digest -or $verified.result.bytes -ne 64 -or
+    if ($LASTEXITCODE -ne 0 -or !$verified.ok -or $verified.result.sha256 -cne $report.sha256 -or $verified.result.bytes -ne 64 -or
         $details.file_name -cne $report.file_name -or $details.stop_reason -cne 'stopped' -or
         $null -eq $details.dropped_by_kernel -or $details.dropped_by_kernel -ne 0 -or
         $details.rotation.overwritten_files -ne 1 -or $details.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or
@@ -1577,6 +1596,9 @@ try {
         (Find-Element "5 seconds${dot}1 MiB${dot}Packet ceiling 3") -and
             (Find-Element $saveLabel $button)
     }
+    # Opting in belongs to this review, even when the next one reuses settings.
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     Click $reuseLabel
     Wait-ReusedSettings
     Click 'Review packet capture'
@@ -1584,6 +1606,11 @@ try {
         (Find-Element 'tcpdump ["-i","lo","-nn","-p","-s","192","-c","3","-w","-","--","udp and dst port 4321"]') -and
             (Find-Element '/dev/shm (tmpfs)')
     }
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
+    $existingReport = $repeated + '.json'
+    $repeatedReport = $repeated + '-2.json'
+    [IO.File]::WriteAllText($existingReport, 'keep this report')
     Click $saveLabel
     $dialog = Wait-OwnedDialog 'Save packet capture'
     if ([IO.File]::GetLastWriteTimeUtc($startMarker) -ne $startStamp) {
@@ -1599,8 +1626,11 @@ try {
     Click 'Stop and save'
     $null = Wait-Until 'the repeated packet capture is saved' {
         (Find-Element 'Saved packet capture') -and [IO.File]::Exists($repeated) -and
+            (Find-Element "Capture matches report${dot}64 bytes verified") -and
             (Find-Element $repeatCompareLabel $button)
     }
+    if ([IO.File]::ReadAllText($existingReport) -cne 'keep this report') { throw 'Automatic report replaced an existing file' }
+    $null = Read-LinkedCaptureReport $repeated $repeatedReport $plan.host_key_fingerprint
 
     $original = [IO.File]::ReadAllBytes($destination)
     $changed = [byte[]]$original.Clone()

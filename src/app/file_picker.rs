@@ -11,6 +11,7 @@ use std::{
     rc::Rc,
 };
 use suggestion::Suggestion;
+pub(super) use suggestion::save_companion;
 use w11term::diagnostic_history::Kind;
 use w11term::profiles::SftpStartFolder;
 use windows::{
@@ -598,6 +599,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         };
         let mut shortcut_choices = None;
         let mut generated: Option<OsString> = None;
+        let mut companion = None;
         let overwrite_path = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -1074,10 +1076,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     },
                     pszSpec: w!("*.json"),
                 }])?;
-                let mut suggestion = capture.file_name().unwrap_or_default().to_os_string();
-                suggestion.push(".json");
-                let wide: Vec<_> = suggestion.encode_wide().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                let report = Suggestion::companion(&capture);
+                if save {
+                    companion = Some(report);
+                } else {
+                    report.set_initial(&dialog)?;
+                }
                 if let Some(folder) = capture.parent() {
                     local_folder(&dialog, folder);
                 }
@@ -2476,7 +2480,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         if let Some(variable) = fixture_start_folder {
             fixture_picker_folder(&dialog, variable)?;
         }
-        let suggestion = generated.map(Suggestion::now);
+        let suggestion = companion.or_else(|| generated.map(Suggestion::now));
         if let Some(name) = &suggestion {
             name.set_initial(&dialog)?;
         }

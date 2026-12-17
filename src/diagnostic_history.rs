@@ -253,8 +253,8 @@ impl SavedComparison {
 pub enum Edit {
     Load,
     Remember(Artifact, Option<PathBuf>),
-    /// Records newly saved capture bytes and discards receipts for the previous file.
-    RememberCapture(Kind, PathBuf),
+    /// Records newly saved capture bytes and their optional verified report, discarding old receipts.
+    RememberCapture(Kind, PathBuf, Option<PathBuf>),
     Pin(Artifact, bool),
     Forget(Artifact),
     RememberComparison(Kind, [Vec<PathBuf>; 2]),
@@ -405,7 +405,7 @@ impl Store {
                     Edit::Remember(artifact, report) => {
                         Self::remember_entry(entries, artifact, report.as_deref(), aliases)
                     }
-                    Edit::RememberCapture(kind, path) => {
+                    Edit::RememberCapture(kind, path, capture_report) => {
                         let artifact = Artifact {
                             kind: *kind,
                             paths: vec![path.clone()],
@@ -429,7 +429,7 @@ impl Store {
                                 }
                             }
                         }
-                        Self::remember_entry(entries, &artifact, None, aliases)
+                        Self::remember_entry(entries, &artifact, capture_report.as_deref(), aliases)
                     }
                     Edit::Pin(artifact, pin) => Self::pin_entry(entries, artifact, *pin, aliases),
                     Edit::Forget(artifact) => {
@@ -680,7 +680,9 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"new capture bytes").unwrap();
-        store.apply(Edit::RememberCapture(kind, alias)).unwrap();
+        store
+            .apply(Edit::RememberCapture(kind, alias, None))
+            .unwrap();
         store.remember(&before).unwrap();
 
         let catalog = store.apply(Edit::Load).unwrap();
@@ -704,6 +706,51 @@ mod tests {
             [None, Some(other_report)]
         );
         assert_eq!(std::fs::read(&old_report).unwrap(), b"previous receipt");
+    }
+
+    #[test]
+    fn recapture_with_report_replaces_aliased_receipt_and_clears_comparison_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let (path, alias) = diagnostic_file(dir.path(), "capture.pcap");
+        let kind = Kind::PacketCapture;
+        let capture = Artifact {
+            kind,
+            paths: vec![path],
+        };
+        let old_report = dir.path().join("old.json");
+        let new_report = dir.path().join("new.json");
+        store
+            .remember_with_report(&capture, Some(&old_report))
+            .unwrap();
+        let sides = [capture.paths.clone(), vec![dir.path().join("other.pcap")]];
+        let original = store.apply(Edit::RememberComparison(kind, sides)).unwrap();
+        assert_eq!(
+            original.comparisons[0].capture_reports,
+            [Some(old_report), None]
+        );
+
+        store
+            .apply(Edit::RememberCapture(kind, alias, Some(new_report.clone())))
+            .unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].artifact, capture);
+        assert_eq!(
+            catalog.entries[0].capture_report.as_ref(),
+            Some(&new_report)
+        );
+        assert_eq!(
+            catalog.comparisons[0].capture_reports,
+            [Some(new_report), None]
+        );
+
+        // Without the current receipt the saved comparison must not resurrect the old one.
+        store.forget(&capture).unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.comparisons[0].capture_reports, [None, None]);
     }
 
     #[test]
@@ -887,7 +934,7 @@ mod tests {
         assert_eq!(catalog.comparisons.len(), 1);
         assert_eq!(catalog.comparisons[0].capture_reports, [Some(report), None]);
         store
-            .apply(Edit::RememberCapture(kind, before.paths[0].clone()))
+            .apply(Edit::RememberCapture(kind, before.paths[0].clone(), None))
             .unwrap();
         let catalog = store.apply(Edit::Load).unwrap();
         assert_eq!(catalog.comparisons[0].capture_reports, [None, None]);

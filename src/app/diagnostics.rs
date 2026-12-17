@@ -997,9 +997,10 @@ impl TerminalApp {
         &mut self,
         kind: Kind,
         path: std::path::PathBuf,
+        report: Option<std::path::PathBuf>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path), ctx);
+        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path, report), ctx);
     }
 
     pub(super) fn remember_diagnostic_comparison(
