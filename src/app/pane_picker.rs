@@ -4,7 +4,7 @@ use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{OutputTrigger, PaneWatches};
-use w11term::terminal::{FrameStore, Snapshot};
+use w11term::terminal::{FrameStore, Snapshot, visible_cell_text};
 mod bookmarks;
 pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
@@ -183,7 +183,7 @@ fn preview_summary(frame: &Snapshot) -> String {
             .take_while(|c| c.cell_index() < frame.cols.min(MAX_COLUMNS))
             .skip_while(|c| c.cell_index() < start)
         {
-            for ch in cell.str().chars().take(remaining) {
+            for ch in visible_cell_text(&cell).chars().take(remaining) {
                 sample.push(ch);
                 remaining -= 1;
             }
@@ -3199,6 +3199,24 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spoken_preview_skips_concealed_lines_and_separates_visible_words() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut terminal = w11term::terminal::create(
+            TerminalSize {
+                cols: 32,
+                rows: 4,
+                ..Default::default()
+            },
+            tx,
+        );
+        terminal.advance_bytes(
+            "first\r\n\x1b[8mhidden line\x1b[28m\r\na\x1b[8m界e\u{301}\x1b[28mb".as_bytes(),
+        );
+        let snapshot = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        assert_eq!(preview_summary(&snapshot), "first / a  b");
+    }
+
     #[test]
     fn spoken_preview_samples_the_cursor_neighborhood_on_large_sparse_screens() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

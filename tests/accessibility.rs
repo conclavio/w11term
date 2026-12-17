@@ -144,6 +144,9 @@ fn native_reader_reads_a_terminal_selection_and_tracks_focus_between_split_panes
             "right viewport was {actual:?}"
         );
         assert!(!doc.GetText(-1)?.to_string().contains("left-reader"));
+        assert!(actual.contains("before      after"));
+        assert!(!actual.contains("secret"));
+        assert!(doc.FindText(&BSTR::from("secret"), false, false).is_err());
         let seam = doc.FindText(&BSTR::from("seamless界"), false, false)?;
         assert_eq!(seam.GetText(-1)?.to_string(), "seamless界");
         let line = seam.Clone()?;

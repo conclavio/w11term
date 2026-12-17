@@ -77,6 +77,35 @@ fn retained_rectangles_map_bidi_cells_against_the_current_viewport() {
 }
 
 #[test]
+fn concealed_cells_keep_their_geometry_but_leave_no_searchable_glyphs() {
+    let t = terminal("a\x1b[8m界e\u{301}\x1b[28mb");
+    let doc = Document::from_frame(&frame(&t, 0));
+    assert_eq!(doc.text(0..4), "a  b");
+    assert!(doc.find(0..doc.len(), "界", false, false).is_none());
+    assert!(doc.find(0..doc.len(), "ab", false, false).is_none());
+    assert_eq!(doc.point(2).col, 3);
+    assert_eq!(doc.point(3).col, 4);
+    assert_eq!(doc.caret, 4);
+}
+
+#[test]
+fn retained_ranges_distinguish_concealment_from_a_color_change() {
+    let mut t = terminal("hello");
+    let doc = Document::from_frame(&frame(&t, 0));
+    let rows = doc.retained_rows(&(0..5)).unwrap();
+    t.advance_bytes(b"\r\x1b[31mhello");
+    assert!(rows.matches_visible(&frame(&t, 0)));
+    t.advance_bytes(b"\r\x1b[8mhello");
+    let hidden = frame(&t, 0);
+    assert!(!rows.matches_visible(&hidden));
+    let masked = Document::from_frame(&hidden);
+    assert_eq!(masked.text(0..5), "     ");
+    let hidden_rows = masked.retained_rows(&(0..5)).unwrap();
+    t.advance_bytes(b"\r\x1b[28mhello");
+    assert!(!hidden_rows.matches_visible(&frame(&t, 0)));
+}
+
+#[test]
 fn retained_rectangles_disappear_if_any_covered_row_changed() {
     let mut t = terminal("alpha\r\nbeta\r\ngamma");
     let doc = Document::from_frame(&frame(&t, 0));

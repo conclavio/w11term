@@ -261,7 +261,7 @@ impl TerminalApp {
                         tab.session
                             .input
                             .send(Command::Paste(format!(
-                                "\x1b[2J\x1b[H{marker} Aאב12ג{links}\r\n{before_seam}seamless界\r\nhard-break"
+                                "\x1b[2J\x1b[H{marker} Aאב12ג{links}\r\n{before_seam}seamless界\r\nhard-break\r\nbefore\x1b[8msecret\x1b[28mafter"
                             )))
                             .unwrap();
                     }

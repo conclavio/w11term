@@ -163,11 +163,7 @@ fn bookmark_excerpt(line: &wezterm_term::Line) -> String {
     let mut remaining = MAX_CHARS;
     let mut text = String::new();
     for cell in line.visible_cells().take(MAX_CELLS) {
-        let visible = if cell.attrs().invisible() {
-            " "
-        } else {
-            cell.str()
-        };
+        let visible = super::visible_cell_text(&cell);
         if text.is_empty() && visible == " " {
             continue;
         }
