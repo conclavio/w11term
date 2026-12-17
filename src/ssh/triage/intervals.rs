@@ -1,4 +1,4 @@
-//! Derive observations only from complete, paired Linux counter snapshots.
+//! Derive observations only from complete Linux readings.
 //! The capture worker and scratchpad both preserve the raw lines used here.
 use super::reviewed::ReviewedCheck;
 
@@ -13,6 +13,8 @@ pub const DISK: &str = "cat /proc/diskstats && sleep 2 && cat /proc/diskstats";
 pub const MEMORY: &str = "grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat && sleep 2 && grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat";
 pub const INTERFACE: &str = "cat /proc/net/dev && sleep 2 && cat /proc/net/dev";
 pub const TCP: &str = "grep '^Tcp:' /proc/net/snmp && sleep 2 && grep '^Tcp:' /proc/net/snmp";
+pub const MEMINFO: &str = "cat /proc/meminfo";
+pub const LOADAVG: &str = "cat /proc/loadavg";
 
 fn counter(value: &str) -> Option<u64> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -21,16 +23,27 @@ fn counter(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
+fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {
+    (check.exit_status == Some(0)
+        && !check.partial
+        && !check.stdout_truncated
+        && !check.stderr_truncated
+        && check.stderr.is_empty())
+    .then_some(check.stdout.as_str())
+}
+
+/// A single reading can describe current state but cannot measure a delta.
+pub fn summarize_snapshot(command: &str, check: &ReviewedCheck) -> Option<(usize, String)> {
+    let source = match command {
+        MEMINFO => "/proc/meminfo",
+        LOADAVG => "/proc/loadavg",
+        _ => return None,
+    };
+    super::snapshots::observation(source, clean_stdout(check)?)
+}
+
 /// Only the exact built-in checks have known snapshot boundaries and units.
 pub fn summarize(command: &str, check: &ReviewedCheck) -> Option<String> {
-    if check.exit_status != Some(0)
-        || check.partial
-        || check.stdout_truncated
-        || check.stderr_truncated
-        || !check.stderr.is_empty()
-    {
-        return None;
-    }
     let source = match command {
         CPU => "/proc/stat",
         DISK => "/proc/diskstats",
@@ -39,7 +52,7 @@ pub fn summarize(command: &str, check: &ReviewedCheck) -> Option<String> {
         TCP => "/proc/net/snmp",
         _ => return None,
     };
-    observation(source, &check.stdout)
+    observation(source, clean_stdout(check)?)
 }
 
 pub(super) fn observation(source: &str, stdout: &str) -> Option<String> {
@@ -70,6 +83,48 @@ mod tests {
             stderr_truncated: false,
             partial: false,
             exit_status: Some(0),
+        }
+    }
+
+    #[test]
+    fn snapshots_require_exact_commands_and_a_complete_clean_read() {
+        for (command, stdout, line) in [
+            (LOADAVG, "0.40 0.15 0.20 1/200 379\n", 1),
+            (MEMINFO, "MemTotal: 4096 kB\nMemAvailable: 1024 kB\n", 2),
+        ] {
+            let ok = || complete(stdout);
+            assert_eq!(summarize_snapshot(command, &ok()).unwrap().0, line);
+            assert!(summarize(command, &ok()).is_none());
+            assert!(summarize_snapshot(&format!("{command} | head"), &ok()).is_none());
+            for check in [
+                complete(stdout.trim_end()),
+                ReviewedCheck {
+                    exit_status: None,
+                    ..ok()
+                },
+                ReviewedCheck {
+                    exit_status: Some(1),
+                    ..ok()
+                },
+                ReviewedCheck {
+                    partial: true,
+                    ..ok()
+                },
+                ReviewedCheck {
+                    stdout_truncated: true,
+                    ..ok()
+                },
+                ReviewedCheck {
+                    stderr_truncated: true,
+                    ..ok()
+                },
+                ReviewedCheck {
+                    stderr: "warning".into(),
+                    ..ok()
+                },
+            ] {
+                assert!(summarize_snapshot(command, &check).is_none());
+            }
         }
     }
 

@@ -3853,6 +3853,12 @@ impl server::Handler for Peer {
                     ),
                     0,
                 ),
+                b"cat /proc/meminfo" => (
+                    "approve-meminfo",
+                    "MemTotal: 8192 kB\nMemFree: 1024 kB\nMemAvailable: 6144 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                    0,
+                ),
+                b"cat /proc/loadavg" => ("approve-loadavg", "1.25 0.50 0.20 2/50 123\n", 0),
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
                 b"uptime -p" => ("first-run", "uptime-result\n", 0),

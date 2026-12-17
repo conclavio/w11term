@@ -31,6 +31,12 @@ async fn native_triage_scratchpad_reviews_counter_deltas() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews memory and load snapshots before any model request"]
+async fn native_triage_scratchpad_reviews_local_snapshots() {
+    exercise(Scenario::Snapshots).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs a reviewed SSH check before configuring a model and sends only edited evidence"]
 async fn native_collect_before_the_first_analysis_request() {
     exercise(Scenario::Initial).await;
@@ -44,6 +50,7 @@ async fn native_triage_scratchpad_collects_ssh_health() {
 
 enum Scenario {
     Counters,
+    Snapshots,
     Health,
     Initial,
     Single,
@@ -55,6 +62,7 @@ async fn exercise(scenario: Scenario) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let health = matches!(scenario, Scenario::Health);
     let counters = matches!(scenario, Scenario::Counters);
+    let snapshots = matches!(scenario, Scenario::Snapshots);
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
@@ -80,7 +88,15 @@ async fn exercise(scenario: Scenario) {
     } else {
         TRIAGE_RESPONSE.to_owned()
     };
-    let report = if recheck {
+    let report = if snapshots {
+        fs::write(peer.join("scratchpad-snapshots"), []).unwrap();
+        report
+            .replace("free\t1000\t1010\t0\t\t", "free\t1000\t1010\t127\t\t")
+            .replace(
+                "uptime\t1000\t1010\t0\tdXB0aW1lCg==\t",
+                "uptime\t1000\t1010\t127\t\t",
+            )
+    } else if recheck {
         report
             .replace("iostat\t1000\t2000\t0\t\t", "iostat\t1000\t2000\t127\t\t")
             .replace("sar-dev\t1000\t2000\t0\t\t", "sar-dev\t1000\t2000\t127\t\t")
@@ -154,6 +170,12 @@ async fn exercise(scenario: Scenario) {
             "{trace}"
         );
         assert!(fs::read(peer.join("scratchpad-exec")).unwrap().is_empty());
+    } else if snapshots {
+        assert_eq!(channels.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            fs::read(peer.join("scratchpad-exec")).unwrap(),
+            b"cat /proc/meminfo\ncat /proc/loadavg\n"
+        );
     } else if counters {
         assert_eq!(channels.load(Ordering::Relaxed), 3);
         assert_eq!(
@@ -276,16 +298,11 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
-        .take(
-            if matches!(
-                scenario,
-                Scenario::Single | Scenario::Health | Scenario::Counters
-            ) {
-                2
-            } else {
-                1
-            },
-        )
+        .take(match scenario {
+            Scenario::Snapshots => 0,
+            Scenario::Single | Scenario::Health | Scenario::Counters => 2,
+            Scenario::Initial | Scenario::Parallel | Scenario::Recheck => 1,
+        })
         .enumerate()
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);

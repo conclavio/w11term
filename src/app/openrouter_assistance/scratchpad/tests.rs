@@ -2127,7 +2127,7 @@ fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
     let a = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
     let b = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
-    p.edit_scratchpad(Edit::IncludeIntervals(p.scratchpad.revision.clone()));
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
     assert!(p.draft_text().contains("Result 2 · Local interval"));
     *p.attachment.as_mut().unwrap().text_mut() = "[edited summaries]".into();
     find_in(&mut p, &a, "Local interval");
@@ -2148,29 +2148,29 @@ fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
 }
 
 #[test]
-fn interval_action_rechecks_selection_and_never_replaces_an_existing_draft() {
+fn summary_action_rechecks_selection_and_never_replaces_an_existing_draft() {
     let mut page = page();
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
     let a = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
     let stale = page.scratchpad.revision.clone();
     let b = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
-    page.edit_scratchpad(Edit::IncludeIntervals(stale));
+    page.edit_scratchpad(Edit::IncludeSummaries(stale));
     assert!(page.attachment.is_none());
     page.edit_scratchpad(Edit::Select(a.clone(), false));
     let ready = page.scratchpad.revision.clone();
-    page.edit_scratchpad(Edit::IncludeIntervals(ready));
+    page.edit_scratchpad(Edit::IncludeSummaries(ready));
     let staged = page.attachment.as_deref().unwrap().to_owned();
     assert!(staged.starts_with("Result 2 · Local interval · TCP"));
     assert!(!staged.contains("111"));
     page.edit_scratchpad(Edit::Select(a, true));
-    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::IncludeSummaries(page.scratchpad.revision.clone()));
     assert_eq!(page.attachment.as_deref(), Some(staged.as_str()));
     page.detach();
     let stale = page.scratchpad.revision.clone();
     page.edit_scratchpad(Edit::Expand(b.clone()));
     type_text(&mut page, &b, "Edited");
-    page.edit_scratchpad(Edit::IncludeIntervals(stale));
-    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::IncludeSummaries(stale));
+    page.edit_scratchpad(Edit::IncludeSummaries(page.scratchpad.revision.clone()));
     assert!(page.attachment.is_none());
 }
 

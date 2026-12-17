@@ -593,7 +593,7 @@ impl PageState {
                         ctx.callback(move |_| event(id, Edit::Include(version.clone(), excerpt))),
                     )
                     .content(label);
-                let buttons = if pad.results.intervals(self.input_limit.bytes()).is_some() {
+                let buttons = if pad.results.summaries(self.input_limit.bytes()).is_some() {
                     let revision = pad.revision.clone();
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -601,14 +601,14 @@ impl PageState {
                         .children((
                             include,
                             Button::new()
-                                .automation_name("Include interval summaries only")
+                                .automation_name("Include local summaries only")
                                 .is_enabled(idle)
                                 .on_click(ctx.callback(move |_| {
-                                    event(id, Edit::IncludeIntervals(revision.clone()))
+                                    event(id, Edit::IncludeSummaries(revision.clone()))
                                 }))
                                 .content("Summaries only")
                                 .tooltip_with(title_tools::below(
-                                    "Stage the selected interval summaries for review. Keep commands and raw counters local.",
+                                    "Stage the selected local summaries for review. Keep commands and raw output local.",
                                 )),
                         ))
                 } else {

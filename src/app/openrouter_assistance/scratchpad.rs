@@ -166,7 +166,7 @@ pub enum Edit {
     ReviewRemoval(Arc<()>, results::Scope),
     FinishRemoval(Arc<()>, bool),
     Include(Arc<()>, bool),
-    IncludeIntervals(Arc<()>),
+    IncludeSummaries(Arc<()>),
 }
 
 fn event(id: TabId, edit: Edit) -> Message {
@@ -931,13 +931,13 @@ impl PageState {
                 }
                 return;
             }
-            Edit::IncludeIntervals(version)
+            Edit::IncludeSummaries(version)
                 if Arc::ptr_eq(&version, &pad.revision) && can_attach =>
             {
-                if let Some(scratchpad) = pad.results.intervals(self.input_limit.bytes()) {
+                if let Some(scratchpad) = pad.results.summaries(self.input_limit.bytes()) {
                     pad.dismiss();
                     self.stage_excerpt(Attachment::Scratchpad { scratchpad });
-                    self.scratchpad.results.stage_intervals();
+                    self.scratchpad.results.stage_summaries();
                 }
                 return;
             }
