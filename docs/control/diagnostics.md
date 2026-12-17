@@ -109,6 +109,8 @@ On supported distributions, programs from the same package share one command. Fo
 
 Choose **Insert** to put the displayed command at the original SSH prompt without changing the clipboard. Review or edit it there and press Enter yourself when ready. This requires a fresh, empty prompt reported by [OSC 133 shell integration](../guide/integration.md) on the same direct SSH connection. If the prompt is busy, the terminal is read-only, or broadcast typing is on, w11term explains why insertion is unavailable. You can also use the copy icon to take the command elsewhere.
 
+If **Insert** cannot detect prompt markers, choose **Set up shell integration**. This opens the command history guide for the same SSH pane. You can review the script there before making any changes. Choose **Return to pane** to get back to the suggestion.
+
 After you run the line, w11term waits for the shell to report completion. If the reported command matches the inserted line, the suggestion shows its exit code when available. Choose **View install command in history** to see that run’s output, even if you ran the same command again. An edited line or missing markers can prevent a match. No extra command runs on the server. Use **Check again** or repeat the capture review to verify that the tool is now usable.
 
 To check from PowerShell, use an existing SSH pane ID.

@@ -40,12 +40,26 @@ try {
 
     Run-Palette 'Diagnostics overview'
     Invoke-Button (Wait-Until 'diagnostic tool check' { Find-Element 'Check SSH tools' })
-    Check-Insertion $sysstat '' 'Return to a fresh SSH prompt'
+    $setup = 'Set up shell integration'
+    Check-Insertion $sysstat '' 'Insert needs shell integration'
+    Invoke-Button (Wait-Until 'show setup when the shell has no markers' { Find-Element $setup })
+    $null = Wait-Until 'setup opens on the checked shell' {
+        (Find-Element 'No command markers yet') -and (Find-Element 'Review shell integration' $button)
+    }
+    Click 'Return to pane'
+    Wait-Focus $remote
+    if ((Read-PeerTrace $reader).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
+        throw 'Opening shell setup sent input or changed the clipboard'
+    }
     [IO.File]::Delete((Join-Path $fixture 'hold-shell-output'))
     Wait-Text $remote 'tools$'
+    $null = Wait-Until 'the original suggestion is ready without repeating the probe' {
+        (Find-Element $sysstat $button) -and !(Find-Element $setup)
+    }
     Check-Insertion $sysstat $bracketed "Inserted without Enter in pane $remote."
     # A second click must not concatenate a second command at the same prompt.
     Check-Insertion $sysstat $bracketed 'Return to a fresh SSH prompt'
+    if (Find-Element $setup) { throw 'A busy integrated prompt incorrectly offered shell setup' }
     [IO.File]::Delete((Join-Path $fixture 'hold-shell-output-start'))
     Wait-Text $remote 'cpu$'
     $null = Wait-Until 'the edited sysstat line is not attributed to the original insertion' {

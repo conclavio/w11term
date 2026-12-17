@@ -3,7 +3,7 @@
 use super::*;
 use flame_graph::Connection;
 use std::sync::OnceLock;
-use w11term::events::{CommandLink, PromptToken, ReviewedCommand, ShellPrompt};
+use w11term::events::{CommandLink, PromptToken, ReviewedCommand, ShellMarkerStatus, ShellPrompt};
 use w11term::ssh::ToolUnavailable;
 
 type Receipt = Arc<OnceLock<Result<PromptToken, String>>>;
@@ -37,6 +37,23 @@ fn current_prompt(app: &TerminalApp, source: Connection) -> Option<ShellPrompt> 
         .shell_prompt()
 }
 
+fn needs_setup(app: &TerminalApp, source: Connection) -> bool {
+    let Some((_, live)) = app.suggestion_source(Some((source.pane, source.generation))) else {
+        return false;
+    };
+    // History shows the setup guide only until the first command is recorded.
+    // A normal busy shell can have a temporarily unavailable prompt too.
+    let frame = live.session.frames.load();
+    frame.connection_generation == source.generation
+        && frame.command_history.is_empty()
+        && missing_prompt_markers(live.session.events.shell_marker_status(source.generation))
+}
+
+fn missing_prompt_markers(markers: Option<ShellMarkerStatus>) -> bool {
+    use ShellMarkerStatus::*;
+    matches!(markers, Some(Absent | Reset | RegexOnly | Partial))
+}
+
 #[derive(Clone)]
 pub struct Ticket {
     location: Location,
@@ -47,6 +64,7 @@ pub struct Ticket {
 pub enum Action {
     Copy(Ticket),
     Insert(Ticket),
+    Setup(Ticket),
     History(Ticket, CommandLink),
     Delivered(Ticket, Receipt, Result<(u64, shell_insert::Target), String>),
 }
@@ -97,6 +115,7 @@ impl Offer {
         let copy = format!("Copy {name}");
         let insert = format!("Insert {name} at SSH prompt");
         let copy_ticket = ticket.clone();
+        let setup = ticket.clone();
         let history = ticket.clone();
         let controls = StackPanel::new()
             .grid_column(1)
@@ -136,19 +155,28 @@ impl Offer {
         // A rejected repeat click cannot cancel a prior insertion. Its
         // explanation is only relevant until this prompt changes.
         let notice = match &self.status {
-            Some(Notice::Copy(text)) => Some(text.as_str()),
+            Some(Notice::Copy(text)) => Some(note(text)),
+            Some(Notice::Rejected(shell_insert::NEEDS_PROMPT, prompt))
+                if *prompt == current_prompt(app, self.source) && needs_setup(app, self.source) =>
+            {
+                Some(StackPanel::new().children((
+                    note("Insert needs shell integration to recognize an empty prompt. You can still copy the command."),
+                    HyperlinkButton::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .on_click(ctx.callback(move |_| message(Action::Setup(setup.clone()))))
+                        .content("Set up shell integration"),
+                )))
+            }
             Some(Notice::Rejected(reason, prompt))
                 if *prompt == current_prompt(app, self.source) =>
             {
-                Some(*reason)
+                Some(note(reason))
             }
             _ => None,
         };
         let Some(receipt) = &self.receipt else {
             if let Some(status) = notice {
-                return StackPanel::new()
-                    .spacing(2.0)
-                    .children((line, note(status)));
+                return StackPanel::new().spacing(2.0).children((line, status));
             }
             return line;
         };
@@ -178,11 +206,9 @@ impl Offer {
                     }
                 }
             };
-        StackPanel::new().spacing(2.0).children((
-            line,
-            result,
-            notice.map_or_else(View::empty, note),
-        ))
+        StackPanel::new()
+            .spacing(2.0)
+            .children((line, result, notice.unwrap_or_else(View::empty)))
     }
 }
 
@@ -253,6 +279,13 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if matches!(
+            &action,
+            Action::Setup(_) | Action::History(..) | Action::Insert(_)
+        ) && (!self.can_open_window_dialog() || self.picker.is_some() || self.switcher.is_some())
+        {
+            return;
+        }
         match action {
             Action::Copy(ticket) => {
                 if let Some(offer) = self.current_install(&ticket) {
@@ -263,13 +296,20 @@ impl TerminalApp {
                     offer.status = Some(Notice::Copy(status));
                 }
             }
-            Action::History(ticket, link) => {
-                if !self.can_open_window_dialog()
-                    || self.picker.is_some()
-                    || self.switcher.is_some()
-                {
+            Action::Setup(ticket) => {
+                let source = ticket.source;
+                let observed = current_prompt(self, source);
+                let Some(Notice::Rejected(shell_insert::NEEDS_PROMPT, prompt)) = self
+                    .current_install(&ticket)
+                    .and_then(|offer| offer.status.as_ref())
+                else {
                     return;
+                };
+                if *prompt == observed && needs_setup(self, source) {
+                    self.choose_history_output(source.pane, ctx);
                 }
+            }
+            Action::History(ticket, link) => {
                 let Some(Ok(&prompt)) = self
                     .current_install(&ticket)
                     .and_then(|offer| offer.receipt.as_ref()?.get())
@@ -288,12 +328,6 @@ impl TerminalApp {
                 }
             }
             Action::Insert(ticket) => {
-                if !self.can_open_window_dialog()
-                    || self.picker.is_some()
-                    || self.switcher.is_some()
-                {
-                    return;
-                }
                 let epoch = self.selection_epoch;
                 let Some(offer) = self.current_install(&ticket) else {
                     return;
@@ -375,6 +409,17 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_help_requires_a_live_shell_without_a_complete_prompt() {
+        use ShellMarkerStatus::*;
+        for status in [Absent, Reset, RegexOnly, Partial] {
+            assert!(missing_prompt_markers(Some(status)));
+        }
+        for status in [None, Some(Prompt), Some(Command)] {
+            assert!(!missing_prompt_markers(status));
+        }
+    }
 
     #[test]
     fn only_a_reported_zero_suggests_rechecking_availability() {

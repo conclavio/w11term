@@ -35,6 +35,8 @@ impl Target {
 
 const CHANGED: &str =
     "The original SSH pane or prompt changed. Cancel and review again at a fresh shell prompt.";
+pub(super) const NEEDS_PROMPT: &str =
+    "Return to a fresh SSH prompt with shell integration before reviewing a command.";
 
 impl TerminalApp {
     pub(super) fn suggestion_source(&self, pane: Option<(u64, u64)>) -> Option<(TabId, &LiveTab)> {
@@ -83,9 +85,7 @@ impl TerminalApp {
             return Err("The original SSH pane is on the alternate screen.");
         }
         let Some(ShellPrompt::Ready(prompt)) = live.session.events.shell_prompt() else {
-            return Err(
-                "Return to a fresh SSH prompt with shell integration before reviewing a command.",
-            );
+            return Err(NEEDS_PROMPT);
         };
         let endpoint = ssh_endpoint(&options.user, &options.host, options.port);
         Ok((
