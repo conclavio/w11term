@@ -1,5 +1,5 @@
 use super::*;
-const HELP: &str = "Search source or message, or try pane:17, run:3, is:read or is:unread.\nFilter by type:bell, type:notification, type:ssh, type:sftp, type:command, type:program, type:output, type:recording or type:group.\nUse on:, before: or after: with a local date such as 2026-12-13.";
+const HELP: &str = "Search source or message, or try pane:17, run:3, is:read or is:unread.\nFor commands use exit:failed, exit:0, exit:17 or exit:unknown.\nFilter by type:bell, type:notification, type:ssh, type:sftp, type:command, type:program, type:output, type:recording or type:group.\nUse on:, before: or after: with a local date such as 2026-12-13.";
 
 #[derive(Default)]
 pub(super) struct Filter {

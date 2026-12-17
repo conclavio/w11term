@@ -2767,7 +2767,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Alert search syntax",
             [
                 "Search open sources by message or name. Newest first.",
-                "Try is:unread type:ssh or type:command !staging.",
+                "Try is:unread type:ssh. For commands use exit:failed, exit:17 or exit:unknown.",
                 "Filter by pane:17, run:3 or local date with on:2026-12-13, before: or after:.",
                 "F6 marks read or unread. Ctrl+Shift+C copies the message.",
                 "Enter focuses the source without marking it read. Esc goes back.",

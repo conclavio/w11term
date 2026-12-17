@@ -24,6 +24,8 @@ Right-click a terminal or SSH group tab and choose **Show tab alerts** to see it
 
 Use **Filter alerts** in either view to search sources, messages, pane numbers and SSH group runs with the command palette’s search operators. For example, `bldfn !staging` finds “Build finished” and excludes Staging. Use `pane:17` for the exact pane ID or `run:17` for an SSH group run. Choose `is:read` or `is:unread` to filter by status. Combine local calendar dates and alert types, for example `type:ssh on:2026-12-13 !staging` or `type:bell | type:notification after:2026-12-01`. `before:` and `after:` exclude the named day. Types are `bell`, `notification`, `command`, `ssh`, `sftp`, `output`, `program`, `recording` and `group`. A leading apostrophe searches for literal text such as `'type:bell`. **Unread only** hides acknowledged messages. New matches appear first. **Mark matches read** acknowledges the displayed results and leaves hidden alerts unread. Clear the filters to restore the full view and its actions.
 
+In the inbox or **Find alert**, use `is:unread exit:failed` for command alerts with a nonzero exit code. Use `exit:0` for success, `exit:17` for an exact code, or `exit:unknown` when the shell reported completion without a status. These filters use the recorded command result. They skip other alert types, even if a message says “exit code 17”. Only commands that generated an alert appear here. [Search command history](history.md) to find other completed commands.
+
 SSH applications can send Kitty OSC 99 notifications to the Attention inbox, including multipart titles and bodies and action buttons. Run this in a remote shell to send a title followed by a body.
 
 ```sh

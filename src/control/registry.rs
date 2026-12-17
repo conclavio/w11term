@@ -1528,6 +1528,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_alerts_return_status_without_text_or_acknowledgement() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "Private server", &inbox);
+        events.push(
+            "notification",
+            json!({"title":"exit:failed", "exit_code":2}),
+        );
+        events.push("command-finished", json!({"exit_code":null}));
+        events.push("command-finished", json!({"exit_code":0}));
+        events.push("command-finished", json!({"exit_code":17}));
+        let request = |filter: &str| {
+            serde_json::from_value::<Request>(json!({
+                "verb":"list-alerts","window_id":1,"pane":7,"filter":filter
+            }))
+            .unwrap()
+        };
+        let result = registry
+            .execute(request("exit:failed"), capture())
+            .await
+            .unwrap();
+        let alerts = result["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["exit_code"], 17);
+        assert!(alerts[0].get("source").is_none());
+        assert!(alerts[0].get("message").is_none());
+        let result = registry
+            .execute(request("is:unread"), capture())
+            .await
+            .unwrap();
+        let alerts = result["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), 4);
+        assert_eq!(alerts[1]["exit_code"], 0);
+        assert_eq!(alerts[2].get("exit_code"), Some(&Value::Null));
+        assert!(alerts[3].get("exit_code").is_none());
+    }
+
+    #[tokio::test]
     async fn filtered_snapshots_are_exclusive_of_the_cursor_and_keep_text_private() {
         let registry = Registry::default();
         let inbox = Inbox::new(|| {});

@@ -247,8 +247,20 @@ try {
     if ((Read-ActiveShellPid 'shell-during') -ne $shellPid) { throw 'The notification interrupted PowerShell' }
     $first = (Control @('list-commands','--pane',"$remote")).commands | Where-Object exit_code -eq 17
     if ($first.command -cne $buildCommand) { throw 'Completion did not preserve the original SSH command' }
+    $owner = (Control @('list-windows')).windows[0].window_id
+    $failures = (Control @('list-alerts','--window',"$owner",'--pane',"$remote",'--filter','exit:failed','--unread')).alerts
+    if ($failures.Count -ne 1 -or $failures[0].exit_code -ne 17 -or $failures[0].PSObject.Properties['message']) {
+        throw 'Expected exactly one failed command with its numeric exit code and no message text'
+    }
     Invoke-Button (Wait-Until 'one unread command notification' { Find-Element 'Attention inbox, 1 unread' })
+    $field = Wait-Until 'command inbox filter' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $alertQuery = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $alertQuery.SetValue('exit:1')
+    $null = Wait-Until 'an exact status excludes exit 17' { Find-Element 'No matching alerts' }
+    $alertQuery.SetValue('is:unread exit:failed exit:17')
     $view = "View command $($first.id) for palette-ssh, pane $remote"
+    $null = Wait-Until 'the failed command matches in the inbox' { Find-Element $view }
+    $alertQuery.SetValue('')
     Invoke-Button (Wait-Until $view { Find-Element $view })
     $selected = "Selected, $buildCommand $dot exit 17"
     $null = Wait-Until 'older failed command selected' { Find-Element $selected }
@@ -275,6 +287,10 @@ try {
     $null = Wait-Until 'rearmed notification badge' { Find-Element 'Attention inbox, 1 unread' }
     Assert-CompletionCodes @(17, $null)
     Wait-Focus $local
+    $unknown = (Control @('list-alerts','--window',"$owner",'--pane',"$remote",'--filter','exit:unknown')).alerts
+    if ($unknown.Count -ne 1 -or !$unknown[0].PSObject.Properties['exit_code'] -or $null -ne $unknown[0].exit_code) {
+        throw 'Expected the command with an unavailable status to carry a null exit code'
+    }
     if ((Read-ActiveShellPid 'shell-after') -ne $shellPid) { throw 'The second alert interrupted PowerShell' }
     Visit-Notification 'exit status unavailable'
 

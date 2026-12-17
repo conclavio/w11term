@@ -111,6 +111,8 @@ pub struct Notice {
     pub message: String,
     pub unread: bool,
     pub command: Option<CommandLink>,
+    /// Only command notices have an exit status. It can outlive the history link.
+    pub exit_code: Option<i32>,
     pub matched_line: Option<(u64, crate::search::MatchLocation)>,
     pub login_results: Option<Arc<[SshLoginResult]>>,
     pub saved_download: Option<SavedDownload>,
@@ -130,6 +132,7 @@ struct NoticeDetails {
     received_at: Option<chrono::DateTime<chrono::Utc>>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
+    exit_code: Option<i32>,
     login_results: Option<Arc<[SshLoginResult]>>,
     saved_download: Option<SavedDownload>,
 }
@@ -227,6 +230,7 @@ impl Inbox {
     }
 
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
+        let mut exit_code = None;
         let (category, message) = match event.kind.as_str() {
             "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
             "ssh-connection" => (
@@ -288,13 +292,18 @@ impl Inbox {
                     format!("SFTP transfer · {}", sftp_transfer_text(message)),
                 )
             }
-            "command-finished" => (
-                NoticeCategory::Command,
-                event.data["exit_code"].as_i64().map_or_else(
-                    || "Command finished · exit status unavailable".into(),
-                    |code| format!("Command finished · exit code {code}"),
-                ),
-            ),
+            "command-finished" => {
+                exit_code = event.data["exit_code"]
+                    .as_i64()
+                    .and_then(|code| i32::try_from(code).ok());
+                (
+                    NoticeCategory::Command,
+                    exit_code.map_or_else(
+                        || "Command finished · exit status unavailable".into(),
+                        |code| format!("Command finished · exit code {code}"),
+                    ),
+                )
+            }
             "notification" => (
                 NoticeCategory::Notification,
                 event.data["summary"]
@@ -324,6 +333,7 @@ impl Inbox {
                     .ok()
                     .and_then(chrono::DateTime::from_timestamp_millis),
                 command: event.command,
+                exit_code,
                 previous_bell: event.previous_bell,
                 matched_line: event.matched_line,
                 saved_download: event.saved_download.clone(),
@@ -580,6 +590,7 @@ impl Inbox {
             message,
             unread: true,
             command: details.command,
+            exit_code: details.exit_code,
             matched_line: details.matched_line,
             login_results: details.login_results,
             saved_download: details.saved_download,

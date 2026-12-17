@@ -64,8 +64,10 @@ The `category` identifies the event type for the inbox filter. Values are `bell`
 & $ctl --pid 12345 list-alerts --window "@Build logs" --unread --filter "type:command !staging"
 & $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
 & $ctl --pid 12345 list-alerts --window 2 --after-arrival 9 --filter "type:ssh | type:notification"
-& $ctl --pid 12345 list-alerts --window 2 --pane 17 --filter type:command --after-arrival 12 --timeout 60
+& $ctl --pid 12345 list-alerts --window 2 --pane 17 --filter exit:failed --after-arrival 12 --timeout 60
 ```
+
+Command alerts include `exit_code` even without `--include-text`. Filter with `exit:failed` for nonzero codes, `exit:0` for success, a specific code such as `exit:137`, or `exit:unknown` for a null status. Other categories omit this field. Only [commands that trigger an alert](../guide/alerts.md#watch-output-commands-and-disconnections) appear here.
 
 Without `--timeout`, the command returns immediately, including when the list is empty. With `--timeout` (1–3600 seconds), it returns as soon as any retained alert matches, including a match already present. Combine it with `--after-arrival` to wait for a later alert. A change to read status or a pane moving into the selected tab can also make a retained alert match. The result is a snapshot and short-lived notices can expire before you see them.
 
