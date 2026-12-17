@@ -3755,7 +3755,7 @@ impl server::Handler for Peer {
             let args: Vec<_> = args.split_ascii_whitespace().collect();
             s.channel_success(c)?;
             match args.as_slice() {
-                ["4", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"]
+                ["12", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"]
                     if self.root.join("profile-denied").exists() =>
                 {
                     s.extended_data(
@@ -3765,7 +3765,7 @@ impl server::Handler for Peer {
                     )?;
                     s.exit_status_request(c, 2)?;
                 }
-                ["4", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"] => {
+                ["12", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"] => {
                     let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_recording
+from perf_data_fixture import LIVE_STARTUP_TIMEOUT, run_perf_review, split_perf_data, stop_recording
 
 
 SUPERVISOR = Path("src/ssh/triage/cpu-profile-supervisor.sh").read_text()
@@ -48,6 +48,11 @@ if "W11TERM_TEST_INSPECT" in os.environ:
     os.write(1, b"PERFILE2\\x00\\xff")
     if scenario == "hang":
         time.sleep(30)
+    if scenario == "slow":
+        # Exceed the old four-second deadline and fill more than a pipe buffer.
+        time.sleep(4.2)
+        sys.stderr.buffer.write(b"x" * (128 * 1024))
+        sys.stderr.buffer.flush()
     if scenario == "deny":
         print("build-id warning " * 25, file=sys.stderr)
         sys.exit("No permission to enable cpu-clock:u event.")
@@ -110,11 +115,7 @@ def missing_perf_test(root, target_pid):
     release.write_text(f'NAME=$(echo unsafe > {marker})\nID="ubuntu"\n')
     supervisor = SUPERVISOR.replace("/usr/sbin:/usr/bin:/sbin:/bin", str(tools))
     probe = worker().replace("/etc/os-release", str(release))
-    result = subprocess.run(
-        ["/bin/sh", "-c", supervisor, "w11term-cpu-profile", probe, "6",
-         "inspect", target_pid, "0", "2", "99", "fp", "64", "16"],
-        capture_output=True, timeout=12, check=True,
-    )
+    result = run_perf_review(supervisor, probe, target_pid, "0", "2", "99", "fp", "64", "16")
     expected = f"w11term-perf-unavailable-v1\tubuntu\tapt-get\t{os.geteuid()}\n"
     assert result.stdout == expected.encode(), result
     assert not marker.exists(), "review executed os-release or the package manager"
@@ -140,27 +141,29 @@ def fixture_tests():
             "PATH=/usr/sbin:", f"PATH={shlex.quote(str(root))}:/usr/sbin:", 1
         )
 
-        def run(scenario="ok", mode="capture", start="0", deadline="6"):
-            options = {**env, "W11TERM_TEST_PERF": scenario}
+        def inspect(scenario="ok", **kwargs):
             probe = root / "inspection"
-            if mode == "inspect":
-                probe.unlink(missing_ok=True)
-                options["W11TERM_TEST_INSPECT"] = str(probe)
-            result = subprocess.run(
+            probe.unlink(missing_ok=True)
+            result = run_perf_review(
+                script, worker(), target_pid, "0", "2", "73", "dwarf,8192", "64", "16",
+                cwd=root, env={**env, "W11TERM_TEST_PERF": scenario, "W11TERM_TEST_INSPECT": str(probe)},
+                **kwargs,
+            )
+            assert probe.is_file() and probe.read_text() == scenario, result
+            assert not recorded_directory.exists() and not list(root.glob("perf.data*"))
+            return result
+
+        def run(scenario="ok", mode="capture", start="0", deadline="6"):
+            return subprocess.run(
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), deadline,
                  mode, target_pid, start, "2", "73", "dwarf,8192", "64", "16"],
-                cwd=root, env=options,
+                cwd=root, env={**env, "W11TERM_TEST_PERF": scenario},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=12,
             )
-            if mode == "inspect":
-                assert probe.is_file() and probe.read_text() == scenario, result
-                assert not recorded_directory.exists() and not list(root.glob("perf.data*"))
-            return result
 
-        preview = run(mode="inspect")
-        assert preview.returncode == 0, preview.stderr
+        preview = inspect()
         assert preview.stdout.endswith(b"\n") and preview.stdout.count(b"\n") == 1, preview
         version, recorded_start, name = preview.stdout[:-1].split(b"\t")
         assert version == b"w11term-cpu-profile-v1"
@@ -168,18 +171,21 @@ def fixture_tests():
         start = recorded_start.decode()
         assert start == Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
 
+        slow = inspect("slow")
+        assert slow.stdout == preview.stdout and not slow.stderr, (slow.stdout[:256], slow.stderr[:256])
+
         for scenario, reason in [
             ("deny", b"No permission to enable cpu-clock:u event."),
             ("unsupported", b"DWARF unwind support is disabled."),
         ]:
-            failed = run(scenario, mode="inspect")
+            failed = inspect(scenario, check=False)
             assert failed.returncode != 0 and not failed.stdout, failed
             assert reason in failed.stderr, failed
             expected = b"The host denied perf recording" if scenario == "deny" else b"The perf recording check failed"
             assert failed.stderr.startswith(expected), failed
 
         # A stuck permission check must respect the supervisor's review deadline.
-        hung = run("hang", mode="inspect", deadline="1")
+        hung = inspect("hang", deadline=1, check=False)
         assert hung.returncode in (124, 137) and not hung.stdout, hung
 
         reused = run(start=str(int(start) + 1))
@@ -268,11 +274,8 @@ int main(void) { hot_loop(); return 0; }
                 ticks = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
                 ready = Path(root) / "recording-started"
                 runner = f"printf 'ready\\n' > {shlex.quote(str(ready))}\n{RUNNER}"
-                review = subprocess.run(
-                    ["/bin/sh", "-c", SUPERVISOR, "w11term-cpu-profile", worker(runner), "4",
-                     "inspect", pid, "0", "20", "99", "fp", "32768", "4096"],
-                    capture_output=True, timeout=10, check=True,
-                )
+                review = run_perf_review(SUPERVISOR, worker(runner), pid, "0", "20", "99",
+                                         "fp", "32768", "4096")
                 assert review.stdout.startswith(f"w11term-cpu-profile-v1\t{ticks}\t".encode())
                 assert review.stdout.count(b"\n") == 1 and not ready.exists()
                 profile = stop_recording(

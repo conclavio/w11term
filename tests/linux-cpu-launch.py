@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_recording
+from perf_data_fixture import LIVE_STARTUP_TIMEOUT, run_perf_review, split_perf_data, stop_recording
 
 SCRIPTS = Path("src/ssh/triage")
 SUPERVISOR = (SCRIPTS / "cpu-profile-supervisor.sh").read_text()
@@ -91,9 +91,14 @@ sys.exit(137 if sys.argv[1] == "exit137" else 124)
 """
 
 
+def review_command(script, root, executable, argv, **kwargs):
+    return run_perf_review(script, WORKER, RUNNER, "1", "99", "fp", "64", "16",
+                           str(root), executable, "", "", "", *argv, **kwargs)
+
+
 def arguments(script, mode, root, executable, reviewed, argv, record_kib="64", stacks_kib="16",
               seconds="1"):
-    deadline = "4" if mode == "inspect" else str(int(seconds) + 8)
+    deadline = str(int(seconds) + 8)
     return [
         "/bin/sh", "-c", script, "w11term-cpu-profile", WORKER, deadline, mode,
         RUNNER, seconds, "99", "fp", record_kib, stacks_kib, str(root), executable,
@@ -141,8 +146,8 @@ def fixture():
 
         def inspect(**extra):
             probe.unlink(missing_ok=True)
-            result = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv,
-                         env={**env, "W11TERM_TEST_INSPECT": str(probe), **extra})
+            result = review_command(supervisor, root, "./cpu worker", argv, check=False,
+                                    env={**env, "W11TERM_TEST_INSPECT": str(probe), **extra})
             assert not (root / "args.json").exists(), "review launched the requested program"
             assert not record_directory.exists() and not list(root.glob("perf.data*"))
             return result
@@ -247,8 +252,7 @@ int main(void) {
 """,
             check=True, timeout=10,
         )
-        preview = run(SUPERVISOR, "inspect", root, "./hotspot", ["", "", ""], [])
-        assert preview.returncode == 0, preview.stderr
+        preview = review_command(SUPERVISOR, root, "./hotspot", [])
         assert not (root / "hotspot-ready").exists() and not (root / "perf.data").exists()
         reviewed, _ = paths(preview.stdout)
         capture = stop_recording(
