@@ -259,7 +259,7 @@ pub(super) struct Panel {
     // specific pane and generation, including when splitting a shell.
     transport: Option<u64>,
     suspended_reading: Option<Box<Reading>>,
-    suspended_log: Option<Box<inventory::SharedLog>>,
+    suspended_view: Option<inventory::SharedView>,
     endpoint: Option<String>,
     expanded: [bool; 6],
     core_page: usize,
@@ -369,7 +369,7 @@ impl Panel {
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.transport = None;
         self.suspended_reading = None;
-        self.suspended_log = None;
+        self.suspended_view = None;
         self.pending = None;
         self.reading = None;
         self.sampling = live_sampling::Schedule::default();
@@ -419,17 +419,17 @@ impl Panel {
 
     fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
         if self.transport == Some(transport) {
-            let log = self.suspended_log.take().or_else(|| {
+            let view = self.suspended_view.take().or_else(|| {
                 self.inventory
                     .as_mut()
-                    .and_then(inventory::Browser::take_shared_log)
+                    .and_then(inventory::Browser::take_shared_view)
             });
             if let Some(reading) = self.suspended_reading.take() {
                 self.reading = Some(*reading);
             }
             self.reset_pane(Some(connection), Some(endpoint));
-            if let Some((inventory, log)) = self.inventory.as_mut().zip(log) {
-                inventory.restore_shared_log(*log);
+            if let Some((inventory, view)) = self.inventory.as_mut().zip(view) {
+                inventory.restore_shared_view(view);
             }
         } else {
             self.select(Some(connection), Some(endpoint));
@@ -441,10 +441,10 @@ impl Panel {
     // the old sample until we know whether the new pane reused its transport.
     fn suspend_live(&mut self) {
         self.suspended_reading = self.reading.take().map(Box::new);
-        self.suspended_log = self
+        self.suspended_view = self
             .inventory
             .as_mut()
-            .and_then(inventory::Browser::take_shared_log);
+            .and_then(inventory::Browser::take_shared_view);
         self.pending = None;
         self.error = None;
         self.reset_pane(None, None);
@@ -1392,7 +1392,11 @@ impl TerminalApp {
             diagnostics::ssh_endpoint(user, host, port),
             link.transport_id(),
         );
-        if let Some(stream) = self.health.active_log_follow()
+        if let Some(stream) = self
+            .health
+            .inventory
+            .as_ref()
+            .and_then(inventory::Browser::active_follow)
             && let Some(session) = self
                 .triage_session()
                 .filter(|session| session.pane_id == connection.pane)

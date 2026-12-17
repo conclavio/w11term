@@ -712,6 +712,53 @@ async fn native_ssh_health_journal_follows_shared_shells_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps live and paused Docker activity on shared SSH shells only"]
+async fn native_ssh_health_docker_activity_follows_shared_shells_only() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    write_docker_inventory(root);
+    for (name, value) in [
+        ("pty-trace", ""),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("docker-events-mode", "ok"),
+        ("docker-activity-mode", "ok"),
+        ("docker-activity-trace", ""),
+        ("docker-activity-live-output", ""),
+        ("live-log-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let initial = json!({
+        "id":"edge-first", "kind":"network", "action":"connect", "scope":"local",
+        "time":1782864300, "time_nano":1782864300000000000i64,
+    });
+    fs::write(root.join("docker-activity"), initial.to_string()).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-shared-activity-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 3);
+    let recent = fs::read_to_string(root.join("docker-activity-trace")).unwrap();
+    assert_eq!(recent.lines().count(), 1, "{recent}");
+    // Only the initial Follow and explicit resume may open activity channels.
+    let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let follows = live
+        .lines()
+        .filter(|line| line.starts_with("activity-follow "));
+    assert_eq!(follows.count(), 2, "{live}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
 async fn native_ssh_health_samples_without_blocking_the_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));

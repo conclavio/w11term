@@ -294,6 +294,10 @@ pub(super) struct Follow {
 }
 
 impl Follow {
+    pub(super) fn stream(&self) -> &LogFollow {
+        &self.stream
+    }
+
     pub(super) fn new(stream: LogFollow, ctx: &ComponentContext<TerminalApp>) -> Self {
         let sender = ctx.sender();
         let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
@@ -455,6 +459,10 @@ impl Document {
 
     pub(super) fn can_follow(&self, visit: &Arc<()>) -> bool {
         self.matches_visit(visit) && self.follow.is_none()
+    }
+
+    pub(super) fn active_follow(&self) -> Option<&LogFollow> {
+        self.follow.as_ref().map(Follow::stream)
     }
 
     pub(super) fn prepare_for_sibling(&mut self) -> bool {
@@ -1743,11 +1751,6 @@ impl Document {
 }
 
 impl crate::app::health::Panel {
-    pub(in crate::app::health) fn active_log_follow(&self) -> Option<&LogFollow> {
-        let document = self.inventory.as_ref()?.log.as_ref()?;
-        Some(&document.follow.as_ref()?.stream)
-    }
-
     fn searchable_log(&self) -> Option<&Document> {
         let document = match (&self.saved, &self.sftp_review) {
             (Some(saved::ViewState::Log(state)), _) => state.document()?,

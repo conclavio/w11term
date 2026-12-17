@@ -114,8 +114,8 @@ impl Target {
     ) -> LogFollow {
         let (mut follow, canceled, mut output) = Output::channel();
         let mut control = owner::Control::new(canceled);
-        // Grouped streams and Docker activity retain their original lease.
-        if matches!(mode, FollowMode::Text { .. }) && rate.is_none() {
+        // Standalone logs and Docker activity each have a single owner.
+        if rate.is_none() {
             follow.owner = Some(control.track(self.link.transport_id(), self.lease.clone()));
         }
         super::super::NETWORK.spawn(async move {
