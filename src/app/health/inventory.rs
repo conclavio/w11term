@@ -101,7 +101,7 @@ mod tests {
         );
     }
 
-    fn filtered_services(prefs: &mut ServicePreferences) -> Browser {
+    fn filtered_services(prefs: &mut Preferences) -> Browser {
         let mut browser = prefs.open(Kind::Systemd);
         for edit in [
             Action::Filter(browser.filter_ticket.clone(), "worker".into()),
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn live_service_controls_reopen_with_a_fresh_read_and_ignore_old_events() {
-        let mut prefs = ServicePreferences::default();
+        let mut prefs = Preferences::default();
         let mut first = filtered_services(&mut prefs);
         let (_, mut canceled) = start_request(&mut first);
         let stale_query = Action::Filter(first.filter_ticket.clone(), "stale".into());
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn terminal_lookups_docker_and_interval_queries_do_not_replace_live_service_filters() {
-        let mut prefs = ServicePreferences::default();
+        let mut prefs = Preferences::default();
         let mut jump = filtered_services(&mut prefs);
         jump.filter_selection("unit:other.service".into());
         assert!(jump.service_status == ServiceStatus::All);
@@ -179,12 +179,12 @@ mod tests {
             panel.select_live(pane, "dev@host:22".into(), transport);
         };
         login(&mut panel, first, 10);
-        let mut browser = filtered_services(&mut panel.service_preferences);
+        let mut browser = filtered_services(&mut panel.inventory_preferences);
         browser.matches = (0..3 * PAGE).collect();
         let visit = browser.visit.clone();
         browser.edit_listing(
             Action::Page(visit.clone(), 1),
-            &mut panel.service_preferences,
+            &mut panel.inventory_preferences,
         );
         let (_, mut canceled) = start_request(&mut browser);
         panel.inventory = Some(browser);
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(restored.query, "worker");
         assert!(restored.service_status == ServiceStatus::Running);
         assert!(restored.service_order == ServiceOrder::Recent);
-        restored.edit_listing(Action::Page(visit, 0), &mut panel.service_preferences);
+        restored.edit_listing(Action::Page(visit, 0), &mut panel.inventory_preferences);
         assert_eq!(restored.page, 1);
         login(&mut panel, first, 10);
         let current = panel.inventory.as_mut().unwrap();
@@ -224,8 +224,87 @@ mod tests {
     }
 
     #[test]
+    fn container_list_keeps_its_own_filter_and_page_only_on_the_same_connection() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let sibling = Connection { pane: 2, ..first };
+        panel.select_live(first, "dev@host:22".into(), 10);
+        let prefs = &mut panel.inventory_preferences;
+        let mut services = filtered_services(prefs);
+        services.matches = (0..3 * PAGE).collect();
+        services.edit_listing(Action::Page(services.visit.clone(), 2), prefs);
+        let mut docker = prefs.open(Kind::Docker);
+        let ticket = docker.filter_ticket.clone();
+        docker.edit_listing(
+            Action::Filter(ticket.clone(), "state:running".into()),
+            prefs,
+        );
+        docker.matches = (0..2 * PAGE).collect();
+        docker.edit_listing(Action::Page(docker.visit.clone(), 1), prefs);
+        panel.inventory = Some(docker);
+        panel.suspend_live();
+        assert!(panel.inventory.as_ref().unwrap().query.is_empty());
+        panel.select_live(sibling, "dev@host:22".into(), 10);
+        let docker = panel.inventory.as_mut().unwrap();
+        docker.edit_listing(
+            Action::Filter(ticket, "stale".into()),
+            &mut panel.inventory_preferences,
+        );
+        assert_eq!(docker.query, "state:running");
+        assert_eq!(docker.page, 1);
+        assert!(docker.matches.is_empty());
+        assert!(matches!(
+            docker.next_request(),
+            Some(Request::Inventory(Kind::Docker))
+        ));
+        docker.set_rows(vec![]);
+        assert_eq!(docker.page, 0);
+        let services = panel.inventory_preferences.open(Kind::Systemd);
+        assert_eq!(services.query, "worker");
+        assert_eq!(services.page, 2);
+        panel.select_live(first, "dev@host:22".into(), 20);
+        let docker = panel.inventory.as_ref().unwrap();
+        assert!(docker.query.is_empty());
+        assert_eq!(docker.page, 0);
+    }
+
+    #[test]
+    fn compose_and_selection_lookups_do_not_replace_the_container_list_position() {
+        let mut prefs = Preferences::default();
+        let mut docker = prefs.open(Kind::Docker);
+        docker.edit_listing(
+            Action::Filter(docker.filter_ticket.clone(), "web".into()),
+            &mut prefs,
+        );
+        docker.matches = (0..2 * PAGE).collect();
+        docker.edit_listing(Action::Page(docker.visit.clone(), 1), &mut prefs);
+        docker.filter_selection("id:a1b2".into());
+        docker.edit_listing(Action::Page(docker.visit.clone(), 0), &mut prefs);
+        let mut projects = compose_projects::Projects::default();
+        projects.select("example".into(), docker.query.clone(), 0);
+        docker.compose_projects = Some(projects);
+        docker.edit_listing(
+            Action::Filter(docker.filter_ticket.clone(), "project".into()),
+            &mut prefs,
+        );
+        assert_eq!(docker.query, "project");
+        let mut reopened = prefs.open(Kind::Docker);
+        assert_eq!(reopened.query, "web");
+        assert_eq!(reopened.page, 1);
+        reopened.edit_listing(
+            Action::Filter(reopened.filter_ticket.clone(), String::new()),
+            &mut prefs,
+        );
+        assert_eq!(prefs.open(Kind::Docker).page, 0);
+        assert!(prefs.open(Kind::Docker).query.is_empty());
+    }
+
+    #[test]
     fn temporary_service_lookups_do_not_change_the_remembered_page() {
-        let mut prefs = ServicePreferences::default();
+        let mut prefs = Preferences::default();
         let mut browser = filtered_services(&mut prefs);
         browser.matches = (0..2 * PAGE).collect();
         browser.edit_listing(Action::Page(browser.visit.clone(), 1), &mut prefs);
@@ -257,7 +336,7 @@ mod tests {
         ] {
             let mut panel = Panel::default();
             panel.select(Some(source), None);
-            panel.inventory = Some(filtered_services(&mut panel.service_preferences));
+            panel.inventory = Some(filtered_services(&mut panel.inventory_preferences));
             if destination.is_none() {
                 panel.close(&mut diagnostics::ControlOpen::default());
                 panel.select(Some(source), None);
@@ -265,7 +344,7 @@ mod tests {
                 panel.select(destination, None);
                 assert!(panel.inventory.as_ref().unwrap().query.is_empty());
             }
-            let next = panel.service_preferences.open(Kind::Systemd);
+            let next = panel.inventory_preferences.open(Kind::Systemd);
             assert!(next.query.is_empty());
             assert!(next.service_status == ServiceStatus::All);
             assert!(next.service_order == ServiceOrder::Failures);
@@ -845,26 +924,36 @@ pub enum ServiceOrder {
     Name,
 }
 
-// Scope these controls to the current SSH connection. Reopening the list
-// always starts a new read with fresh callbacks, never cached service rows.
 #[derive(Default)]
-pub(super) struct ServicePreferences {
-    status: ServiceStatus,
-    order: ServiceOrder,
+struct ListPosition {
     query: String,
     page: usize,
 }
 
-impl ServicePreferences {
+// Each list keeps its own position on the current SSH connection.
+// Reopening either list starts a fresh read with new callbacks.
+#[derive(Default)]
+pub(super) struct Preferences {
+    status: ServiceStatus,
+    order: ServiceOrder,
+    services: ListPosition,
+    containers: ListPosition,
+}
+
+impl Preferences {
     fn open(&self, kind: Kind) -> Browser {
         let mut browser = Browser::new(kind);
-        if kind == Kind::Systemd {
-            browser.service_status = self.status;
-            browser.service_order = self.order;
-            browser.query.clone_from(&self.query);
-            // update_matches clamps this page when the new rows arrive.
-            browser.page = self.page;
-        }
+        let list = match kind {
+            Kind::Systemd => {
+                browser.service_status = self.status;
+                browser.service_order = self.order;
+                &self.services
+            }
+            Kind::Docker => &self.containers,
+        };
+        browser.query.clone_from(&list.query);
+        // update_matches clamps this page when the new rows arrive.
+        browser.page = list.page;
         browser
     }
 }
@@ -1566,7 +1655,7 @@ impl Browser {
         }
     }
 
-    pub(super) fn reset(&mut self, preferences: Option<&ServicePreferences>) {
+    pub(super) fn reset(&mut self, preferences: Option<&Preferences>) {
         *self = match preferences {
             Some(prefs) => prefs.open(self.kind),
             None => Self::new(self.kind),
@@ -1597,15 +1686,20 @@ impl Browser {
         self.update_matches();
     }
 
-    fn edit_listing(&mut self, action: Action, preferences: &mut ServicePreferences) {
+    fn edit_listing(&mut self, action: Action, preferences: &mut Preferences) {
         if !self.listing() || self.inspection.is_some() || self.timers.is_some() {
             return;
         }
         // Remember only the edited control. A jump from terminal selection
         // temporarily shows all states and an exact unit, even if the operator
         // changes the sort there. Historical service searches stay independent.
-        let remember =
-            self.section() == Some(Section::Services) && self.interval_services.is_none();
+        let mut position = match self.section() {
+            Some(Section::Services) if self.interval_services.is_none() => {
+                Some(&mut preferences.services)
+            }
+            Some(Section::Containers) => Some(&mut preferences.containers),
+            _ => None,
+        };
         let services = self.kind == Kind::Systemd && !self.lists_journal_services();
         match action {
             Action::Page(visit, page)
@@ -1616,12 +1710,13 @@ impl Browser {
                 self.page = page.min(self.matches.len().saturating_sub(1) / PAGE);
                 // A one-off lookup from selected terminal text can have its
                 // own query and status. Do not remember a page from it.
-                if remember
-                    && self.query == preferences.query
-                    && self.service_status == preferences.status
-                    && self.service_order == preferences.order
+                if let Some(list) = position
+                    && self.query == list.query
+                    && (!services
+                        || (self.service_status == preferences.status
+                            && self.service_order == preferences.order))
                 {
-                    preferences.page = self.page;
+                    list.page = self.page;
                 }
                 return;
             }
@@ -1632,15 +1727,15 @@ impl Browser {
                     && self.query != query =>
             {
                 self.query = query;
-                if remember {
-                    preferences.query.clone_from(&self.query);
+                if let Some(list) = &mut position {
+                    list.query.clone_from(&self.query);
                 }
             }
             Action::ServiceStatus(visit, state)
                 if services && Arc::ptr_eq(&visit, &self.visit) && state != self.service_status =>
             {
                 self.service_status = state;
-                if remember {
+                if position.is_some() {
                     preferences.status = state;
                 }
             }
@@ -1648,14 +1743,14 @@ impl Browser {
                 if services && Arc::ptr_eq(&visit, &self.visit) && order != self.service_order =>
             {
                 self.service_order = order;
-                if remember {
+                if position.is_some() {
                     preferences.order = order;
                 }
             }
             _ => return,
         }
-        if remember {
-            preferences.page = 0;
+        if let Some(list) = position {
+            list.page = 0;
         }
         self.page = 0;
         self.update_matches();
@@ -3424,7 +3519,7 @@ impl TerminalApp {
         }
         if let Action::Open(kind) = action {
             if self.health.log_inspection.is_none() && self.health.command_logs.is_none() {
-                self.open_health_inventory(self.health.service_preferences.open(kind));
+                self.open_health_inventory(self.health.inventory_preferences.open(kind));
             }
             return;
         }
@@ -3705,7 +3800,7 @@ impl TerminalApp {
             | Action::ServiceStatus(..)
             | Action::ServiceOrder(..)
             | Action::Page(..) => {
-                browser.edit_listing(action, &mut self.health.service_preferences);
+                browser.edit_listing(action, &mut self.health.inventory_preferences);
             }
             Action::OpenComposeConfiguration(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)

@@ -275,7 +275,7 @@ pub(super) struct Panel {
     device_mounts: Option<disk::DeviceMounts>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
-    service_preferences: inventory::ServicePreferences,
+    inventory_preferences: inventory::Preferences,
     processes: Option<process_list::Browser>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
@@ -373,7 +373,7 @@ impl Panel {
         self.history = resource_history::History::default();
         self.network_history = None;
         self.disk_history = None;
-        self.service_preferences = Default::default();
+        self.inventory_preferences = Default::default();
         self.error = None;
         self.reset_pane(connection, endpoint);
     }
@@ -392,7 +392,7 @@ impl Panel {
         } else if let Some(inventory) = &mut self.inventory {
             // While a split connects, keep the old preferences private. Only
             // a verified sibling can reuse them, with a new inventory read.
-            inventory.reset(connection.map(|_| &self.service_preferences));
+            inventory.reset(connection.map(|_| &self.inventory_preferences));
         }
         if let Some(processes) = &mut self.processes
             && (self.reading.is_none() || processes.inspection().is_some())

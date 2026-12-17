@@ -12,7 +12,7 @@
 
 ## Read SSH Health
 
-When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. **Services** remembers your search, status, sort order and page. Switching panes with the list open fetches fresh rows and adjusts the page if the list shrank. A separate login starts with fresh history and default filters, even on the same host. Process inspections and capture drafts reset when switching panes.
+When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. **Services** and **Containers** each remember their own search and page. Services also remembers the status filter and sort order. Switching panes with either list open fetches fresh rows and adjusts the page if the list shrank. A separate login starts with fresh history and default filters, even on the same host. Process inspections and capture drafts reset when switching panes.
 
 Open **SSH Health** on a connected Linux pane. Use the tabs above the readings to switch between Overview, [Processes](processes.md), [Services](services.md) and [Containers](docker.md). CPU and Memory align their histories on a common time axis. Dots mark missing intervals. Expand CPU to see up to 16 logical CPUs per page. The ranked tables show PID, name and either CPU percentage or resident memory (RSS). Select a row under **Top CPU processes** or **Top memory processes** to inspect that process. **Back to Health** returns to your expanded charts.
 

@@ -64,7 +64,25 @@ try {
     Wait-FilteredServices 4
     Click-Health 'Back to Health'
     $null = Wait-Until 'return to the overview' { Find-Element '6.0 MiB available of 8.0 MiB' }
-    foreach ($pane in $sibling,$first,$sibling) {
+    Click-Health 'Docker containers'
+    $null = Wait-Until 'the service filter does not apply to Docker' { Find-Element '5 of 5 containers' }
+    (Find-Element 'Filter Docker containers').GetCurrentPattern($value).SetValue('nginx restarting')
+    $null = Wait-Until 'only the restarting web container matches' {
+        (Find-Element '1 of 5 containers') -and (Find-Element 'Logs for web' $button)
+    }
+    # The query should survive the switch, but the displayed container must come from a new read.
+    $containers = Join-Path $fixture 'docker-list'
+    [IO.File]::WriteAllText($containers, [IO.File]::ReadAllText($containers).Replace('"web"', '"web-next"'))
+    $null = Control @('focus-pane','--pane',"$sibling")
+    Wait-Focus $sibling
+    $null = Wait-Until 'the sibling applies the Docker filter to the renamed container' {
+        $field = Find-Element 'Filter Docker containers'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'nginx restarting' -and
+            (Find-Element '1 of 5 containers') -and (Find-Element 'Logs for web-next' $button)
+    }
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'return from Docker to the shared overview' { Find-Element '6.0 MiB available of 8.0 MiB' }
+    foreach ($pane in $first,$sibling) {
         $null = Control @('focus-pane','--pane',"$pane")
         Wait-Focus $pane
         if ((Get-RamPeaks $pane) -notcontains 75) { throw "Lost the original RAM peak on pane $pane" }
@@ -94,6 +112,12 @@ try {
     $null = Wait-Until 'the independent SSH connection has its own samples' {
         $peaks = Get-RamPeaks $separate
         $peaks -contains 25 -and $peaks -notcontains 75
+    }
+    Click-Health 'Docker containers'
+    $null = Wait-Until 'the independent connection starts with no Docker filter' {
+        $field = Find-Element 'Filter Docker containers'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
+            (Find-Element '5 of 5 containers') -and (Find-Element 'Logs for web-next' $button)
     }
 } finally {
     Close-FixtureApp $app

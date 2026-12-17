@@ -632,7 +632,7 @@ const SERVICE_FILTER_FIXTURE: &str = concat!(
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "checks live Health history and service filters on shared and independent SSH shells"]
+#[ignore = "checks live Health history and inventory filters on shared and independent SSH shells"]
 async fn native_ssh_health_follows_shared_shells_only() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -647,12 +647,17 @@ async fn native_ssh_health_follows_shared_shells_only() {
     fs::write(root.join("services-mode"), "ok").unwrap();
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("services-output"), SERVICE_FILTER_FIXTURE).unwrap();
+    write_docker_inventory(root);
+    fs::write(root.join("docker-mode"), "ok").unwrap();
+    fs::write(root.join("docker-trace"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-split-ui.ps1", &ssh, state.path());
     // Initial list, reopened on the split, then a fresh list for each switch.
     let requests = fs::read_to_string(root.join("services-trace")).unwrap();
     assert_eq!(requests.lines().count(), 4, "{requests}");
+    let docker = fs::read_to_string(root.join("docker-trace")).unwrap();
+    assert_eq!(docker.lines().count(), 3, "{docker}");
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(
         fs::read_to_string(root.join("pty-trace"))
