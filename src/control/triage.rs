@@ -1719,6 +1719,19 @@ impl Registry {
         Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options, None).await? }))
     }
 
+    pub(super) async fn check_diagnostic_tools(&self, pane: u64) -> Result<Value> {
+        let mut target = self.diagnostic_target(pane, None).await?;
+        let tools = target.check_diagnostic_tools().await?;
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "available": tools.available,
+            "missing": tools.missing,
+            "install_commands": tools.install_commands,
+            "distribution": tools.distribution,
+        }))
+    }
+
     pub(super) async fn list_packet_interfaces(&self, pane: u64) -> Result<Value> {
         let mut target = self.diagnostic_target(pane, None).await?;
         let list = target.list_packet_interfaces().await?;

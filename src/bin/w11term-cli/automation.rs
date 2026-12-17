@@ -73,6 +73,7 @@ pub(super) fn parse(
                 | "ssh-health-snapshot"
                 | "ssh-health-history"
                 | "ssh-health-record"
+                | "check-diagnostic-tools"
                 | "preview-linux-triage"
                 | "linux-triage"
                 | "interrupt-command"
@@ -199,7 +200,11 @@ pub(super) fn parse(
                 .with_context(|| format!("{arg} requires a value"))
         };
         match arg.as_str() {
-            "--pid" if (verb == "arrange-panes" || guarded_layout) && pid.is_some() => {
+            "--pid"
+                if (matches!(verb, "arrange-panes" | "check-diagnostic-tools")
+                    || guarded_layout)
+                    && pid.is_some() =>
+            {
                 bail!("specify --pid only once")
             }
             "--pid" => pid = Some(value(&mut args)?.parse()?),
@@ -1510,6 +1515,11 @@ pub(super) fn parse(
                 },
             }
         }
+        "check-diagnostic-tools" => Request::CheckDiagnosticTools {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+        },
         "preview-linux-triage" => Request::LinuxTriage {
             stream_kib: triage_limit
                 .filter(|limit| *limit != Default::default())

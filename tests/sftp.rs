@@ -3414,6 +3414,26 @@ impl server::Handler for Peer {
             });
             return Ok(());
         }
+        if let Some((_, tools)) = std::str::from_utf8(command)
+            .ok()
+            .filter(|command| command.starts_with("/bin/bash -c '# w11term-diagnostic-tools-v1"))
+            .and_then(|command| command.rsplit_once("' w11term-diagnostic-tools "))
+        {
+            let missing =
+                fs::read_to_string(self.root.join("missing-diagnostic-tool")).unwrap_or_default();
+            let mut response = String::from("w11term-diagnostic-tools-v1\tubuntu\tapt-get\t0\n");
+            for name in tools.split_whitespace() {
+                let present = u8::from(!missing.split_whitespace().any(|tool| name == tool));
+                response.push_str(&format!("{name}\t{present}\n"));
+            }
+            fs::write(self.root.join("diagnostic-tool-inspection"), tools)?;
+            s.channel_success(c)?;
+            s.data(c, response.into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         if let Some((_, args)) = std::str::from_utf8(command)
             .ok()
             .filter(|command| command.starts_with("/bin/bash -c '# w11term-packet-capture-v1"))

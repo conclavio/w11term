@@ -4,6 +4,7 @@
 
 - [View SSH Health](#view-ssh-health)
 - [Open SSH diagnostics](#open-ssh-diagnostics)
+  - [Check diagnostic tools](#check-diagnostic-tools)
   - [List saved diagnostics](#list-saved-diagnostics)
 - [Capture and compare process memory](#capture-and-compare-process-memory)
 - [Open process I/O, logs and reports](#open-process-io-logs-and-reports)
@@ -97,6 +98,25 @@ To start in the comparison view, supply the Before or Working files with the `--
 ```
 
 Use `open-diagnostic` to open files in a running instance. Get the target ID with `list-windows`. The control command preserves desktop focus and returns the window ID, artifact kind, and whether it loaded a comparison. A load error produces a failed reply. Repeat `--file` or `--compare-with` for the parts of a split syscall trace.
+
+### Check diagnostic tools
+
+Select a connected Linux SSH pane, open **Diagnostics overview** and choose **Check SSH tools** beside **Tools**. The check uses a separate channel on that pane’s authenticated SSH connection. Opening the overview alone sends no probe. Switch back to the same pane to see its results, or choose **Check again** after installing a package.
+
+The check looks for `perf`, `tcpdump`, `strace`, `mpstat`, `pidstat`, `iostat`, `sar`, `vmstat`, `free`, `top`, `uptime` and `dmesg` on the diagnostic worker’s path. It also runs `perf --version` to catch a missing kernel-specific executable. It does not start a recording, test capture permissions or install software.
+
+On supported distributions, use the copy icon beside a suggested command and review it in your shell. Programs from the same package share one command. For example, a single [sysstat](https://packages.debian.org/stable/sysstat) suggestion covers missing `mpstat`, `pidstat`, `iostat` and `sar`. Tools without a known package mapping still appear in the missing list.
+
+To check from PowerShell, use an existing SSH pane ID.
+
+```powershell
+$reply = & $ctl --pid 12345 check-diagnostic-tools --pane 7 | ConvertFrom-Json
+if (-not $reply.ok) { throw $reply.error }
+$reply.result.missing
+$reply.result.install_commands
+```
+
+The JSON result includes `pane`, `connection_generation`, `distribution`, `available`, `missing` and `install_commands`. A successful check can report missing tools. If the distribution and package manager cannot be matched, `distribution` is null and the command list is empty.
 
 ### List saved diagnostics
 

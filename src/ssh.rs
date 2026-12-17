@@ -66,7 +66,7 @@ pub use triage::syscall_capture::{
     Capture as SyscallCapture, Plan as SyscallCapturePlan, SyscallCaptureReport,
     SyscallCaptureReportReview, verify_syscall_capture_report,
 };
-pub use triage::tool_help::{ToolUnavailable, ToolUnavailable as PerfUnavailable};
+pub use triage::tool_help::{DiagnosticTools, ToolUnavailable, ToolUnavailable as PerfUnavailable};
 pub use triage::{
     Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
     Resource as TriageResource, SampleStatus as TriageSampleStatus,

@@ -55,6 +55,37 @@ try {
     Wait-Focus $remotePane
     $null = Control @('wait-ssh-connected','--pane',"$remotePane",'--timeout','15')
 
+    [IO.File]::WriteAllText($missing, 'mpstat sar pidstat iostat strace')
+    Run-Palette 'Diagnostics overview'
+    $check = Wait-Until 'on-demand diagnostic tool check' { Find-Element 'Check SSH tools' }
+    if (Test-Path -LiteralPath (Join-Path $fixture 'diagnostic-tool-inspection')) {
+        throw 'The diagnostics overview started a tool check without a request'
+    }
+    Invoke-Button $check
+    $copySysstat = 'Copy apt-get install sysstat'
+    $null = Wait-Until 'grouped tool suggestions' {
+        (Find-Element $copySysstat $button) -and (Find-Element 'Copy apt-get install strace' $button)
+    }
+    $report = Control @('check-diagnostic-tools','--pane',"$remotePane")
+    if ($report.pane -ne $remotePane -or !$report.connection_generation -or $report.distribution -cne 'Ubuntu' -or
+        $report.available.Count -ne 7 -or ($report.missing -join ',') -cne 'strace,mpstat,pidstat,iostat,sar' -or
+        ($report.install_commands -join ',') -cne 'apt-get install strace,apt-get install sysstat') {
+        throw "Tool inventory does not match the CLI report: $($report | ConvertTo-Json -Compress)"
+    }
+    $null = Control @('focus-pane','--pane',"$localPane")
+    Wait-Focus $localPane
+    $null = Wait-Until 'inventory hidden on the local shell' {
+        !(Find-Element $copySysstat) -and !(Find-Element 'Check SSH tools')
+    }
+    [IO.File]::WriteAllText($missing, '')
+    $null = Control @('focus-pane','--pane',"$remotePane")
+    Wait-Focus $remotePane
+    Invoke-Button (Wait-Until 'check again on the same host' { Find-Element 'Check SSH tools' })
+    $null = Wait-Until 'tool inventory refresh' {
+        (Find-Element "Ubuntu $([char]0xb7) 12 of 12 tools found") -and !(Find-Element $copySysstat)
+    }
+    Invoke-Action 'Close diagnostics overview'
+
     [IO.File]::WriteAllText($missing, 'perf')
     Run-Palette 'CPU flame graph'
     Invoke-Action 'Capture from SSH'

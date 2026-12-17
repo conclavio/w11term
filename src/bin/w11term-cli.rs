@@ -188,6 +188,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "ssh-process-storage-record"
             | "ssh-process-memory-snapshot"
             | "ssh-process-memory-record"
+            | "check-diagnostic-tools"
             | "preview-linux-triage"
             | "linux-triage"
             | "playback"
@@ -221,7 +222,8 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 if matches!(
                     arg.as_str(),
-                    "arrange-panes"
+                    "check-diagnostic-tools"
+                        | "arrange-panes"
                         | "undo-pane-layout"
                         | "redo-pane-layout"
                         | "apply-workspace-layout"
@@ -615,6 +617,9 @@ async fn main() -> ExitCode {
         );
         println!("\n{}", local_forwards::HELP);
         println!("\n{}", explorer_menu::HELP);
+        println!(
+            "\nw11term-cli [--pid PID] check-diagnostic-tools --pane ID\n  Report available and missing Linux diagnostics and suggested package commands without installing anything."
+        );
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID [--stream-kib 16|64|256]\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N [--stream-kib 16|64|256] --output-file PATH"
         );
@@ -3690,6 +3695,33 @@ mod tests {
                 action: ReplayAction::Status
             }
         ));
+    }
+
+    #[test]
+    fn diagnostic_tool_check_requires_one_pane_and_no_capture_options() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        for line in [
+            "--pid 42 check-diagnostic-tools --pane 7",
+            "--pane 7 check-diagnostic-tools --pid 42",
+        ] {
+            let (pid, request) = parse_line(line).unwrap();
+            assert_eq!(pid, Some(42));
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({"verb": "check-diagnostic-tools", "pane": 7})
+            );
+        }
+        for line in [
+            "check-diagnostic-tools",
+            "check-diagnostic-tools --pane 0",
+            "--pane 7 check-diagnostic-tools --pane 8",
+            "--pid 1 check-diagnostic-tools --pane 7 --pid 2",
+            "check-diagnostic-tools --pane 7 --stream-kib 64",
+            "check-diagnostic-tools --pane 7 --install",
+            "check-diagnostic-tools --pane 7 perf",
+        ] {
+            assert!(parse_line(line).is_err(), "{line}");
+        }
     }
 
     #[test]

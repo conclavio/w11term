@@ -95,6 +95,7 @@ The CLI writes JSON to standard output. Most calls return one reply. `follow-ssh
 ## SSH Health and logs
 
 - [Open SSH Health and saved diagnostics](docs/control/diagnostics.md)
+  · [Check installed SSH tools](docs/control/diagnostics.md#check-diagnostic-tools)
   <a id="view-ssh-health"></a>
   <a id="open-ssh-diagnostics"></a>
   <a id="list-saved-diagnostics"></a>

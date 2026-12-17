@@ -812,6 +812,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn diagnostic_tool_check_uses_wait_capacity_and_requests_only_the_selected_ssh_pane() {
+        let registry = Registry::default();
+        let (input, mut jobs) = mpsc::unbounded_channel();
+        registry.replace([
+            pane(1),
+            Pane {
+                input,
+                active: false,
+                ..pane(7)
+            },
+        ]);
+        let request: Request = serde_json::from_value(json!({
+            "verb": "check-diagnostic-tools", "pane": 7
+        }))
+        .unwrap();
+        assert!(uses_wait_capacity(&request));
+        let running = registry.execute(request, capture());
+        tokio::pin!(running);
+        let job = tokio::select! {
+            msg = jobs.recv() => msg.unwrap(),
+            _ = &mut running => panic!("request finished before dispatch"),
+        };
+        let Command::TriageTarget {
+            generation: None,
+            reply,
+        } = job
+        else {
+            panic!("expected a diagnostic request for the current SSH connection");
+        };
+        assert!(reply.send(Err("SSH unavailable".into())).is_ok());
+        assert_eq!(running.await.unwrap_err().to_string(), "SSH unavailable");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_disconnected_sftp_caller_cancels_without_using_command_capacity() {
         let registry = Registry::default();
         let (input, mut jobs) = mpsc::unbounded_channel();

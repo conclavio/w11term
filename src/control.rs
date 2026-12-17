@@ -558,6 +558,9 @@ pub enum Request {
         pane: u64,
         options: PacketCaptureOptions,
     },
+    CheckDiagnosticTools {
+        pane: u64,
+    },
     ListPacketInterfaces {
         pane: u64,
     },
@@ -2941,6 +2944,7 @@ impl Registry {
             Request::PreviewPacketCapture { pane, options } => {
                 self.preview_packet_capture(pane, options).await
             }
+            Request::CheckDiagnosticTools { pane } => self.check_diagnostic_tools(pane).await,
             Request::ListPacketInterfaces { pane } => self.list_packet_interfaces(pane).await,
             Request::PreviewSyscallCapture { pane, options } => {
                 self.preview_syscall_capture(pane, options).await
@@ -4280,6 +4284,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::PreviewCpuCommand { .. }
             | Request::CaptureCpuCommand { .. }
             | Request::PreviewPacketCapture { .. }
+            | Request::CheckDiagnosticTools { .. }
             | Request::ListPacketInterfaces { .. }
             | Request::PreviewSyscallCapture { .. }
             | Request::CaptureSyscalls { .. }

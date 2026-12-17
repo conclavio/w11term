@@ -11,6 +11,7 @@ mod deployment_package;
 pub(super) use capture_clock::progress as capture_progress;
 mod files;
 mod search;
+mod tools;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
 
 pub(super) const LABEL: &str = "Diagnostics overview";
@@ -26,6 +27,7 @@ pub(super) enum Drawer {
 pub enum Action {
     Open,
     Close,
+    Tools(tools::Action),
     ResumeScratchpad(TabId, u64, Arc<()>),
     Recent(Arc<Entry>, RecentAction),
     RecentReady(Result<Catalog, String>),
@@ -75,6 +77,7 @@ fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
 
 #[derive(Default)]
 pub(super) struct Recent {
+    tools: Option<tools::Check>,
     entries: Vec<RecentRow>,
     comparisons: Vec<ComparisonRow>,
     baseline: Option<Arc<Entry>>,
@@ -850,6 +853,7 @@ impl TerminalApp {
     pub(super) fn set_diagnostics_drawer(&mut self, drawer: Option<Drawer>) {
         self.diagnostics_open = drawer == Some(Drawer::Overview);
         if !self.diagnostics_open {
+            self.diagnostics_recent.tools = None;
             self.diagnostics_recent.file_picker = None;
             self.diagnostics_recent.bundle_job = None;
             self.close_deployment_package_preview();
@@ -871,11 +875,13 @@ impl TerminalApp {
             }
             Action::Close => {
                 self.diagnostics_open = false;
+                self.diagnostics_recent.tools = None;
                 self.diagnostics_recent.file_picker = None;
                 self.diagnostics_recent.bundle_job = None;
                 self.close_deployment_package_preview();
                 self.close_empty_diagnostics_window(ctx);
             }
+            Action::Tools(action) => self.diagnostic_tool_action(action, ctx),
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
             Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
             Action::ResumeScratchpad(id, epoch, ticket)
@@ -1563,10 +1569,7 @@ impl TerminalApp {
             )
         };
         let tools = [
-            KeyedView::new(
-                "diagnostic-tools-heading",
-                TextBlock::new().text("Tools").font_size(16.0),
-            ),
+            self.diagnostic_tool_header(ctx),
             tool(triage::LABEL, "\u{e9d9}", || {
                 Message::Triage(triage::Action::Open)
             }),

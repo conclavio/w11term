@@ -3,6 +3,9 @@
 use anyhow::{Result, bail, ensure};
 use std::fmt;
 
+mod availability;
+pub use availability::DiagnosticTools;
+
 pub(super) fn with_probe(script: &str) -> String {
     script.replacen("# w11term-tool-probe", include_str!("tool-probe.sh"), 1)
 }
@@ -50,8 +53,16 @@ impl Packages {
             ),
             ("debian", "apt-get") => ("Debian", "apt-get install", "linux-perf"),
             ("arch", "pacman") => ("Arch Linux", "pacman -S", "perf"),
-            ("rhel" | "rocky" | "almalinux" | "centos" | "fedora" | "ol", "dnf" | "yum") => (
-                "this RPM-based system",
+            (id, "dnf" | "yum") => (
+                match id {
+                    "rhel" => "Red Hat Enterprise Linux",
+                    "rocky" => "Rocky Linux",
+                    "almalinux" => "AlmaLinux",
+                    "centos" => "CentOS",
+                    "fedora" => "Fedora",
+                    "ol" => "Oracle Linux",
+                    _ => return Ok(None),
+                },
                 if manager == "dnf" {
                     "dnf install"
                 } else {
@@ -70,12 +81,16 @@ impl Packages {
     }
 
     fn command(self, tool: Tool) -> String {
-        let prefix = if self.root { "" } else { "sudo " };
         let package = if tool == Tool::Perf {
             self.perf
         } else {
             tool.name()
         };
+        self.install(package)
+    }
+
+    fn install(self, package: &'static str) -> String {
+        let prefix = if self.root { "" } else { "sudo " };
         format!("{prefix}{} {package}", self.installer)
     }
 }
