@@ -94,6 +94,8 @@ If the command ran in another window of this w11term instance, press **F5** or c
 
 Press **Enter** to preview the selected capture here. **Back to search results** keeps the query, scope and selection. **Return to pane** takes you to the source window. If that pane moves, reconnects or stops retaining the command, search again. A pane asking for credentials stays out of other windows’ results.
 
+To copy a command, highlight a result and press **Ctrl+Shift+C** or choose **Copy selected command** beside the search box. You get the original command, including spacing and line breaks, even when you found it by searching its output. The search stays open. **Ctrl+C** still copies selected text in the search box.
+
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
 
 The receiving shell must be writable and idle, with broadcast typing off. Insertion accepts a single line up to 4,096 UTF-8 bytes without control characters or hidden formatting. If the receiving shell reconnects, reopen the search.

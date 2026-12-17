@@ -54,6 +54,8 @@ try {
     }
     (Picker-Search).GetCurrentPattern($value).SetValue('out:git')
     $null = Wait-Until 'git occurs only in commands, not in their output' {
+        $copyAction = Find-Element 'Copy selected command' $button -Visible
+        $copyAction -and !$copyAction.Current.IsEnabled -and
         (Find-Element 'No matching commands in this window') -and
             !(Find-Element 'Include retained command output').Current.IsEnabled
     }
@@ -358,6 +360,22 @@ try {
         throw 'Cross-window command recall changed the clipboard'
     }
     Open-LocalHistory
+    (Picker-Search).SetFocus()
+    Press-Key 0x74
+    $null = Wait-Until 'copy is available for the sibling SSH command' {
+        $copyAction = Find-Element 'Copy selected command' $button -Visible
+        (Find-Element $match $button -Visible) -and $copyAction -and $copyAction.Current.IsEnabled
+    }
+    Click 'Copy selected command'
+    $null = Wait-Until 'copy keeps the output search open and copies the command alone' {
+        (Read-ClipboardFixture) -ceq 'git log -5' -and (Find-Element 'Copied command') -and
+            (Picker-Search).GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
+            (Find-Element $match $button -Visible)
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('git diff')
+    $null = Wait-Until 'the copy notice clears for a new result' {
+        (Get-PickerRows 'git diff') -and !(Find-Element 'Copied command')
+    }
     Press-Key 27
     $null = Wait-Until 'close the new local search' { !(Picker-Search) }
     Wait-Focus $local

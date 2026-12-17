@@ -8847,6 +8847,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCompareCommand => self.compare_window_command(context),
                 Shortcut::PickerInsertCommand => self.insert_window_command(context),
+                Shortcut::PickerCopyCommand => self.copy_window_command(context),
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),

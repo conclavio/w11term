@@ -2815,7 +2815,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::CommandHistory => (
             "Command history search syntax",
             [
-                "F5 switches between this window and all windows in this instance.",
+                "F5 includes other windows. Ctrl+Shift+C copies the command. Shift+Enter inserts it without running it.",
                 "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches a prefix. :2290$ matches a suffix. !debug excludes a term. build | test matches either term.",
@@ -3028,7 +3028,12 @@ pub(super) fn copy_address_button(
     )
 }
 
-fn copy_selection_button(label: &str, hint: String, enabled: bool, click: Callback<()>) -> View {
+pub(super) fn copy_selection_button(
+    label: &str,
+    hint: String,
+    enabled: bool,
+    click: Callback<()>,
+) -> View {
     title_tools::button(label)
         .grid_column(2)
         .height(32.0)
@@ -3088,7 +3093,7 @@ pub(super) struct PageLayout<'a> {
     details: Option<&'a pane_picker::ProfileDetails>,
     pinned_count: usize,
     recent_count: usize,
-    pin_status: Option<&'a str>,
+    action_status: Option<&'a str>,
     workspace_status: Option<&'a str>,
 }
 
@@ -3158,8 +3163,12 @@ pub(super) fn page_layout<'a>(
         recent_count,
         ..
     } = *results;
-    let pin_status = match mode {
+    let action_status = match mode {
         Search::Window => app.pinned_palette_actions.error.as_deref(),
+        Search::CommandHistory => app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::history_copy_notice),
         Search::Profiles(_) => app
             .picker
             .as_ref()
@@ -3175,7 +3184,7 @@ pub(super) fn page_layout<'a>(
         (true, true) => 66.0,
         (true, false) | (false, true) => 44.0,
         (false, false) => 0.0,
-    } + if pin_status.is_some() { 28.0 } else { 0.0 }
+    } + if action_status.is_some() { 28.0 } else { 0.0 }
         + if workspace_status.is_some() {
             28.0
         } else {
@@ -3199,7 +3208,7 @@ pub(super) fn page_layout<'a>(
         details,
         pinned_count,
         recent_count,
-        pin_status,
+        action_status,
         workspace_status,
     }
 }
@@ -3219,7 +3228,7 @@ pub(super) fn view(
         details,
         pinned_count,
         recent_count,
-        pin_status,
+        action_status,
         workspace_status,
     } = page_layout(commands, mode, app);
     let rows = &commands.rows;
@@ -3338,6 +3347,10 @@ pub(super) fn view(
             .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
             .content(FontIcon::new().glyph("\u{e72c}"))
             .tooltip_with(title_tools::below("Refresh bookmark search · F5"))
+    } else if mode == Search::CommandHistory {
+        app.picker
+            .as_ref()
+            .map_or_else(View::empty, |picker| picker.history_copy_button(app, ctx))
     } else if mode == Search::Alerts {
         let offered = rows
             .get(selected)
@@ -3610,9 +3623,9 @@ pub(super) fn view(
                 .text_wrapping(TextWrapping::Wrap),
         ));
     }
-    if let Some(status) = pin_status {
+    if let Some(status) = action_status {
         results.push(KeyedView::new(
-            "pin-status",
+            "action-status",
             TextBlock::new()
                 .text(status)
                 .text_wrapping(TextWrapping::Wrap),

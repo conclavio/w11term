@@ -313,7 +313,7 @@ impl InView {
 }
 
 impl CopyPart {
-    fn nonempty_text(self, entry: &CompletedCommand) -> Option<&str> {
+    pub(super) fn nonempty_text(self, entry: &CompletedCommand) -> Option<&str> {
         self.text(entry).filter(|text| !text.is_empty())
     }
 

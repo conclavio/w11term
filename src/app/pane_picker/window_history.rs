@@ -43,6 +43,7 @@ pub enum Action {
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
     Insert(Arc<()>, Selection),
+    Copy(Arc<()>, Selection),
     Manual(Arc<()>, Selection),
     Compare(Arc<()>, Selection, Option<OutputCapture>),
     ClearReference(Arc<()>, OutputCapture),
@@ -70,6 +71,7 @@ pub(super) struct Search {
     request: Option<Arc<()>>,
     task: Option<ComponentTask>,
     status: Option<&'static str>,
+    copy_notice: Option<(Selection, &'static str)>,
 }
 
 impl Search {
@@ -91,6 +93,7 @@ impl Search {
     fn cancel(&mut self) {
         self.request = None;
         self.status = None;
+        self.copy_notice = None;
         if let Some(task) = self.task.take() {
             task.cancel();
         }
@@ -158,6 +161,43 @@ impl Picker {
                     .active())
             .then_some("No matching commands in any window")
         })
+    }
+
+    pub(in crate::app) fn history_copy_notice(&self) -> Option<&'static str> {
+        let (target, notice) = self.window_history.copy_notice?;
+        (self.selected_window_command()?.0 == target).then_some(notice)
+    }
+
+    pub(in crate::app) fn history_copy_button(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let launch = self.launch.clone();
+        let offered = self.selected_window_command().map(|(target, _)| target);
+        let enabled = !app.clipboard.is_open()
+            && offered
+                .and_then(|target| app.history_result(target))
+                .is_some_and(|entry| {
+                    command_history::CopyPart::Command
+                        .nonempty_text(&entry)
+                        .is_some()
+                });
+        command_palette::copy_selection_button(
+            "Copy selected command",
+            if enabled {
+                "Copy command · Ctrl+Shift+C"
+            } else {
+                "Choose a result with a recorded command"
+            }
+            .into(),
+            enabled,
+            ctx.callback(move |_| {
+                offered.map_or(Message::ControlIdle, |target| {
+                    Message::WindowHistory(Action::Copy(launch.clone(), target))
+                })
+            }),
+        )
     }
 
     pub(in crate::app) fn window_history_scope_visible(&self, app: &TerminalApp) -> bool {
@@ -453,43 +493,45 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn copy_window_command(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && let Some((selection, _)) = picker.selected_window_command()
+        {
+            self.window_history_action(Action::Copy(picker.launch.clone(), selection), ctx);
+        }
+    }
+
     pub(super) fn history_result_available(&self, target: Selection) -> bool {
+        self.history_result(target).is_some()
+    }
+
+    fn history_result(&self, target: Selection) -> Option<Arc<wezterm_term::CompletedCommand>> {
         let Selection { pane, link, window } = target;
-        let Some(picker) = &self.picker else {
-            return false;
-        };
+        let picker = self.picker.as_ref()?;
         let (scope, _) = Here::command_query(&picker.query, picker.window_history.options.fuzzy);
-        let Some(filter) = scope.filter(self) else {
-            return false;
-        };
+        let filter = scope.filter(self)?;
         if window.is_some() {
-            return picker.window_history.options.all_windows
-                && filter.includes_login(pane)
-                && self.sibling_command(target).is_some_and(|source| {
-                    source
-                        .capture
-                        .frame
-                        .command_for_link(link)
-                        .is_some_and(|command| {
-                            filter.includes_directory(
-                                &source.capture.source,
-                                command.reported_directory.as_deref(),
-                            )
-                        })
-                });
+            if !picker.window_history.options.all_windows || !filter.includes_login(pane) {
+                return None;
+            }
+            let source = self.sibling_command(target)?.capture;
+            let command = source.frame.command_for_link(link)?;
+            return filter
+                .includes_directory(&source.source, command.reported_directory.as_deref())
+                .then(|| command.clone());
         }
         let Some(Page::Terminal(live)) = self
             .tab_for_pane(pane)
             .and_then(|id| self.tabs.get(id))
             .map(|tab| &tab.page)
         else {
-            return false;
+            return None;
         };
         let frame = live.session.frames.load();
-        let Some(command) = frame.command_for_link(link) else {
-            return false;
-        };
-        filter.includes_command(pane, &live.source, command.reported_directory.as_deref())
+        let command = frame.command_for_link(link)?;
+        filter
+            .includes_command(pane, &live.source, command.reported_directory.as_deref())
+            .then(|| command.clone())
     }
 
     pub(in crate::app) fn window_history_return(
@@ -628,6 +670,28 @@ impl TerminalApp {
                 if let Some(hit) = hit {
                     self.apply_history_hit(target, hit, ctx);
                 }
+            }
+            Action::Copy(launch, target)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && !self.clipboard.is_open()
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selected, _)| selected == target) =>
+            {
+                let Some(command) = self.history_result(target) else {
+                    self.search_window_history(None, ctx);
+                    return;
+                };
+                let notice = match command_history::CopyPart::Command.nonempty_text(&command) {
+                    Some(text) if w11term::clipboard::write(text).is_ok() => "Copied command",
+                    Some(_) => "Could not copy command",
+                    None => "No command recorded for this result",
+                };
+                if let Some(picker) = &mut self.picker {
+                    picker.window_history.copy_notice = Some((target, notice));
+                }
+                self.focus_picker_input(0, ctx);
             }
             Action::Insert(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)

@@ -441,6 +441,7 @@ pub enum Shortcut {
     PickerComparePane,
     PickerCompareCommand,
     PickerInsertCommand,
+    PickerCopyCommand,
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
@@ -2268,6 +2269,11 @@ impl State {
                     (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerToggleAlertRead
                     }
+                    (PickerStage::CommandHistory, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyCommand
+                    }
                     (PickerStage::Alerts, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -4064,8 +4070,15 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::CommandHistory);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Alerts);
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
         assert!(!state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0x80;
@@ -4080,6 +4093,7 @@ mod tests {
                 Shortcut::PickerCopyPaneAddress,
                 Shortcut::PickerCopyMatch,
                 Shortcut::PickerCopyAlert,
+                Shortcut::PickerCopyCommand,
             ]
         );
     }
