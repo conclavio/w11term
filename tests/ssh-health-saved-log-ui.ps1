@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
@@ -20,13 +21,9 @@ $dash = [char]0x2013
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 
 function Click-Snapshot([string]$Name) {
-    $search = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $target = Find-Element $Name $button
-        if (!$target -or !$target.Current.IsEnabled) { return }
-        if ($target.Current.IsOffscreen) { Move-NativeControlIntoView $target $search }
-        else { $target }
-    })
+    # Back can replace the short last page with 32 lines above the toolbar.
+    # Scroll by viewport like the other Health tests and invoke only when visible.
+    $null = Wait-ProfileControl $Name $button -Invoke
 }
 
 function Open-SnapshotInPicker {
