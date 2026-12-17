@@ -167,6 +167,12 @@ fn detail(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
 }
 
 pub(super) fn fallback_label(source: &str) -> String {
+    if source == "/proc/meminfo" {
+        return "Snapshot from /proc/meminfo · free unavailable".into();
+    }
+    if source == "/proc/loadavg" {
+        return "Snapshot from /proc/loadavg · uptime unavailable".into();
+    }
     if source == "/proc/PID/stat" {
         return "Fallback stdout · /proc/PID/stat · Interval CPU usage. 100% means one logical CPU.".into();
     }
@@ -520,7 +526,7 @@ impl Panel {
                 {
                     fields.push(detail(
                         "fallback-preview",
-                        "If vmstat, mpstat, pidstat, iostat or sar is missing, triage reads the corresponding /proc counters twice, about 2 seconds apart. Process readings include PIDs and names.",
+                        "If free or uptime is missing, triage reads /proc/meminfo or /proc/loadavg once. For missing vmstat, mpstat, pidstat, iostat or sar, it reads counters twice, about 2 seconds apart. Process readings include PIDs and names.",
                     ));
                 }
                 fields.extend([
@@ -640,15 +646,15 @@ impl Panel {
                 format!("{ok} of {} checks complete", collection.samples.len()),
             ),
         ]);
-        let paired = collection
+        let fallbacks = collection
             .samples
             .iter()
             .filter(|sample| sample.fallback_source().is_some())
             .count();
-        if paired > 0 {
+        if fallbacks > 0 {
             fields.push(detail(
                 "fallback-count",
-                format!("Paired /proc samples · {paired}"),
+                format!("/proc fallbacks · {fallbacks}"),
             ));
         }
         if let Some(time) = local_window(

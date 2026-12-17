@@ -2288,7 +2288,7 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "checks paired /proc/stat evidence and on-demand installation help for missing mpstat"]
+#[ignore = "checks single and paired /proc evidence, the analysis draft and installation help"]
 async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -2308,8 +2308,23 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     let processes =
         STANDARD.encode("proc-cpu-v1\t100\t5.00\t7.00\t42\n42\t200\t80\t10\t300\t40\tworker\n");
     let pid_error = STANDARD.encode("pidstat: command not found\n");
+    let load = STANDARD.encode("1.25 0.75 0.50 2/120 188\n");
+    let uptime_error = STANDARD.encode("uptime: command not found\n");
+    let memory = STANDARD.encode(concat!(
+        "MemTotal: 65536 kB\nMemAvailable: 49152 kB\n",
+        "SwapTotal: 8192 kB\nSwapFree: 6144 kB\n",
+    ));
+    let free_error = STANDARD.encode("free: command not found\n");
     let response = TRIAGE_RESPONSE
         .replacen("\t2000\t124\n", "\t3000\t0\n", 1)
+        .replace(
+            "uptime\t1000\t1010\t0\tdXB0aW1lCg==\t\n",
+            &format!("uptime\t1000\t1010\t127\t{load}\t{uptime_error}\t/proc/loadavg\n"),
+        )
+        .replace(
+            "free\t1000\t1010\t0\t\t\n",
+            &format!("free\t1000\t1010\t127\t{memory}\t{free_error}\t/proc/meminfo\n"),
+        )
         .replace(
             "pidstat\t1000\t2000\t0\t\t\n",
             &format!("pidstat\t1000\t3000\t127\t{processes}\t{pid_error}\t/proc/PID/stat\n"),

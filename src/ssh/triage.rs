@@ -19,6 +19,7 @@ mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
 pub(super) mod reviewed;
+mod snapshots;
 mod stream_limit;
 pub use stream_limit::StreamLimit;
 pub(crate) mod syscall_capture;
@@ -119,7 +120,7 @@ impl Target {
                 id: id.into(),
                 command: command.into(),
                 sampling: sampling.into(),
-                fallback_source: paired_source(id).map(str::to_owned),
+                fallback_source: fallback_path(id).map(str::to_owned),
             }),
         }
     }
@@ -307,8 +308,10 @@ pub struct Probe {
     fallback_source: Option<String>,
 }
 
-fn paired_source(id: &str) -> Option<&'static str> {
+fn fallback_path(id: &str) -> Option<&'static str> {
     match id {
+        "uptime" => Some("/proc/loadavg"),
+        "free" => Some("/proc/meminfo"),
         "mpstat" => Some("/proc/stat"),
         "pidstat" => Some("/proc/PID/stat"),
         "vmstat" => Some("/proc/vmstat"),
@@ -322,7 +325,7 @@ fn paired_source(id: &str) -> Option<&'static str> {
 impl Probe {
     /// The optional measurement offered for this check in the reviewed plan.
     pub fn fallback_source(&self) -> Option<&'static str> {
-        paired_source(&self.id).filter(|&path| self.fallback_source.as_deref() == Some(path))
+        fallback_path(&self.id).filter(|&path| self.fallback_source.as_deref() == Some(path))
     }
 }
 
@@ -746,9 +749,9 @@ pub struct Sample {
 
 impl Sample {
     /// Only a missing program can have substitute output. Its original exit
-    /// status and stderr are retained alongside the paired counters.
+    /// status and stderr are retained alongside the kernel readings.
     pub fn fallback_source(&self) -> Option<&'static str> {
-        paired_source(&self.id).filter(|&path| {
+        fallback_path(&self.id).filter(|&path| {
             self.fallback_source.as_deref() == Some(path)
                 && self.status == SampleStatus::Missing
                 && self.exit_status == Some(127)
@@ -762,7 +765,7 @@ impl Sample {
         self.fallback_source.is_none() || self.fallback_source().is_some()
     }
 
-    fn complete_pair(&self) -> Option<&str> {
+    fn complete_fallback(&self) -> Option<&str> {
         (!self.stdout.at_byte_limit && !self.stderr.at_byte_limit && self.stdout.base64.is_none())
             .then_some(self.stdout.text.as_str())
     }
@@ -771,7 +774,7 @@ impl Sample {
         if self.fallback_source()? != "/proc/PID/stat" {
             return None;
         }
-        intervals::process::parse(self.complete_pair()?)
+        intervals::process::parse(self.complete_fallback()?)
     }
 }
 
@@ -866,7 +869,7 @@ fn parse(bytes: &[u8], limit: StreamLimit) -> Result<Collection> {
         ensure!(seen == id, "Unexpected remote triage sample {seen}");
         let fallback_source = match extra {
             [] => None,
-            [source] if Some(*source) == paired_source(id) => Some((*source).to_owned()),
+            [source] if Some(*source) == fallback_path(id) => Some((*source).to_owned()),
             _ => bail!("Invalid fallback source for {id}"),
         };
         let stdout = Output::decode(out, limit)?;
@@ -1076,6 +1079,53 @@ mod tests {
         let idle = saved.validate_loaded().unwrap();
         assert!(idle.findings.iter().any(|f| f.stdout_line == Some(1)
             && f.value == "No CPU ticks recorded · 42 matched over 2.00 s"));
+    }
+
+    #[test]
+    fn snapshots_reopen_with_evidence_but_never_count_as_successful_tools() {
+        use crate::triage_comparison::check_complete;
+        for (index, output, line, expected) in [
+            (0, "1.25 0.75 0.50 2/120 188\n", 1, "1.25, 0.75, 0.50"),
+            (
+                6,
+                "MemTotal: 65536 kB\nMemAvailable: 49152 kB\n",
+                2,
+                "48.0 MiB available",
+            ),
+        ] {
+            let id = PROBES[index].0;
+            let path = fallback_path(id).unwrap();
+            let wire = paired_wire().replace(
+                &format!("{id}\t1000\t3000\t0\t\t\n"),
+                &format!(
+                    "{id}\t1000\t3000\t127\t{}\t{}\t{path}\n",
+                    STANDARD.encode(output),
+                    STANDARD.encode("missing\n")
+                ),
+            );
+            let mut report = paired_report();
+            report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+            assert!(report.validate_storage().is_err());
+            report.target.probes[index].fallback_source = Some(path.into());
+            let reopened = serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+                .unwrap()
+                .validate_loaded()
+                .unwrap();
+            let sample = &reopened.collection.samples[index];
+            assert_eq!(sample.fallback_source(), Some(path));
+            assert_eq!(sample.stderr.text, "missing\n");
+            assert!(!check_complete(&reopened, index));
+            assert!(reopened.findings.iter().any(|f| f.sample_id == id
+                && f.stdout_line == Some(line)
+                && f.value.contains(expected)));
+            assert!(
+                parse(
+                    wire.replace(path, "/proc/stat").as_bytes(),
+                    StreamLimit::Kib16
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

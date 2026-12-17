@@ -440,14 +440,14 @@ pub fn coverage_summary(report: &TriageReport) -> String {
     let count = report.collection.samples.len();
     let complete = complete_checks(report);
     let mut summary = format!("{complete} of {count} checks complete");
-    let paired = report
+    let fallbacks = report
         .collection
         .samples
         .iter()
         .filter(|sample| sample.fallback_source().is_some())
         .count();
-    if paired != 0 {
-        summary.push_str(&format!(" · {paired} with /proc data"));
+    if fallbacks != 0 {
+        summary.push_str(&format!(" · {fallbacks} with /proc data"));
     }
     if report.collection.stopped_by_user {
         summary.push_str(" · Stopped by request");

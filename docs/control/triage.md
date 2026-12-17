@@ -26,7 +26,11 @@ If **Disk** shows only device headers, select the finding to inspect the first t
 
 ### When a Linux utility is missing
 
-If a command is absent, triage can still show activity over a short interval. The collector reads the matching counters twice, about two seconds apart. The two reads share the check’s output limit. Select the **/proc** finding to inspect both snapshots and the original missing-command error.
+If a command is absent, triage can still read the corresponding Linux kernel data. Select the **/proc** finding to inspect the original rows and the missing-command error.
+
+For a missing `uptime`, one `/proc/loadavg` snapshot gives the 1-, 5- and 15-minute load averages. It cannot supply time since boot or the number of logged-in users. For a missing `free`, one `/proc/meminfo` snapshot shows available and total memory and, when reported, swap usage. The finding uses `MemAvailable`. If that field is absent, inspect the raw counters directly. The analysis draft identifies single snapshots separately from interval readings.
+
+For the checks below, the collector reads counters twice, about two seconds apart. The reads share the check’s output limit.
 
 | Missing check | Counter source | What the pair shows |
 | --- | --- | --- |
@@ -133,7 +137,7 @@ $report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
 $report.collection.samples | Select-Object id, status, exit_status, fallback_source
 ```
 
-In a preview, `plan.probes[].fallback_source` identifies a possible counter source. In a saved report, `collection.samples[].fallback_source` is present only when both reads succeeded. The sample retains `status: "missing"`, `exit_status: 127` and the original stderr. Its stdout contains the paired counters. Older reports without these optional fields still open.
+In a preview, `plan.probes[].fallback_source` identifies a possible kernel data source. In a saved report, `collection.samples[].fallback_source` is present only when all required reads succeeded. The sample retains `status: "missing"`, `exit_status: 127` and the original stderr. Its stdout contains the single snapshot or paired counters. Older reports without these optional fields still open.
 
 Use the same `--stream-kib` value on both commands. A preview makes no change to the pane. Each invocation defaults to 16 KiB. The supported values are `16`, `64` and `256`. The named pipe accepts the optional integer `stream_kib` on `linux-triage` and returns the plan's `max_bytes_per_stream` in bytes. Larger captures require a GUI version that supports this option.
 

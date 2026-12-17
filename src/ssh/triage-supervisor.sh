@@ -83,8 +83,8 @@ for probe in uptime dmesg vmstat mpstat pidstat iostat free sar-dev sar-tcp top;
         read -r status end source < "$work/$probe.done" || source=
     fi
     output="$work/$probe.out"
-    if [ "$status" = 127 ] && [ -n "$source" ] && [ -s "$work/$probe.pair" ]; then
-        output="$work/$probe.pair"
+    if [ "$status" = 127 ] && [ -n "$source" ] && [ -s "$work/$probe.fallback" ]; then
+        output="$work/$probe.fallback"
     else
         source=
     fi

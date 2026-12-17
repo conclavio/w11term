@@ -14,7 +14,9 @@ SUPERVISOR = Path("src/ssh/triage-supervisor.sh").read_text()
 WORKER = Path("src/ssh/triage-worker.sh").read_text()
 IDS = ["uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev", "sar-tcp", "top"]
 PROGRESS = "w11term-triage-progress\t"
+SNAPSHOTS = {"uptime": "/proc/loadavg", "free": "/proc/meminfo"}
 SOURCES = {
+    **SNAPSHOTS,
     "mpstat": "/proc/stat", "vmstat": "/proc/vmstat", "iostat": "/proc/diskstats",
     "sar-dev": "/proc/net/dev", "sar-tcp": "/proc/net/snmp", "pidstat": "/proc/PID/stat",
 }
@@ -103,6 +105,9 @@ cat() { command cat "$PATH$1"; }
 grep() { command grep "${@:1:$#-1}" "$PATH${!#}"; }
 """
         readings = {
+            "uptime": b"1.25 0.75 0.50 2/120 188\n",
+            "free": (b"MemTotal: 4096000 kB\nMemFree: 1234 kB\nMemAvailable: 2048000 kB\n"
+                     b"SwapTotal: 2048 kB\nSwapFree: 1024 kB\n"),
             "mpstat": b"cpu 1 2 3 4\ncpu0 1 2 3 4\n",
             "vmstat": b"pgpgin 7\npgpgout 8\npswpin 0\npswpout 4\npgmajfault 9\n",
             "iostat": b"8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n",
@@ -118,7 +123,8 @@ grep() { command grep "${@:1:$#-1}" "$PATH${!#}"; }
         assert status == 0 and set(progress) == set(IDS)
         for name, data in readings.items():
             code, output, error, source = checks[name]
-            assert code == "127" and source == SOURCES[name] and output == data * 2, name
+            copies = 1 if name in SNAPSHOTS else 2
+            assert code == "127" and source == SOURCES[name] and output == data * copies, name
             assert b"command not found" in error, error
         # The minimal PATH also lacks getconf and awk for process intervals.
         assert checks["pidstat"][:2] == ("127", b"") and len(checks["pidstat"]) == 3
@@ -126,12 +132,16 @@ grep() { command grep "${@:1:$#-1}" "$PATH${!#}"; }
         # Installed commands can also fail with 127. Keep their own evidence.
         # Discard an oversized read and a second read that fails or is empty.
         failed = fixture + workers + r"""
+uptime() { printf 'uptime failed\n' >&2; return 127; }
+free() { printf 'no permission\n' >&2; return 126; }
 vmstat() { printf 'failed\n' >&2; return 127; }
 mpstat() { printf 'denied\n' >&2; return 126; }
 pidstat() { printf 'pidstat failed\n' >&2; return 127; }
 sleep() { [[ $1 == 2 ]]; }
 cat() {
-    if [[ $1 == /proc/diskstats ]]; then
+    if [[ $1 == /proc/loadavg || $1 == /proc/meminfo ]]; then
+        command cat "$PATH$1"
+    elif [[ $1 == /proc/diskstats ]]; then
         head -c 17000 /dev/zero
     elif [[ -e $work/first ]]; then
         printf 'partial\n'
@@ -147,6 +157,8 @@ grep() {
         printf 'first\n'
     fi
 }
+run_check uptime uptime
+run_check free free -m
 run_check vmstat vmstat
 run_check mpstat mpstat
 run_check pidstat pidstat
@@ -156,6 +168,8 @@ run_check sar-tcp sar
 """
         status, progress, checks = collect(SUPERVISOR, failed)
         assert status == 0 and set(progress) == set(SOURCES)
+        assert checks["uptime"] == ("127", b"", b"uptime failed\n")
+        assert checks["free"] == ("126", b"", b"no permission\n")
         assert checks["vmstat"] == ("127", b"", b"failed\n")
         assert checks["mpstat"] == ("126", b"", b"denied\n")
         assert checks["pidstat"] == ("127", b"", b"pidstat failed\n")
@@ -166,6 +180,14 @@ run_check sar-tcp sar
         # Even a zero exit cannot make a partial record or warning clean.
         incomplete = fixture + workers + r"""
 sleep() { [[ $1 == 2 ]]; }
+cat() {
+    if [[ $1 == /proc/loadavg ]]; then
+        printf '1.25 0.75 0.50 2/120 188'
+    else
+        command cat "$PATH$1"
+        printf 'read warning\n' >&2
+    fi
+}
 grep() {
     if [[ $1 == '^cpu' ]]; then
         printf 'cpu 1 2'
@@ -174,25 +196,55 @@ grep() {
         printf 'read warning\n' >&2
     fi
 }
+run_check uptime uptime
+run_check free free -m
 run_check mpstat mpstat
 run_check vmstat vmstat
 """
         status, progress, checks = collect(SUPERVISOR, incomplete)
-        assert status == 0 and progress == ["mpstat", "vmstat"]
+        assert status == 0 and progress == ["uptime", "free", "mpstat", "vmstat"]
         for name in progress:
             code, output, error = checks[name]
             assert code == "127" and not output and b"command not found" in error
             assert b"read warning" not in error
+
+        # A failed read can still emit a complete row. Hitting the stream
+        # limit on a newline must not publish a plausible partial file either.
+        truncated = fixture + workers + r"""
+cat() {
+    if [[ $1 == /proc/loadavg ]]; then
+        command cat "$PATH$1"
+        return 1
+    else
+        printf '%16383s\n' ''
+    fi
+}
+run_check uptime uptime
+run_check free free -m
+"""
+        status, progress, checks = collect(SUPERVISOR, truncated)
+        assert status == 0 and progress == ["uptime", "free"]
+        for name in progress:
+            code, output, error = checks[name]
+            assert code == "127" and not output and b"command not found" in error
+
+        # Stopping while a single snapshot is in flight hides its bytes.
+        paused = fixture + workers + r"""
+cat() { command cat "$PATH$1"; : > "$PATH/paused"; command sleep 30; }
+run_check free free -m
+"""
+        stop_during_fallback(paused, root, "free")
 
         # Stop after the first snapshot, before the second can be published.
         paused = fixture + workers + r"""
 sleep() { : > "$PATH/paused"; command sleep 30; }
 run_check mpstat mpstat
 """
-        stop_between_reads(paused, root, "mpstat")
+        stop_during_fallback(paused, root, "mpstat")
 
 
-def stop_between_reads(worker, root, name):
+def stop_during_fallback(worker, root, name):
+    (root / "paused").unlink(missing_ok=True)
     with subprocess.Popen(
         ["/bin/sh", "-c", SUPERVISOR, "w11term-triage", worker],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -271,7 +323,7 @@ run_check pidstat pidstat 1 5
         assert capture() == b""
         assert len(capture(64).splitlines()) == 252
         sleep.write_text('#!/bin/sh\n: > "$PATH/paused"\nexec /bin/sleep 30\n')
-        stop_between_reads(worker, root, "pidstat")
+        stop_during_fallback(worker, root, "pidstat")
 
 
 def stop_collection(worker):

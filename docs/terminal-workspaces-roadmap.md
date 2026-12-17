@@ -314,7 +314,7 @@ Add **Run 60-second triage** for the selected Linux SSH pane. Capture load and u
 
 Give the collection a shared remote deadline and limit concurrency and bytes. Align interval samples to the collection window and distinguish since-boot averages from live measurements. Record each command, sample times, exit status, and raw output. Show missing utilities, permission failures, timeouts, and unreadable samples alongside the successful checks. Summarize utilization, saturation, and errors by resource, with a link from each observation to its evidence. Save and reopen the report on Windows. From a busy process, offer to start a targeted CPU profile.
 
-On minimal Linux hosts, [triage collects paired kernel counters](control/triage.md#when-a-linux-utility-is-missing) if `mpstat`, `pidstat`, `vmstat`, `iostat` or `sar` is missing. The report keeps the source and original error visible, including in saved evidence and analysis drafts.
+On minimal Linux hosts, [triage collects kernel readings](control/triage.md#when-a-linux-utility-is-missing) when a utility is missing. It uses a single snapshot for `free` or `uptime` and paired counters for `mpstat`, `pidstat`, `vmstat`, `iostat` or `sar`. The report keeps the source and original error visible, including in saved evidence and analysis drafts.
 
 ### CPU profiles and flame graphs
 

@@ -79,14 +79,14 @@ process_pair() {
         }' "${paths[@]}"
 }
 
-# Keep the pair private until both reads have completed within one stream
-# budget. An interrupted second read must never look like a normal sample.
-read_pair() {
-    local output=$1 previous=0 sample total last
-    shift
+# Publish only complete snapshots. Both reads of an interval share one
+# stream budget, while process_pair handles its own second read internally.
+read_fallback() {
+    local output=$1 reads=$2 previous=0 sample total last
+    shift 2
     ulimit -f "$stream_kib" || return 1
     exec 2> "$output.err" || return 1
-    for sample in 1 2; do
+    for ((sample=1; sample<=reads; sample++)); do
         if (( sample == 2 )); then sleep 2 || return 1; fi
         "$@" >> "$output" || return 1
         total=$(wc -c < "$output") || return 1
@@ -95,12 +95,11 @@ read_pair() {
         last=$(tail -c 1 "$output") || return 1
         [[ -z $last && ! -s $output.err ]] || return 1
         previous=$total
-        if [[ $1 == process_pair ]]; then break; fi
     done
 }
 
 run_check() {
-    local id=$1 status=0 missing= source= end
+    local id=$1 status=0 missing= source= reads=2 end
     shift
     now_ms > "$work/$id.start" || return
     command -v "$1" >/dev/null || missing=1
@@ -113,14 +112,16 @@ run_check() {
     # absent executable, keeping Bash's original error and exit status.
     if [[ $missing && $status == 127 && ! -s $work/$id.out ]]; then
         case "$id/$1" in
+            uptime/uptime) source=/proc/loadavg; reads=1; set -- cat ;;
+            free/free) source=/proc/meminfo; reads=1; set -- cat ;;
             mpstat/mpstat) source=/proc/stat; set -- grep '^cpu' ;;
-            pidstat/pidstat) source=/proc/PID/stat; set -- process_pair ;;
+            pidstat/pidstat) source=/proc/PID/stat; reads=1; set -- process_pair ;;
             vmstat/vmstat) source=/proc/vmstat; set -- grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' ;;
             iostat/iostat) source=/proc/diskstats; set -- cat ;;
             sar-dev/sar) source=/proc/net/dev; set -- cat ;;
             sar-tcp/sar) source=/proc/net/snmp; set -- grep '^Tcp:' ;;
         esac
-        if [[ $source ]] && ! (read_pair "$work/$id.pair" "$@" "$source") 2>/dev/null; then
+        if [[ $source ]] && ! (read_fallback "$work/$id.fallback" "$reads" "$@" "$source") 2>/dev/null; then
             source=
         fi
     fi

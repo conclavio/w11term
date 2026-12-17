@@ -277,15 +277,22 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                 );
             }
             if let Some(source) = sample.fallback_source() {
-                let (line, observation) = if sample.id == "pidstat" {
-                    process_observation(sample)
-                } else {
-                    sample
-                        .complete_pair()
-                        .and_then(|text| super::intervals::observation(source, text))
-                        .map(|value| (None, value))
-                }
-                .unwrap_or_else(|| (None, "No comparable counter pair".into()));
+                let (line, observation) = match source {
+                    "/proc/meminfo" | "/proc/loadavg" => sample
+                        .complete_fallback()
+                        .and_then(|text| super::snapshots::observation(source, text))
+                        .map(|(line, value)| (Some(line), value))
+                        .unwrap_or_else(|| (None, "No usable snapshot".into())),
+                    "/proc/PID/stat" => process_observation(sample)
+                        .unwrap_or_else(|| (None, "No comparable counter pair".into())),
+                    _ => (
+                        None,
+                        sample
+                            .complete_fallback()
+                            .and_then(|text| super::intervals::observation(source, text))
+                            .unwrap_or_else(|| "No comparable counter pair".into()),
+                    ),
+                };
                 add(
                     &mut summary,
                     if sample.id == "vmstat" {
