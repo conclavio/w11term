@@ -73,8 +73,18 @@ try {
     if (!$scan.partial -or $worker.tid -ne 43 -or $worker.cpu_tenths_percent -ne 600) {
         throw 'The CLI did not identify the busy worker in a partial sample'
     }
-    $plan = (Control @('preview-syscall-capture','--pane',"$remote",'--attach-pid',"$($scan.process_pid)",
-        '--attach-tid',"$($worker.tid)",'--seconds','10')).plan
+    $preview = @('preview-syscall-capture','--pane',"$remote",'--attach-pid',"$($scan.process_pid)",
+        '--attach-tid',"$($worker.tid)",'--seconds','10',
+        '--connection-generation',"$($scan.connection_generation)",'--process-start-ticks',"$($scan.process_start_ticks)",
+        '--thread-start-ticks',"$($worker.thread_start_ticks)")
+    [IO.File]::WriteAllText($ticks, '99')
+    $rejected = & $Cli --pid $app.Id @preview | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejected.ok -or $rejected.result.plan.review_id -or
+        $rejected.error -notlike '*sampled thread has changed*') {
+        throw 'The CLI did not refuse the reused thread before issuing a review ID'
+    }
+    [IO.File]::WriteAllText($ticks, '8')
+    $plan = (Control $preview).plan
     if ($plan.process_start_ticks -ne 7 -or $plan.thread_start_ticks -ne 8 -or
         $plan.process_start_ticks -ne $scan.process_start_ticks -or
         $plan.thread_start_ticks -ne $worker.thread_start_ticks -or

@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 use w11term::{
-    control::{Reply, Request, SyscallFilter, SyscallOptions},
+    control::{Reply, Request, SyscallFilter, SyscallOptions, SyscallSelection},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
         ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonOptions,
@@ -20,6 +20,7 @@ use w11term::{
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] preview-syscall-capture --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH)\n",
+    "  For an SSH Health selection add --connection-generation N --process-start-ticks N [--thread-start-ticks N]\n",
     "w11term-cli [--pid PID] capture-syscalls --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-syscall-capture --pane ID --connection-generation N --job-id HEX\n",
@@ -510,8 +511,9 @@ pub(super) fn parse(
         mut flags,
         arguments,
     } = read_capture_flags(verb, args, |flag| {
-        flag == "--pane"
-            || !preview && matches!(flag, "--connection-generation" | "--job-id")
+        matches!(flag, "--pane" | "--connection-generation")
+            || preview && matches!(flag, "--process-start-ticks" | "--thread-start-ticks")
+            || !preview && flag == "--job-id"
             || !preview
                 && !stop
                 && matches!(flag, "--output-file" | "--report-file" | "--review-id")
@@ -550,7 +552,37 @@ pub(super) fn parse(
         capture_options(&mut flags, arguments)?
     };
     if preview {
-        return Ok(Request::PreviewSyscallCapture { pane, options });
+        let selection = if flags.contains_key("--connection-generation")
+            || flags.contains_key("--process-start-ticks")
+            || flags.contains_key("--thread-start-ticks")
+        {
+            let sample = SyscallSelection {
+                connection_generation: flags
+                    .remove("--connection-generation")
+                    .context("Provide --connection-generation from SSH Health")?
+                    .parse()
+                    .context("--connection-generation requires a positive integer")?,
+                process_start_ticks: flags
+                    .remove("--process-start-ticks")
+                    .context("Provide --process-start-ticks from SSH Health")?
+                    .parse()
+                    .context("Invalid --process-start-ticks")?,
+                thread_start_ticks: flags
+                    .remove("--thread-start-ticks")
+                    .map(|n| n.parse())
+                    .transpose()
+                    .context("Invalid --thread-start-ticks")?,
+            };
+            sample.validate(&options)?;
+            Some(sample)
+        } else {
+            None
+        };
+        return Ok(Request::PreviewSyscallCapture {
+            pane,
+            options,
+            selection,
+        });
     }
     Ok(Request::CaptureSyscalls {
         pane,
@@ -721,6 +753,57 @@ mod tests {
     }
 
     #[test]
+    fn sampled_previews_require_a_complete_identity_and_match_the_target_scope() {
+        let parse_preview = |args: &[&str]| {
+            parse(
+                "preview-syscall-capture",
+                args.iter().map(|arg| arg.to_string()),
+                Some(3),
+            )
+        };
+        let args = [
+            "--attach-pid",
+            "42",
+            "--connection-generation",
+            "11",
+            "--process-start-ticks",
+            "700",
+            "--attach-tid",
+            "43",
+            "--thread-start-ticks",
+            "710",
+        ];
+        let wire = |args: &[&str]| serde_json::to_value(parse_preview(args).unwrap()).unwrap();
+        let request = wire(&args);
+        let expected = serde_json::json!({
+            "connection_generation": 11, "process_start_ticks": 700, "thread_start_ticks": 710,
+        });
+        assert_eq!(request["selection"], expected);
+        let decoded: Request = serde_json::from_value(request).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["selection"],
+            expected
+        );
+        assert!(wire(&args[..2]).get("selection").is_none());
+        assert_eq!(
+            wire(&args[..6])["selection"],
+            serde_json::json!({
+                "connection_generation": 11, "process_start_ticks": 700
+            })
+        );
+        for index in [2, 4, 6, 8] {
+            let mut missing = args.to_vec();
+            missing.drain(index..index + 2);
+            assert!(parse_preview(&missing).is_err());
+            let mut bad = args;
+            bad[index + 1] = if index == 2 { "0" } else { "-1" };
+            assert!(parse_preview(&bad).is_err());
+            assert!(parse_preview(&[&args[..], &args[index..index + 2]].concat()).is_err());
+        }
+        assert!(parse_preview(&[&["--program", "true"][..], &args[2..6]].concat()).is_err());
+    }
+
+    #[test]
     fn repeated_program_arguments_remain_literal() {
         let request = parse(
             "preview-syscall-capture",
@@ -739,7 +822,12 @@ mod tests {
             Some(7),
         )
         .unwrap();
-        let Request::PreviewSyscallCapture { pane: 7, options } = request else {
+        let Request::PreviewSyscallCapture {
+            pane: 7,
+            options,
+            selection: None,
+        } = request
+        else {
             panic!()
         };
         assert_eq!(options.arguments, ["--", "a 'file'\n$"]);
@@ -769,6 +857,7 @@ mod tests {
         let Request::PreviewSyscallCapture {
             pane,
             options: preview,
+            selection: None,
         } = request
         else {
             panic!()

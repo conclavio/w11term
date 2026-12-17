@@ -6170,6 +6170,82 @@ async fn ssh_process_threads_checks_the_connection_and_both_task_lifetimes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syscall_preview_verifies_the_sampled_connection_process_and_thread() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = pane.health_connection_generation().unwrap();
+    let process_ticks = remote.path().join("profile-start-ticks");
+    let thread_ticks = remote.path().join("thread-start-ticks");
+    fs::write(&process_ticks, "7").unwrap();
+    fs::write(&thread_ticks, "8").unwrap();
+    let registry = registry(&pane);
+    let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
+    let review = |target_tid, selection| {
+        Box::pin(registry.execute(
+            Request::PreviewSyscallCapture {
+                pane: 1,
+                options: control::SyscallOptions {
+                    target_pid: Some(42),
+                    target_tid,
+                    program: String::new(),
+                    arguments: Vec::new(),
+                    directory: String::new(),
+                    seconds: 7,
+                    max_mib: 1,
+                    string_size: 128,
+                    filter: control::SyscallFilter::Files,
+                },
+                selection,
+            },
+            callback.clone(),
+        ))
+    };
+    let process = control::SyscallSelection {
+        connection_generation: generation.try_into().unwrap(),
+        process_start_ticks: 7,
+        thread_start_ticks: None,
+    };
+    let thread = control::SyscallSelection {
+        thread_start_ticks: Some(8),
+        ..process
+    };
+    let stale = control::SyscallSelection {
+        connection_generation: (generation + 1).try_into().unwrap(),
+        ..thread
+    };
+    let baseline = opens.load(Ordering::Relaxed);
+    let error = review(Some(43), Some(stale)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("no matching authenticated connection"));
+    for (tid, selection) in [(Some(43), process), (None, thread)] {
+        let error = review(tid, Some(selection)).await.unwrap_err();
+        assert!(format!("{error:#}").contains("both --attach-tid and --thread-start-ticks"));
+    }
+    assert_eq!(opens.load(Ordering::Relaxed), baseline);
+
+    // A matching sample guards selection without changing the capture approval.
+    let targets = [(None, process), (Some(43), thread)];
+    for (tid, selection) in targets {
+        let plain = review(tid, None).await.unwrap();
+        let guarded = review(tid, Some(selection)).await.unwrap();
+        let id = plain["plan"]["review_id"].as_str().unwrap();
+        assert_eq!(guarded["plan"]["review_id"], id);
+        assert_eq!(guarded["plan"]["connection_generation"], generation);
+        assert_eq!(guarded["plan"]["options"]["target_pid"], 42);
+        assert_eq!(guarded["plan"]["options"]["target_tid"], json!(tid));
+    }
+    fs::write(&thread_ticks, "99").unwrap();
+    let error = review(Some(43), Some(thread)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("The sampled thread has changed"));
+    fs::write(thread_ticks, "8").unwrap();
+    fs::write(process_ticks, "8").unwrap();
+    for (tid, selection) in targets {
+        let error = review(tid, Some(selection)).await.unwrap_err();
+        assert!(format!("{error:#}").contains("The sampled process has changed"));
+    }
+    assert!(!remote.path().join("syscall-started").exists());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
     Box::pin(exercise_syscall_capture(None, None)).await;
     Box::pin(exercise_syscall_capture(Some(42), None)).await;
@@ -6208,7 +6284,11 @@ async fn exercise_syscall_capture(target_pid: Option<u32>, target_tid: Option<u3
     }
     let review = |options| {
         registry.execute(
-            Request::PreviewSyscallCapture { pane: 1, options },
+            Request::PreviewSyscallCapture {
+                pane: 1,
+                options,
+                selection: None,
+            },
             callback.clone(),
         )
     };

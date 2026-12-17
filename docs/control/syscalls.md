@@ -22,6 +22,10 @@ From a live SSH Health process or service Main PID, choose **Trace this process*
 
 On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg` and `--directory` for both preview and capture. This traces the process and follows its threads and children. The global `--pid` selects the Windows w11term instance. A natural detach reports `detached` without a command exit status.
 
+If you picked the PID from an SSH Health snapshot, pass `--connection-generation` and `--process-start-ticks` together at preview time. For a sampled thread, also pass `--thread-start-ticks`. The [thread discovery example](diagnostics.md#find-busy-linux-threads) shows how to use these checks. For a direct pipe request, put `connection_generation`, `process_start_ticks` and, for a thread, `thread_start_ticks` in a `selection` object alongside `pane` and `options`. Omit `selection` for a fresh lookup by ID.
+
+The start-time flags are only for preview. The subsequent `capture-syscalls` request uses the reviewed options, connection generation and review ID as usual. It checks the target again before attaching.
+
 To isolate one busy Linux thread, choose **Trace only TID** in the [Health thread list](../guide/processes.md#threads-and-storage-io) or add `--attach-tid` to both CLI commands. Use [ssh-process-threads](diagnostics.md#find-busy-linux-threads) to find the owning process ID and thread ID, each from 1 to 4194304. For example, to trace TID 4251 in process 4242 for ten seconds, first review the target.
 
 ```powershell

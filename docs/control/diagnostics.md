@@ -173,17 +173,16 @@ $scan.threads | Format-Table tid, name, state, cpu_tenths_percent, last_cpu, thr
 
 The pipe request takes `pane`, `connection_generation`, `process_pid` and `process_start_ticks`. The reply includes the same fields, `interval_ms`, `partial` and up to 256 threads sorted by CPU usage. A value of 1000 means one logical CPU. A null value means there was no comparable reading, as can happen when a TID is reused. A partial scan can miss a busy worker.
 
-Before [tracing one thread](syscalls.md#capture-linux-syscalls), check the preview against the exact row you chose. If the IDs or start times change, discard the preview.
+To [trace a worker](syscalls.md#capture-linux-syscalls), pass the SSH generation and both start times from the same sample. The preview refuses to issue a review ID if the pane has reconnected, the process has changed or the worker has been replaced. A successful preview leaves the process running without attaching.
 
 ```powershell
 $worker = $scan.threads | Where-Object tid -eq 4251
 if (!$worker) { throw 'Choose a thread from this sample' }
-$plan = (& $ctl --pid $instance preview-syscall-capture --pane $pane --attach-pid $scan.process_pid --attach-tid $worker.tid --seconds 10 | ConvertFrom-Json).result.plan
-if (!$plan -or $plan.connection_generation -ne $scan.connection_generation -or
-    $plan.options.target_pid -ne $scan.process_pid -or $plan.options.target_tid -ne $worker.tid -or
-    $plan.process_start_ticks -ne $scan.process_start_ticks -or $plan.thread_start_ticks -ne $worker.thread_start_ticks) {
-    throw 'Refresh the thread list before tracing'
-}
+$target = @('--pane', $pane, '--attach-pid', $scan.process_pid, '--attach-tid', $worker.tid, '--seconds', 10)
+$sample = @('--connection-generation', $scan.connection_generation,
+            '--process-start-ticks', $scan.process_start_ticks, '--thread-start-ticks', $worker.thread_start_ticks)
+$plan = (& $ctl --pid $instance preview-syscall-capture @target @sample | ConvertFrom-Json).result.plan
+if (!$plan.review_id) { throw 'Check the preview error and refresh the thread list before tracing' }
 $plan.strace_arguments
 ```
 

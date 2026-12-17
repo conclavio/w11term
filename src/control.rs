@@ -321,6 +321,31 @@ impl AlertList {
     }
 }
 
+/// Identity from an SSH Health sample. A reviewed process selection and
+/// a reviewed thread selection are different scopes, even when PID == TID.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyscallSelection {
+    pub connection_generation: std::num::NonZeroU64,
+    pub process_start_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
+}
+
+impl SyscallSelection {
+    pub fn validate(&self, options: &SyscallOptions) -> Result<()> {
+        ensure!(
+            options.target_pid.is_some(),
+            "A sampled process requires --attach-pid"
+        );
+        ensure!(
+            self.thread_start_ticks.is_some() == options.target_tid.is_some(),
+            "For a sampled thread, supply both --attach-tid and --thread-start-ticks"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
@@ -573,6 +598,8 @@ pub enum Request {
     PreviewSyscallCapture {
         pane: u64,
         options: SyscallOptions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<SyscallSelection>,
     },
     CaptureSyscalls {
         pane: u64,
@@ -2965,9 +2992,11 @@ impl Registry {
             }
             Request::CheckDiagnosticTools { pane } => self.check_diagnostic_tools(pane).await,
             Request::ListPacketInterfaces { pane } => self.list_packet_interfaces(pane).await,
-            Request::PreviewSyscallCapture { pane, options } => {
-                self.preview_syscall_capture(pane, options).await
-            }
+            Request::PreviewSyscallCapture {
+                pane,
+                options,
+                selection,
+            } => self.preview_syscall_capture(pane, options, selection).await,
             Request::CaptureSyscalls {
                 pane,
                 options,

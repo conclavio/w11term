@@ -1780,9 +1780,28 @@ impl Registry {
         &self,
         pane: u64,
         options: SyscallOptions,
+        selection: Option<SyscallSelection>,
     ) -> Result<Value> {
-        let mut target = self.diagnostic_target(pane, None).await?;
-        Ok(json!({ "pane": pane, "plan": target.preview_syscall_capture(options).await? }))
+        if let Some(sample) = selection {
+            sample.validate(&options)?;
+        }
+        let mut target = self
+            .diagnostic_target(pane, selection.map(|s| s.connection_generation))
+            .await?;
+        let plan = target.preview_syscall_capture(options).await?;
+        if let Some(sample) = selection {
+            ensure!(
+                plan.options
+                    .target_pid
+                    .is_some_and(|pid| plan.matches_process(pid, sample.process_start_ticks)),
+                "The sampled process has changed. Refresh the SSH Health snapshot before tracing."
+            );
+            ensure!(
+                sample.thread_start_ticks == plan.thread_start_ticks,
+                "The sampled thread has changed. Refresh the process thread list before tracing."
+            );
+        }
+        Ok(json!({ "pane": pane, "plan": plan }))
     }
 
     pub(super) async fn capture_syscalls(
