@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/syscall-reports.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
@@ -137,6 +138,16 @@ try {
         [IO.File]::Exists($verified) -and [IO.File]::Exists($destination) -and
             (Find-Element "Capture coverage$($dot)Partial$($dot)Stopped by request$($dot)$scope")
     }
+    $byListItem = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    function Test-ThreadRow([string]$Actor) {
+        $groups = Find-Element 'Syscall groups'
+        if (!$groups) { return }
+        $row = $groups.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byListItem)
+        $row -and $row.Current.Name.StartsWith("$Actor$($dot)openat")
+    }
+    $actor = "PID 42$($dot)TID 43"
+    $null = Wait-Until 'the captured thread owns the unprefixed call' { Test-ThreadRow $actor }
     Set-NativeExpansion 'Syscall capture report' $true
     $null = Wait-Until 'a thread trace requires a fresh selection to run again' {
         (Find-Element 'To trace one thread again, select its current PID and TID for a fresh review.') -and
@@ -147,6 +158,29 @@ try {
     Wait-PausedThread
     if ((Get-ThreadProbeCount) -ne $paused) { throw 'Tracing restarted the paused thread watch' }
     if (!(Find-Element 'Syscall trace viewer' $tabItem)) { throw 'Back discarded the saved trace viewer' }
+
+    Run-Palette 'Syscall trace viewer'
+    $report = Join-Path $State 'Health thread.json'
+    $renamed = Join-Path $State 'Unlinked worker.strace'
+    Choose-Report $report $destination -Save
+    $null = Wait-Until 'the thread report is saved' { [IO.File]::Exists($report) }
+    [IO.File]::Copy($destination, $renamed)
+    Open-SavedTrace $renamed
+    $null = Wait-Until 'the standalone file has no implicit ID' { Test-ThreadRow 'PID unknown' }
+    Click 'Syscall timing summary'
+    $null = Wait-Until 'the unverified summary uses PID' { Find-Element 'Summary PID' $edit }
+    Click 'Back to syscall groups'
+    Set-Field 'Search syscall trace' 'pending-search-with-no-matches'
+    Choose-Report $report $renamed
+    $null = Wait-Until 'linking the report updates the row without applying the draft search' {
+        (Test-ThreadRow $actor) -and (Read-AnalysisField 'Search syscall trace') -eq 'pending-search-with-no-matches'
+    }
+    Click 'Syscall timing summary'
+    Set-Field 'Summary TID' '43'
+    Click 'Apply summary TID'
+    $null = Wait-Until 'the filtered worker has a timed call' {
+        (Get-NativeTextLabels) -match 'PID 42.*TID 43.*1 call'
+    }
 } finally {
     Close-FixtureApp $app
 }

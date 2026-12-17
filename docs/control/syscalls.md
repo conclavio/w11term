@@ -83,6 +83,10 @@ After the repeated capture finishes, **Compare with original trace** opens both 
 
 ## Inspect saved traces
 
+A single-thread trace can omit the task ID at the start of each line. In a live capture or after **Verify capture report…**, w11term uses the recorded thread ID for those calls. For a row labeled **PID 42 · TID 43**, use **43** in the timing summary, group search, descriptor filters and CLI task filters (`--pid`, `--working-pid`, `--failing-pid`). The first number identifies the owning process.
+
+Attaching a matching report to an open trace rebuilds the affected call groups, descriptor lifetimes and comparisons. Explicit IDs in individual records take precedence. The original trace bytes stay unchanged. A missing or mismatched report cannot supply an ID.
+
 Open **More → Diagnostics → Syscall trace viewer** to inspect a saved trace offline. Open one combined log or select the files from the same `strace -ff` run together. Names ending in `.PID` identify the process for those split logs. w11term merges files with epoch timestamps. It also merges short runs with ordered time-of-day timestamps that fit in a window under 12 hours. A merge across midnight requires at least one file to show the rollover in its record order. When timestamps are ambiguous or incomplete, the viewer keeps the files in their input order. Capture with `-ttt` to retain dates in longer runs. The viewer shows the date, time, and Windows offset in effect at each epoch-timestamped record alongside its original text. [strace timestamp formats](https://github.com/strace/strace/blob/master/doc/strace-log-merge.1.in)
 
 For a combined `strace -r` log, the viewer adds up the record deltas to show elapsed time from the first timed record. Resumed calls keep their entry time and contribute their resume delta to subsequent records. A missing delta on a trace event makes subsequent elapsed times unavailable. The viewer uses the absolute clock when both absolute and relative timestamps are present. Split files with relative timestamps alone keep their file order. [strace relative timestamps](https://github.com/strace/strace/blob/master/doc/strace.1.in)

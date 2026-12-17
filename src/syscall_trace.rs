@@ -401,7 +401,10 @@ impl TraceInput {
                 (None, Some(warning))
             }
         };
-        let mut trace = Trace::parse(sources)?;
+        let thread = verified
+            .as_ref()
+            .and_then(|v| CapturedThread::from_report(&v.report));
+        let mut trace = Trace::parse_with_thread(sources.into(), thread)?;
         trace.verified_report = RwLock::new(verified);
         trace.remembered_report_error = warning;
         Ok(trace)
@@ -409,7 +412,7 @@ impl TraceInput {
 }
 
 pub struct Trace {
-    sources: Vec<Source>,
+    sources: Arc<[Source]>,
     events: Vec<Event>,
     groups: Vec<Group>,
     merge_order: MergeOrder,
@@ -439,7 +442,7 @@ pub struct CaptureOutcome {
 
 /// Scope from a capture or verified report, independent of any PID filter
 /// applied to the trace after loading it.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CapturedThread {
     pub pid: u32,
     pub tid: u32,
@@ -525,7 +528,16 @@ pub struct CaptureReportAttachment {
 }
 
 impl CaptureReportAttachment {
-    pub fn attach(self) -> u64 {
+    /// A change of task identity requires new groups, retry tracking and
+    /// unfinished-call pairing. Build dependent views on the same snapshot.
+    pub fn trace(&self) -> &Arc<Trace> {
+        &self.trace
+    }
+
+    /// Adopt the returned trace. It may be a newly indexed snapshot sharing
+    /// the original file bytes, leaving other open views internally consistent.
+    #[must_use]
+    pub fn attach(self) -> (Arc<Trace>, u64) {
         let bytes = self.report.bytes;
         *self
             .trace
@@ -536,7 +548,7 @@ impl CaptureReportAttachment {
             report: self.report,
             explicit: true,
         });
-        bytes
+        (self.trace, bytes)
     }
 }
 
@@ -559,22 +571,45 @@ impl Trace {
     fn open_verified_capture(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
         let sources = Self::read_sources(vec![path])?;
         report.verify_bytes(&sources[0].bytes)?;
-        Self::parse(sources)
+        Self::parse_with_thread(sources.into(), CapturedThread::from_report(report))
+    }
+
+    pub fn captured_thread(&self) -> Option<CapturedThread> {
+        if let Some(outcome) = &self.capture_outcome {
+            return outcome.thread_only;
+        }
+        self.verified_report
+            .read()
+            .expect("trace report lock")
+            .as_ref()
+            .and_then(|v| CapturedThread::from_report(&v.report))
     }
 
     pub fn prepare_capture_report(
         self: &Arc<Self>,
         path: PathBuf,
     ) -> Result<CaptureReportAttachment> {
-        let [source] = self.sources.as_slice() else {
+        let [source] = &*self.sources else {
             anyhow::bail!("A capture report requires a single trace file");
         };
         let report = verify_syscall_capture_report(&source.path, &path)?;
         report.verify_bytes(&source.bytes).context(
             "The loaded trace differs from the file on disk. Reopen it to attach the capture report.",
         )?;
+        let thread = CapturedThread::from_report(&report);
+        let trace = if self.captured_thread() == thread {
+            self.clone()
+        } else {
+            ensure!(
+                self.capture_outcome.is_none(),
+                "The report's thread scope differs from the live capture"
+            );
+            let mut parsed = Self::parse_with_thread(self.sources.clone(), thread)?;
+            parsed.remembered_report_error = self.remembered_report_error.clone();
+            Arc::new(parsed)
+        };
         Ok(CaptureReportAttachment {
-            trace: self.clone(),
+            trace,
             path,
             report: Arc::new(report),
         })
@@ -595,8 +630,14 @@ impl Trace {
         std::mem::take(&mut verified.explicit).then(|| verified.path.clone())
     }
 
-    pub fn clear_verified_capture_report(&self) {
+    pub fn clear_verified_capture_report(self: &Arc<Self>) -> Result<Arc<Self>> {
+        if self.capture_outcome.is_none() && self.captured_thread().is_some() {
+            let mut parsed = Self::parse_with_thread(self.sources.clone(), None)?;
+            parsed.remembered_report_error = self.remembered_report_error.clone();
+            return Ok(Arc::new(parsed));
+        }
         *self.verified_report.write().expect("trace report lock") = None;
+        Ok(self.clone())
     }
 
     pub fn capture_outcome(&self) -> Option<CaptureOutcome> {
@@ -646,12 +687,20 @@ impl Trace {
     }
 
     fn parse(sources: Vec<Source>) -> Result<Self> {
+        Self::parse_with_thread(sources.into(), None)
+    }
+
+    fn parse_with_thread(sources: Arc<[Source]>, thread: Option<CapturedThread>) -> Result<Self> {
         let mut events: Vec<Event> = Vec::new();
         let mut pending = HashMap::<(u16, Option<u32>), usize>::new();
         let mut strings = HashSet::<Arc<str>>::new();
         let mut records = 0;
         let mut clock = (sources.len() > 1).then(ClockMerge::default);
         for (source, input) in sources.iter().enumerate() {
+            // Single-task strace output normally has no PID column. Use
+            // the reviewed TID like the task column of a multi-task trace.
+            // Explicit record prefixes still win inside prefix().
+            let fallback = thread.map(|task| task.tid).or(input.pid);
             let mut start = 0;
             let mut previous_clock = None;
             let mut relative = if sources.len() == 1 && input.pid.is_none() {
@@ -677,7 +726,7 @@ impl Trace {
                 };
                 start += bytes.len();
                 let line = String::from_utf8_lossy(bytes);
-                let (pid, mut stamp, body) = prefix(&line, input.pid);
+                let (pid, mut stamp, body) = prefix(&line, fallback);
                 if let Some(merge) = &mut clock
                     && !merge.observe(stamp, &mut previous_clock)
                 {
@@ -694,7 +743,7 @@ impl Trace {
                     pending.remove(&key);
                     let event = &mut events[index];
                     let first = String::from_utf8_lossy(slice(&sources, event.first));
-                    let (_, _, first) = prefix(&first, input.pid);
+                    let (_, _, first) = prefix(&first, fallback);
                     let first = first
                         .strip_suffix("<unfinished ...>")
                         .unwrap_or(first)

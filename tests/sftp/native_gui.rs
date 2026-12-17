@@ -1807,7 +1807,7 @@ async fn native_ssh_health_traces_one_thread() {
     assert!(root.join("syscall-verified").is_file());
     assert_eq!(
         fs::read(state.path().join("Health thread.strace")).unwrap(),
-        SYSCALL_FIXTURE
+        thread_syscall_fixture()
     );
     server.abort();
 }

@@ -14,7 +14,7 @@ pub enum Action {
 
 pub enum Outcome {
     Saved(PathBuf),
-    Verified(CaptureReportAttachment),
+    Verified(CaptureReportAttachment, Option<Vec<usize>>),
 }
 
 #[derive(Default)]
@@ -71,14 +71,23 @@ impl TerminalApp {
                             self.remember_syscall_trace(&trace, Some(path), ctx);
                         }
                     }
-                    Ok(Some(Outcome::Verified(report))) => {
-                        page.status = Some(format!(
-                            "Trace file matches report · {} bytes verified",
-                            report.attach()
-                        ));
-                        if let Some(trace) = page.loaded.clone() {
-                            self.remember_syscall_trace(&trace, None, ctx);
+                    Ok(Some(Outcome::Verified(report, visible))) => {
+                        let (trace, bytes) = report.attach();
+                        if let Some(visible) = visible {
+                            // All indices, including a previously closed comparison,
+                            // belong to the old grouping and task identities.
+                            page.loaded = Some(trace.clone());
+                            page.visible = visible;
+                            page.descriptors = Default::default();
+                            page.timing = Default::default();
+                            page.comparison = Default::default();
+                            page.evidence_event = None;
+                            page.reset_position();
                         }
+                        page.status = Some(format!(
+                            "Trace file matches report · {bytes} bytes verified"
+                        ));
+                        self.remember_syscall_trace(&trace, None, ctx);
                     }
                     Ok(None) => {}
                     Err(error) => page.status = Some(error),
@@ -113,6 +122,7 @@ impl TerminalApp {
             None
         };
         let purpose = report_picker(&trace, save);
+        let (filter, query) = page.applied_filter.clone();
         let ticket = page.begin("Choosing a syscall capture report file…");
         let rejected = send(super::Action::Report(Action::Finished(
             id,
@@ -132,7 +142,10 @@ impl TerminalApp {
                         capture.save_report(&file.path)?;
                         Outcome::Saved(file.path)
                     } else {
-                        Outcome::Verified(trace.prepare_capture_report(file.path)?)
+                        let report = trace.prepare_capture_report(file.path)?;
+                        let visible = (!Arc::ptr_eq(report.trace(), &trace))
+                            .then(|| report.trace().filtered(filter, &query));
+                        Outcome::Verified(report, visible)
                     }))
                 })()
                 .map_err(|error| format!("{error:#}"));

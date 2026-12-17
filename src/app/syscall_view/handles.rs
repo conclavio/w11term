@@ -253,7 +253,7 @@ impl ViewState {
                     .columns([GridLength::Star(1.0), GridLength::Star(1.1)])
                     .column_spacing(16.0)
                     .children((
-                        self.list(tab, report, idle, ctx),
+                        self.list(tab, trace, report, idle, ctx),
                         Border::new()
                             .grid_column(1)
                             .content(self.timeline(tab, trace, idle, ctx)),
@@ -264,6 +264,7 @@ impl ViewState {
     fn list(
         &self,
         tab: TabId,
+        trace: &Trace,
         report: &trace::DescriptorReport,
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
@@ -291,9 +292,7 @@ impl ViewState {
                 window.iter().map(|&id| {
                     let life = &report.lifetimes()[id];
                     let path: String = life.resource.chars().take(160).collect();
-                    let pid = life
-                        .pid
-                        .map_or_else(|| "PID unknown".into(), |pid| format!("PID {pid}"));
+                    let pid = actor_label(trace, life.pid);
                     let label = format!(
                         "{} · {pid} · FD {} · Lifetime {} · {}",
                         safe_text(&path),
@@ -352,9 +351,7 @@ impl ViewState {
         let mut original = String::new();
         for item in &life.steps[begin..end] {
             let event = &trace.events()[item.event];
-            let actor = event
-                .pid
-                .map_or_else(|| "PID unknown".into(), |pid| format!("PID {pid}"));
+            let actor = actor_label(trace, event.pid);
             let _ = writeln!(original, "{} · {actor} · {}", item.label(), event.name);
             for raw in event.originals() {
                 append_raw(&mut original, trace, raw);

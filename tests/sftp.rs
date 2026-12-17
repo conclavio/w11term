@@ -144,6 +144,12 @@ const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
     b"720 1700000000.000001 openat(AT_FDCWD, \"missing\", O_RDONLY) = -1 ENOENT (No such file or directory) <0.000002>\n";
+
+// Without -f, strace writes a bare timestamp rather than a PID prefix.
+fn thread_syscall_fixture() -> &'static [u8] {
+    SYSCALL_FIXTURE.strip_prefix(b"720 ").unwrap()
+}
+
 // Classic little-endian pcap, one captured packet with a four-byte payload.
 const PCAP_FIXTURE: &[u8] = b"\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xc0\0\0\0\x01\0\0\0\
     \x01\0\0\0\0\0\0\0\x04\0\0\0\x04\0\0\0\xab\xcd\xef\x01";
@@ -3634,7 +3640,12 @@ impl server::Handler for Peer {
                 );
                 let remote = self.root.join("tmp").join(format!("w11term-strace-{job}"));
                 fs::create_dir_all(&remote)?;
-                fs::write(remote.join("trace.strace"), SYSCALL_FIXTURE)?;
+                let trace = if args.starts_with("capture-thread ") {
+                    thread_syscall_fixture()
+                } else {
+                    SYSCALL_FIXTURE
+                };
+                fs::write(remote.join("trace.strace"), trace)?;
                 fs::write(
                     self.root.join(format!("syscall-ack-{c}")),
                     remote.to_str().unwrap(),
@@ -4321,7 +4332,8 @@ impl server::Handler for Peer {
         if let Ok(remote) = fs::read_to_string(&syscall_marker) {
             if data == b"stop\n" {
                 use sha2::{Digest, Sha256};
-                let hash: String = Sha256::digest(SYSCALL_FIXTURE)
+                let trace = fs::read(Path::new(&remote).join("trace.strace"))?;
+                let hash: String = Sha256::digest(&trace)
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect();
@@ -4329,7 +4341,7 @@ impl server::Handler for Peer {
                     c,
                     format!(
                         "w11term-syscall-ready-v1\tstopped\t-\t{}\t{hash}\n",
-                        SYSCALL_FIXTURE.len()
+                        trace.len()
                     )
                     .into_bytes(),
                 )?;
@@ -6330,11 +6342,17 @@ async fn exercise_syscall_capture(target_pid: Option<u32>, target_tid: Option<u3
     assert_eq!(stopped["stop_requested"], true);
     let capture = capture.unwrap();
     assert_eq!(capture["capture"]["stop_reason"], "stopped");
-    assert_eq!(fs::read(&output_file).unwrap(), SYSCALL_FIXTURE);
+    let expected = if target_tid.is_some() {
+        thread_syscall_fixture()
+    } else {
+        SYSCALL_FIXTURE
+    };
+    assert_eq!(fs::read(&output_file).unwrap(), expected);
+    assert_eq!(capture["capture"]["bytes"], expected.len());
     assert_eq!(capture["report_path"], json!(report_file));
     assert!(capture.get("report_error").is_none());
     let report = w11term::ssh::verify_syscall_capture_report(&output_file, &report_file).unwrap();
-    assert_eq!(report.bytes, SYSCALL_FIXTURE.len() as u64);
+    assert_eq!(report.bytes, expected.len() as u64);
     assert_eq!(
         report.sha256,
         capture["capture"]["sha256"].as_str().unwrap()

@@ -70,8 +70,18 @@ impl TerminalApp {
                 } else if let Some(pid) = input.parse::<u32>().ok().filter(|&pid| pid > 0) {
                     Some(pid)
                 } else {
-                    page.status =
-                        Some("Enter a positive process ID or leave the field empty.".into());
+                    let what = if page
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|t| t.captured_thread().is_some())
+                    {
+                        "thread"
+                    } else {
+                        "process"
+                    };
+                    page.status = Some(format!(
+                        "Enter a positive {what} ID or leave the field empty."
+                    ));
                     return;
                 };
                 let sort = page
@@ -229,6 +239,15 @@ impl ViewState {
             .iter()
             .position(|(_, _, choice)| *choice == sort)
             .unwrap_or_default();
+        let (field, hint, apply) = if let Some(thread) = trace.captured_thread() {
+            (
+                "Summary TID",
+                format!("TID {}", thread.tid),
+                "Apply summary TID",
+            )
+        } else {
+            ("Summary PID", "All processes".into(), "Apply summary PID")
+        };
         header.push(KeyedView::new(
             "timing-filters",
             Grid::new()
@@ -236,8 +255,8 @@ impl ViewState {
                 .column_spacing(8.0)
                 .children((
                     TextBox::new()
-                        .automation_name("Summary PID")
-                        .placeholder_text("All processes")
+                        .automation_name(field)
+                        .placeholder_text(hint)
                         .is_enabled(idle)
                         .text(&self.pid)
                         .on_text_changed(
@@ -247,7 +266,7 @@ impl ViewState {
                         .grid_column(1)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| message(Action::Apply(tab))))
-                        .content("Apply summary PID"),
+                        .content(apply),
                     ComboBox::new()
                         .grid_column(2)
                         .automation_name("Syscall summary sort")
@@ -268,9 +287,7 @@ impl ViewState {
                 .keyed_children(header);
         };
         let summary = &ranked.summary;
-        let scope = summary
-            .pid
-            .map_or_else(|| "All processes".into(), |pid| format!("PID {pid}"));
+        let scope = summary_scope(trace, summary);
         let time = if summary.timed_calls == 0 {
             "No durations recorded. Capture with strace -T to include timings.".into()
         } else {
@@ -408,6 +425,27 @@ pub(super) fn distribution(timing: &trace::Timing) -> String {
     )
 }
 
+pub(super) fn summary_scope(trace: &Trace, summary: &Summary) -> String {
+    match summary
+        .pid
+        .or_else(|| trace.captured_thread().map(|t| t.tid))
+    {
+        Some(pid) => actor_label(trace, Some(pid)),
+        None => "All processes".into(),
+    }
+}
+
+// Keep identifiers out of model evidence, even when the UI shows both.
+fn review_scope(summary: &Summary, thread_only: bool) -> &'static str {
+    if thread_only {
+        "One thread"
+    } else if summary.pid.is_some() {
+        "One process"
+    } else {
+        "All processes"
+    }
+}
+
 fn slowest(trace: &Trace, row: Option<&CallStats>, calls: View) -> View {
     let Some(row) = row else {
         return TextBlock::new()
@@ -420,9 +458,7 @@ fn slowest(trace: &Trace, row: Option<&CallStats>, calls: View) -> View {
             .into();
     };
     let event = &trace.events()[timing.slowest_event];
-    let actor = event
-        .pid
-        .map_or_else(|| "PID unknown".into(), |pid| format!("PID {pid}"));
+    let actor = actor_label(trace, event.pid);
     let mut original = String::new();
     for raw in event.originals() {
         append_raw(&mut original, trace, raw);

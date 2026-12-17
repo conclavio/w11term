@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::syscall_view::summary::{distribution, millis};
+use crate::app::syscall_view::summary::{distribution, millis, summary_scope};
 use trace::{SummaryChange, SummaryComparison, SummarySort};
 
 mod errnos;
@@ -107,8 +107,9 @@ impl TerminalApp {
                     }
                     let Some(pid) = input.parse::<u32>().ok().filter(|&pid| pid != 0) else {
                         page.status = Some(format!(
-                            "Enter a positive {} PID or leave it blank.",
-                            SIDES[side]
+                            "Enter a positive {} {} or leave it blank.",
+                            SIDES[side],
+                            state.id_label(side)
                         ));
                         return;
                     };
@@ -269,6 +270,18 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    fn id_label(&self, side: usize) -> &'static str {
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|result| result.source(side).0.captured_thread().is_some())
+        {
+            "TID"
+        } else {
+            "PID"
+        }
+    }
+
     fn set_result(&mut self, result: Arc<SummaryComparison>) {
         let current = self
             .result
@@ -334,10 +347,11 @@ impl ViewState {
             .as_ref()
             .map_or(SummarySort::Total, |result| result.sort());
         let pid_field = |side| {
+            let id = self.id_label(side);
             TextBox::new()
                 .grid_column(side as i32)
-                .automation_name(format!("{} summary PID", SIDES[side]))
-                .placeholder_text(format!("{} PID (all if blank)", SIDES[side]))
+                .automation_name(format!("{} summary {id}", SIDES[side]))
+                .placeholder_text(format!("{} {id} (all if blank)", SIDES[side]))
                 .is_enabled(idle)
                 .text(&self.pids[side])
                 .on_text_changed(ctx.callback(move |input| event(Action::Pid(tab, side, input))))
@@ -420,9 +434,7 @@ impl ViewState {
         ));
         for (side, label) in SIDES.into_iter().enumerate() {
             let (trace, scope) = result.source(side);
-            let pid = scope
-                .pid
-                .map_or_else(|| "All processes".into(), |pid| format!("PID {pid}"));
+            let pid = summary_scope(trace, scope);
             let file = trace
                 .first_path()
                 .file_name()
