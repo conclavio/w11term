@@ -696,18 +696,30 @@ try {
     } finally {
         Close-FixtureApp $other
     }
-    $null = Wait-Until 'history remembers both verified report paths' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
-        $working = Find-RecentArtifact $recent.entries @('reported working.strace')
-        $failing = Find-RecentArtifact $recent.entries @('reported failing.strace')
-        $working.capture_report -and $failing.capture_report -and
+    # Both reports can still be present from the earlier command-line launch.
+    # Wait for the new comparison and the final standalone open to promote the
+    # working trace ahead of the failing trace before closing this process.
+    $null = Wait-Until 'latest control opens saved both reports and promoted the working trace' {
+        $recent = Read-AtomicFixtureJson $history
+        if ($recent.entries.Count -lt 2 -or !$recent.comparisons) { return }
+        $working, $failing = $recent.entries[0,1]
+        $pair = $recent.comparisons[0]
+        $pair.kind -eq 'syscall-trace' -and
+            [FixtureDialog]::SameFile($pair.sides[0][0], $baselineTraceFile) -and
+            [FixtureDialog]::SameFile($pair.sides[1][0], $comparisonTraceFile) -and
+            [FixtureDialog]::SameFile($working.paths[0], $baselineTraceFile) -and
+            [FixtureDialog]::SameFile($failing.paths[0], $comparisonTraceFile) -and
+            $working.capture_report -and $failing.capture_report -and
             [FixtureDialog]::SameFile($working.capture_report, $baselineReport) -and
             [FixtureDialog]::SameFile($failing.capture_report, $comparisonReport)
     }
     Close-Artifact
 
     Open-RestartedDiagnosticOverview
-    Invoke-Button (Wait-Until 'remembered working trace on restart' { Find-Element 'Reopen reported working.strace' $button })
+    Invoke-Button (Wait-Until 'remembered working trace ready on restart' {
+        $item = Find-Element 'Reopen reported working.strace' $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
     $null = Wait-Until 'reopening history restores its verified report' {
         Find-Element "Capture coverage${dot}Complete${dot}Command exit status 0"
     }

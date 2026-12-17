@@ -70,7 +70,7 @@ function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
             $trigger = Find-Element $triggerName $button
             if (!$trigger -or !$trigger.Current.IsEnabled) { return }
             if ($trigger.Current.IsOffscreen) {
-                Move-NativeControlIntoView $trigger $search
+                Move-NativeControlIntoView $trigger $search -HalfPage
                 return
             }
             Invoke-Button $trigger
@@ -79,6 +79,13 @@ function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
             $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    if ($Action -eq 'Use as baseline') {
+        # Invoke returns before the selection updates the other files' menus.
+        # Opening the next flyout too early leaves Compare disabled.
+        $null = Wait-Until "baseline selected for $Filename" {
+            (Find-Element "Baseline $([char]0xb7) $Filename") -and !(Find-Element 'Forget' $menu -Visible)
         }
     }
 }

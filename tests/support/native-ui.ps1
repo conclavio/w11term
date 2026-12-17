@@ -578,7 +578,7 @@ function Find-NativeVerticalScroll($Element) {
         $parent = $walker.GetParent($parent)
     }
 }
-function Move-NativeControlIntoView($Element, [hashtable]$Search) {
+function Move-NativeControlIntoView($Element, [hashtable]$Search, [switch]$HalfPage) {
     try {
         if (!$Element -or !$Element.Current.IsEnabled -or !$Element.Current.IsOffscreen) { return }
         if (!$Search.scroll -or !$Search.scroll.Current.VerticallyScrollable) {
@@ -588,8 +588,16 @@ function Move-NativeControlIntoView($Element, [hashtable]$Search) {
                 $Search.scroll.SetScrollPercent(-1, 0)
             }
         } elseif ($Search.scroll.Current.VerticalScrollPercent -lt 100) {
-            $Search.scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
-                [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+            $view = $Search.scroll.Current.VerticalViewSize
+            if ($HalfPage -and $view -gt 0 -and $view -lt 100) {
+                # View size is relative to all content. Scroll percent is
+                # relative to the scrollable portion, excluding the viewport.
+                $step = 50.0 * $view / (100.0 - $view)
+                $Search.scroll.SetScrollPercent(-1, [Math]::Min(100.0, $Search.scroll.Current.VerticalScrollPercent + $step))
+            } else {
+                $Search.scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                    [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+            }
         }
     } catch {
         # A layout change can remove the scroll range between checking the
