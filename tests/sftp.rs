@@ -2800,6 +2800,9 @@ impl server::Handler for Peer {
             let body = if mode == "reused" {
                 body.replace("thread\t43\t8\t", "thread\t43\t99\t")
                     .replace("43\t99\t62\t18", "43\t99\t18\t12")
+            } else if mode == "cooled" {
+                body.replace("18.50\nthread\t42\t7\t50", "18.50\nthread\t42\t7\t85")
+                    .replace("43\t8\t62\t18", "43\t8\t13\t12")
             } else {
                 body.to_owned()
             };

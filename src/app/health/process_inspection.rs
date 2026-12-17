@@ -83,6 +83,7 @@ pub enum Action {
     ReviewMemory(Arc<()>, Arc<ProcessMemory>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
+    ThreadOrder(Arc<()>, threads::Order),
     Watch(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
@@ -118,6 +119,7 @@ pub(super) struct Browser {
     error: Option<String>,
     query: String,
     page: usize,
+    thread_order: threads::Order,
     memory_expanded: [bool; 3],
     watch: watch::State,
 }
@@ -634,6 +636,7 @@ impl TerminalApp {
                     error: None,
                     query: String::new(),
                     page: 0,
+                    thread_order: threads::Order::default(),
                     memory_expanded: [false; 3],
                     watch: watch::State::default(),
                 });
@@ -697,6 +700,15 @@ impl TerminalApp {
             }
             Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 inspection.page = page;
+            }
+            Action::ThreadOrder(visit, order)
+                if Arc::ptr_eq(&inspection.visit, &visit)
+                    && matches!(inspection.kind, Kind::Threads)
+                    && inspection.watch.thread_history().is_some()
+                    && inspection.thread_order != order =>
+            {
+                inspection.thread_order = order;
+                inspection.page = 0;
             }
             Action::Watch(visit, enabled)
                 if inspection.can_watch(&self.health.recording)

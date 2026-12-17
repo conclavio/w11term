@@ -1,9 +1,56 @@
 use super::*;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use w11term::ssh::health::HISTORY_SLOTS;
 use w11term::ssh::health::process_threads::{LIMIT, ThreadReading};
 
 const PAGE: usize = 20;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    Latest,
+    Peak,
+    Mean,
+    Tid,
+}
+
+impl Order {
+    const OPTIONS: [(Self, &str); 4] = [
+        (Self::Latest, "Latest CPU"),
+        (Self::Peak, "Peak CPU"),
+        (Self::Mean, "Mean CPU"),
+        (Self::Tid, "Thread ID"),
+    ];
+
+    fn sort(self, threads: &mut [&ThreadReading], history: &History) {
+        // Incoming rows are ordered by latest usage then TID. A stable sort
+        // keeps that order for ties. Missing readings follow real zeroes.
+        match self {
+            Self::Latest => {}
+            Self::Tid => threads.sort_unstable_by_key(|thread| thread.tid),
+            Self::Peak | Self::Mean => {
+                threads.sort_by_cached_key(|thread| Reverse(self.summary(&history.series(thread))))
+            }
+        }
+    }
+
+    fn summary(self, series: &[Option<u64>]) -> Option<u64> {
+        let measured = series.iter().flatten().copied();
+        if self != Self::Mean {
+            return measured.max();
+        }
+        // Each successful one-second probe has equal weight. Round to the
+        // displayed tenth of a percent without counting missed intervals.
+        let count = measured.clone().count() as u128;
+        let total: u128 = measured.map(u128::from).sum();
+        (total + count / 2).checked_div(count).map(|n| n as u64)
+    }
+}
+
+fn percentage(tenths: u64) -> String {
+    format!("{}.{}%", tenths / 10, tenths % 10)
+}
 
 // Keep at most one bounded map per five-second slot, independent of the
 // active filter. Missing and newly created threads are gaps, never zeroes.
@@ -63,7 +110,7 @@ impl Browser {
         let visit = self.visit.clone();
         let query = self.query.trim().to_lowercase();
         let tid = query.parse::<u32>().ok();
-        let matches: Vec<_> = snapshot
+        let mut matches: Vec<_> = snapshot
             .threads
             .iter()
             .filter(|thread| {
@@ -73,6 +120,40 @@ impl Browser {
                 )
             })
             .collect();
+        let history = self.watch.thread_history();
+        let count = caption(&format!(
+            "{} of {} threads",
+            matches.len(),
+            snapshot.threads.len()
+        ));
+        let header = if let Some(history) = history {
+            self.thread_order.sort(&mut matches, history);
+            let owner = self.visit.clone();
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    count.vertical_alignment(VerticalAlignment::Center),
+                    ComboBox::new()
+                        .grid_column(1)
+                        .automation_name("Sort process threads")
+                        .items_source(Order::OPTIONS.map(|(_, label)| label))
+                        .selected_index(
+                            Order::OPTIONS
+                                .iter()
+                                .position(|(choice, _)| *choice == self.thread_order),
+                        )
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|i| Order::OPTIONS.get(i))
+                                .map_or(Message::ControlIdle, |&(order, _)| {
+                                    dispatch(Action::ThreadOrder(owner.clone(), order))
+                                })
+                        })),
+                ))
+        } else {
+            count.into()
+        };
         let mut rows = vec![
             KeyedView::new(
                 "interval",
@@ -92,14 +173,7 @@ impl Browser {
                         ctx.callback(move |text| dispatch(Action::Filter(visit.clone(), text))),
                     ),
             ),
-            KeyedView::new(
-                "count",
-                caption(&format!(
-                    "{} of {} threads",
-                    matches.len(),
-                    snapshot.threads.len()
-                )),
-            ),
+            KeyedView::new("count", header),
         ];
         if snapshot.partial {
             rows.push(KeyedView::new(
@@ -132,19 +206,18 @@ impl Browser {
                     )),
             ));
         }
-        let history = self.watch.thread_history();
         rows.extend(
             matches
                 .into_iter()
                 .skip(page * PAGE)
                 .take(PAGE)
-                .map(|thread| thread_row(thread, history)),
+                .map(|thread| thread_row(thread, history, self.thread_order)),
         );
         rows
     }
 }
 
-fn thread_row(thread: &ThreadReading, history: Option<&History>) -> KeyedView {
+fn thread_row(thread: &ThreadReading, history: Option<&History>, order: Order) -> KeyedView {
     let state = match thread.state {
         'R' => "Running",
         'S' => "Sleeping",
@@ -159,7 +232,7 @@ fn thread_row(thread: &ThreadReading, history: Option<&History>) -> KeyedView {
     };
     let cpu = thread.cpu_tenths_percent.map_or_else(
         || "CPU unavailable".to_owned(),
-        |tenths| format!("CPU {}.{}%", tenths / 10, tenths % 10),
+        |tenths| format!("CPU {}", percentage(tenths)),
     );
     let mut values = format!("{cpu} · {state}");
     if let Some(cpu) = thread.last_cpu {
@@ -173,18 +246,30 @@ fn thread_row(thread: &ThreadReading, history: Option<&History>) -> KeyedView {
     };
     let details = detail(&title, &values);
     let row = if let Some(history) = history {
+        let series = history.series(thread);
         let plot = resource_history::chart(
             &format!("TID {} CPU", thread.tid),
-            history.series(thread),
+            series,
             1000,
             12.0,
-            |value| format!("{}.{}%", value / 10, value % 10),
+            percentage,
         )
         .unwrap_or_else(View::empty);
+        let label = if order == Order::Mean { "Mean" } else { "Peak" };
+        let value = order
+            .summary(&series)
+            .map_or_else(|| "—".into(), percentage);
+        let count = series.iter().flatten().count();
+        let summary = caption(&format!("{label} {value}")).tooltip_with(title_tools::below(
+            format!("Samples measured · {count} · Gaps excluded"),
+        ));
         Grid::new()
             .columns([GridLength::STAR, GridLength::Pixel(106.0)])
             .column_spacing(6.0)
-            .children((details, Border::new().grid_column(1).content(plot)))
+            .children((
+                details,
+                StackPanel::new().grid_column(1).children((plot, summary)),
+            ))
     } else {
         details
     };
@@ -212,6 +297,52 @@ mod tests {
             partial: true,
             threads: vec![task(started, usage)],
         }
+    }
+
+    #[test]
+    fn thread_means_ignore_gaps_keep_zero_and_round_to_tenths() {
+        assert_eq!(Order::Mean.summary(&[None, None]), None);
+        assert_eq!(Order::Mean.summary(&[Some(0), None, Some(51)]), Some(26));
+        assert_eq!(
+            Order::Mean.summary(&[Some(u64::MAX); HISTORY_SLOTS]),
+            Some(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn rank_spikes_before_paging_without_losing_ties_or_unmeasured_threads() {
+        let mut sample = reading(1, Some(700));
+        sample.threads = (1..=PAGE + 2)
+            .map(|id| {
+                let mut thread = task(1, Some(0));
+                thread.tid = NonZeroU32::new(id as u32).unwrap();
+                thread
+            })
+            .collect();
+        sample.threads[0].cpu_tenths_percent = Some(400);
+        sample.threads[1].cpu_tenths_percent = Some(400);
+        sample.threads[PAGE].cpu_tenths_percent = Some(700);
+        sample.threads[PAGE + 1].cpu_tenths_percent = None;
+        let mut history = History::default();
+        history.observe(0, Some(&sample));
+        sample.threads[0].cpu_tenths_percent = Some(550);
+        sample.threads[1].cpu_tenths_percent = Some(550);
+        sample.threads[PAGE].cpu_tenths_percent = Some(0);
+        history.observe(1, Some(&sample));
+        let first_ids = |order: Order, history: &History| {
+            let mut rows = sample.threads.iter().collect::<Vec<_>>();
+            order.sort(&mut rows, history);
+            assert_eq!(rows.last().unwrap().cpu_tenths_percent, None);
+            rows[..3]
+                .iter()
+                .map(|thread| thread.tid.get())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first_ids(Order::Latest, &history), [1, 2, 3]);
+        assert_eq!(first_ids(Order::Peak, &history), [PAGE as u32 + 1, 1, 2]);
+        assert_eq!(first_ids(Order::Mean, &history), [1, 2, PAGE as u32 + 1]);
+        history.observe(HISTORY_SLOTS as u64, Some(&sample));
+        assert_eq!(first_ids(Order::Peak, &history), [1, 2, 3]);
     }
 
     #[test]
