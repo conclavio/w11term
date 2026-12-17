@@ -3,7 +3,7 @@ use command_palette::{CommandResults, Search};
 use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
-use w11term::events::{OutputTrigger, PaneWatches};
+use w11term::events::{AutomaticAlerts, OutputTrigger, PaneWatches};
 use w11term::terminal::{FrameStore, Snapshot, visible_cell_text};
 mod bookmarks;
 pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
@@ -214,6 +214,7 @@ struct Choice {
     read_only: bool,
     unread: usize,
     watches: PaneWatches,
+    notification_detail: Option<String>,
     activity: Option<taskbar::Activity>,
     connection: Option<ssh_status::Status>,
     pane: u64,
@@ -303,6 +304,7 @@ impl Choice {
             fields.push("Read-only");
         }
         fields.extend(self.watch_labels());
+        fields.extend(self.notification_detail.as_deref());
         if let Some(phase) = self.connection {
             fields.push(phase.label());
         }
@@ -574,9 +576,55 @@ impl StatusFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotificationFilter {
+    Any,
+    Failed,
+    Long,
+    Disconnect,
+}
+
+impl NotificationFilter {
+    fn parse(word: &str) -> Option<Self> {
+        [
+            ("notify:any", Self::Any),
+            ("notify:failed", Self::Failed),
+            ("notify:long", Self::Long),
+            ("notify:disconnect", Self::Disconnect),
+        ]
+        .into_iter()
+        .find(|(key, _)| word.eq_ignore_ascii_case(key))
+        .map(|(_, rule)| rule)
+    }
+
+    fn matches(self, rules: AutomaticAlerts) -> bool {
+        match self {
+            Self::Any => rules != AutomaticAlerts::default(),
+            Self::Failed => rules.failed_commands,
+            Self::Long => rules.long_commands.is_some(),
+            Self::Disconnect => rules.ssh_disconnects,
+        }
+    }
+
+    fn detail(rules: AutomaticAlerts) -> String {
+        let mut labels = Vec::new();
+        if rules.failed_commands {
+            labels.push("Failed commands".to_owned());
+        }
+        if let Some(seconds) = rules.long_commands {
+            labels.push(format!("Long commands ≥ {seconds}s"));
+        }
+        if rules.ssh_disconnects {
+            labels.push("SSH disconnects".to_owned());
+        }
+        labels.join("  ·  ")
+    }
+}
+
 #[derive(Default)]
 struct PaneFilters {
     here: Here,
+    notifications: Vec<NotificationFilter>,
     recent: bool,
     watched: bool,
     unread: bool,
@@ -602,6 +650,10 @@ impl PaneFilters {
                 .unwrap_or((trimmed, ""));
             if word.eq_ignore_ascii_case("is:watched") {
                 flags.watched = true;
+            } else if let Some(rule) = NotificationFilter::parse(word) {
+                if !flags.notifications.contains(&rule) {
+                    flags.notifications.push(rule);
+                }
             } else if word.eq_ignore_ascii_case("is:unread") {
                 flags.unread = true;
             } else if mode == Mode::Focus && word.eq_ignore_ascii_case("is:recent") {
@@ -638,7 +690,11 @@ impl PaneQuery {
 
     fn uses_live_filters(mode: Mode, text: &str) -> bool {
         let (flags, _) = PaneFilters::parse(mode, text);
-        flags.recent || flags.here.active() || flags.watched || flags.unread
+        flags.recent
+            || flags.here.active()
+            || flags.watched
+            || flags.unread
+            || !flags.notifications.is_empty()
     }
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
@@ -876,9 +932,20 @@ impl Picker {
                 if query.filters.unread && choice.unread == 0 {
                     return None;
                 }
-                if query.filters.watched && choice.watches == PaneWatches::default() {
+                if query.filters.watched && !choice.watches.has_one_shot() {
                     return None;
                 }
+                let rules = choice.watches.automatic;
+                if !query
+                    .filters
+                    .notifications
+                    .iter()
+                    .all(|rule| rule.matches(rules))
+                {
+                    return None;
+                }
+                choice.notification_detail = (!query.filters.notifications.is_empty())
+                    .then(|| NotificationFilter::detail(rules));
                 if let Some(filter) = query.status
                     && !filter.matches(&choice)
                 {
@@ -917,6 +984,12 @@ impl Picker {
                                     .map(|activity| (activity.label.as_str(), false)),
                             )
                             .chain(choice.connection.map(|phase| (phase.label(), false)))
+                            .chain(
+                                choice
+                                    .notification_detail
+                                    .as_deref()
+                                    .map(|label| (label, false)),
+                            )
                             .chain([
                                 (choice.destination.as_str(), false),
                                 (tab_number.as_str(), false),
@@ -1131,13 +1204,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here, ssh:here, addr:here for all logins at this SSH address, ssh:offline, is:unread, is:watched or is:waiting.",
+                "Try cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent for recent panes in this window, cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1393,6 +1466,7 @@ impl TerminalApp {
                             events: live.session.events.clone(),
                             choice: Choice {
                                 unread: 0,
+                                notification_detail: None,
                                 activity: None,
                                 connection: None,
                                 read_only: live.read_only.get(),
@@ -3329,6 +3403,7 @@ mod tests {
             read_only: false,
             unread: 0,
             watches: PaneWatches::default(),
+            notification_detail: None,
             activity: None,
             connection: None,
             pane,
@@ -3638,6 +3713,58 @@ mod tests {
     }
 
     #[test]
+    fn automatic_rules_filter_independently_from_one_shot_watches_and_alert_counts() {
+        let plain = row(1, "notify:long", "Logs", "root@ops");
+        let mut ssh = row(2, "Build", "prod", "root@ops");
+        ssh.unread = 2;
+        ssh.watches.automatic = AutomaticAlerts {
+            failed_commands: true,
+            long_commands: Some(75.try_into().unwrap()),
+            ssh_disconnects: true,
+        };
+        let mut local = row(3, "PS", "local", "powershell");
+        local.watches.automatic.long_commands = Some(Default::default());
+        local.watches.command = true;
+        let mut one_shot = row(4, "Deploy", "west", "root@ops");
+        one_shot.watches.matching_line = true;
+        for mode in [Mode::Focus, Mode::Destination { source: 8 }] {
+            let search = |query| {
+                Picker::filter(
+                    vec![plain.clone(), ssh.clone(), local.clone(), one_shot.clone()],
+                    &PaneQuery::new(mode, query).unwrap(),
+                )
+            };
+            let ids = |query| {
+                search(query)
+                    .into_iter()
+                    .map(|r| r.pane)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids("notify:any"), [2, 3]);
+            assert_eq!(ids("notify:disconnect"), [2]);
+            assert_eq!(ids("NOTIFY:LONG notify:failed"), [2]);
+            assert_eq!(ids("is:watched"), [3, 4]);
+            assert_eq!(ids("is:watched notify:long"), [3]);
+            assert_eq!(ids("notify:long is:unread"), [2]);
+            assert_eq!(ids("notify:any 75s"), [2]);
+            assert_eq!(ids("notify:long Tab 1 local"), [3]);
+            assert_eq!(ids("'notify:long"), [1]);
+            assert!(search("prod")[0].notification_detail.is_none());
+            let caption = search("notify:failed")[0].caption();
+            for label in ["Failed commands", "Long commands ≥ 75s", "SSH disconnects"] {
+                assert!(caption.contains(label));
+            }
+            assert!(PaneQuery::uses_live_filters(mode, "notify:long"));
+            assert!(!PaneQuery::uses_live_filters(mode, "notify:longer"));
+        }
+        assert!(!PaneQuery::uses_live_filters(
+            Mode::HostRoster(1),
+            "notify:failed"
+        ));
+        assert!(!PaneQuery::uses_live_filters(Mode::Text, "notify:any"));
+    }
+
+    #[test]
     fn watched_pane_filter_uses_real_watches_and_keeps_position_and_profile_terms() {
         let plain = row(1, "is:watched", "test", "admin@ops");
         let mut ssh = row(2, "Logs", "west", "root@ops");
@@ -3646,6 +3773,7 @@ mod tests {
             output: Some(OutputTrigger::QuietSeconds(60)),
             command: true,
             matching_line: true,
+            automatic: AutomaticAlerts::default(),
         };
         let mut local = row(3, "Windows PowerShell", "local", "powershell");
         local.watches.output = Some(OutputTrigger::NextOutput);

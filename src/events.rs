@@ -42,7 +42,7 @@ pub use inbox::{
 };
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
 pub use output_watch::MatchWatch;
-pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};
+pub use output_watch::{AutomaticAlerts, OutputTrigger, OutputWatch, PaneWatches};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
@@ -691,7 +691,7 @@ impl Events {
             SshDisconnectWatch::Off
         };
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 
@@ -908,14 +908,20 @@ impl Events {
             return false;
         }
         let closed = !std::mem::replace(&mut state.restart_closed, true);
+        let watched = state.ssh_disconnect_watch != SshDisconnectWatch::Off;
         state.ssh_disconnect_watch = SshDisconnectWatch::Off;
         state.connected_generation = None;
         let changed = state.ssh_connection_phase.is_some()
             && Self::record_ssh_phase(&mut state, SshConnectionPhase::Disconnected);
-        if state.restart_token.take().is_some()
+        let had_token = state.restart_token.take().is_some();
+        if (watched || had_token)
             && let Some((_, _, inbox)) = &state.inbox
         {
-            inbox.refresh();
+            if watched {
+                inbox.watches_changed();
+            } else {
+                inbox.refresh();
+            }
         }
         drop(state);
         if closed || changed {
@@ -969,7 +975,7 @@ impl Events {
         }
         *current = enabled;
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 

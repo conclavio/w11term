@@ -78,6 +78,17 @@ try {
     Send-SshFailure $original 'first-build'
     Send-SshFailure $remote 'second-build'
     $null = Wait-Until 'the new SSH pane reports the failed command' { (Failures $remote).exit_code -eq 17 }
+    Run-Palette 'Notify on SSH disconnect: Off'
+    Run-Palette 'Notify for long commands: Off'
+    Open-PickerQuery 'notify:disconnect notify:failed notify:long'
+    $null = Wait-Until 'only the updated SSH pane matches all three live notification rules' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
+            $rows[0].Contains('Failed commands') -and $rows[0].Contains('SSH disconnects') -and
+            $rows[0].Contains('Long commands') -and $rows[0].Contains('75s')
+    }
+    Press-Key 27
+    Wait-Focus $remote
     Run-Palette 'Notify for failed commands: On'
     Send-SshFailure $remote 'third-build'
 
@@ -94,6 +105,24 @@ try {
         throw 'A successful PowerShell command should alert after the profile cutoff'
     }
     Run-Palette 'Notify for long commands: On'
+    Open-PickerQuery 'notify:failed'
+    $null = Wait-Until 'failed-command search follows pane overrides on both profiles' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Palette PowerShell') -and
+            $rows[0].Contains('Failed commands') -and !$rows[0].Contains('Long commands')
+    }
+    $editor = Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('is:watched')
+    $null = Wait-Until 'automatic rules do not appear as one-shot watches' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    $query.SetValue('notify:any')
+    $null = Wait-Until 'automatic rule search includes the two configured panes' {
+        @(Get-PickerRows).Count -eq 2
+    }
+    Press-Key 27
+    Wait-Focus $local
     if (@(Failures $original).Count -ne 0 -or @(Failures $remote).Count -ne 1 -or @(Failures $local).Count -ne 1) {
         throw 'An existing shell inherited a new setting or a live override was lost'
     }
