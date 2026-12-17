@@ -78,8 +78,20 @@ impl ViewState {
         }
     }
 
+    pub(super) fn inspection_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::History(state) => state.recording_visit(),
+            Self::ProcessMemory(state) => state.recording_visit(),
+            Self::ProcessStorageHistory(state) => state.inspection_visit(),
+            Self::DockerUsage(state) => state.captured_recording_visit(),
+            _ => None,
+        }
+    }
+
     pub(super) fn back_message(&self) -> Message {
-        if let Self::Ready { visit, loaded, .. } = self
+        if let Some(visit) = self.inspection_visit() {
+            recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+        } else if let Self::Ready { visit, loaded, .. } = self
             && loaded.live_comparison()
         {
             Message::Health(Action::ReturnFromLiveComparison(visit.clone()))

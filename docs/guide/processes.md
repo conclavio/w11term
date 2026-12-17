@@ -114,7 +114,9 @@ Choose **Inspect process I/O** to see storage reads, accounted writes, cancelled
 
 Choose **Watch storage I/O** in that inspector to chart read and write rates on a shared scale for the last two minutes. It samples the same process about every five seconds on a sibling SSH channel and computes rates over the elapsed Linux interval. Missing readings and counter resets leave gaps. After a timeout or a pause, the watch needs two fresh readings to plot a rate. Three consecutive timeouts stop the watch. Other probe errors, leaving the inspector, or switching connections stop it immediately. The manual snapshot remains available for comparison.
 
-Choose **Save storage history…** beside the watch control to freeze the chart as JSON. The report includes the SSH endpoint, PID and start time, sample timestamps, gaps, and measured rates. Reopen it from **Diagnostics → Open saved diagnostic…** to see both charts and the individual intervals in the viewing machine’s Windows time zone. [Open saved process storage history](../control/diagnostics.md#open-ssh-diagnostics)
+After the first measured rate, choose **Inspect storage history** beside the chart heading to pause the watch and read each interval. **Journal around storage peak…** opens a five-minute window around the highest read or write rate on the original SSH connection. Choose **Back to storage history**, then **Return to SSH Health** to resume from the paused chart.
+
+Choose **Save storage history…** beside the watch control or in the inspection to save the displayed history as JSON. The report includes the SSH endpoint, PID and start time, sample timestamps, gaps, and measured rates. Reopen it from **Diagnostics → Open saved diagnostic…** to see both charts and the individual intervals in the viewing machine’s Windows time zone. [Open saved process storage history](../control/diagnostics.md#open-ssh-diagnostics)
 
 Use **Compare saved diagnostics…** to put two process storage histories side by side. Both use the same chart scale. The comparison shows observed peak changes and measured bucket counts, and lines up intervals by their age within each history.
 

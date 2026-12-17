@@ -293,6 +293,14 @@ impl TerminalApp {
         if self.health.connection != Some(source) {
             self.health.select(Some(source), Some(endpoint));
         }
+        // A service's main process is owned by the inventory browser that
+        // the journal temporarily replaces. Keep it for the return to I/O.
+        if let Some(saved::ViewState::ProcessStorageHistory(
+            process_storage_history::State::Watch { service, .. },
+        )) = &mut self.health.saved
+        {
+            *service = self.health.inventory.take().map(Box::new);
+        }
         self.health.log_inspection = self.health.saved.take();
         self.health.pinned_saved_log = None;
         self.open_health_inventory(browser);
@@ -312,7 +320,12 @@ impl TerminalApp {
             }
             saved::ViewState::HistoryComparison(state) => state.renew_log_visit(),
             saved::ViewState::ProcessMemory(state) => state.renew_log_visit(),
-            saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
+            saved::ViewState::ProcessStorageHistory(state) => {
+                if let process_storage_history::State::Watch { service, .. } = state {
+                    self.health.inventory = service.take().map(|browser| *browser);
+                }
+                state.renew_log_visit();
+            }
             saved::ViewState::DockerUsage(state) => {
                 self.health.inventory = state.return_from_sample_tool();
             }

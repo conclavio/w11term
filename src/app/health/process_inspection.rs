@@ -88,6 +88,7 @@ pub enum Action {
     ThreadSelection(Arc<()>, Option<u64>),
     ThreadCapture(threads::CaptureRequest),
     Watch(Arc<()>, bool),
+    InspectStorageHistory(Arc<()>),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
     ThreadSample(Arc<()>, Result<Option<ThreadSnapshot>, String>),
@@ -327,7 +328,7 @@ impl Browser {
             views.push(KeyedView::new("error", caption(&message)));
         }
         match self.kind {
-            Kind::Io => views.extend(self.watch.view()),
+            Kind::Io => views.extend(self.watch.storage_rows(&self.visit, ctx)),
             Kind::Threads => views.extend(self.watch.thread_caption()),
             Kind::Memory => views.extend(self.watch.memory_rows(&self.visit, ctx)),
         }
@@ -751,8 +752,9 @@ impl TerminalApp {
                 }
                 inspection.watch.set_running(enabled);
             }
-            Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
-                self.save_process_storage_history(ctx);
+            Action::InspectStorageHistory(visit) => self.inspect_watched_storage(&visit),
+            Action::SaveStorageHistory(visit) => {
+                self.save_process_storage_history(&visit, ctx);
             }
             Action::StorageSample(ticket, result) if matches!(inspection.kind, Kind::Io) => {
                 inspection.watch.finish(&ticket, result)

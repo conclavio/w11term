@@ -21,6 +21,8 @@ mod peak_logs;
 const TITLE: &str = "Saved process storage I/O history";
 const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
 const RECORDING_TITLE: &str = "Process storage I/O recording";
+const WATCH_TITLE: &str = "Recent process storage I/O";
+pub(super) const SAVE_WATCH: &str = "Save storage history…";
 const BASELINE: &str = "Compare with saved process storage history…";
 const SAVE_COMPARISON: &str = "Save reopenable process storage comparison…";
 const RECORDING_NAME: &str = "Timed recording";
@@ -146,6 +148,13 @@ pub(super) enum State {
     Loading(Arc<()>, bool),
     Ready(Visit, Box<Loaded>),
     Failed(String, bool),
+    Watch {
+        visit: Arc<()>,
+        source: Connection,
+        report: Arc<Report>,
+        slots: usize,
+        service: Option<Box<inventory::Browser>>,
+    },
     Recording(RecordingView),
     Compared {
         visit: Visit,
@@ -165,9 +174,19 @@ impl State {
         })
     }
 
-    pub(super) fn recording_visit(&self) -> Option<&Arc<()>> {
+    pub(super) fn inspection_visit(&self) -> Option<&Arc<()>> {
         match self {
+            Self::Watch { visit, .. } => Some(visit),
             Self::Recording(recording) => Some(&recording.visit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn watch_for_save(&self, expected: &Arc<()>) -> Option<Arc<Report>> {
+        match self {
+            Self::Watch { visit, report, .. } if Arc::ptr_eq(visit, expected) => {
+                Some(report.clone())
+            }
             _ => None,
         }
     }
@@ -183,6 +202,7 @@ impl State {
     pub(super) fn renew_log_visit(&mut self) {
         match self {
             Self::Ready(visit, _) | Self::Compared { visit, .. } => visit.token = Arc::new(()),
+            Self::Watch { visit, .. } => *visit = Arc::new(()),
             Self::Recording(recording) => recording.log_visit = Arc::new(()),
             _ => {}
         }
@@ -200,12 +220,13 @@ impl State {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready(_, loaded) => loaded.after.is_some(),
             Self::Compared { .. } => true,
-            Self::Recording(..) => false,
+            Self::Watch { .. } | Self::Recording(..) => false,
         }
     }
 
     pub(super) fn title(&self) -> &'static str {
         match self {
+            Self::Watch { .. } => WATCH_TITLE,
             Self::Recording(..) => RECORDING_TITLE,
             _ if self.is_comparison() => COMPARISON_TITLE,
             _ => TITLE,
@@ -231,15 +252,19 @@ impl State {
                     export_idle,
                     ctx,
                 ),
-                None => report_view(Some(&loaded.before.label()), &loaded.before.report, None),
+                None => report_view(
+                    &loaded.before.report,
+                    ReportView::File(&loaded.before.label()),
+                ),
             },
+            Self::Watch { report, slots, .. } => report_view(report, ReportView::Watch(*slots)),
             Self::Recording(recording) => {
                 let notice = if recording.picker.is_some() {
                     Some("Opening baseline process storage I/O history…")
                 } else {
                     recording.error.as_deref()
                 };
-                report_view(None, &recording.report, notice)
+                report_view(&recording.report, ReportView::Recording(notice))
             }
             Self::Compared {
                 visit,
@@ -257,9 +282,23 @@ impl State {
             body
         };
         let (action, back, close) = match self {
+            Self::Watch { visit, .. } => {
+                let save = visit.clone();
+                (
+                    Some(saved::comparison_button(
+                        SAVE_WATCH,
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| {
+                            recording::message(recording::Action::SaveInspection(save.clone()))
+                        }),
+                    )),
+                    Some(return_to_health(visit, ctx)),
+                    "Close recent process storage I/O",
+                )
+            }
             Self::Recording(recording) => {
                 let visit = recording.visit.clone();
-                let back = visit.clone();
                 let can_act = export_idle && recording.picker.is_none();
                 let actions = StackPanel::new()
                     .orientation(Orientation::Horizontal)
@@ -276,14 +315,7 @@ impl State {
                     ));
                 (
                     Some(actions),
-                    Some((
-                        "Return to SSH Health",
-                        ctx.callback(move |_| {
-                            recording::message(recording::Action::ReturnFromInspection(
-                                back.clone(),
-                            ))
-                        }),
-                    )),
+                    Some(return_to_health(&recording.visit, ctx)),
                     "Close process storage I/O recording",
                 )
             }
@@ -339,6 +371,19 @@ impl State {
     }
 }
 
+fn return_to_health(
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> (&'static str, Callback<()>) {
+    let visit = visit.clone();
+    (
+        "Return to SSH Health",
+        ctx.callback(move |_| {
+            recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+        }),
+    )
+}
+
 fn recording_save(
     recording: &RecordingView,
     enabled: bool,
@@ -367,12 +412,22 @@ fn history_message(action: HistoryAction) -> Message {
     Message::Health(Action::ProcessStorageHistory(action))
 }
 
-fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
+#[derive(Clone, Copy)]
+enum ReportView<'a> {
+    File(&'a str),
+    Recording(Option<&'a str>),
+    Watch(usize),
+}
+
+fn metadata(report: &Report, view: ReportView<'_>) -> Vec<KeyedView> {
+    let watch = matches!(view, ReportView::Watch(_));
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
     let status = report.termination.map_or_else(
         || match (report.recording_seconds, report.status) {
             (Some(seconds), _) => format!("Completed {seconds}-second recording"),
+            (None, Status::Stopped) if watch => "Storage history stopped".into(),
+            (None, _) if watch => "Storage history paused".into(),
             (None, Status::Running) => "Watching when saved".into(),
             (None, Status::Paused) => "Paused when saved".into(),
             (None, Status::Stopped) => "Stopped when saved".into(),
@@ -380,7 +435,7 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
         |end| end.label(),
     );
     let mut rows = Vec::new();
-    if let Some(label) = label {
+    if let ReportView::File(label) = view {
         rows.push(KeyedView::new(
             "path",
             caption(&diagnostics::safe_text(label)),
@@ -400,17 +455,18 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
         KeyedView::new("state", caption(&status)),
     ]);
     if let Ok(saved) = report.saved_at() {
+        let label = if watch { "Captured" } else { "Saved" };
         rows.push(KeyedView::new(
             "saved",
-            caption(&format!("Saved · {}", local_time(saved))),
+            caption(&format!("{label} · {}", local_time(saved))),
         ));
     }
     rows
 }
 
-fn report_view(label: Option<&str>, report: &Report, notice: Option<&str>) -> View {
-    let mut rows = metadata(label, report);
-    if let Some(notice) = notice {
+fn report_view(report: &Report, view: ReportView<'_>) -> View {
+    let mut rows = metadata(report, view);
+    if let ReportView::Recording(Some(notice)) = view {
         rows.insert(0, KeyedView::new("baseline-status", caption(notice)));
     }
     rows.extend(charts(&report.buckets));
@@ -418,12 +474,23 @@ fn report_view(label: Option<&str>, report: &Report, notice: Option<&str>) -> Vi
         "intervals",
         caption("5-second buckets · oldest first"),
     ));
-    rows.extend(report.buckets.iter().enumerate().map(|(index, point)| {
-        KeyedView::new(
-            format!("bucket-{index}"),
-            detail(&bucket_age(index), &bucket_reading(point.as_ref())),
-        )
-    }));
+    let padding = match view {
+        ReportView::Watch(slots) => HISTORY_SLOTS - slots,
+        _ => 0,
+    };
+    rows.extend(
+        report
+            .buckets
+            .iter()
+            .enumerate()
+            .skip(padding)
+            .map(|(index, point)| {
+                KeyedView::new(
+                    format!("bucket-{index}"),
+                    detail(&bucket_age(index), &bucket_reading(point.as_ref())),
+                )
+            }),
+    );
     StackPanel::new().spacing(5.0).keyed_children(rows)
 }
 
@@ -753,5 +820,52 @@ impl TerminalApp {
                 *comparison,
             ))),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn storage_watch_exports_its_own_report_and_retires_controls_after_the_journal() {
+        let report = Arc::new(Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            chrono::Local::now().fixed_offset(),
+            Status::Paused,
+            [const { None }; HISTORY_SLOTS],
+        ));
+        let visit = Arc::new(());
+        let mut watch = State::Watch {
+            visit: visit.clone(),
+            source: Connection {
+                pane: 2,
+                generation: 3,
+            },
+            report: report.clone(),
+            slots: 2,
+            service: None,
+        };
+        let timed = State::recording(Arc::new(()), report.clone());
+        assert!(
+            timed
+                .watch_for_save(timed.inspection_visit().unwrap())
+                .is_none()
+        );
+        assert!(
+            watch
+                .watch_for_save(timed.inspection_visit().unwrap())
+                .is_none()
+        );
+        assert!(Arc::ptr_eq(&watch.watch_for_save(&visit).unwrap(), &report));
+        watch.renew_log_visit();
+        assert!(watch.watch_for_save(&visit).is_none());
+        let current = watch.inspection_visit().unwrap();
+        assert!(Arc::ptr_eq(
+            &watch.watch_for_save(current).unwrap(),
+            &report
+        ));
     }
 }

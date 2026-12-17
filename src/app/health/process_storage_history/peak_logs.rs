@@ -6,6 +6,7 @@ impl State {
         session: &Session,
     ) -> Option<(&Arc<()>, Vec<saved_logs::Peak>)> {
         let (visit, reports) = match self {
+            State::Watch { visit, report, .. } => (visit, [Some(report.as_ref()), None]),
             State::Ready(visit, loaded) => (
                 &visit.token,
                 [
@@ -47,6 +48,9 @@ impl State {
             let Some(source) = saved_logs::connection(session, report.endpoint()) else {
                 continue;
             };
+            if matches!(self, State::Watch { source: expected, .. } if *expected != source) {
+                return None;
+            }
             peaks.extend(
                 [StorageDirection::Read, StorageDirection::Write]
                     .into_iter()

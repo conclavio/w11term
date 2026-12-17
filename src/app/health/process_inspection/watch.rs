@@ -5,7 +5,20 @@ use w11term::ssh::health::{
     process_memory::history::History as MemoryHistory,
 };
 
-const SAVE: &str = "Save storage history…";
+const SAVE: &str = process_storage_history::SAVE_WATCH;
+
+fn history_heading(status: &str, name: &str, ready: bool, action: Callback<()>) -> KeyedView {
+    let inspect = saved::comparison_button(name, "\u{e9d9}", ready, action);
+    KeyedView::new(
+        "watch-heading",
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                caption(status).vertical_alignment(VerticalAlignment::Center),
+                Border::new().grid_column(1).content(inspect),
+            )),
+    )
+}
 
 // An expired slot makes a gap. A terminal error ends the series at the
 // last measurement, and a result from a retired request changes nothing.
@@ -223,20 +236,11 @@ impl State {
             "Memory history paused"
         };
         let visit = visit.clone();
-        let inspect = saved::comparison_button(
+        let mut rows = vec![history_heading(
+            status,
             "Inspect memory history",
-            "\u{e9d9}",
             ready,
             ctx.callback(move |_| dispatch(Action::InspectMemoryHistory(visit.clone()))),
-        );
-        let mut rows = vec![KeyedView::new(
-            "watch-heading",
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .children((
-                    caption(status).vertical_alignment(VerticalAlignment::Center),
-                    Border::new().grid_column(1).content(inspect),
-                )),
         )];
         let Some(history) = &self.memory else {
             return rows;
@@ -392,13 +396,20 @@ impl State {
             .children((toggle, record, save))
     }
 
-    pub(super) fn view(&self) -> Vec<KeyedView> {
+    pub(super) fn storage_rows(
+        &self,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if self.next.is_none() && self.origin.is_none() && self.error.is_none() {
             return Vec::new();
         }
-        let mut views = vec![KeyedView::new(
-            "watch-heading",
-            caption("Storage history · 5-second samples"),
+        let visit = visit.clone();
+        let mut views = vec![history_heading(
+            "Storage history · 5-second samples",
+            "Inspect storage history",
+            self.can_save(),
+            ctx.callback(move |_| dispatch(Action::InspectStorageHistory(visit.clone()))),
         )];
         if let Some(reading) = self.history.points.last().and_then(Option::as_ref) {
             views.push(KeyedView::new(
@@ -479,39 +490,61 @@ impl TerminalApp {
         )));
     }
 
-    pub(super) fn save_process_storage_history(&mut self, ctx: &ComponentContext<Self>) {
-        if self.export.pending.is_some() {
-            return;
+    fn watched_storage_report(&self, visit: &Arc<()>) -> Option<Report> {
+        let inspection = self.health.process_inspection.as_ref()?;
+        if self.health.log_inspection.is_some()
+            || !matches!(inspection.kind, Kind::Io)
+            || !Arc::ptr_eq(&inspection.visit, visit)
+            || !inspection.watch.can_save()
+            || !inspection.matches_live(&self.health)
+        {
+            return None;
         }
-        let Some(inspection) = self
-            .health
-            .process_inspection
-            .as_ref()
-            .filter(|view| view.watch.can_save() && view.matches_live(&self.health))
-        else {
-            return;
-        };
         let source = inspection.source;
-        let Some(link) = self
+        let link = self
             .health_log_session()
             .filter(|session| session.pane_id == source.pane)
-            .and_then(|session| session.ssh_connection_at(source.generation))
-        else {
-            return;
-        };
+            .and_then(|session| session.ssh_connection_at(source.generation))?;
         let (host, user, port, _) = link.verified_endpoint();
-        let report = Report::new(
+        Some(Report::new(
             (host, user, port),
             inspection.identity,
             Local::now().fixed_offset(),
             inspection.watch.status(),
             inspection.watch.history.points.clone(),
-        );
-        self.begin_text_export(
-            text_export::Subject::SshProcessStorageHistory(inspection.identity.0.get()),
-            move |file| report.write(file),
-            ctx,
-        );
+        ))
+    }
+
+    pub(super) fn inspect_watched_storage(&mut self, visit: &Arc<()>) {
+        let Some(mut report) = self.watched_storage_report(visit) else {
+            return;
+        };
+        let inspection = self.health.process_inspection.as_mut().unwrap();
+        // Retire queued controls and the pending read, including its rate baseline.
+        // A separate timed recording keeps its own ticket and samples.
+        inspection.visit = Arc::new(());
+        inspection.watch.set_running(false);
+        report.status = inspection.watch.status();
+        let history = process_storage_history::State::Watch {
+            visit: Arc::new(()),
+            source: inspection.source,
+            report: Arc::new(report),
+            slots: inspection.watch.history.retained().len(),
+            service: None,
+        };
+        self.health.saved = Some(saved::ViewState::ProcessStorageHistory(history));
+    }
+
+    pub(super) fn save_process_storage_history(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_none()
+            && let Some(report) = self.watched_storage_report(visit)
+        {
+            self.save_storage_report(Arc::new(report), ctx);
+        }
     }
 
     pub(in crate::app::health) fn poll_process_watch(&mut self, ctx: &ComponentContext<Self>) {

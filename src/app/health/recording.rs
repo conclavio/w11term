@@ -512,13 +512,11 @@ impl TerminalApp {
                 }
             }
             Action::ReturnFromInspection(visit) => {
-                let current = match &self.health.saved {
-                    Some(saved::ViewState::History(state)) => state.recording_visit(),
-                    Some(saved::ViewState::ProcessMemory(state)) => state.recording_visit(),
-                    Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
-                    Some(saved::ViewState::DockerUsage(state)) => state.captured_recording_visit(),
-                    _ => None,
-                };
+                let current = self
+                    .health
+                    .saved
+                    .as_ref()
+                    .and_then(saved::ViewState::inspection_visit);
                 if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
                     self.health.saved = None;
                     self.health.refresh_live_sample();
@@ -542,15 +540,16 @@ impl TerminalApp {
                     && let Some(history) = state.recording_for_save(&visit)
                 {
                     self.save_recorded_process_memory(history, ctx);
+                } else if let Some(saved::ViewState::ProcessStorageHistory(state)) =
+                    &self.health.saved
+                    && let Some(report) = state.watch_for_save(&visit)
+                {
+                    self.save_storage_report(report, ctx);
                 }
             }
             Action::Save(ticket) => match self.health.recording.completed(&ticket) {
                 Some(Completed::Health(report)) => self.save_recorded_health_history(report, ctx),
-                Some(Completed::Storage(report)) => self.begin_text_export(
-                    text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
-                    move |file| report.write(file),
-                    ctx,
-                ),
+                Some(Completed::Storage(report)) => self.save_storage_report(report, ctx),
                 Some(Completed::Memory(history)) => self.save_recorded_process_memory(history, ctx),
                 Some(Completed::Docker(recording)) => {
                     self.save_docker_usage_recording(recording, ctx)
@@ -564,6 +563,18 @@ impl TerminalApp {
                 }
             }
         }
+    }
+
+    pub(super) fn save_storage_report(
+        &mut self,
+        report: Arc<StorageReport>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
+            move |file| report.write(file),
+            ctx,
+        );
     }
 
     fn save_recorded_health_history(
