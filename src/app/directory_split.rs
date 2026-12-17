@@ -52,7 +52,7 @@ pub(super) enum Directory {
 
 /// Enough context to interpret a live directory hint across windows without
 /// copying credentials or storing a stale path in the window registry.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum DirectorySource {
     Ssh {
         user: String,

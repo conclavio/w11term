@@ -440,8 +440,7 @@ pub enum CommandId {
     FocusWindow(u64),
     FocusRunningCommand(u64, w11term::events::RunningCommandTarget),
     OpenWindowCommand(
-        u64,
-        w11term::events::CommandLink,
+        command_history::WindowTarget,
         Option<Box<command_history::OutputHit>>,
     ),
     OpenSavedHostGroup(String, Vec<String>),
@@ -2188,8 +2187,8 @@ impl TerminalApp {
             return self.reveal_bookmark(origin, screen, key, ctx);
         }
         let history_search = match &id {
-            CommandId::OpenWindowCommand(pane, link, hit) => {
-                self.window_history_return((*pane, *link), hit.as_deref())
+            CommandId::OpenWindowCommand(target, hit) => {
+                self.window_history_return(*target, hit.as_deref())
             }
             _ => None,
         };
@@ -2383,8 +2382,14 @@ impl TerminalApp {
                 self.focus_running_command(pane, target, ctx);
                 return;
             }
-            CommandId::OpenWindowCommand(pane, link, hit) => {
-                if !self.open_command_history_preview(pane, Some(link), hit, history_search, ctx) {
+            CommandId::OpenWindowCommand(target, hit) => {
+                if !self.open_command_history_preview(
+                    target.pane,
+                    Some(target.link),
+                    hit,
+                    history_search,
+                    ctx,
+                ) {
                     self.window_error =
                         Some("That command is no longer retained in its source pane.".into());
                 }
@@ -2810,10 +2815,10 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::CommandHistory => (
             "Command history search syntax",
             [
+                "F5 switches between this window and all windows in this instance.",
                 "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
-                "^git matches the start of a command. :2290$ matches the end of an SSH address.",
-                "!debug excludes a term. build | test matches either term.",
+                "^git matches a prefix. :2290$ matches a suffix. !debug excludes a term. build | test matches either term.",
                 "With Fuzzy search off, use out:error to search only command output.",
             ],
         ),
@@ -3115,7 +3120,17 @@ pub(super) fn page_layout<'a>(
         0.0
     };
     let search_height = if mode == Search::CommandHistory {
-        let base = if narrow_history { 304.0 } else { 268.0 };
+        let base = if !narrow_history {
+            268.0
+        } else if app
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.window_history_scope_visible(app))
+        {
+            340.0
+        } else {
+            304.0
+        };
         base + if app.history_reference.is_some() {
             40.0
         } else {
@@ -3973,7 +3988,11 @@ pub(super) fn view(
         .as_ref()
         .filter(|_| mode == Search::CommandHistory);
     let history_controls = history.map_or_else(View::empty, |picker| {
-        picker.window_history_controls(narrow_history, ctx)
+        picker.window_history_controls(
+            narrow_history,
+            picker.window_history_scope_visible(app),
+            ctx,
+        )
     });
     let history_actions = history.map_or_else(View::empty, |picker| {
         picker.window_history_actions(app, ctx)

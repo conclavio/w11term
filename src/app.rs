@@ -7223,6 +7223,7 @@ impl Component for TerminalApp {
             Message::WindowTargetsChanged => {
                 self.refresh_open_commands();
                 self.refresh_window_pane_search(context);
+                self.refresh_sibling_history(context);
             }
             Message::WindowSearchChanged => self.refresh_window_search(context),
             Message::PaneActivityChanged => self.refresh_activity_search(context),

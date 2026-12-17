@@ -281,7 +281,7 @@ impl TerminalApp {
         if !Arc::ptr_eq(&browser.token, &token)
             || !page.shows_command(page.pane, link)
             || !self
-                .history_frame(page.pane)
+                .review_history_frame(page.pane)
                 .is_some_and(|frame| frame.has_command(link))
         {
             return;
@@ -291,7 +291,7 @@ impl TerminalApp {
                 return;
             }
             let pane = page.pane;
-            let Some(frame) = self.history_frame(pane) else {
+            let Some(frame) = self.review_history_frame(pane) else {
                 return;
             };
             let Some(entry) = frame

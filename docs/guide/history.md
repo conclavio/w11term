@@ -40,7 +40,7 @@ When a command has an earlier capture, choose **Compare earlier runs** on the Ou
 
 From the pane, choose **Compare command in view with previous run** in the palette. In scrollback this follows the first visible command, even if its first line is above the viewport. At the live edge it follows the newest visible completion. **Compare command in view with previous successful run** appears when a different successful baseline is available. Choose **Return to pane** to continue where you were reading.
 
-To compare two captures in the same window, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
+To compare two captures, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. To include captures from other windows, use **Find command history…** with **All windows** checked. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
 
 You can also work directly from the terminal. Choose **Use command output in view as reference** in the palette, switch to another command in the same window, then choose **Compare command in view with reference**. Both panes can be on different hosts. The reference is shared with command history and its window-wide search. It stops working if the original capture is evicted, the source pane closes or the connection changes. Use **Clear command output reference** to remove it, or select a new one. Pinning a palette action saves only the action, never the command or its output.
 
@@ -90,6 +90,10 @@ In either command history search, turn off **Fuzzy search** and type `out:error`
 
 In a pane’s **Command history** view, check **Fuzzy search** to match abbreviations and search operators against full command lines. For example, `gst ^git !debug` finds a command such as `git status` and excludes lines containing `debug`. Choose **?** for syntax help. The status filter and selected sort order still apply. Switching back to literal mode restores the previous **Include command output** setting.
 
+If the command ran in another window of this w11term instance, press **F5** or check **All windows**. Search by window name, command, or output. For example, `out:permission denied` finds the commands that printed that message. Each result from another window includes its window name or number. A fresh search starts in the current window.
+
+Press **Enter** to preview the selected capture here. **Back to search results** keeps the query, scope and selection. **Return to pane** takes you to the source window. If that pane moves, reconnects or stops retaining the command, search again. A pane asking for credentials stays out of other windows’ results.
+
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
 
 The receiving shell must be writable and idle, with broadcast typing off. Insertion accepts a single line up to 4,096 UTF-8 bytes without control characters or hidden formatting. If the receiving shell reconnects, reopen the search.
@@ -104,11 +108,11 @@ Choose **Show matching output lines** from that arrow to browse numbered excerpt
 
 To explain only the current page of matches, use the OpenRouter icon in the Output toolbar while browsing the list. The paperclip attaches that page to a follow-up in the same session. Both actions prepare an editable preview with the exit status and numbered excerpts. Choose **Back to output** to restore the usual command preview.
 
-To compare two results, select the baseline and press **Ctrl+Enter** or choose **Use output as reference**. Search for another capture in the same window and press **Ctrl+Enter** again to compare. Both search and per-pane history share the reference. **Back to search results** restores the query, filters and selection. Use the **Clear reference** button beside the reference title to start over.
+To compare two results, select the baseline and press **Ctrl+Enter** or choose **Use output as reference**. Search for another capture and press **Ctrl+Enter** again to compare. Both search and per-pane history share the reference. **Back to search results** restores the query, filters and selection. Use the **Clear reference** button beside the reference title to start over.
 
 Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.
 
-Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, and metadata for all result pages in order. The report records which matches came from output and counts results that expired before saving. Use **Save output as text…** in an individual capture to save its output.
+Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, and metadata for all result pages in order. The report records which matches came from output and counts results that expired before saving. When `all_windows` is true, each result includes the source window in `pane.window_id`. Use **Save output as text…** in an individual capture to save its output.
 
 ## Terminal inspector
 

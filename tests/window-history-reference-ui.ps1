@@ -304,6 +304,63 @@ try {
     if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
         throw 'Command recall changed the clipboard'
     }
+
+    # Move the same SSH history to another window, leaving PowerShell active.
+    $origin = (Sessions | Where-Object id -eq $local).window_id
+    $move = Control @('move-tab','--pane',"$remote",'--new-window','--window-name','History source')
+    $null = Wait-Until 'the SSH tab has its own window' {
+        $moved = Sessions | Where-Object id -eq $remote
+        $moved -and $moved.window_id -eq $move.window_id -and $moved.window_id -ne $origin
+    }
+    Wait-Focus $local
+    $allWindows = 'Search command history in all windows'
+    $crossQuery = 'out:earlier'
+    function Open-LocalHistory {
+        Run-Palette $find
+        $field = Wait-PickerEditor 'Search commands across panes' 'a fresh history search'
+        $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::Off)
+        $field.GetCurrentPattern($value).SetValue($crossQuery)
+        $null = Wait-Until 'history in the sibling window is excluded by default' {
+            (Find-Element 'No matching commands in this window') -and !(Get-PickerRows 'git log -5')
+        }
+    }
+
+    Type-Text ' cross['
+    Wait-Text $local ' cross['
+    Open-LocalHistory
+    (Picker-Search).SetFocus()
+    Press-Key 0x74 # F5 includes sibling windows.
+    $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::On)
+    $match = Wait-Until 'find the original SSH command in the named sibling window' {
+        $rows = @(Get-PickerRows 'git log -5')
+        if ($rows.Count -eq 1 -and $rows[0].Contains('History source')) { $rows[0] }
+    }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'the original PowerShell window previews the sibling capture' {
+        !(Picker-Search) -and (Find-Element $selected $button) -and
+            (Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $olderOutput })
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'return from the sibling capture'
+    $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'Back restores the all-window query and selection' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
+            (Find-Element $match $button -Visible)
+    }
+    Click $insert
+    $null = Wait-Until 'cross-window insertion closes the picker' { !(Picker-Search) }
+    Wait-Focus $local
+    Wait-Text $local 'cross[git log -5'
+    Type-Text ']'
+    Wait-Text $local 'cross[git log -5]'
+    if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
+        throw 'Cross-window command recall changed the clipboard'
+    }
+    Open-LocalHistory
+    Press-Key 27
+    $null = Wait-Until 'close the new local search' { !(Picker-Search) }
+    Wait-Focus $local
 } finally {
     Close-FixtureApp $app
 }

@@ -58,6 +58,7 @@ pub enum PickerStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryPickerOption {
+    AllWindows,
     Status,
     Order,
     Output,
@@ -2505,6 +2506,9 @@ impl State {
                     (PickerStage::TextSearch, 0x77) if modifiers().is_empty() => {
                         Shortcut::PickerTextOrder
                     }
+                    (PickerStage::CommandHistory, 0x74) if modifiers().is_empty() => {
+                        Shortcut::PickerHistoryOption(HistoryPickerOption::AllWindows)
+                    }
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
                     }
@@ -4097,6 +4101,32 @@ mod tests {
         state.picker = Some(PickerStage::SearchSyntax);
         assert!(!state.handle(&f6(WM_KEYDOWN, false)));
         assert_eq!(actions.take(), [Shortcut::PickerToggleAlertRead]);
+    }
+
+    #[test]
+    fn f5_toggles_command_history_scope_once_and_still_refreshes_text_search() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::CommandHistory),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let f5 = |msg, repeat| find_key(msg, 0x74, 0x3f, repeat);
+        assert!(state.handle(&f5(WM_KEYDOWN, false)));
+        assert!(state.handle(&f5(WM_KEYDOWN, true)));
+        assert!(state.handle(&f5(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&f5(WM_KEYDOWN, false)));
+        assert!(state.handle(&f5(WM_KEYUP, false)));
+        assert_eq!(
+            actions.take(),
+            [
+                Shortcut::PickerHistoryOption(HistoryPickerOption::AllWindows),
+                Shortcut::PickerTextRefresh,
+            ]
+        );
     }
 
     #[test]

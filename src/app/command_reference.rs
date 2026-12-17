@@ -217,7 +217,7 @@ pub(super) struct Panel {
     dotfiles: Option<dotfiles::Installer>,
 }
 
-fn pane_shell(source: Option<&Source>) -> ManualShell {
+pub(super) fn pane_shell(source: Option<&Source>) -> ManualShell {
     match source {
         Some(Source::Ssh(_)) => ManualShell::Unix,
         Some(Source::Local(local))
@@ -1112,10 +1112,24 @@ impl TerminalApp {
         pane: u64,
         text: &str,
     ) -> Option<command_line::Lookup> {
-        let Page::Terminal(tab) = &self.tabs.get(self.tab_for_pane(pane)?)?.page else {
-            return None;
+        let shell = if let Some(Page::Terminal(tab)) = self
+            .tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        {
+            pane_shell(Some(&tab.source))
+        } else {
+            let target = self.sibling_history_preview(pane)?;
+            self.sibling_command(target)?.shell
         };
-        let shell = pane_shell(Some(&tab.source));
+        self.history_lookup_for_shell(text, shell)
+    }
+
+    pub(super) fn history_lookup_for_shell(
+        &self,
+        text: &str,
+        shell: ManualShell,
+    ) -> Option<command_line::Lookup> {
         command_line::Lookup::new(text, shell, shell.platform())
             .filter(|_| !self.command_reference.has_work())
     }

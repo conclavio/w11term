@@ -33,7 +33,9 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let Some((target @ (pane, link), Some(hit))) = picker.selected_window_command() else {
+        let Some((target @ Selection { pane, link, .. }, Some(hit))) =
+            picker.selected_window_command()
+        else {
             return;
         };
         if picker.window_history.request.is_some() {
@@ -67,7 +69,7 @@ impl TerminalApp {
         hit: OutputHit,
         ctx: &ComponentContext<Self>,
     ) {
-        let (pane, link) = target;
+        let Selection { pane, link, window } = target;
         let Some((current, Some(_))) = self
             .picker
             .as_ref()
@@ -78,17 +80,30 @@ impl TerminalApp {
         if current != target {
             return;
         }
-        if !self.history_result_available(pane, link) {
+        if !self.history_result_available(target) {
             self.search_window_history(None, ctx);
             return;
         }
-        let Some(tab) = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)) else {
-            return;
+        let (frame, origin) = if window.is_some() {
+            let Some(source) = self.sibling_command(target) else {
+                return;
+            };
+            (source.capture.frame, source.capture.origin)
+        } else {
+            let Some(tab) = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)) else {
+                return;
+            };
+            let Page::Terminal(live) = &tab.page else {
+                return;
+            };
+            let name = tab
+                .pane_name()
+                .map_or(tab.label.as_str(), |name| name.as_str());
+            (
+                live.session.frames.load(),
+                command_history::command_picker_origin(pane, &live.source, name),
+            )
         };
-        let Page::Terminal(live) = &tab.page else {
-            return;
-        };
-        let frame = live.session.frames.load();
         let Some(command) = frame.command_for_link(link) else {
             return;
         };
@@ -99,13 +114,9 @@ impl TerminalApp {
         {
             return;
         }
-        let name = tab
-            .pane_name()
-            .map_or(tab.label.as_str(), |name| name.as_str());
-        let origin = command_history::command_picker_origin(pane, &live.source, name);
         let picker = self.picker.as_mut().unwrap();
         let row = &mut picker.commands.rows[picker.selected];
         row.label = command_history::result_label(&origin, command, Some(&hit));
-        row.id = command_palette::CommandId::OpenWindowCommand(pane, link, Some(Box::new(hit)));
+        row.id = command_palette::CommandId::OpenWindowCommand(target, Some(Box::new(hit)));
     }
 }

@@ -8,6 +8,7 @@ use std::{
 #[derive(Serialize)]
 struct HistoryExport {
     schema_version: u8,
+    all_windows: bool,
     query: String,
     status: CommandStatus,
     order: &'static str,
@@ -36,6 +37,8 @@ struct Capture {
 #[derive(Clone, Serialize)]
 struct Pane {
     id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_id: Option<u64>,
     label: String,
     profile: Option<String>,
     ssh: Option<Endpoint>,
@@ -53,6 +56,7 @@ impl HistoryExport {
         let options = picker.window_history.options;
         let mut result = Self {
             schema_version: 1,
+            all_windows: options.all_windows,
             query: picker.query.clone(),
             status: options.status,
             order: match options.order {
@@ -67,24 +71,29 @@ impl HistoryExport {
         };
         let mut panes = HashMap::new();
         for row in &picker.commands.rows {
-            let command_palette::CommandId::OpenWindowCommand(pane, link, hit) = &row.id else {
+            let command_palette::CommandId::OpenWindowCommand(target, hit) = &row.id else {
                 continue;
             };
             let pane = panes
-                .entry(*pane)
-                .or_insert_with(|| pane_snapshot(app, *pane));
+                .entry((target.pane, target.window))
+                .or_insert_with(|| pane_snapshot(app, *target));
             let Some((pane, frame)) = pane else {
                 result.expired_results += 1;
                 continue;
             };
-            let Some(command) = frame.command_for_link(*link) else {
+            let Some(command) = frame.command_for_link(target.link) else {
                 result.expired_results += 1;
                 continue;
             };
+            let mut pane = pane.clone();
+            if options.all_windows {
+                pane.window_id
+                    .get_or_insert_with(|| app.registry.window_id());
+            }
             result.commands.push(Capture {
-                pane: pane.clone(),
+                pane,
                 id: command.id,
-                connection_generation: link.generation,
+                connection_generation: target.link.generation,
                 command: command.command.clone(),
                 reported_directory: command.reported_directory.as_deref().map(str::to_owned),
                 exit_code: command.exit_code,
@@ -106,7 +115,29 @@ impl HistoryExport {
     }
 }
 
-fn pane_snapshot(app: &TerminalApp, pane: u64) -> Option<(Pane, Arc<Snapshot>)> {
+fn pane_snapshot(
+    app: &TerminalApp,
+    Selection { pane, window, .. }: Selection,
+) -> Option<(Pane, Arc<Snapshot>)> {
+    if let Some(id) = window {
+        let capture = app.sibling_history_source(id, pane)?.capture;
+        let ssh = match capture.source {
+            directory_split::DirectorySource::Ssh { user, host, port } => {
+                Some(Endpoint { user, host, port })
+            }
+            _ => None,
+        };
+        return Some((
+            Pane {
+                id: pane,
+                window_id: Some(id),
+                label: capture.label,
+                profile: capture.profile,
+                ssh,
+            },
+            capture.frame,
+        ));
+    }
     let tab = app.tabs.get(app.tab_for_pane(pane)?)?;
     let Page::Terminal(live) = &tab.page else {
         return None;
@@ -122,6 +153,7 @@ fn pane_snapshot(app: &TerminalApp, pane: u64) -> Option<(Pane, Arc<Snapshot>)> 
     Some((
         Pane {
             id: pane,
+            window_id: None,
             label: tab
                 .pane_name()
                 .map_or_else(|| tab.label.clone(), |title| title.as_str().to_owned()),

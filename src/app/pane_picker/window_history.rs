@@ -7,8 +7,9 @@ use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod export;
 mod matches;
+mod sibling;
 
-type Selection = (u64, CommandLink);
+use command_history::WindowTarget as Selection;
 
 #[derive(Clone)]
 pub(in crate::app) struct WindowHistoryReturn {
@@ -21,12 +22,15 @@ pub(in crate::app) struct WindowHistoryReturn {
 
 impl WindowHistoryReturn {
     pub(in crate::app) fn output_terms(&self, pane: u64, link: CommandLink) -> Option<&str> {
-        (self.selection.0 == (pane, link) && self.selection.1.is_some())
-            .then(|| HistoryTerms::window(&self.query, false).text)
+        (self.selection.0.pane == pane
+            && self.selection.0.link == link
+            && self.selection.1.is_some())
+        .then(|| HistoryTerms::window(&self.query, false).text)
     }
 
     pub(in crate::app) fn remember_hit(&mut self, pane: u64, link: CommandLink, hit: &OutputHit) {
-        if self.selection.0 == (pane, link)
+        if self.selection.0.pane == pane
+            && self.selection.0.link == link
             && let Some(current) = &mut self.selection.1
         {
             **current = hit.clone();
@@ -47,6 +51,7 @@ pub enum Action {
 }
 
 pub enum Edit {
+    AllWindows(bool),
     Status(CommandStatus),
     Order(HistoryOrder),
     IncludeOutput(bool),
@@ -106,8 +111,8 @@ impl Picker {
             .get(self.selected)
             .filter(|row| row.enabled)?;
         match &row.id {
-            command_palette::CommandId::OpenWindowCommand(pane, link, hit) => {
-                Some(((*pane, *link), hit.clone()))
+            command_palette::CommandId::OpenWindowCommand(target, hit) => {
+                Some((*target, hit.clone()))
             }
             _ => None,
         }
@@ -119,12 +124,12 @@ impl Picker {
         selection: Option<Selection>,
     ) {
         self.selected = selection
-            .and_then(|(pane, link)| {
+            .and_then(|target| {
                 rows.iter().position(|row| {
                     matches!(
                         row.id,
-                        command_palette::CommandId::OpenWindowCommand(candidate_pane, candidate, _)
-                            if candidate_pane == pane && candidate == link
+                        command_palette::CommandId::OpenWindowCommand(candidate, _)
+                            if candidate == target
                     )
                 })
             })
@@ -145,12 +150,24 @@ impl Picker {
     }
 
     pub(in crate::app) fn window_history_status(&self) -> Option<&'static str> {
-        self.window_history.status
+        self.window_history.status.or_else(|| {
+            (self.window_history.options.all_windows
+                && self.commands.rows.is_empty()
+                && !Here::command_query(&self.query, self.window_history.options.fuzzy)
+                    .0
+                    .active())
+            .then_some("No matching commands in any window")
+        })
+    }
+
+    pub(in crate::app) fn window_history_scope_visible(&self, app: &TerminalApp) -> bool {
+        self.window_history.options.all_windows || app.has_sibling_panes()
     }
 
     pub(in crate::app) fn window_history_controls(
         &self,
         narrow: bool,
+        show_scope: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let launch = self.launch.clone();
@@ -160,8 +177,8 @@ impl Picker {
         let order = message.clone();
         let status = message.clone();
         let fuzzy = message.clone();
+        let scope = message.clone();
         let syntax = CheckBox::new()
-            .grid_column_span(if narrow { 2 } else { 1 })
             .min_width(0.0)
             .automation_name("Fuzzy command history search")
             .is_checked(options.fuzzy)
@@ -171,7 +188,6 @@ impl Picker {
         let include = CheckBox::new()
             .grid_row(i32::from(narrow))
             .grid_column(i32::from(!narrow))
-            .grid_column_span(if narrow { 2 } else { 1 })
             .min_width(0.0)
             .is_enabled(!options.fuzzy && !output_only)
             .automation_name("Include retained command output")
@@ -191,9 +207,45 @@ impl Picker {
             } else {
                 "Include command output · F9"
             }));
-        let filter_row = 1 + i32::from(narrow);
+        let windows = if show_scope {
+            CheckBox::new()
+                .grid_row(if narrow { 2 } else { 0 })
+                .grid_column(if narrow { 0 } else { 2 })
+                .min_width(0.0)
+                .automation_name("Search command history in all windows")
+                .is_checked(options.all_windows)
+                .on_is_checked_changed(
+                    ctx.callback(move |checked| scope(Edit::AllWindows(checked))),
+                )
+                .content("All windows")
+                .tooltip_with(title_tools::below(
+                    "Include other windows of this w11term instance · F5",
+                ))
+        } else {
+            View::empty()
+        };
+        let checks = Grid::new()
+            .grid_column_span(2)
+            .columns(if narrow {
+                vec![GridLength::STAR]
+            } else if show_scope {
+                vec![GridLength::Auto, GridLength::STAR, GridLength::Auto]
+            } else {
+                vec![GridLength::STAR; 2]
+            })
+            .rows(vec![
+                GridLength::Auto;
+                if narrow {
+                    2 + usize::from(show_scope)
+                } else {
+                    1
+                }
+            ])
+            .column_spacing(8.0)
+            .row_spacing(4.0)
+            .children((syntax, include, windows));
         let status = ComboBox::new()
-            .grid_row(filter_row)
+            .grid_row(1)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name("Window command status")
             .items_source(STATUS_OPTIONS.map(|(_, label)| label))
@@ -211,7 +263,7 @@ impl Picker {
             }))
             .tooltip_with(title_tools::below("Command status · F7"));
         let order = ComboBox::new()
-            .grid_row(filter_row)
+            .grid_row(1)
             .grid_column(1)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name("Window command order")
@@ -231,10 +283,10 @@ impl Picker {
             .tooltip_with(title_tools::below("Command order · F8"));
         Grid::new()
             .columns([GridLength::STAR; 2])
-            .rows(vec![GridLength::Auto; 2 + usize::from(narrow)])
+            .rows([GridLength::Auto; 2])
             .column_spacing(8.0)
             .row_spacing(4.0)
-            .children((syntax, include, status, order))
+            .children((checks, status, order))
     }
 
     pub(in crate::app) fn window_history_actions(
@@ -244,8 +296,7 @@ impl Picker {
     ) -> View {
         let launch = self.launch.clone();
         let selected = self.selected_window_command().map(|(target, _)| target);
-        let target =
-            selected.filter(|&(pane, link)| app.captured_reference_query(pane, link).is_some());
+        let target = selected.filter(|&target| app.history_manual(target).is_some());
         let reference = app.history_reference;
         let retained = reference.and_then(|capture| app.capture_output(capture));
         let caption = reference.map_or_else(View::empty, |capture| {
@@ -276,7 +327,7 @@ impl Picker {
         } else {
             "Use output as reference"
         };
-        let available = selected.filter(|&(pane, link)| {
+        let available = selected.filter(|&Selection { pane, link, .. }| {
             let capture = OutputCapture { pane, link };
             Some(capture) != reference
                 && (reference.is_none() || retained.is_some())
@@ -355,7 +406,7 @@ impl TerminalApp {
     fn history_recall_target(
         &self,
         picker: &Picker,
-        (pane, link): Selection,
+        target @ Selection { pane, link, window }: Selection,
     ) -> Result<(clipboard_paste::Origin, FrameStore), &'static str> {
         let Some(origin) = picker.window_history.destination else {
             return Err("Open command search from a terminal to insert here.");
@@ -374,18 +425,24 @@ impl TerminalApp {
         {
             return Err("Insertion needs a writable, idle shell in the original pane.");
         }
-        let Some(Page::Terminal(source)) = self
-            .tab_for_pane(pane)
-            .and_then(|id| self.tabs.get(id))
-            .map(|tab| &tab.page)
-        else {
-            return Err("The source pane closed.");
+        let frames = if window.is_some() {
+            self.sibling_command(target)
+                .ok_or("The source pane changed.")?
+                .frames
+        } else {
+            let Some(Page::Terminal(source)) = self
+                .tab_for_pane(pane)
+                .and_then(|id| self.tabs.get(id))
+                .map(|tab| &tab.page)
+            else {
+                return Err("The source pane closed.");
+            };
+            source.session.frames.clone()
         };
-        let frames = &source.session.frames;
         if w11term::session::ClipboardPaste::recall_line(&frames.load(), link).is_none() {
             return Err("Choose a retained command with one visible line of up to 4096 bytes.");
         }
-        Ok((origin, frames.clone()))
+        Ok((origin, frames))
     }
 
     pub(in crate::app) fn insert_window_command(&mut self, ctx: &ComponentContext<Self>) {
@@ -396,7 +453,8 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn history_result_available(&self, pane: u64, link: CommandLink) -> bool {
+    pub(super) fn history_result_available(&self, target: Selection) -> bool {
+        let Selection { pane, link, window } = target;
         let Some(picker) = &self.picker else {
             return false;
         };
@@ -404,6 +462,22 @@ impl TerminalApp {
         let Some(filter) = scope.filter(self) else {
             return false;
         };
+        if window.is_some() {
+            return picker.window_history.options.all_windows
+                && filter.includes_login(pane)
+                && self.sibling_command(target).is_some_and(|source| {
+                    source
+                        .capture
+                        .frame
+                        .command_for_link(link)
+                        .is_some_and(|command| {
+                            filter.includes_directory(
+                                &source.capture.source,
+                                command.reported_directory.as_deref(),
+                            )
+                        })
+                });
+        }
         let Some(Page::Terminal(live)) = self
             .tab_for_pane(pane)
             .and_then(|id| self.tabs.get(id))
@@ -472,9 +546,19 @@ impl TerminalApp {
 
     pub(in crate::app) fn window_history_action(
         &mut self,
-        action: Action,
+        mut action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::Ready(request, Some(report)) = &mut action
+            && let Some(picker) = &self.picker
+            && picker
+                .window_history
+                .request
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, request))
+        {
+            self.validate_sibling_results(picker, report);
+        }
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -487,6 +571,7 @@ impl TerminalApp {
                 let output_only = picker.history_output_only();
                 let options = &mut picker.window_history.options;
                 match edit {
+                    Edit::AllWindows(all) => options.all_windows = all,
                     Edit::Status(status) => options.status = status,
                     Edit::Order(order) => options.order = order,
                     Edit::IncludeOutput(include) if !options.fuzzy && !output_only => {
@@ -544,21 +629,21 @@ impl TerminalApp {
                     self.apply_history_hit(target, hit, ctx);
                 }
             }
-            Action::Insert(launch, target @ (pane, link))
+            Action::Insert(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
                     && picker
                         .selected_window_command()
                         .is_some_and(|(selection, _)| selection == target) =>
             {
-                if !self.history_result_available(pane, link) {
+                if !self.history_result_available(target) {
                     self.search_window_history(None, ctx);
                     return;
                 }
                 match self.history_recall_target(self.picker.as_ref().unwrap(), target) {
                     Ok((origin, frames)) => {
                         self.close_picker(ctx);
-                        self.recall_history_text(origin, frames, link, ctx);
+                        self.recall_history_text(origin, frames, target.link, ctx);
                     }
                     Err(reason) => self.window_error = Some(reason.into()),
                 }
@@ -581,14 +666,16 @@ impl TerminalApp {
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
                     && self.history_reference == expected =>
             {
-                let Some((selection @ (pane, link), hit)) = picker.selected_window_command() else {
+                let Some((selection @ Selection { pane, link, .. }, hit)) =
+                    picker.selected_window_command()
+                else {
                     return;
                 };
                 let selected = OutputCapture { pane, link };
                 if selection != target || expected == Some(selected) {
                     return;
                 }
-                if !self.history_result_available(pane, link) {
+                if !self.history_result_available(selection) {
                     self.search_window_history(None, ctx);
                     return;
                 }
@@ -626,17 +713,19 @@ impl TerminalApp {
                 if Arc::ptr_eq(&launch, &picker.launch)
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory) =>
             {
-                let Some((selection @ (pane, link), hit)) = picker.selected_window_command() else {
+                let Some((selection @ Selection { pane, link, .. }, hit)) =
+                    picker.selected_window_command()
+                else {
                     return;
                 };
                 if selection != target {
                     return;
                 }
-                if !self.history_result_available(pane, link) {
+                if !self.history_result_available(selection) {
                     self.search_window_history(None, ctx);
                     return;
                 }
-                let Some(lookup) = self.captured_reference_query(pane, link) else {
+                let Some(lookup) = self.history_manual(selection) else {
                     return;
                 };
                 let search = self.window_history_return(selection, hit.as_deref());
@@ -663,6 +752,10 @@ impl TerminalApp {
         };
         let options = picker.window_history.options;
         let edit = match choice {
+            HistoryPickerOption::AllWindows if picker.window_history_scope_visible(self) => {
+                Edit::AllWindows(!options.all_windows)
+            }
+            HistoryPickerOption::AllWindows => return,
             HistoryPickerOption::Status => {
                 let index = STATUS_OPTIONS
                     .iter()
@@ -680,6 +773,15 @@ impl TerminalApp {
         self.window_history_action(Action::Edit(picker.launch.clone(), edit), ctx);
     }
 
+    pub(in crate::app) fn refresh_sibling_history(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+            && picker.window_history.options.all_windows
+        {
+            self.search_window_history(picker.selected_window_command(), ctx);
+        }
+    }
+
     pub(super) fn search_window_history(
         &mut self,
         selection: Option<(Selection, Option<Box<OutputHit>>)>,
@@ -695,7 +797,7 @@ impl TerminalApp {
         let filter = scope.filter(self);
         let candidates = filter
             .as_ref()
-            .map(|filter| self.window_command_captures(filter));
+            .map(|filter| self.window_command_captures(filter, options.all_windows));
         let picker = self.picker.as_mut().unwrap();
         picker.window_history.cancel();
         picker.selected = 0;

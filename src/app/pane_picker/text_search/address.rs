@@ -133,6 +133,7 @@ mod tests {
             crate::app::pane_picker::tests::row(pane, "Build", "Build", "Dev@build.test:2222");
         choice.profile = profile.map(str::to_owned);
         SearchPane {
+            shell: command_reference::pane_shell(Some(&source)),
             choice,
             source: PreviewSource {
                 frames: FrameStore::new(frame),

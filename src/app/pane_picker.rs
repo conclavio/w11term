@@ -356,6 +356,7 @@ impl PreviewSource {
 
 pub(super) struct SearchPane {
     choice: Choice,
+    shell: command_reference::ManualShell,
     // Like the frame store, this is shared for the lifetime of the pane.
     // Only explicit status searches need to read it.
     events: w11term::events::Events,
@@ -367,6 +368,7 @@ impl PartialEq for SearchPane {
     fn eq(&self, other: &Self) -> bool {
         // A pane ID identifies one frame store for the lifetime of that pane.
         self.choice == other.choice
+            && self.shell == other.shell
             && self.source.font_size == other.source.font_size
             && self.source.blocked == other.source.blocked
             && self.directory_source == other.directory_source
@@ -521,9 +523,9 @@ impl Mode {
                 Some(SearchScope::Tabs)
             }
             Self::Focus | Self::Destination { .. } => Some(SearchScope::Panes),
-            Self::Commands(Search::Profiles(_) | Search::RecentAddresses) => {
-                Some(SearchScope::Panes)
-            }
+            Self::Commands(
+                Search::Profiles(_) | Search::RecentAddresses | Search::CommandHistory,
+            ) => Some(SearchScope::Panes),
             _ => None,
         }
     }
@@ -1383,6 +1385,7 @@ impl TerminalApp {
                             source_label(&live.source)
                         };
                         choices.push(SearchPane {
+                            shell: command_reference::pane_shell(Some(&live.source)),
                             events: live.session.events.clone(),
                             choice: Choice {
                                 unread: 0,
@@ -1589,6 +1592,12 @@ impl TerminalApp {
     }
 
     pub(super) fn refresh_window_search(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && picker.mode == Mode::Commands(Search::CommandHistory)
+        {
+            self.refresh_sibling_history(ctx);
+            return;
+        }
         match self
             .picker
             .as_ref()
@@ -2305,8 +2314,13 @@ impl TerminalApp {
         }
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
-            if let command_palette::CommandId::OpenWindowCommand(pane, link, _) = &id
-                && self.history_result_available(*pane, *link)
+            if let command_palette::CommandId::OpenWindowCommand(target, _) = &id
+                && picker
+                    .commands
+                    .rows
+                    .iter()
+                    .any(|row| row.enabled && row.id == id)
+                && self.history_result_available(*target)
             {
                 self.run_palette_command(id, action, ctx);
             } else {
