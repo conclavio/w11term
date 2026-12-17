@@ -428,6 +428,9 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
             [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
         $condition = [System.Windows.Automation.AndCondition]::new($condition, $onScreen)
     }
+    Find-NativeFixtureElement $condition
+}
+function Find-NativeFixtureElement([System.Windows.Automation.Condition]$Condition) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $found = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if ($found) { return $found }

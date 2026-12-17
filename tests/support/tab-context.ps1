@@ -80,7 +80,7 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     $tabItems = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
     try {
-        $null = Wait-Until "right-click on '$Title' reaches the fixture client area" {
+        $open = {
             try {
                 $currentHeader = Find-Element $Title $tab -Visible
                 if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible) -or
@@ -132,7 +132,40 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
             }
             return $false
         }
-        Wait-Until "tab context menu item '$Action'" { Find-Element $Action $menu -Visible }
+        $null = Wait-Until "right-click on '$Title' reaches the fixture client area" $open
+        $layout.Bounds = $null
+        $layout.Retry = $SidebarButton -and $Title.StartsWith('Sidebar pane ', [StringComparison]::Ordinal)
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        $visibleMenu = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $menu),
+            [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false))
+        Wait-Until "tab context menu item '$Action'" {
+            try {
+                $item = Find-Element $Action $menu -Visible
+                if ($item) { return $item }
+                if (!$layout.Retry) { return }
+                # WinUI can consume a second right-click while dismissing the
+                # previous flyout. Retry only the opening gesture, once. Any
+                # visible menu means the gesture worked, even if an item is missing.
+                if (Find-NativeFixtureElement $visibleMenu) {
+                    $layout.Retry = $false
+                    return
+                }
+                if ($elapsed.ElapsedMilliseconds -lt 1000) { return }
+                $cursor = New-Object TabContextPointer+Point
+                if (![FixtureMessages]::HasForegroundInput($window) -or
+                    ![TabContextPointer]::GetPhysicalCursorPos([ref]$cursor) -or
+                    $cursor.X -ne $point.X -or $cursor.Y -ne $point.Y) {
+                    $layout.Retry = $false
+                    return
+                }
+                if (& $open) { $layout.Retry = $false }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
     } catch {
         $failure = $_
         $roots = [System.Windows.Automation.AutomationElement]::RootElement
