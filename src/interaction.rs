@@ -377,7 +377,6 @@ impl Selection {
         self.format_rows(
             lines,
             trim_block,
-            TextVisibility::All,
             limit,
             "Selection exceeds the clipboard size limit",
         )
@@ -387,7 +386,6 @@ impl Selection {
         &self,
         lines: impl Iterator<Item = (isize, &'a wezterm_term::Line)>,
         trim_block: bool,
-        visibility: TextVisibility,
         limit: usize,
         limit_error: &'static str,
     ) -> Result<String, &'static str> {
@@ -400,7 +398,7 @@ impl Selection {
             lines.filter_map(|(row, line)| Some((line, self.span(row, self.cols)?))),
             self.cols,
             shape,
-            visibility,
+            TextVisibility::Visible,
             limit,
             limit_error,
         )
@@ -461,10 +459,23 @@ pub(crate) fn plain_text<'a>(
         for cell in line
             .visible_cells()
             .take_while(|c| c.cell_index() < range.end)
-            .filter(|c| visibility == TextVisibility::All || !c.attrs().invisible())
         {
             let start = cell.cell_index();
             if start + cell.width() <= range.start {
+                continue;
+            }
+            if visibility == TextVisibility::Visible && cell.attrs().invisible() {
+                // A concealed run can end exactly at a soft wrap, with no
+                // following cell in this row to account for the gap.
+                let end = (start + cell.width()).min(range.end);
+                append_text(
+                    &mut output,
+                    end.saturating_sub(column),
+                    "",
+                    limit,
+                    limit_error,
+                )?;
+                column = end;
                 continue;
             }
             let last = Some(start) == last_text;
@@ -827,6 +838,16 @@ mod tests {
             selection(&frame, (0, 2), (0, 3), false).text(&frame, true),
             "界e\u{301}"
         );
+    }
+    #[test]
+    fn copying_masks_concealed_cells_across_soft_wraps_and_block_edges() {
+        let frame = screen("ab\x1b[8m界xy\x1b[28mz".as_bytes(), 4);
+        let selected = selection(&frame, (0, 0), (1, 2), false);
+        assert_eq!(selected.text(&frame, true), "ab    z");
+        assert!(selected.text_bounded(&frame, true, 6).is_err());
+        let block = selection(&frame, (0, 1), (1, 2), true);
+        assert_eq!(block.text(&frame, false), "b \r\n z");
+        assert_eq!(block.text(&frame, true), "b\r\n z");
     }
     #[test]
     fn rectangular_copy_padding_and_reverse_selection() {

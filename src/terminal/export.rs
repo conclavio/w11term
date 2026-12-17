@@ -57,7 +57,6 @@ pub(crate) fn export_text(terminal: &TerminalState) -> Result<String, &'static s
 pub fn viewport_text(frame: &Snapshot) -> Result<String, &'static str> {
     viewport(
         frame,
-        TextVisibility::All,
         crate::clipboard::MAX_TEXT,
         "Visible text exceeds the clipboard size limit",
     )
@@ -68,7 +67,6 @@ pub fn viewport_text(frame: &Snapshot) -> Result<String, &'static str> {
 pub fn comparison_viewport(frame: &Snapshot) -> Result<String, &'static str> {
     viewport(
         frame,
-        TextVisibility::Visible,
         crate::sftp::TEXT_PREVIEW_MAX_BYTES,
         "Visible pane text exceeds the 256 KiB comparison limit",
     )
@@ -79,24 +77,18 @@ pub fn comparison_viewport(frame: &Snapshot) -> Result<String, &'static str> {
 pub fn export_viewport(frame: &Snapshot) -> Result<String, &'static str> {
     viewport(
         frame,
-        TextVisibility::Visible,
         MAX_TEXT,
         "Visible text exceeds the 32 MiB text export limit",
     )
 }
 
-fn viewport(
-    frame: &Snapshot,
-    visibility: TextVisibility,
-    limit: usize,
-    error: &'static str,
-) -> Result<String, &'static str> {
+fn viewport(frame: &Snapshot, limit: usize, error: &'static str) -> Result<String, &'static str> {
     let cols = frame.cols;
     let Some(last) = frame.rows.iter().rposition(|line| {
         let row_cols = (cols / wezterm_term::line_width_scale(line)).max(cols.min(1));
         line.visible_cells()
             .take_while(|cell| cell.cell_index() < row_cols)
-            .filter(|cell| visibility == TextVisibility::All || !cell.attrs().invisible())
+            .filter(|cell| !cell.attrs().invisible())
             .any(|cell| !cell.str().trim_end().is_empty())
     }) else {
         return Ok(String::new());
@@ -107,7 +99,7 @@ fn viewport(
             .map(|line| (line.as_ref(), 0..cols)),
         cols,
         TextShape::Linear,
-        visibility,
+        TextVisibility::Visible,
         limit,
         error,
     )
@@ -177,28 +169,26 @@ mod tests {
     }
 
     #[test]
-    fn comparison_retains_columns_and_wraps_without_disclosing_hidden_text() {
+    fn viewport_actions_retain_columns_and_wraps_without_disclosing_hidden_text() {
         let mut t = engine(8, 6);
         t.advance_bytes("a\x1b[8msecret\x1b[28mbc\r\n界\r\n\x1b[8mhidden");
         let frame = Snapshot::capture(&t, None, 1, 0, String::new(), 0);
         let expected = "a      bc\r\n界";
+        assert_eq!(viewport_text(&frame).as_deref(), Ok(expected));
+        assert_eq!(export_text(&t).as_deref(), Ok("asecretbc\r\n界\r\nhidden"));
         assert_eq!(comparison_viewport(&frame).as_deref(), Ok(expected));
         assert_eq!(export_viewport(&frame).as_deref(), Ok(expected));
         assert_eq!(
-            viewport(
-                &frame,
-                TextVisibility::Visible,
-                expected.len() - 1,
-                "too big"
-            ),
+            viewport(&frame, expected.len() - 1, "too big"),
             Err("too big")
         );
         assert_eq!(
-            viewport(&frame, TextVisibility::Visible, expected.len(), "too big").as_deref(),
+            viewport(&frame, expected.len(), "too big").as_deref(),
             Ok(expected)
         );
         t.advance_bytes("\x1b[2J\x1b[Hhidden");
         let empty = Snapshot::capture(&t, None, 2, 0, String::new(), 0);
+        assert_eq!(viewport_text(&empty).unwrap(), "");
         assert_eq!(comparison_viewport(&empty).unwrap(), "");
         assert_eq!(export_viewport(&empty).unwrap(), "");
     }

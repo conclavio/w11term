@@ -15,7 +15,7 @@ When you save a capture, recording, report or other generated export, w11term su
 
 Use **Copy pane as image** or **Save pane image…** under **Pane layout** or in the command palette. Both capture the current terminal grid, including graphics and any scrollback currently in view. Copy places a bitmap on the Windows clipboard and Save writes a PNG. The capture excludes selection highlights and surrounding window controls.
 
-Choose **Copy visible pane text** to copy the same viewport as plain text without selecting it first. It joins soft-wrapped rows, trims trailing space on hard lines, and omits unused rows at the bottom.
+Choose **Copy visible pane text** to copy the same viewport as plain text without selecting it first. It joins soft-wrapped rows, trims trailing space on hard lines, and omits unused rows at the bottom. Both viewport and selection copies leave blanks where an application concealed characters with SGR 8. Full scrollback exports and raw recordings can still contain the original text.
 
 In the command palette, **Save visible pane text…** writes just the rows in view. **Save selection as text…** writes only the selected range, including selected rows in scrollback. Both freeze the text before the Save dialog opens, omit concealed characters and accept up to 32 MiB. **Save pane text reference…** writes the pinned snapshot with its original line endings, even after the pane has closed. These commands write UTF-8 files and leave the clipboard alone.
 
