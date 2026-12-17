@@ -3170,6 +3170,10 @@ pub(super) fn page_layout<'a>(
             .picker
             .as_ref()
             .and_then(pane_picker::Picker::history_copy_notice),
+        Search::RunningCommands => app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::running_copy_notice),
         Search::Profiles(_) => app
             .picker
             .as_ref()
@@ -3352,6 +3356,10 @@ pub(super) fn view(
         app.picker
             .as_ref()
             .map_or_else(View::empty, |picker| picker.history_copy_button(app, ctx))
+    } else if mode == Search::RunningCommands {
+        app.picker
+            .as_ref()
+            .map_or_else(View::empty, |picker| picker.running_copy_button(app, ctx))
     } else if mode == Search::Alerts {
         let offered = rows
             .get(selected)

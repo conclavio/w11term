@@ -144,6 +144,8 @@ Use `duration:>=30s` to see commands running for at least 30 seconds. Put time l
 
 Press **F6** or check **Fuzzy search** to find an active command by abbreviation. Try `gst ^ops@ !debug` to find a running **git status** on an SSH session for `ops` and exclude commands or panes containing `debug`. Matches rank by relevance, with the longest-running first when ranks tie. Press **F1** or choose **?** for syntax help. Literal matching is the default for shell text and paths.
 
+Press **Ctrl+Shift+C** or choose **Copy selected running command** beside the search box to copy the original command line reported by the shell. The result may contain line breaks or invisible characters shown as escapes in the preview. The picker stays open and the command keeps running in its pane. Copy is disabled if the shell didn’t report a command line.
+
 Choose **Show recent command output** or press **F9** to preview up to six terminal rows from the highlighted command, including its current unfinished line. The preview updates about once a second and labels omitted rows. It leaves focus in your current pane and pauses during synchronized updates. Alternate-screen applications can be viewed in their source pane.
 
 Scripts can read the same sample with `w11term-cli get-running-output` using the command's `start_token` from `inspect` or the `command-started` event. [Running command output](../control/inspect.md#running-command-output)

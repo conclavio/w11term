@@ -1907,6 +1907,7 @@ pub enum Message {
     PickerFuzzy(Arc<()>, bool),
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
+    CopyRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget),
     WindowHistory(pane_picker::WindowHistoryAction),
     PaneText(pane_picker::TextAction),
     StartRemoteText(Arc<pane_picker::RemoteReveal>),
@@ -6971,6 +6972,7 @@ impl Component for TerminalApp {
                 | Message::PickerFuzzy(..)
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
+                | Message::CopyRunningCommand(..)
                 | Message::WindowHistory(..)
                 | Message::QuickConnect(
                     quick_connect::Action::Focus(..) | quick_connect::Action::Focused(..)
@@ -7308,6 +7310,9 @@ impl Component for TerminalApp {
             }
             Message::WatchRunningCommand(launch, pane, target, armed) => {
                 self.watch_selected_running_command(&launch, pane, target, armed);
+            }
+            Message::CopyRunningCommand(launch, pane, target) => {
+                self.copy_running_command(&launch, pane, target, context);
             }
             Message::WindowHistory(action) => self.window_history_action(action, context),
             Message::PaneText(action) => self.pane_text_action(action, context),
@@ -8847,7 +8852,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCompareCommand => self.compare_window_command(context),
                 Shortcut::PickerInsertCommand => self.insert_window_command(context),
-                Shortcut::PickerCopyCommand => self.copy_window_command(context),
+                Shortcut::PickerCopyCommand => self.copy_picker_command(context),
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),

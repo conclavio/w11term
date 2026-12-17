@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'running-command.txt'
 $profiles = Join-Path $State 'profiles.json'
 $packets = Get-Content -Raw -LiteralPath (Join-Path $State 'commands.json') | ConvertFrom-Json
 $arm = 'Notify when command finishes'
@@ -89,6 +90,9 @@ try {
         $item = Find-Element 'Send Ctrl+C' $button
         $item -and $item.Current.IsEnabled
     }
+    if (Find-Element 'Copy selected running command' $button) {
+        throw 'Copy was offered while reviewing a possible interrupt'
+    }
     $null = Wait-Until 'a command outside the range cannot be interrupted' {
         $item = Find-Element 'Send Ctrl+C' $button
         $item -and !$item.Current.IsEnabled
@@ -156,12 +160,27 @@ try {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowType) |
             Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -cmatch $pattern } | Select-Object -First 1
     }
+    $copyLabel = 'Copy selected running command'
+    Invoke-Button (Wait-Until 'copy the background SSH command' {
+        $item = Find-Element $copyLabel $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Until 'copy preserves the exact original text and focus in the filtered picker' {
+        [string]::Equals((Read-ClipboardFixture), $buildCommand, [StringComparison]::Ordinal) -and
+            (Find-Element 'Copied command') -and $field.Current.HasKeyboardFocus -and
+            $query.Current.Value -ceq 'bld ^palette-ssh$ ^test@ !archive'
+    }
     $query.SetValue('bld ^palette-ssh$ !^test@')
-    $null = Wait-Until 'the excluded SSH user has no match' { Find-Element 'No matching running commands' }
+    $null = Wait-Until 'no matching command disables copy and removes its confirmation' {
+        $item = Find-Element $copyLabel $button
+        (Find-Element 'No matching running commands') -and $item -and !$item.Current.IsEnabled -and
+            !(Find-Element 'Copied command')
+    }
     $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
     $preview = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'recent-command-output')
     $null = Wait-Until 'output preview action' { Find-Element 'Show recent command output' }
+    if (Find-Element 'Copied command') { throw 'The old copy notice returned with the result' }
     Press-Key 0x78 # F9 opens the running output preview
     $null = Wait-Until 'preview is open' { Find-Element 'Hide recent command output' }
     try {

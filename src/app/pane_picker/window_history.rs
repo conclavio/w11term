@@ -515,10 +515,11 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn copy_window_command(&mut self, ctx: &ComponentContext<Self>) {
-        if let Some(picker) = &self.picker
-            && let Some((selection, _)) = picker.selected_window_command()
-        {
+    pub(in crate::app) fn copy_picker_command(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = &self.picker else { return };
+        if let Some((pane, target)) = picker.selected_running_command() {
+            self.copy_running_command(&picker.launch.clone(), pane, target, ctx);
+        } else if let Some((selection, _)) = picker.selected_window_command() {
             self.window_history_action(
                 Action::Copy(picker.launch.clone(), selection, CopyPart::Command),
                 ctx,
