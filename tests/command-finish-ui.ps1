@@ -323,6 +323,7 @@ try {
     Run-Palette 'Notify for long commands: Off'
     Send-PeerOutput 'short-automatic-command'
     Assert-CompletionCodes @(17, $null)
+    Run-Palette 'Notify for failed commands: Off'
     Send-PeerOutput 'long-command-started'
     $running = [Diagnostics.Stopwatch]::StartNew()
     # The manual notification case above already exercises Find pane and Enter.
@@ -344,6 +345,18 @@ try {
     }
     Visit-Notification 'exit code 23'
     Run-Palette 'Notify for long commands: On'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Send-PeerOutput 'failure-rule-success'
+    Send-PeerOutput 'failure-rule-unknown'
+    Assert-CompletionCodes @(17, $null, 23)
+    Send-PeerOutput 'failure-rule-hit'
+    Assert-CompletionCodes @(17, $null, 23, 42)
+    Wait-Focus $local
+    Visit-Notification 'exit code 42'
+    Run-Palette 'Notify for failed commands: On'
+    Send-PeerOutput 'failure-rule-disabled'
+    Assert-CompletionCodes @(17, $null, 23, 42)
 
     foreach ($c in 'ssh-resumed'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','ssh-resumed')

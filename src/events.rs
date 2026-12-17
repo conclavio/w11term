@@ -53,6 +53,13 @@ pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncSt
 
 const CAPACITY: usize = 4096;
 const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandNotification {
+    Long,
+    Failed,
+}
+
 pub const RECENT_SFTP_TRANSFER_LIMIT: usize = 20;
 #[derive(Clone, Debug, Serialize)]
 pub struct Event {
@@ -275,6 +282,7 @@ struct State {
     group_serial: u64,
     next_prompt: u64,
     notify_long_commands: bool,
+    notify_failed_commands: bool,
     ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
     connected_generation: Option<u64>,
@@ -912,24 +920,44 @@ impl Events {
     }
 
     pub fn long_command_notifications(&self) -> Option<bool> {
+        self.command_notification(CommandNotification::Long)
+    }
+
+    pub fn command_notification(&self, rule: CommandNotification) -> Option<bool> {
         let state = self.state.lock().unwrap();
-        state
-            .command_watch
-            .as_ref()
-            .map(|_| state.notify_long_commands)
+        state.command_watch.as_ref()?;
+        Some(match rule {
+            CommandNotification::Long => state.notify_long_commands,
+            CommandNotification::Failed => state.notify_failed_commands,
+        })
     }
 
     pub fn set_long_command_notifications(&self, connection: u64, enabled: bool) {
+        self.set_command_notification(connection, CommandNotification::Long, enabled);
+    }
+
+    pub fn set_command_notification(
+        &self,
+        connection: u64,
+        rule: CommandNotification,
+        enabled: bool,
+    ) {
         let mut state = self.state.lock().unwrap();
         if state
             .command_watch
             .as_ref()
             .is_none_or(|watch| watch.generation != connection)
-            || state.notify_long_commands == enabled
         {
             return;
         }
-        state.notify_long_commands = enabled;
+        let current = match rule {
+            CommandNotification::Long => &mut state.notify_long_commands,
+            CommandNotification::Failed => &mut state.notify_failed_commands,
+        };
+        if *current == enabled {
+            return;
+        }
+        *current = enabled;
         if let Some((_, _, inbox)) = &state.inbox {
             inbox.refresh();
         }
@@ -1459,6 +1487,7 @@ impl Events {
         use wezterm_term::FinalTermSemanticPrompt::*;
         let previous = state.watch_state();
         let notify_long_commands = state.notify_long_commands;
+        let notify_failed_commands = state.notify_failed_commands;
         let State {
             command_watch,
             next_prompt,
@@ -1546,7 +1575,10 @@ impl Events {
             watch.reviewed_results.push_back((input.prompt, link));
         }
         let elapsed = now.saturating_duration_since(running.started);
-        let automatic = notify_long_commands && elapsed >= LONG_COMMAND_THRESHOLD;
+        let automatic = (notify_long_commands && elapsed >= LONG_COMMAND_THRESHOLD)
+            || (notify_failed_commands
+                && running.linkable
+                && exit_code.is_some_and(|code| code != 0));
         watch.running = None;
         let manual = match watch.armed.take() {
             Some(ManualCommandWatch::Running(target)) => command
@@ -2927,6 +2959,69 @@ mod tests {
         let batch = events.since(batch.next);
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].data, serde_json::json!({"exit_code":17}));
+    }
+
+    #[test]
+    fn failed_command_rule_requires_a_paired_failure_and_combines_with_other_watches() {
+        use wezterm_term::FinalTermSemanticPrompt::{
+            CommandStatus, MarkEndOfInputAndStartOfOutput,
+        };
+        let events = Events::default();
+        let rule = CommandNotification::Failed;
+        let start = MarkEndOfInputAndStartOfOutput {
+            aid: Some("shell".into()),
+            command: None,
+        };
+        let end = |status| CommandStatus {
+            aid: Some("shell".into()),
+            status,
+        };
+        let now = Instant::now();
+        events.command_stream(Some(1));
+        assert_eq!(events.command_notification(rule), Some(false));
+        events.set_command_notification(1, rule, true);
+        assert_eq!(events.long_command_notifications(), Some(false));
+        events.semantic_prompt_at(&end(Some(1)), None, now);
+        for status in [None, Some(0)] {
+            events.semantic_prompt_at(&start, None, now);
+            events.semantic_prompt_at(&end(status), None, now);
+        }
+        // Overlapping starts cannot identify a single result.
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(7)), None, now);
+        assert!(events.since(0).events.is_empty());
+
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(-1)), Some(4), now + Duration::from_millis(20));
+        let first = events.since(0);
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(
+            first.events[0].data,
+            serde_json::json!({"exit_code":-1,"duration_ms":20})
+        );
+        assert_eq!(
+            first.events[0].command,
+            Some(CommandLink {
+                generation: 1,
+                id: 4
+            })
+        );
+        events.set_long_command_notifications(1, true);
+        events.set_command_watch(true);
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(17)), Some(5), now + LONG_COMMAND_THRESHOLD);
+        assert_eq!(events.since(first.next).events.len(), 1);
+        assert_eq!(events.command_watch(), Some(false));
+
+        events.command_stream(None);
+        assert_eq!(events.command_notification(rule), None);
+        events.command_stream(Some(2));
+        events.set_command_notification(1, rule, false);
+        assert_eq!(events.command_notification(rule), Some(true));
+        events.set_command_notification(2, rule, false);
+        assert_eq!(events.command_notification(rule), Some(false));
+        assert_eq!(events.long_command_notifications(), Some(true));
     }
 
     #[test]

@@ -11,6 +11,25 @@ mod timestamp;
 pub(super) use navigation::{FocusTarget, ReadTarget};
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
+pub(super) use w11term::events::CommandNotification;
+pub(super) const COMMAND_RULES: [(CommandNotification, &str); 2] = [
+    (CommandNotification::Long, "long-command-notifications"),
+    (CommandNotification::Failed, "failed-command-notifications"),
+];
+
+pub(super) fn command_rule_label(rule: CommandNotification) -> &'static str {
+    match rule {
+        CommandNotification::Long => LONG_COMMANDS,
+        CommandNotification::Failed => "Notify for failed commands",
+    }
+}
+
+pub(super) fn command_toggle(label: &str) -> Option<(CommandNotification, bool)> {
+    COMMAND_RULES.into_iter().find_map(|(rule, _)| {
+        notification_toggle(label, command_rule_label(rule)).map(|enabled| (rule, enabled))
+    })
+}
+
 pub(super) const SSH_DISCONNECTS: &str = "Notify on SSH disconnect";
 
 fn notice_tab(
@@ -54,9 +73,13 @@ pub(super) fn notification_toggle(label: &str, name: &str) -> Option<bool> {
     }
 }
 
-pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled: bool) -> Message {
+pub(super) fn set_command_notification(
+    origin: Option<clipboard_paste::Origin>,
+    rule: CommandNotification,
+    enabled: bool,
+) -> Message {
     origin.map_or(Message::ControlIdle, |origin| {
-        Message::Attention(Action::LongCommands(origin, enabled))
+        Message::Attention(Action::CommandNotification(origin, rule, enabled))
     })
 }
 
@@ -94,7 +117,7 @@ pub enum Action {
     Open(InboxScope),
     WatchCommand(bool),
     WatchOutput(output::Offer, output::Choice),
-    LongCommands(clipboard_paste::Origin, bool),
+    CommandNotification(clipboard_paste::Origin, CommandNotification, bool),
     SshDisconnects(u64, bool),
     Visit {
         pane: u64,
@@ -281,7 +304,7 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::LongCommands(origin, enabled) => {
+            Action::CommandNotification(origin, rule, enabled) => {
                 if self.paste_origin() == Some(origin)
                     && let Some(AppTab {
                         page: Page::Terminal(live),
@@ -290,7 +313,7 @@ impl TerminalApp {
                 {
                     live.session
                         .events
-                        .set_long_command_notifications(origin.connection, enabled);
+                        .set_command_notification(origin.connection, rule, enabled);
                 }
                 return;
             }

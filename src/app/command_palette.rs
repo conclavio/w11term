@@ -422,7 +422,11 @@ pub enum CommandId {
     RetrySshNow(PendingPaneRetry),
     DisconnectSsh(disconnect_ssh::Target),
     Clipboard(Option<clipboard_paste::Origin>, bool),
-    LongCommands(Option<clipboard_paste::Origin>, bool),
+    CommandNotification(
+        Option<clipboard_paste::Origin>,
+        attention::CommandNotification,
+        bool,
+    ),
     SshDisconnects(Option<u64>, bool),
     WatchOutput(Option<attention::output::Offer>, attention::output::Choice),
     SavedCommand(
@@ -1351,10 +1355,9 @@ impl TerminalApp {
                 row.id = CommandId::PaneImage(pane, destination);
             }
             if let CommandId::Menu(label) = &row.id
-                && let Some(enabled) =
-                    attention::notification_toggle(label, attention::LONG_COMMANDS)
+                && let Some((rule, enabled)) = attention::command_toggle(label)
             {
-                row.id = CommandId::LongCommands(origin, enabled);
+                row.id = CommandId::CommandNotification(origin, rule, enabled);
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(enabled) =
@@ -2574,8 +2577,8 @@ impl TerminalApp {
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
             CommandId::CopySelection(origin) => Message::CopySelection(origin),
-            CommandId::LongCommands(origin, enabled) => {
-                attention::set_long_commands(origin, enabled)
+            CommandId::CommandNotification(origin, rule, enabled) => {
+                attention::set_command_notification(origin, rule, enabled)
             }
             CommandId::SshDisconnects(pane, enabled) => {
                 attention::set_ssh_disconnects(pane, enabled)

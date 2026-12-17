@@ -249,9 +249,11 @@ the originating pane. Its data is `{"exit_code":17}` for a reported status or
 `{"exit_code":null}` when the shell supplied none. Command lines and output stay
 out of this event.
 
-With **Notify for long commands** on, the same event also includes integer
-`duration_ms` for commands that ran for at least 10 seconds. If the one-shot
-watch is also armed, that completion produces a single event.
+Automatic command alerts include integer `duration_ms`. **Notify for long commands**
+matches commands that ran for at least 10 seconds. **Notify for failed commands**
+matches an unambiguous command with a nonzero exit code, even if it finished
+quickly. A completion that matches several rules or a one-shot watch produces
+a single event.
 
 A one-shot **Panes → Notifications → Output notifications** watch adds `pane-output` with
 `{"connection":1}` on the next nonempty chunk, or `pane-quiet` with

@@ -5141,11 +5141,8 @@ impl TerminalApp {
             "Paste raw (no bracketed paste)" => {
                 Message::Clipboard(clipboard_paste::Action::Start(paste, true))
             }
-            label
-                if let Some(enabled) =
-                    attention::notification_toggle(label, attention::LONG_COMMANDS) =>
-            {
-                attention::set_long_commands(paste, enabled)
+            label if let Some((rule, enabled)) = attention::command_toggle(label) => {
+                attention::set_command_notification(paste, rule, enabled)
             }
             label
                 if let Some(enabled) =
@@ -6205,14 +6202,13 @@ impl TerminalApp {
             Some(false) => MenuItem::item("command-watch", "Notify when command finishes"),
             None => MenuItem::disabled("command-watch", "Notify when command finishes"),
         });
-        alerts.push(match live.session.events.long_command_notifications() {
-            Some(enabled) => state_menu_item(
-                "long-command-notifications",
-                attention::LONG_COMMANDS,
-                Some(enabled),
-            ),
-            None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
-        });
+        for (rule, key) in attention::COMMAND_RULES {
+            let label = attention::command_rule_label(rule);
+            alerts.push(match live.session.events.command_notification(rule) {
+                Some(enabled) => state_menu_item(key, label, Some(enabled)),
+                None => MenuItem::disabled(key, label),
+            });
+        }
         if let Some(enabled) = attention::ssh_disconnects(live) {
             alerts.push(attention::ssh_disconnect_item(enabled));
         }
