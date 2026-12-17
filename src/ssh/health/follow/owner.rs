@@ -10,6 +10,13 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    pub(super) fn new(transport: u64, initial: Lease) -> Self {
+        Self {
+            transport,
+            leases: watch::channel(initial).0,
+        }
+    }
+
     pub(super) fn transfer(&self, transport: u64, next: Lease) -> bool {
         if self.transport != transport || self.leases.is_closed() {
             return false;
@@ -40,9 +47,13 @@ impl Control {
     }
 
     pub(super) fn track(&mut self, transport: u64, initial: Lease) -> Owner {
-        let (leases, changes) = watch::channel(initial);
-        self.changes = Some(changes);
-        Owner { transport, leases }
+        let owner = Owner::new(transport, initial);
+        self.observe(&owner);
+        owner
+    }
+
+    pub(super) fn observe(&mut self, owner: &Owner) {
+        self.changes = Some(owner.leases.subscribe());
     }
 
     pub(super) async fn stopped(self, initial: Lease) -> anyhow::Result<()> {
@@ -100,6 +111,35 @@ mod tests {
         last.send_replace(());
         assert!(!owner.transfer(4, middle.subscribe()));
         assert_eq!(wait.as_mut().poll(&mut ctx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn grouped_streams_switch_together_and_cancel_individually() {
+        let (initial, lease) = watch::channel(());
+        let (sibling, next) = watch::channel(());
+        let owner = Owner::new(9, lease.clone());
+        let (cancel, canceled) = oneshot::channel();
+        let (_other, other_canceled) = oneshot::channel();
+        let mut first = Control::new(canceled);
+        let mut second = Control::new(other_canceled);
+        first.observe(&owner);
+        second.observe(&owner);
+        let mut first = std::pin::pin!(first.stopped(lease.clone()));
+        let mut second = std::pin::pin!(second.stopped(lease));
+        let mut ctx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut ctx).is_pending());
+        assert!(owner.transfer(9, next));
+        drop(initial);
+        assert!(first.as_mut().poll(&mut ctx).is_pending());
+        assert!(second.as_mut().poll(&mut ctx).is_pending());
+        drop(cancel);
+        assert!(matches!(first.as_mut().poll(&mut ctx), Poll::Ready(Ok(()))));
+        assert!(second.as_mut().poll(&mut ctx).is_pending());
+        drop(sibling);
+        assert!(matches!(
+            second.as_mut().poll(&mut ctx),
+            Poll::Ready(Err(_))
+        ));
     }
 
     #[test]

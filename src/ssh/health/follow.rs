@@ -64,7 +64,7 @@ enum FollowMode {
 }
 
 impl LogFollow {
-    /// Transfer an existing single-source log to another open shell of
+    /// Transfer all channels in this follow to another open shell of
     /// the same authenticated connection. Never opens a channel.
     pub fn move_to_sibling(&self, target: Target) -> bool {
         self.owner
@@ -98,26 +98,29 @@ impl Target {
         command: String,
         combined: bool,
     ) -> LogFollow {
-        self.follow_with_rate(operation, command, FollowMode::Text { combined }, None)
+        self.follow_stream(operation, command, FollowMode::Text { combined }, None)
     }
 
     pub(super) fn follow_json_lines(self, operation: &'static str, command: String) -> LogFollow {
-        self.follow_with_rate(operation, command, FollowMode::JsonLines, None)
+        self.follow_stream(operation, command, FollowMode::JsonLines, None)
     }
 
-    fn follow_with_rate(
+    fn follow_stream(
         self,
         operation: &'static str,
         command: String,
         mode: FollowMode,
-        rate: Option<Arc<Mutex<Rate>>>,
+        group: Option<(&owner::Owner, Arc<Mutex<Rate>>)>,
     ) -> LogFollow {
         let (mut follow, canceled, mut output) = Output::channel();
         let mut control = owner::Control::new(canceled);
-        // Standalone logs and Docker activity each have a single owner.
-        if rate.is_none() {
+        let rate = if let Some((owner, rate)) = group {
+            control.observe(owner);
+            Some(rate)
+        } else {
             follow.owner = Some(control.track(self.link.transport_id(), self.lease.clone()));
-        }
+            None
+        };
         super::super::NETWORK.spawn(async move {
             let result = self
                 .run_follow(operation, command, mode, control, &mut output, rate)

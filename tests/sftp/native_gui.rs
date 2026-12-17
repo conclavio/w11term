@@ -16,6 +16,8 @@ mod replay_controls;
 mod select_all;
 #[path = "../support/native_gui.rs"]
 mod shared;
+#[path = "shared_compose.rs"]
+mod shared_compose;
 #[path = "sort_ui.rs"]
 mod sort_ui;
 #[path = "upload_folder_ui.rs"]

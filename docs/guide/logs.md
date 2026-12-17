@@ -35,7 +35,7 @@ In these log viewers, choose **Follow log** to see the latest 200 entries and su
 
 When you open a system, kernel, service or single-container log directly from **Services** or **Containers**, switching to another shell on the same SSH connection keeps the recent log in place. A live follow continues on the same channel, including its filter, pause rule and detached readers. A paused log stays paused. **Back** reloads the list for the focused pane.
 
-Once the sibling shows the running log, you can close the original shell. The new pane keeps following on the same channel. Leaving the viewer or switching to another SSH connection stops the stream, even for the same host. Process-specific views, Compose projects, historical ranges, outstanding reads and action reviews stay tied to the pane where you opened them.
+This also works for combined [Compose project and service logs](docker.md). Each container keeps its original channel and status. Once the new pane shows the running log, you can close the original shell. Leaving the viewer or switching to another SSH connection stops the streams, even for the same host. Process-specific views, historical ranges, outstanding reads and action reviews stay tied to the pane where you opened them.
 
 To watch a subset of a busy log, enter text or a regex while following and choose **Show only matching live lines**. The funnel shows the latest 32 matching lines with their original numbers and keeps watching for new ones. Check **Hide matches** to suppress repeated messages such as health checks and show the latest 32 other lines. This only changes which lines you see. **Pause on next match** still watches for the search text. **Show all live lines** or editing the search restores the full retained log.
 
