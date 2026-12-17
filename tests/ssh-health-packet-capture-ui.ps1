@@ -2,9 +2,11 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/forward-http.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$destinationPort = [int][IO.File]::ReadAllText((Join-Path $State 'target-port'))
 $trace = Join-Path $fixture 'pcap-review-trace'
 $edit = [System.Windows.Automation.ControlType]::Edit
 $combo = [System.Windows.Automation.ControlType]::ComboBox
@@ -48,14 +50,76 @@ function Click-Capture([string]$Name) {
     })
 }
 
+function Wait-ForwardDraft([string]$WindowsPort) {
+    $local = if ($WindowsPort) { "127.0.0.1:$WindowsPort" } else { '127.0.0.1 (automatic port)' }
+    $preview = "Windows $local " + [char]0x2192 + " remote 127.0.0.1:$destinationPort"
+    $null = Wait-Until "editable route preview '$preview'" {
+        $remote = Find-Element 'Remote localhost port' $edit
+        $field = Find-Element 'Windows local port' $edit
+        $remote -and $remote.GetCurrentPattern($value).Current.Value -ceq "$destinationPort" -and
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq $WindowsPort -and
+            (Find-Element $preview) -and (Find-Element 'Start forwarding' $button).Current.IsEnabled
+    }
+}
+
+function Test-ListenerForward {
+    $sourceRoutes = @('list-local-forwards','--pane',"$sourcePane",'--connection-generation',"$sourceGeneration")
+    $otherRoutes = @('list-local-forwards','--pane',"$other",'--connection-generation',"$otherGeneration")
+    $loopback = [Net.IPAddress]::Loopback
+    $ports = Join-Path $State 'client-ports'
+    $token = [IO.File]::ReadAllText((Join-Path $State 'token'))
+    $handles = Join-Path $fixture 'process-handles-trace'
+    $priorHandles = [IO.File]::ReadAllText($handles)
+    $before = [IO.File]::ReadAllText($trace)
+    $action = 'Forward port for FD 9'
+    foreach ($fd in 7,8,10) {
+        if (Find-Element "Forward port for FD $fd" $button) { throw "Ineligible FD $fd offered forwarding" }
+    }
+    Click-Capture $action
+    Wait-ForwardDraft ''
+    (Find-Element 'Windows local port' $edit).GetCurrentPattern($value).SetValue('12345')
+    Wait-ForwardDraft '12345'
+    Click-Capture 'Back to SSH Health'
+    Wait-Focus $sourcePane
+    Click-Capture $action
+    Wait-ForwardDraft ''
+    Click-Capture 'Restore previous ports'
+    Wait-ForwardDraft '12345'
+    (Find-Element 'Windows local port' $edit).GetCurrentPattern($value).SetValue('')
+    Wait-ForwardDraft ''
+    if (@((Control $sourceRoutes).forwards).Count -or @((Control $otherRoutes).forwards).Count) {
+        throw 'Opening or restoring a Health draft started forwarding'
+    }
+    Click-Capture 'Start forwarding'
+    $port = Wait-Until 'Windows assigned a port on the original SSH connection' {
+        $routes = (Control $sourceRoutes).forwards
+        if ($routes.Count -eq 1 -and $routes[0].remote_address -ceq "127.0.0.1:$destinationPort") {
+            $assigned = $routes[0].local_port
+            if ($assigned -gt 0 -and $routes[0].local_address -ceq "127.0.0.1:$assigned") { $assigned }
+        }
+    }
+    if (@((Control $otherRoutes).forwards).Count) { throw 'Another login inherited the Health forward' }
+    $held = Open-Client $port
+    Confirm-HttpEcho $held
+    Click-Capture "Stop forwarding port $port"
+    $null = Wait-Until 'Stop removes the Health listener' { !(Find-Element "Stop forwarding port $port" $button) }
+    Expect-Closed $held
+    Expect-Refused $port
+    Click-Capture 'Go back in active view'
+    Wait-Focus $sourcePane
+    $null = Wait-Until 'toolbar Back restores the same listener in SSH Health' { Find-Element $action $button }
+    if ([IO.File]::ReadAllText($handles) -cne $priorHandles) { throw 'Forwarding reloaded the handle snapshot' }
+    if ([IO.File]::ReadAllText($trace) -cne $before) { throw 'Forwarding triggered packet review' }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $sourcePane = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$sourcePane",'--timeout','15')
+    $sourceGeneration = (Control @('wait-ssh-connected','--pane',"$sourcePane",'--timeout','15')).connection_generation
     $other = (Control @('open','--profile','palette-ssh','--activate')).pane
-    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    $otherGeneration = (Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')).connection_generation
     $null = Control @('focus-pane','--pane',"$sourcePane")
     Wait-Focus $sourcePane
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
@@ -197,9 +261,10 @@ try {
             (Find-Element 'All peers on this address and port') -and (Find-Element 'Prepare packet capture for FD 9' $button) -and
             (Find-Element 'socket:[93]') -and !(Find-Element 'Prepare packet capture for FD 10' $button)
     }
+    Test-ListenerForward
     $before = (Get-Item -LiteralPath $trace).Length
     Click-Capture 'Prepare packet capture for FD 9'
-    $listener = 'ip and tcp and ((src host 127.0.0.1 and src port 8443) or (dst host 127.0.0.1 and dst port 8443))'
+    $listener = "ip and tcp and ((src host 127.0.0.1 and src port $destinationPort) or (dst host 127.0.0.1 and dst port $destinationPort))"
     $null = Wait-Until 'listener matches either direction and keeps the port on the local address' {
         $filter = Find-Element 'Capture filter (optional)' $edit
         $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $listener -and

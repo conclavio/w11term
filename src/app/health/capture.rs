@@ -7,6 +7,7 @@ pub(in crate::app) enum Capture {
     Cpu,
     Packets,
     Trace(TabId),
+    Forward(TabId),
     Triage,
 }
 
@@ -68,16 +69,28 @@ impl TerminalApp {
         self.health.suspend_for_capture(tool);
     }
 
+    fn live_health_tab(&self, tool: Capture) -> bool {
+        let Some(source) = self.health.connection else {
+            return false;
+        };
+        match tool {
+            Capture::Trace(tab) => self.live_trace_return(tab, source.pane, source.generation),
+            Capture::Forward(tab) => self.live_forward_return(tab, source.pane, source.generation),
+            _ => false,
+        }
+    }
+
+    pub(in crate::app) fn health_forward_active(&self, id: TabId) -> bool {
+        self.active_health_capture() == Some(Capture::Forward(id))
+    }
+
     fn active_health_capture(&self) -> Option<Capture> {
         let tool = self.health.capture_return?;
         let open = match tool {
             Capture::Cpu => self.flame_graph.open,
             Capture::Packets => self.packet_capture.open,
             Capture::Triage => self.triage.open,
-            Capture::Trace(tab) => {
-                // The active tab is the viewer. Check the original pane in
-                // the background, including its SSH connection generation.
-                let source = self.health.connection?;
+            Capture::Trace(tab) | Capture::Forward(tab) => {
                 return (!self.health.open
                     && !self.command_reference.open
                     && !self.diagnostics_open
@@ -85,7 +98,7 @@ impl TerminalApp {
                     && !self.packet_capture.open
                     && !self.flame_graph.open
                     && self.tabs.active_id() == Some(tab)
-                    && self.live_trace_return(tab, source.pane, source.generation))
+                    && self.live_health_tab(tool))
                 .then_some(tool);
             }
         };
@@ -107,12 +120,8 @@ impl TerminalApp {
             Capture::Triage => self.triage.health_return_source(),
             Capture::Cpu => self.flame_graph.health_review_source(),
             Capture::Packets => self.packet_capture.health_review_source(),
-            Capture::Trace(viewer) => {
-                if !self.health.open
-                    && self.health.connection.is_some_and(|source| {
-                        self.live_trace_return(viewer, source.pane, source.generation)
-                    })
-                {
+            Capture::Trace(_) | Capture::Forward(_) => {
+                if !self.health.open && self.live_health_tab(tool) {
                     return;
                 }
                 None
@@ -145,7 +154,7 @@ impl TerminalApp {
         let Some(tool) = self.active_health_capture() else {
             return;
         };
-        if let Capture::Trace(_) = tool {
+        if matches!(tool, Capture::Trace(_) | Capture::Forward(_)) {
             let Some(tab) = self
                 .health
                 .connection

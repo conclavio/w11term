@@ -25,6 +25,7 @@ pub enum Action {
     ChangesOnly(Arc<()>, bool),
     Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
+    Forward(Arc<Snapshot>, u32),
     RevealPath(Arc<Snapshot>, u32),
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
@@ -62,6 +63,71 @@ struct Pending {
 
 fn dispatch(action: Action) -> Message {
     Message::Health(super::Action::ProcessHandles(action))
+}
+
+// The existing SSH forward always dials literal IPv4 127.0.0.1 on the host.
+// IPv6 ::1, other 127/8 addresses and wildcard listeners aren't exact matches.
+fn forward_port(socket: SocketDetails) -> Option<std::num::NonZeroU16> {
+    if socket.protocol != "TCP"
+        || socket.state != Some("Listening")
+        || socket.peer.is_some()
+        || socket.local.ip().to_canonical() != std::net::Ipv4Addr::LOCALHOST
+    {
+        return None;
+    }
+    std::num::NonZeroU16::new(socket.local.port())
+}
+
+#[test]
+fn only_a_tcp_listener_matching_the_exact_forward_destination_is_offered() {
+    let listener = SocketDetails {
+        local: "127.0.0.1:8443".parse().unwrap(),
+        protocol: "TCP",
+        state: Some("Listening"),
+        peer: None,
+    };
+    assert_eq!(forward_port(listener).unwrap().get(), 8443);
+    let with_address = |text: &str| SocketDetails {
+        local: text.parse().unwrap(),
+        ..listener
+    };
+    assert_eq!(
+        forward_port(with_address("[::ffff:127.0.0.1]:8080"))
+            .unwrap()
+            .get(),
+        8080
+    );
+    for address in [
+        "127.0.0.1:0",
+        "127.0.0.2:80",
+        "0.0.0.0:80",
+        "[::1]:80",
+        "[::]:80",
+        "10.0.0.1:80",
+    ] {
+        assert!(forward_port(with_address(address)).is_none(), "{address}");
+    }
+    assert!(
+        forward_port(SocketDetails {
+            protocol: "UDP",
+            ..listener
+        })
+        .is_none()
+    );
+    assert!(
+        forward_port(SocketDetails {
+            state: Some("Established"),
+            ..listener
+        })
+        .is_none()
+    );
+    assert!(
+        forward_port(SocketDetails {
+            peer: Some(listener.local),
+            ..listener
+        })
+        .is_none()
+    );
 }
 
 pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
@@ -519,12 +585,30 @@ impl Browser {
                             .is_text_selection_enabled(true)
                             .into()
                     });
+                    let shortcut = if self.live.is_some()
+                        && result.capture_namespace.is_some()
+                        && let Some(entry) = row.current
+                        && let Some(port) = entry.socket.and_then(forward_port)
+                    {
+                        let number = entry.number;
+                        let snapshot = snapshot.clone();
+                        title_tools::button(&format!("Forward port for FD {number}"))
+                            .grid_column(1)
+                            .width(30.0)
+                            .height(28.0)
+                            .is_enabled(!self.pending() && self.error.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                dispatch(Action::Forward(snapshot.clone(), number))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8ab}").tooltip_with(
+                                title_tools::below(format!("Forward 127.0.0.1:{port} to Windows…")),
+                            ))
+                    } else {
+                        self.reveal_button(row.current, snapshot, can_reveal_path, ctx)
+                    };
                     let header = Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            TextBlock::new().text(label),
-                            self.reveal_button(row.current, snapshot, can_reveal_path, ctx),
-                        ));
+                        .children((TextBlock::new().text(label), shortcut));
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
@@ -728,6 +812,31 @@ impl TerminalApp {
         }
         if let Action::PathRead(ticket, result) = action {
             self.process_handle_path_read(&ticket, result, ctx);
+            return;
+        }
+        if let Action::Forward(snapshot, number) = action {
+            if self.picker.is_none()
+                && self.switcher.is_none()
+                && self.can_open_window_dialog()
+                && let Some(browser) = self.health.handles.as_ref()
+                && !browser.pending()
+                && browser.error.is_none()
+                && let Some(live) = &browser.live
+                && browser
+                    .result
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &snapshot))
+                && snapshot.handles.capture_namespace.is_some()
+                && let Some(port) = snapshot
+                    .handles
+                    .entries
+                    .iter()
+                    .find(|entry| entry.number == number)
+                    .and_then(|entry| entry.socket)
+                    .and_then(forward_port)
+            {
+                self.prepare_health_forward(live.source.pane, live.source.generation, port, ctx);
+            }
             return;
         }
         if let Action::PrepareCapture(visit, number, expected) = action {

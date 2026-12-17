@@ -417,6 +417,7 @@ pub(super) struct Panel {
     presets: Vec<LocalForwardPreset>,
     preset_button: RefCell<Option<View>>,
     draft: Draft,
+    previous: Option<Draft>,
     feedback: String,
 }
 
@@ -436,8 +437,23 @@ impl Panel {
             presets,
             preset_button: RefCell::default(),
             draft: Draft::default(),
+            previous: None,
             feedback: String::new(),
         }
+    }
+
+    fn prepare_listener(&mut self, port: NonZeroU16) {
+        let next = Draft {
+            local: String::new(),
+            remote: port.to_string(),
+        };
+        if self.draft.local != next.local || self.draft.remote != next.remote {
+            let old = std::mem::replace(&mut self.draft, next);
+            if !old.remote.is_empty() || !old.local.is_empty() {
+                self.previous = Some(old);
+            }
+        }
+        self.feedback.clear();
     }
 
     fn choose_preset(&mut self, ports: (u16, u16)) {
@@ -491,7 +507,7 @@ impl Panel {
 }
 
 pub enum Action {
-    Open(Origin),
+    Open(Origin, Option<NonZeroU16>),
     Panel(TabId, Origin, Edit),
     Retry(TabId, Origin, (u16, u16)),
     OpenOverview,
@@ -500,6 +516,7 @@ pub enum Action {
 }
 
 pub enum Edit {
+    Restore,
     Remote(String),
     Local(String),
     Preset((u16, u16)),
@@ -512,7 +529,7 @@ pub enum Edit {
 
 pub(super) fn open(origin: Option<Origin>) -> Message {
     origin.map_or(Message::ControlIdle, |origin| {
-        Message::LocalForward(Action::Open(origin))
+        Message::LocalForward(Action::Open(origin, None))
     })
 }
 
@@ -743,6 +760,23 @@ impl TerminalApp {
         (Origin::from_tab(tab) == Some(origin)).then_some(id)
     }
 
+    pub(super) fn live_forward_return(&self, id: TabId, pane: u64, generation: u64) -> bool {
+        let origin = Origin { pane, generation };
+        matches!(self.tabs.get(id).map(|tab| &tab.page),
+            Some(Page::LocalForwards(panel)) if panel.origin == origin)
+            && self.forward_source(origin).is_some()
+    }
+
+    pub(super) fn prepare_health_forward(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        port: NonZeroU16,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.forward_action(Action::Open(Origin { pane, generation }, Some(port)), ctx);
+    }
+
     pub(super) fn watch_forward_panel(&mut self, ctx: &ComponentContext<Self>) {
         self.forward_watch.take();
         let Some(id) = self.tabs.active_id() else {
@@ -805,7 +839,7 @@ impl TerminalApp {
 
     pub(super) fn forward_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let (id, origin, action) = match action {
-            Action::Open(origin) => {
+            Action::Open(origin, port) => {
                 if self.forward_origin() != Some(origin) {
                     return;
                 }
@@ -827,14 +861,22 @@ impl TerminalApp {
                     label: TITLE.into(),
                     page: Page::LocalForwards(Panel::new(origin, link.options(), &tab.source)),
                 };
-                if let Some(existing) = existing {
+                let manager = if let Some(existing) = existing {
                     let page = self.tabs.get_mut(existing).unwrap();
                     if !matches!(&page.page, Page::LocalForwards(p) if p.origin == origin) {
                         *page = fresh;
                     }
                     self.tabs.select(existing);
+                    existing
                 } else {
-                    self.tabs.insert(fresh);
+                    self.tabs.insert(fresh)
+                };
+                if let Some(port) = port
+                    && let Page::LocalForwards(panel) =
+                        &mut self.tabs.get_mut(manager).unwrap().page
+                {
+                    panel.prepare_listener(port);
+                    self.preserve_health_for_capture(health::Capture::Forward(manager));
                 }
                 self.sync_selection(ctx);
                 self.activate(ctx);
@@ -878,6 +920,10 @@ impl TerminalApp {
             return;
         }
         if matches!(action, Edit::Back) {
+            if self.health_forward_active(id) {
+                self.health_action(health::Action::ReturnFromCapture, ctx);
+                return;
+            }
             if let Some(source) = self.tab_for_pane(origin.pane) {
                 self.tabs.select(source);
                 self.sync_selection(ctx);
@@ -900,6 +946,13 @@ impl TerminalApp {
             return;
         };
         match action {
+            Edit::Restore => {
+                if let Some(previous) = panel.previous.take() {
+                    panel.draft = previous;
+                    panel.feedback.clear();
+                }
+                return;
+            }
             Edit::Preset(preset) => {
                 panel.choose_preset(preset);
                 return;
@@ -968,7 +1021,11 @@ impl TerminalApp {
                 Button::new()
                     .is_enabled(self.tab_for_pane(origin.pane).is_some())
                     .on_click(ctx.callback(move |_| action(Edit::Back)))
-                    .content("Back to terminal"),
+                    .content(if self.health_forward_active(id) {
+                        "Back to SSH Health"
+                    } else {
+                        "Back to terminal"
+                    }),
             ),
         ];
         if let Some(tab) = source {
@@ -976,6 +1033,15 @@ impl TerminalApp {
             let validation = draft.ports();
             if let Some(picker) = panel.preset_picker(id, ctx) {
                 items.push(KeyedView::new("presets", picker));
+            }
+            if panel.previous.is_some() {
+                items.push(KeyedView::new(
+                    "restore-ports",
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .on_click(ctx.callback(move |_| action(Edit::Restore)))
+                        .content("Restore previous ports"),
+                ));
             }
             items.extend([
                 KeyedView::new(

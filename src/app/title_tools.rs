@@ -277,6 +277,7 @@ impl TerminalApp {
         let tab = self.tabs.active_id()?;
         match &self.tabs.get(tab)?.page {
             Page::Attention(page) => page.back_message(),
+            Page::LocalForwards(_) => self.health_capture_back(),
             Page::SyscallTrace(page) => page.back_message(
                 tab,
                 self.health_capture_back()
