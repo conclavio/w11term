@@ -5036,7 +5036,18 @@ impl russh_sftp::server::Handler for Files {
             let times = fs::FileTimes::new()
                 .set_accessed(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(atime)))
                 .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(mtime)));
-            self.file(&h)?.set_times(times).map_err(io)?;
+            let file = self.file(&h)?;
+            file.set_times(times).map_err(io)?;
+            // Observe the applied attributes on the open SFTP handle. A local
+            // reader can advance the last-access time as soon as it closes.
+            if self.root.join("transfer-trace").is_file() {
+                let attrs = self.file(&h)?.metadata().map_err(io)?;
+                let applied = attrs.accessed().map_err(io)?
+                    == std::time::UNIX_EPOCH + Duration::from_secs(u64::from(atime))
+                    && attrs.modified().map_err(io)?
+                        == std::time::UNIX_EPOCH + Duration::from_secs(u64::from(mtime));
+                self.trace_transfer(format_args!("FSETSTAT {atime} {mtime} applied={applied}"))?;
+            }
         }
         Ok(status(id))
     }

@@ -15,10 +15,18 @@ $button = [System.Windows.Automation.ControlType]::Button
 $upload = 'Upload folder' + [char]0x2026
 $release = 'release ' + [char]0x96ea
 
-function Pick-Folder([string]$Folder) {
+function Pick-Folder([string]$Folder, [switch]$StampSource) {
     Invoke-SftpFolderAction $upload
     $dialog = Wait-Until 'owned upload folder picker' { Find-OwnedDialog 'Choose a folder to upload' }
     Select-DialogItem $dialog $Folder
+    if ($StampSource) {
+        # The shell can read the fixture while browsing. Restore its known
+        # access time after selection, just before the upload starts.
+        $source, $seconds = [IO.File]::ReadAllLines((Join-Path $State 'upload-source'))
+        $access = [DateTimeOffset]::FromUnixTimeSeconds([long]$seconds).UtcDateTime
+        [IO.File]::SetLastAccessTimeUtc($source, $access)
+        if ([IO.File]::GetLastAccessTimeUtc($source) -ne $access) { throw 'Could not stamp the upload source' }
+    }
     $null = Wait-Until 'accept exact selected source folder' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
@@ -49,7 +57,7 @@ try {
     Wait-Status "^Cancelled upload of /shell directory/interrupted \(0 files completed, $($offset * 2) bytes acknowledged\)\. The remote folder may be incomplete\.$"
 
     Enable-SftpFileOption 'Preserve upload timestamps'
-    Pick-Folder $release
+    Pick-Folder $release -StampSource
     Wait-Status "^Uploaded folder /shell directory/$release \(2 files, 3 folders, 6 bytes, 1 skipped\)\.$"
     $null = Wait-Until 'refreshed directory lists uploaded root' { Find-Element "$release/" $button }
     Enable-SftpFileOption 'Replace existing files'

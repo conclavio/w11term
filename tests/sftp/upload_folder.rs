@@ -15,20 +15,31 @@ fn upload(local: &Path, remote: &str) -> Operation {
 pub(super) fn stamp_upload_source(path: &Path) -> (SystemTime, SystemTime) {
     let accessed = UNIX_EPOCH + Duration::from_secs(1_020_304_002);
     let modified = UNIX_EPOCH + Duration::from_secs(1_010_203_004);
-    fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_times(
-            fs::FileTimes::new()
-                .set_accessed(accessed)
-                .set_modified(modified),
-        )
-        .unwrap();
-    (accessed, modified)
+    let times = fs::FileTimes::new()
+        .set_accessed(accessed)
+        .set_modified(modified);
+    // Background readers on Windows can still be finishing a previous
+    // access to the fixture. Require a stable source before starting the job.
+    for _ in 0..10 {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        if fs::metadata(path).unwrap().accessed().unwrap() == accessed {
+            return (accessed, modified);
+        }
+    }
+    panic!("Could not prepare the access time of {}", path.display())
 }
 
-pub(super) fn assert_uploaded_times(path: &Path, (accessed, modified): (SystemTime, SystemTime)) {
+pub(super) fn assert_uploaded_times(
+    trace: &Path,
+    path: &Path,
+    (accessed, modified): (SystemTime, SystemTime),
+) {
     let attrs = fs::metadata(path).unwrap();
     assert_eq!(
         attrs.modified().unwrap(),
@@ -36,10 +47,13 @@ pub(super) fn assert_uploaded_times(path: &Path, (accessed, modified): (SystemTi
         "modified time for {}",
         path.display()
     );
-    assert_eq!(
-        attrs.accessed().unwrap(),
-        accessed,
-        "access time for {}",
+    let atime = accessed.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let mtime = modified.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let expected = format!("FSETSTAT {atime} {mtime} applied=true");
+    let wire = fs::read_to_string(trace).unwrap();
+    assert!(
+        wire.lines().any(|line| line == expected),
+        "expected {expected} for {} in {wire}",
         path.display()
     );
 }
@@ -47,6 +61,8 @@ pub(super) fn assert_uploaded_times(path: &Path, (accessed, modified): (SystemTi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upload_times_are_opt_in_and_atomic_failure_keeps_the_original() {
     let (pane, _, remote, _, server) = fixture(false).await;
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
     fs::write(remote.path().join("replace"), b"old").unwrap();
     let local = tempfile::tempdir().unwrap();
@@ -66,6 +82,7 @@ async fn upload_times_are_opt_in_and_atomic_failure_keeps_the_original() {
     guarded_job(&pane, None, put("/default", false, false))
         .await
         .unwrap();
+    assert!(!fs::read_to_string(&trace).unwrap().contains("FSETSTAT"));
     assert_ne!(
         fs::metadata(remote.path().join("default"))
             .unwrap()
@@ -75,15 +92,17 @@ async fn upload_times_are_opt_in_and_atomic_failure_keeps_the_original() {
     );
 
     for (name, atomic) in [("direct", false), ("replace", true)] {
+        fs::write(&trace, []).unwrap();
         let times = stamp_upload_source(&file);
         guarded_job(&pane, None, put(&format!("/{name}"), atomic, true))
             .await
             .unwrap();
         let dst = remote.path().join(name);
-        assert_uploaded_times(&dst, times);
+        assert_uploaded_times(&trace, &dst, times);
         assert_eq!(fs::read(dst).unwrap(), b"from Windows");
     }
 
+    fs::write(&trace, []).unwrap();
     let times = stamp_upload_source(&file);
     guarded_job(
         &pane,
@@ -96,7 +115,11 @@ async fn upload_times_are_opt_in_and_atomic_failure_keeps_the_original() {
     )
     .await
     .unwrap();
-    assert_uploaded_times(&remote.path().join("tree/nested/payload.txt"), times);
+    assert_uploaded_times(
+        &trace,
+        &remote.path().join("tree/nested/payload.txt"),
+        times,
+    );
 
     fs::write(remote.path().join("deny-upload-times"), []).unwrap();
     fs::write(&file, b"new bytes").unwrap();
