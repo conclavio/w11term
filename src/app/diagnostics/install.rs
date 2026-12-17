@@ -74,7 +74,7 @@ fn message(action: Action) -> Message {
 }
 
 impl Offer {
-    pub(super) fn new(source: Connection, command: &str) -> Self {
+    pub(super) fn new(source: Connection, command: impl Into<Arc<str>>) -> Self {
         Self {
             source,
             command: command.into(),
@@ -87,7 +87,7 @@ impl Offer {
     pub(in crate::app) fn capture(source: Connection, help: ToolUnavailable) -> Self {
         Self {
             explanation: Some(help.to_string()),
-            ..Self::new(source, &help.install_command())
+            ..Self::new(source, help.install_command())
         }
     }
 
@@ -266,7 +266,7 @@ impl TerminalApp {
     fn current_install(&mut self, ticket: &Ticket) -> Option<&mut Offer> {
         let source = ticket.source;
         let offer = match ticket.location {
-            Location::Tools(index) => self.diagnostic_tool_offer(index)?,
+            Location::Tools(index) => self.diagnostic_tool_offer(index, source, &ticket.command)?,
             Location::Perf => self.perf_install_offer()?,
             Location::Tcpdump => self.tcpdump_install_offer()?,
             Location::Strace(tab) => self.strace_install_offer(tab, source)?,

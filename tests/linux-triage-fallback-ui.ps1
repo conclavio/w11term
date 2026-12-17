@@ -6,14 +6,26 @@ $dot = ' ' + [char]0xb7 + ' '
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $checkName = 'Check installation options'
 $sysstat = 'Copy apt-get install sysstat'
+$insert = 'Insert apt-get install sysstat at SSH prompt'
 $strace = 'Copy apt-get install strace'
 $inspect = 'Inspect PID 42 in SSH Health'
 $trace = Join-Path $fixture 'health-trace'
+$inventory = Join-Path $fixture 'diagnostic-tool-inspection'
 
 function Wait-InstallCheck {
     Wait-Until 'on-demand installation help for the live mpstat sample' {
         $link = Find-Element $checkName
         if ($link -and $link.Current.IsEnabled) { $link }
+    }
+}
+
+function Assert-ToolIsolation([string]$PaneName) {
+    $null = Wait-Until "SSH installation help and live inspection are unavailable on the $PaneName" {
+        $link = Find-Element $checkName
+        $inspection = Find-Element $inspect $button
+        $inspection -and !$inspection.Current.IsEnabled -and
+            (!$link -or !$link.Current.IsEnabled) -and !(Find-Element $sysstat $button) -and
+            !(Find-Element $insert $button) -and !(Find-Element 'apt-get install sysstat')
     }
 }
 
@@ -23,7 +35,7 @@ try {
     $local = (Control @('list')).sessions[0].id
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $remote
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
     Run-Palette 'Linux performance triage'
     Invoke-Button (Wait-Until 'review distinguishes single and paired /proc reads before collection' {
         $run = Find-Element 'Run triage' $button
@@ -83,33 +95,63 @@ try {
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
     $check = Wait-InstallCheck
-    if (Test-Path -LiteralPath (Join-Path $fixture 'diagnostic-tool-inspection')) {
+    if (Test-Path -LiteralPath $inventory) {
         throw 'Collecting triage or selecting mpstat requested the tool inventory without approval'
     }
     Invoke-Button $check
-    # Verify copy actions by name without touching the clipboard.
+    # Check the controls without touching the clipboard or the SSH prompt.
     $null = Wait-Until 'only the package for the selected utility is suggested' {
         $copy = Find-Element $sysstat $button
-        $copy -and $copy.Current.IsEnabled -and !(Find-Element $strace $button)
+        $copy -and $copy.Current.IsEnabled -and (Find-Element $insert $button) -and
+            !(Find-Element $strace $button)
     }
+    # Any new probe overwrites the marker and now reports mpstat as installed.
+    # sar still needs sysstat, so the selected utility must control the advice.
+    [IO.File]::WriteAllText((Join-Path $fixture 'missing-diagnostic-tool'), 'sar strace')
+    [IO.File]::WriteAllText($inventory, 'awaiting recheck')
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
-    $null = Wait-Until 'SSH installation help and live inspection are unavailable on the local pane' {
-        $link = Find-Element $checkName
+    Assert-ToolIsolation 'local pane'
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $sibling = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$sibling",'--timeout','15')
+    Wait-Focus $sibling
+    $null = Wait-Until 'a sibling shell shares the tool check but not the process actions' {
+        $copy = Find-Element $sysstat $button
+        $insertion = Find-Element $insert $button
         $inspection = Find-Element $inspect $button
-        $inspection -and !$inspection.Current.IsEnabled -and
-            (!$link -or !$link.Current.IsEnabled) -and !(Find-Element $sysstat $button) -and
-            !(Find-Element 'apt-get install sysstat')
+        $profileButton = Find-Element $process $button
+        $syscalls = Find-Element 'Trace syscalls for PID 42' $button
+        $copy -and $copy.Current.IsEnabled -and $insertion -and $insertion.Current.IsEnabled -and
+            $inspection -and !$inspection.Current.IsEnabled -and
+            $profileButton -and !$profileButton.Current.IsEnabled -and
+            $syscalls -and !$syscalls.Current.IsEnabled -and !(Find-Element $strace $button)
+    }
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    Wait-Focus $other
+    Assert-ToolIsolation 'separate login to the same host'
+    $null = Control @('focus-pane','--pane',"$sibling")
+    Wait-Focus $sibling
+    $check = Wait-InstallCheck
+    if ([IO.File]::ReadAllText($inventory) -cne 'awaiting recheck') {
+        throw 'Switching shells triggered an unrequested tool inventory probe'
+    }
+    Invoke-Button $check
+    $available = 'mpstat is available now. Run triage again to collect fresh readings.'
+    $null = Wait-Until 'rechecking mpstat clears stale advice while preserving the old reading' {
+        (Find-Element $available) -and !(Find-Element $insert $button) -and
+            !(Find-Element $sysstat $button) -and !(Find-Element $strace $button) -and
+            (Find-Element "Utility missing${dot}Exit 127") -and
+            ([IO.File]::ReadAllText($inventory) -split '\s+' -contains 'mpstat')
     }
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
-    # sar still needs sysstat. Only mpstat's availability should matter here.
-    [IO.File]::WriteAllText((Join-Path $fixture 'missing-diagnostic-tool'), 'sar strace')
-    Invoke-Button (Wait-InstallCheck)
-    $null = Wait-Until 'rechecking mpstat clears stale advice while preserving the old reading' {
-        (Find-Element 'mpstat is available now. Run triage again to collect fresh readings.') -and
-            !(Find-Element $sysstat $button) -and !(Find-Element $strace $button) -and
-            (Find-Element "Utility missing${dot}Exit 127")
+    $null = Wait-Until 'the original shell shows the sibling recheck and restores live process actions' {
+        $inspection = Find-Element $inspect $button
+        $inspection -and $inspection.Current.IsEnabled -and (Find-Element $available) -and
+            !(Find-Element $sysstat $button) -and !(Find-Element $insert $button)
     }
     # A matching name and PID are insufficient when the new process also
     # predates the local request. Check the recorded kernel start time.

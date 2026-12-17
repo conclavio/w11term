@@ -30,7 +30,7 @@ pub(super) fn row(content: View, action: View, saved: bool) -> View {
 impl TerminalApp {
     fn active_triage_processes(&self) -> Option<Connection> {
         let panel = &self.triage;
-        let (source, _) = panel.profile_source?;
+        let source = panel.profile_source?.connection;
         (panel.open
             && panel.resource == TriageResource::Cpu
             && panel.report_source().is_some()
@@ -130,7 +130,7 @@ impl TerminalApp {
     }
 
     pub(in crate::app) fn triage_trace_back(&self, viewer: TabId) -> Option<Message> {
-        let (source, _) = self.triage.profile_source?;
+        let source = self.triage.profile_source?.connection;
         (self.triage.trace.viewer == Some(viewer)
             && self.tabs.active_id() == Some(viewer)
             && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
@@ -145,7 +145,10 @@ impl TerminalApp {
         if self.triage_trace_back(viewer).is_none() {
             return;
         }
-        let Some((source, _)) = self.triage.profile_source else {
+        let Some(LiveReport {
+            connection: source, ..
+        }) = self.triage.profile_source
+        else {
             return;
         };
         let Some(tab) = self.tab_for_pane(source.pane) else {

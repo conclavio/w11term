@@ -51,7 +51,9 @@ For **Interval CPU**, 100% represents one logical CPU. A multithreaded process c
 
 The `proc-cpu-v1` header in the saved stdout gives ticks per second, the start and end uptime in seconds, and the count of matched processes including idle ones. Each active row records PID, start ticks, user and system ticks before and after, and the process name. The collector omits command arguments. Profile review and syscall trace selection check the recorded start time to catch PID reuse.
 
-In a live report, select a missing utility and choose **Check installation options**. w11term checks the original SSH connection on demand and offers a command for just that package when it recognizes the distribution. Choose **Insert** to [place it at the original SSH prompt](diagnostics.md#check-diagnostic-tools) for review or use the copy icon. **Check again** refreshes availability without changing the recorded results. Reopened files and other connections have no installation action.
+In a live report, select a missing utility and choose **Check installation options**. w11term checks the original SSH connection on demand and offers a command for just that package when it recognizes the distribution. Shells sharing the connection can see the results and use **Check again** to refresh availability without changing the recorded samples. Reopened files and separate logins have no installation action.
+
+Choose **Insert** to [place the command at the selected shell’s prompt](diagnostics.md#check-diagnostic-tools) for review or use the copy icon. The command result stays with that shell. To inspect, trace or profile a process from the report, return to the shell that collected it.
 
 ## Compare two reports
 

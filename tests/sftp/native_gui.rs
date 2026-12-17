@@ -51,7 +51,7 @@ fn native_saved_docker_usage_opens_offline() {
 async fn native_diagnostic_tool_help_is_bound_to_the_reviewed_ssh_pane() {
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
-        fixture_counting_accepts(false, 1, transports.clone()).await
+        fixture_counting_accepts(false, 2, transports.clone()).await
     else {
         unreachable!()
     };
@@ -65,7 +65,7 @@ async fn native_diagnostic_tool_help_is_bound_to_the_reviewed_ssh_pane() {
     for marker in ["profile-captured", "pcap-started", "syscall-started"] {
         assert!(!remote.path().join(marker).exists(), "unexpected {marker}");
     }
-    assert_eq!(transports.load(Ordering::Relaxed), 1);
+    assert_eq!(transports.load(Ordering::Relaxed), 2);
     server.abort();
 }
 
@@ -2468,7 +2468,7 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let samples = STANDARD.encode(concat!(
@@ -2528,7 +2528,7 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
     assert!(remote.path().join("triage-command").exists());
     assert!(remote.path().join("diagnostic-tool-inspection").exists());
-    // PTY, triage, two installation checks, profile review and one details
+    // Three PTYs, triage, two installation checks, profile review and one details
     // request. The process probes also include automatic live Health samples
     // while the selected process is open.
     let trace = fs::read_to_string(remote.path().join("health-trace")).unwrap();
@@ -2537,7 +2537,7 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
         .filter(|line| line.starts_with("probe "))
         .count();
     assert!(probes >= 3, "{trace}");
-    assert_eq!(channels.load(Ordering::Relaxed), 6 + probes, "{trace}");
+    assert_eq!(channels.load(Ordering::Relaxed), 8 + probes, "{trace}");
     assert!(!remote.path().join("profile-captured").exists());
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();

@@ -3,6 +3,11 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $missing = Join-Path $fixture 'missing-diagnostic-tool'
+$inspection = Join-Path $fixture 'diagnostic-tool-inspection'
+$wire = Join-Path $fixture 'keyboard-input.bin'
+$copySysstat = 'Copy apt-get install sysstat'
+$insertSysstat = 'Insert apt-get install sysstat at SSH prompt'
+$setup = 'Set up shell integration'
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 
@@ -47,6 +52,14 @@ function Wait-Ready([string]$Tool, [string]$Action) {
     }
 }
 
+function Wait-ToolSuggestions([bool]$NeedsSetup) {
+    $null = Wait-Until "the checked inventory with shell setup notice = $NeedsSetup" {
+        (Find-Element "Ubuntu $([char]0xb7) 7 of 12 tools found") -and
+            (Find-Element $copySysstat $button) -and (Find-Element 'Copy apt-get install strace' $button) -and
+            (Find-Element $insertSysstat $button) -and ([bool](Find-Element $setup) -eq $NeedsSetup)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -58,26 +71,54 @@ try {
     [IO.File]::WriteAllText($missing, 'mpstat sar pidstat iostat strace')
     Run-Palette 'Diagnostics overview'
     $check = Wait-Until 'on-demand diagnostic tool check' { Find-Element 'Check SSH tools' }
-    if (Test-Path -LiteralPath (Join-Path $fixture 'diagnostic-tool-inspection')) {
+    if (Test-Path -LiteralPath $inspection) {
         throw 'The diagnostics overview started a tool check without a request'
     }
     Invoke-Button $check
-    $copySysstat = 'Copy apt-get install sysstat'
-    $null = Wait-Until 'grouped tool suggestions' {
-        (Find-Element $copySysstat $button) -and (Find-Element 'Copy apt-get install strace' $button)
-    }
+    Wait-ToolSuggestions $false
     $report = Control @('check-diagnostic-tools','--pane',"$remotePane")
     if ($report.pane -ne $remotePane -or !$report.connection_generation -or $report.distribution -cne 'Ubuntu' -or
         $report.available.Count -ne 7 -or ($report.missing -join ',') -cne 'strace,mpstat,pidstat,iostat,sar' -or
         ($report.install_commands -join ',') -cne 'apt-get install strace,apt-get install sysstat') {
         throw "Tool inventory does not match the CLI report: $($report | ConvertTo-Json -Compress)"
     }
+
+    # A new probe would overwrite this marker and return an all-tools-present result.
+    [IO.File]::WriteAllText($inspection, 'already checked')
+    [IO.File]::WriteAllText($missing, '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'quiet-resize'), '')
+    [IO.File]::WriteAllText($wire, '')
+    $peer = (Control @('open-ssh-shell','--pane',"$remotePane",'--connection-generation',"$($report.connection_generation)",'--axis','columns','--activate')).pane
+    Wait-Focus $peer
+    Wait-Text $peer 'ready'
+    Wait-ToolSuggestions $false
+    # The echo fixture provides no OSC 133 prompt. Insert must not send even a partial command.
+    Invoke-Action $insertSysstat
+    Wait-ToolSuggestions $true
+    $null = Control @('focus-pane','--pane',"$remotePane")
+    Wait-Focus $remotePane
+    Wait-ToolSuggestions $false
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    Wait-ToolSuggestions $true
+
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $other
+    Wait-Text $other 'ready'
+    $null = Wait-Until 'a separate login has no checked tools or insertion notice' {
+        (Find-Element 'Check SSH tools').Current.IsEnabled -and !(Find-Element $setup) -and
+            !(Find-Element $copySysstat $button) -and !(Find-Element $insertSysstat $button) -and
+            !(Get-NativeTextLabels | Where-Object { $_ -like '* of 12 tools found' })
+    }
+    if ([IO.FileInfo]::new($wire).Length -ne 0) { throw 'The rejected insertion sent SSH shell input' }
+    if ([IO.File]::ReadAllText($inspection) -cne 'already checked') { throw 'Changing shells repeated the tool check' }
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
     $null = Wait-Until 'inventory hidden on the local shell' {
         !(Find-Element $copySysstat) -and !(Find-Element 'Check SSH tools')
     }
-    [IO.File]::WriteAllText($missing, '')
+    $null = Control @('close-pane','--pane',"$other")
+    $null = Control @('close-pane','--pane',"$peer")
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
     Invoke-Button (Wait-Until 'check again on the same host' { Find-Element 'Check SSH tools' })

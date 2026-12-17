@@ -1,5 +1,5 @@
-//! On-demand check on one SSH pane. Never probe as a side effect of opening
-//! the drawer, or show an earlier SSH generation's suggestions on a new one.
+//! Read-only inventory belongs to an authenticated SSH transport. Insertion
+//! tickets, prompts and command history belong to individual shells.
 use super::*;
 use flame_graph::Connection;
 use install::{Location, Offer};
@@ -9,12 +9,17 @@ use w11term::ssh::{DiagnosticTools, TriageReport, TriageSampleStatus};
 #[derive(Clone)]
 pub struct Source {
     connection: Connection,
+    transport: u64,
     report: Option<Weak<TriageReport>>,
 }
 
 impl Source {
-    fn matches(&self, other: &Self) -> bool {
-        self.connection == other.connection
+    fn same_request(&self, other: &Self) -> bool {
+        self.connection == other.connection && self.same_inventory(other)
+    }
+
+    fn same_inventory(&self, other: &Self) -> bool {
+        self.transport == other.transport
             && match (&self.report, &other.report) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Weak::ptr_eq(a, b),
@@ -32,7 +37,52 @@ pub(super) struct Check {
     source: Source,
     ticket: Arc<()>,
     result: Option<Result<DiagnosticTools, String>>,
-    offers: Vec<Offer>,
+    offers: Vec<ToolOffer>,
+}
+
+struct ToolOffer {
+    command: Arc<str>,
+    attempts: Vec<Offer>,
+}
+
+impl ToolOffer {
+    fn new(command: &str) -> Self {
+        Self {
+            command: command.into(),
+            attempts: Vec::new(),
+        }
+    }
+
+    fn view(
+        &self,
+        index: usize,
+        source: Connection,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let location = Location::Tools(index);
+        if let Some(offer) = self.attempts.iter().find(|offer| offer.source == source) {
+            return offer.view(location, app, ctx);
+        }
+        // Rendering a new sibling does not allocate a receipt. A ticket
+        // carries both this check's command identity and that shell's ID.
+        Offer::new(source, self.command.clone()).view(location, app, ctx)
+    }
+
+    fn resolve(&mut self, source: Connection, command: &Arc<str>) -> Option<&mut Offer> {
+        if !Arc::ptr_eq(&self.command, command) {
+            return None;
+        }
+        if let Some(index) = self
+            .attempts
+            .iter()
+            .position(|offer| offer.source == source)
+        {
+            return self.attempts.get_mut(index);
+        }
+        self.attempts.push(Offer::new(source, self.command.clone()));
+        self.attempts.last_mut()
+    }
 }
 
 fn message(action: Action) -> Message {
@@ -46,7 +96,13 @@ fn note(text: &str) -> View {
 }
 
 impl Check {
-    fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>, tool: Option<&str>) -> View {
+    fn view(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+        connection: Connection,
+        tool: Option<&str>,
+    ) -> View {
         let report = match &self.result {
             None => return note("Checking tools on the selected SSH host…"),
             Some(Err(error)) => return note(&triage::display_output(error)),
@@ -96,7 +152,7 @@ impl Check {
             }
             rows.push(KeyedView::new(
                 format!("install-{index}"),
-                offer.view(Location::Tools(index), app, ctx),
+                offer.view(index, connection, app, ctx),
             ));
         }
         let detail = if !self.offers.is_empty() {
@@ -112,40 +168,36 @@ impl Check {
 }
 
 impl TerminalApp {
-    fn diagnostic_tool_source(&self) -> Option<Connection> {
+    fn diagnostic_tool_source(&self) -> Option<Source> {
         let session = self.triage_session()?;
-        Some(Connection {
+        let connection = Connection {
             pane: session.pane_id,
             generation: session.health_connection_generation()?,
+        };
+        Some(Source {
+            connection,
+            transport: session
+                .ssh_connection_at(connection.generation)?
+                .transport_id(),
+            report: None,
         })
     }
 
     fn active_tools(&self) -> Option<(Source, Option<&'static str>)> {
-        let connection = self.diagnostic_tool_source()?;
+        let mut source = self.diagnostic_tool_source()?;
         if self.diagnostics_open {
-            return Some((
-                Source {
-                    connection,
-                    report: None,
-                },
-                None,
-            ));
+            return Some((source, None));
         }
         let (report, index, _) = self.triage.report_selection()?;
         let sample = report.collection.samples.get(index)?;
         if sample.status != TriageSampleStatus::Missing
-            || self.triage.scratchpad_source(report)? != (connection.pane, connection.generation)
+            || self.triage.tool_transport(report)? != source.transport
         {
             return None;
         }
         let tool = DiagnosticTools::triage_tool(&sample.id)?;
-        Some((
-            Source {
-                connection,
-                report: Some(Arc::downgrade(report)),
-            },
-            Some(tool),
-        ))
+        source.report = Some(Arc::downgrade(report));
+        Some((source, Some(tool)))
     }
 
     pub(in crate::app) fn triage_tool_help(&self, ctx: &ViewContext<Self>) -> Option<KeyedView> {
@@ -156,7 +208,8 @@ impl TerminalApp {
             .diagnostics_recent
             .tools
             .as_ref()
-            .filter(|c| c.source.matches(&source));
+            .filter(|c| c.source.same_inventory(&source));
+        let connection = source.connection;
         let pending = current.is_some_and(|c| c.result.is_none());
         Some(KeyedView::new(
             "triage-tool-help",
@@ -170,7 +223,9 @@ impl TerminalApp {
                     } else {
                         "Check installation options"
                     }),
-                current.map_or_else(View::empty, |check| check.view(self, ctx, Some(tool))),
+                current.map_or_else(View::empty, |check| {
+                    check.view(self, ctx, connection, Some(tool))
+                }),
             )),
         ))
     }
@@ -181,19 +236,16 @@ impl TerminalApp {
             .diagnostics_recent
             .tools
             .as_ref()
-            .filter(|c| c.source.report.is_none() && Some(c.source.connection) == source);
-        let pending = current.is_some_and(|c| c.result.is_none());
+            .zip(source.as_ref())
+            .filter(|(c, active)| c.source.same_inventory(active))
+            .map(|(c, active)| (c, active.connection));
+        let pending = current.is_some_and(|(c, _)| c.result.is_none());
         let button = source.map_or_else(View::empty, |source| {
             HyperlinkButton::new()
                 .grid_column(1)
                 .is_enabled(!pending)
                 .automation_name("Check SSH tools")
-                .on_click(ctx.callback(move |_| {
-                    message(Action::Check(Source {
-                        connection: source,
-                        report: None,
-                    }))
-                }))
+                .on_click(ctx.callback(move |_| message(Action::Check(source.clone()))))
                 .content(if current.is_some() {
                     "Check again"
                 } else {
@@ -212,21 +264,36 @@ impl TerminalApp {
                             .vertical_alignment(VerticalAlignment::Center),
                         button,
                     )),
-                current.map_or_else(View::empty, |check| check.view(self, ctx, None)),
+                current.map_or_else(View::empty, |(check, connection)| {
+                    check.view(self, ctx, connection, None)
+                }),
             )),
         )
     }
 
-    pub(super) fn diagnostic_tool_offer(&mut self, index: usize) -> Option<&mut Offer> {
+    pub(super) fn diagnostic_tool_offer(
+        &mut self,
+        index: usize,
+        source: Connection,
+        command: &Arc<str>,
+    ) -> Option<&mut Offer> {
         let (current, tool) = self.active_tools()?;
         let check = self.diagnostics_recent.tools.as_mut()?;
         let report = check.result.as_ref()?.as_ref().ok()?;
-        if !check.source.matches(&current)
+        if current.connection != source
+            || !check.source.same_inventory(&current)
             || tool.is_some_and(|name| report.install_index(name) != Some(index))
         {
             return None;
         }
-        check.offers.get_mut(index)
+        let offer = check.offers.get_mut(index)?;
+        offer.attempts.retain(|a| {
+            self.tabs
+                .entries()
+                .iter()
+                .any(|tab| tab.value.pane_id() == Some(a.source.pane))
+        });
+        offer.resolve(source, command)
     }
 
     pub(super) fn diagnostic_tool_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
@@ -238,14 +305,11 @@ impl TerminalApp {
             Action::Check(source)
                 if active
                     .as_ref()
-                    .is_some_and(|(current, _)| current.matches(&source)) =>
+                    .is_some_and(|(current, _)| current.same_request(&source)) =>
             {
-                if self
-                    .diagnostics_recent
-                    .tools
-                    .as_ref()
-                    .is_some_and(|check| check.source.matches(&source) && check.result.is_none())
-                {
+                if self.diagnostics_recent.tools.as_ref().is_some_and(|check| {
+                    check.source.same_inventory(&source) && check.result.is_none()
+                }) {
                     return;
                 }
                 let Some(session) = self.triage_session() else {
@@ -286,7 +350,7 @@ impl TerminalApp {
                         check.offers = report
                             .install_commands
                             .iter()
-                            .map(|line| Offer::new(check.source.connection, line))
+                            .map(|line| ToolOffer::new(line))
                             .collect();
                     }
                     check.result = Some(result);
@@ -294,5 +358,71 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_inventory_crosses_sibling_shells() {
+        let first = Source {
+            connection: Connection {
+                pane: 4,
+                generation: 7,
+            },
+            transport: 17,
+            report: None,
+        };
+        let sibling = Source {
+            connection: Connection {
+                pane: 5,
+                generation: 1,
+            },
+            ..first.clone()
+        };
+        assert!(first.same_inventory(&sibling));
+        assert!(!first.same_request(&sibling));
+        assert!(first.same_request(&first));
+        let other_login = Source {
+            transport: 22,
+            ..first.clone()
+        };
+        assert!(!first.same_inventory(&other_login));
+        let triage = Source {
+            report: Some(Weak::new()),
+            ..first.clone()
+        };
+        assert!(!first.same_inventory(&triage));
+    }
+
+    #[test]
+    fn attempts_belong_to_one_shell_generation_and_one_check() {
+        let first = Connection {
+            pane: 4,
+            generation: 7,
+        };
+        let peer = Connection {
+            pane: 5,
+            generation: 1,
+        };
+        let mut offer = ToolOffer::new("apt-get install sysstat");
+        let command = offer.command.clone();
+        for source in [
+            first,
+            peer,
+            first,
+            Connection {
+                generation: 2,
+                ..peer
+            },
+        ] {
+            assert!(offer.resolve(source, &command).unwrap().source == source);
+        }
+        assert_eq!(offer.attempts.len(), 3);
+        let mut retry = ToolOffer::new("apt-get install sysstat");
+        assert!(retry.resolve(first, &command).is_none());
+        assert!(retry.attempts.is_empty());
     }
 }

@@ -77,11 +77,18 @@ pub enum Action {
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
+#[derive(Clone, Copy)]
+pub struct LiveReport {
+    connection: Connection,
+    started: Instant,
+    transport: u64,
+}
+
 pub enum Outcome {
     Report {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
-        source: Option<(Connection, Instant)>,
+        source: Option<LiveReport>,
         initial: Option<(usize, Option<Focus>)>,
     },
     OpenedBatch(Arc<TriageBatch>),
@@ -147,7 +154,7 @@ pub(super) struct Panel {
     stop: Option<CaptureStop>,
     progress_timer: Option<crate::ui_timer::RetryTimer>,
     last_path: Option<PathBuf>,
-    profile_source: Option<(Connection, Instant)>,
+    profile_source: Option<LiveReport>,
     pub(super) trace: trace::State,
     pub(super) profile_return: Option<Weak<TriageReport>>,
     busy_processes: Vec<processes::Process>,
@@ -260,8 +267,14 @@ impl Panel {
     }
 
     pub(super) fn scratchpad_source(&self, report: &Arc<TriageReport>) -> Option<(u64, u64)> {
-        let (source, _) = self.profile_source?;
+        let source = self.profile_source?.connection;
         Arc::ptr_eq(report, self.report_source()?).then_some((source.pane, source.generation))
+    }
+
+    // Only read-only tool discovery can cross shells. Process actions and
+    // scratchpad commands still require the original pane and generation.
+    pub(super) fn tool_transport(&self, report: &Arc<TriageReport>) -> Option<u64> {
+        Arc::ptr_eq(report, self.report_source()?).then_some(self.profile_source?.transport)
     }
 
     pub(super) fn report_source(&self) -> Option<&Arc<TriageReport>> {
@@ -302,7 +315,7 @@ impl Panel {
         &mut self,
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
-        source: Option<(Connection, Instant)>,
+        source: Option<LiveReport>,
     ) {
         if let Some(path) = &path {
             self.activity = None;
@@ -815,7 +828,8 @@ impl Panel {
         if self.resource != TriageResource::Cpu {
             return;
         }
-        let ready = active.is_some() && active == self.profile_source.map(|(source, _)| source);
+        let ready =
+            active.is_some() && active == self.profile_source.map(|source| source.connection);
         let saved = self.profile_source.is_none();
         fields.push(detail("busy-processes", "Busy processes during triage"));
         fields.push(detail(
@@ -1032,7 +1046,7 @@ impl TerminalApp {
 
     pub(super) fn triage_profile_back(&self) -> Option<Message> {
         let report = self.triage.profile_return.as_ref()?.upgrade()?;
-        let (source, _) = self.triage.profile_source?;
+        let source = self.triage.profile_source?.connection;
         (self.flame_graph.open
             && self.profile_connection() == Some(source)
             && Arc::ptr_eq(&report, self.triage.report_source()?))
@@ -1078,7 +1092,11 @@ impl TerminalApp {
             if let Some((current, _, _)) = self.triage.report_selection()
                 && let Some(report) = owner.upgrade()
                 && Arc::ptr_eq(current, &report)
-                && let Some((source, started)) = self.triage.profile_source
+                && let Some(LiveReport {
+                    connection: source,
+                    started,
+                    ..
+                }) = self.triage.profile_source
                 && self.triage.resource == TriageResource::Cpu
                 && self.profile_connection() == Some(source)
                 && let Some(process) = self
@@ -1181,6 +1199,10 @@ impl TerminalApp {
                 pane: session.pane_id,
                 generation: target.connection_generation(),
             };
+            let Some(link) = session.ssh_connection_at(source.generation) else {
+                return;
+            };
+            let transport = link.transport_id();
             let Some(review) = self.triage.current_review(source, plan) else {
                 return;
             };
@@ -1241,7 +1263,11 @@ impl TerminalApp {
                                 None => Outcome::Report {
                                     report,
                                     path: None,
-                                    source: Some((source, started)),
+                                    source: Some(LiveReport {
+                                        connection: source,
+                                        started,
+                                        transport,
+                                    }),
                                     initial: None,
                                 },
                             })
