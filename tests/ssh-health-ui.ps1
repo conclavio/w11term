@@ -371,9 +371,11 @@ try {
         (Find-Element 'Hide history for eth0' $button) -and (Find-Element $packetPeak)
     }
     Set-NativeExpansion 'Network' $false
+    # Returning requests a fresh sample. Hold it until the ranked row is
+    # selected so the repeated fixture timestamp cannot clear its CPU rate.
+    Click-Health "Inspect CPU process checker busy${dot}PID 42"
     [IO.File]::WriteAllText($mode, 'sample')
     [IO.File]::WriteAllText($release, '')
-    Click-Health "Inspect CPU process checker busy${dot}PID 42"
     $null = Wait-Until 'CPU ranking opens the selected live process' {
         (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
             !(Find-Element 'Filter processes') -and !(Find-Element 'Back to processes')
