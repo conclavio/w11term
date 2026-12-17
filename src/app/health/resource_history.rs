@@ -655,7 +655,7 @@ fn rate_charts(
     ])
 }
 
-fn chart_row(name: &str, plot: View) -> View {
+pub(super) fn chart_row(name: &str, plot: View) -> View {
     chart_grid().children((
         caption(name)
             .text_wrapping(TextWrapping::Wrap)

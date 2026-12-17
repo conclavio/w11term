@@ -86,6 +86,7 @@ pub enum Action {
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
     ThreadSample(Arc<()>, Result<Option<ThreadSnapshot>, String>),
+    MemorySample(Arc<()>, Result<Option<Arc<ProcessMemory>>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -190,11 +191,29 @@ impl Browser {
     }
 
     fn can_refresh(&self) -> bool {
-        self.idle() && !(matches!(self.kind, Kind::Threads) && self.watch.running())
+        self.idle() && (matches!(self.kind, Kind::Io) || !self.watch.running())
     }
 
     fn idle(&self) -> bool {
         self.pending.is_none() && !self.watch.pending()
+    }
+
+    fn can_watch(&self, recording: &recording::State) -> bool {
+        if matches!(self.kind, Kind::Io) {
+            return true;
+        }
+        self.reading.is_some()
+            && self.pending.is_none()
+            && !(matches!(self.kind, Kind::Memory)
+                && matches!(recording, recording::State::Running {
+                    subject: recording::Subject::Process(recording::ProcessMetric::Memory, pid, started), ..
+                } if (*pid, *started) == self.identity))
+    }
+
+    pub(super) fn pause_memory_watch(&mut self) {
+        if matches!(self.kind, Kind::Memory) {
+            self.watch.set_running(false);
+        }
     }
 
     pub(super) fn recording_target(
@@ -224,10 +243,15 @@ impl Browser {
                     recording.process_button(recording::ProcessMetric::Storage, &self.visit, ctx);
                 self.watch.buttons(&self.visit, record, export_idle, ctx)
             }
-            Kind::Threads if self.reading.is_some() && self.pending.is_none() => Border::new()
+            Kind::Threads if self.can_watch(recording) => Border::new()
                 .grid_column(1)
                 .content(self.watch.toggle(&self.visit, self.kind, ctx)),
             Kind::Memory => {
+                let toggle = if self.can_watch(recording) {
+                    self.watch.toggle(&self.visit, self.kind, ctx)
+                } else {
+                    View::empty()
+                };
                 let record =
                     recording.process_button(recording::ProcessMetric::Memory, &self.visit, ctx);
                 let visit = self.visit.clone();
@@ -248,7 +272,7 @@ impl Browser {
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
-                    .children((record, save))
+                    .children((toggle, record, save))
             }
             _ => View::empty(),
         }
@@ -285,10 +309,10 @@ impl Browser {
             };
             views.push(KeyedView::new("error", caption(&message)));
         }
-        if matches!(self.kind, Kind::Io) {
-            views.extend(self.watch.view());
-        } else if matches!(self.kind, Kind::Threads) {
-            views.extend(self.watch.thread_caption());
+        match self.kind {
+            Kind::Io => views.extend(self.watch.view()),
+            Kind::Threads => views.extend(self.watch.thread_caption()),
+            Kind::Memory => views.extend(self.watch.memory_rows()),
         }
         if let Some(reading) = &self.reading {
             let review = if let Details::Memory(memory) = &reading.details {
@@ -670,10 +694,7 @@ impl TerminalApp {
                 inspection.page = page;
             }
             Action::Watch(visit, enabled)
-                if (matches!(inspection.kind, Kind::Io)
-                    || (matches!(inspection.kind, Kind::Threads)
-                        && inspection.reading.is_some()
-                        && inspection.pending.is_none()))
+                if inspection.can_watch(&self.health.recording)
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
             {
                 inspection.watch.set_running(enabled);
@@ -683,6 +704,19 @@ impl TerminalApp {
             }
             Action::StorageSample(ticket, result) if matches!(inspection.kind, Kind::Io) => {
                 inspection.watch.finish(&ticket, result)
+            }
+            Action::MemorySample(ticket, result) if matches!(inspection.kind, Kind::Memory) => {
+                match inspection.watch.finish_memory(&ticket, result) {
+                    Some(Ok(memory)) => {
+                        inspection.reading = Some(Box::new(Reading {
+                            details: Details::Memory(memory),
+                            sampled_at: Local::now().fixed_offset(),
+                        }));
+                        inspection.error = None;
+                    }
+                    Some(Err(error)) => inspection.error = Some(error),
+                    None => {}
+                }
             }
             Action::ThreadSample(ticket, result) if matches!(inspection.kind, Kind::Threads) => {
                 if let Some(snapshot) = inspection.watch.finish_threads(&ticket, result) {

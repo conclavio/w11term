@@ -24,6 +24,12 @@ When you open a process from **Processes** or a CPU or memory ranking, you can s
 
 From process details or a service’s main process, choose **Inspect process memory** for resident memory, its anonymous, file-backed, and shared-memory parts, peak RSS, and private anonymous swap. When Linux allows access to `smaps_rollup`, the view also shows proportional memory (PSS), which apportions shared pages among processes, plus private clean and dirty memory and proportional swap when available. Choose **Refresh process memory** for a new sample. The view shows the sample time in Windows local time and keeps the previous reading if a refresh fails. [Linux procfs memory counters](https://docs.kernel.org/filesystems/proc.html)
 
+Choose **Watch process memory** in the memory inspector for a rolling two-minute view. Each five-second sample updates the counters and open cgroup sections. RSS and PSS share a scale. Private swap uses its own scale. Dots mark missing measurements, including intervals when Linux no longer exposes PSS.
+
+**Pause memory history** keeps the current view. **Resume memory history** takes a fresh reading. Starting a timed memory recording pauses the watch so the two readers do not compete. Resume it after the recording ends. Leaving the inspector ends the watch.
+
+The watch stops after three consecutive timeouts or a probe error, including a change of process identity. A failed reading leaves the previous snapshot on screen and marks it as stale in saved reports and review requests.
+
 Choose **Review process memory with OpenRouter…** beside the sample time or in a saved report’s header. The editable preview separates process memory from shared cgroup limits, pressure and event counts. It leaves out identifiers, paths, the command line and the time. Ask a question and review the request before sending.
 
 Expand **Cgroup v2 memory** to see the selected process’s group, current and peak group usage, configured memory and swap limits, and local limit and OOM event counts when Linux exposes them. The usage covers the group and its descendants. An **Unlimited** setting applies at the displayed group, and ancestors can still impose limits. [Linux cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)

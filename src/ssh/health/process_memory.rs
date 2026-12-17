@@ -44,7 +44,29 @@ pub struct ProcessMemory {
     probe_output: Box<str>,
 }
 
+/// Process memory counters shared by live charts and saved recordings.
+/// Missing counters stay distinct from measured zeroes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryUsage {
+    pub rss_bytes: Option<u64>,
+    pub pss_bytes: Option<u64>,
+    pub private_swap_bytes: Option<u64>,
+}
+
 impl ProcessMemory {
+    pub fn usage(&self) -> MemoryUsage {
+        let resident = |field| {
+            measured(&RESIDENT, &self.resident)
+                .find_map(|((name, _), value)| (name == field).then_some(value))
+        };
+        MemoryUsage {
+            rss_bytes: resident("VmRSS"),
+            pss_bytes: measured(&PROPORTIONAL, &self.rollup)
+                .find_map(|((name, _), value)| (name == "Pss").then_some(value)),
+            private_swap_bytes: resident("VmSwap"),
+        }
+    }
+
     pub fn resident(&self) -> impl Iterator<Item = (&'static str, u64)> {
         counters(&RESIDENT, &self.resident)
     }
@@ -83,6 +105,26 @@ impl Target {
                 biased;
                 _ = &mut cancel => bail!("SSH process memory was canceled"),
                 result = self.process_memory(pid, start_ticks) => result,
+            }
+        })
+    }
+
+    /// Waiting for the Health channel and reading memory must fit in this
+    /// slot. A timeout leaves a gap in the live history.
+    pub fn process_memory_watch_slot_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        deadline: std::time::Instant,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Option<ProcessMemory>> {
+        crate::ssh::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH process memory watch was canceled"),
+                result = super::record::sample_recording_slot(
+                    deadline.into(), self.process_memory(pid, started)
+                ) => result,
             }
         })
     }
@@ -183,6 +225,32 @@ fn parse(raw: &[u8]) -> Result<ProcessMemory> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_tracks_current_process_bytes_and_preserves_gaps() -> Result<()> {
+        let full = parse(
+            b"w11term-health-process-memory-v1\nVmHWM\t99\nVmRSS\t42\nPss\t17\nSwapPss\t5\nVmSwap\t8\nend\n",
+        )?;
+        assert_eq!(
+            full.usage(),
+            MemoryUsage {
+                rss_bytes: Some(42 * 1024),
+                pss_bytes: Some(17 * 1024),
+                private_swap_bytes: Some(8 * 1024),
+            }
+        );
+        let partial =
+            parse(b"w11term-health-process-memory-v1\nVmHWM\t99\nPss_Anon\t12\nVmSwap\t0\nend\n")?;
+        assert_eq!(
+            partial.usage(),
+            MemoryUsage {
+                rss_bytes: None,
+                pss_bytes: None,
+                private_swap_bytes: Some(0),
+            }
+        );
+        Ok(())
+    }
 
     #[test]
     fn separates_complete_rollup_from_missing_fields_and_keeps_explicit_zero() -> Result<()> {

@@ -2,9 +2,18 @@ use super::*;
 use w11term::ssh::health::{
     HISTORY_SLOTS,
     process_io::history::{Observation, Report, Status},
+    process_memory::MemoryUsage,
 };
 
 const SAVE: &str = "Save storage history…";
+
+// An expired slot makes a gap. A terminal error ends the series at the
+// last measurement, and a result from a retired request changes nothing.
+enum Delivery<T> {
+    Slot(u64, Option<T>),
+    Stopped(String),
+    Retired,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -13,27 +22,41 @@ pub(super) struct State {
     pending: Option<(Pending, u64)>,
     baseline: Option<(u64, StorageSample)>,
     missed: u8,
-    history: History,
+    history: History<Observation>,
+    memory: Option<Box<History<MemoryUsage>>>,
     threads: threads::History,
     error: Option<String>,
 }
 
-#[derive(Default)]
-struct History {
+struct History<T> {
     last: Option<u64>,
-    points: [Option<Observation>; HISTORY_SLOTS],
+    points: [Option<T>; HISTORY_SLOTS],
 }
 
-impl History {
-    fn observe(&mut self, slot: u64, rates: Option<Observation>) {
+impl<T> Default for History<T> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            points: [const { None }; HISTORY_SLOTS],
+        }
+    }
+}
+
+impl<T> History<T> {
+    fn observe(&mut self, slot: u64, sample: Option<T>) {
         let advance = self.last.map_or(1, |last| slot.saturating_sub(last));
         if advance == 0 {
+            // A quick resume can supply a fresher reading in the same slot.
+            // Never replace a successful reading with a missed sample.
+            if self.last == Some(slot) && sample.is_some() {
+                self.points[HISTORY_SLOTS - 1] = sample;
+            }
             return;
         }
         let advance = advance.min(HISTORY_SLOTS as u64) as usize;
         self.points.rotate_left(advance);
-        self.points[HISTORY_SLOTS - advance..].fill(None);
-        self.points[HISTORY_SLOTS - 1] = rates;
+        self.points[HISTORY_SLOTS - advance..].fill_with(|| None);
+        self.points[HISTORY_SLOTS - 1] = sample;
         self.last = Some(slot);
     }
 }
@@ -109,14 +132,17 @@ impl State {
         ticket: &Arc<()>,
         result: Result<Option<T>, String>,
         subject: &str,
-    ) -> Option<(u64, Option<T>)> {
-        let (_, slot) = self
+    ) -> Delivery<T> {
+        let Some((_, slot)) = self
             .pending
-            .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))?;
+            .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
+        else {
+            return Delivery::Retired;
+        };
         match result {
             Ok(Some(sample)) => {
                 self.missed = 0;
-                Some((slot, Some(sample)))
+                Delivery::Slot(slot, Some(sample))
             }
             Ok(None) => {
                 self.missed += 1;
@@ -125,13 +151,74 @@ impl State {
                         "Three consecutive {subject} samples timed out. Resume to try again."
                     ));
                 }
-                Some((slot, None))
+                Delivery::Slot(slot, None)
             }
             Err(error) => {
-                self.fail(error);
-                None
+                self.fail(error.clone());
+                Delivery::Stopped(error)
             }
         }
+    }
+
+    pub(super) fn finish_memory(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<Arc<ProcessMemory>>, String>,
+    ) -> Option<Result<Arc<ProcessMemory>, String>> {
+        let (slot, sample) = match self.accept(ticket, result, "memory") {
+            Delivery::Slot(slot, sample) => (slot, sample),
+            Delivery::Stopped(error) => return Some(Err(error)),
+            Delivery::Retired => return None,
+        };
+        self.memory
+            .get_or_insert_with(Default::default)
+            .observe(slot, sample.as_ref().map(|memory| memory.usage()));
+        Some(sample.ok_or_else(|| {
+            self.error
+                .clone()
+                .unwrap_or_else(|| "Memory sample timed out".into())
+        }))
+    }
+
+    pub(super) fn memory_rows(&self) -> Vec<KeyedView> {
+        if self.origin.is_none() && !self.running() {
+            return Vec::new();
+        }
+        let status = if self.running() {
+            "Last 2 minutes · 5-second samples"
+        } else if self.error.is_some() {
+            "Memory history stopped"
+        } else {
+            "Memory history paused"
+        };
+        let mut rows = vec![KeyedView::new("watch-heading", caption(status))];
+        let Some(history) = &self.memory else {
+            return rows;
+        };
+        let rss = history
+            .points
+            .map(|sample| sample.and_then(|usage| usage.rss_bytes));
+        let pss = history
+            .points
+            .map(|sample| sample.and_then(|usage| usage.pss_bytes));
+        let swap = history
+            .points
+            .map(|sample| sample.and_then(|usage| usage.private_swap_bytes));
+        let scale = rss.iter().chain(&pss).flatten().copied().max().unwrap_or(0);
+        let swap_scale = swap.iter().flatten().copied().max().unwrap_or(0);
+        for (name, points, peak) in [
+            ("RSS", rss, scale),
+            ("PSS", pss, scale),
+            ("Private swap", swap, swap_scale),
+        ] {
+            if let Some(plot) = resource_history::chart(name, points, peak, 12.0, bytes) {
+                rows.push(KeyedView::new(
+                    name,
+                    resource_history::chart_row(name, plot),
+                ));
+            }
+        }
+        rows
     }
 
     pub(super) fn finish_threads(
@@ -139,7 +226,9 @@ impl State {
         ticket: &Arc<()>,
         result: Result<Option<ThreadSnapshot>, String>,
     ) -> Option<ThreadSnapshot> {
-        let (slot, sample) = self.accept(ticket, result, "thread CPU")?;
+        let Delivery::Slot(slot, sample) = self.accept(ticket, result, "thread CPU") else {
+            return None;
+        };
         self.threads.observe(slot, sample.as_ref());
         sample
     }
@@ -149,7 +238,7 @@ impl State {
         ticket: &Arc<()>,
         result: Result<Option<StorageSample>, String>,
     ) {
-        let Some((slot, sample)) = self.accept(ticket, result, "storage") else {
+        let Delivery::Slot(slot, sample) = self.accept(ticket, result, "storage") else {
             return;
         };
         match sample {
@@ -205,7 +294,11 @@ impl State {
                 "Pause thread CPU history",
                 "Resume thread CPU history",
             ),
-            Kind::Memory => return View::empty(),
+            Kind::Memory => (
+                "Watch process memory",
+                "Pause memory history",
+                "Resume memory history",
+            ),
         };
         let running = self.running();
         let (label, glyph) = if running {
@@ -338,14 +431,10 @@ impl TerminalApp {
         let Some(inspection) = &self.health.process_inspection else {
             return;
         };
-        if !matches!(inspection.kind, Kind::Io | Kind::Threads)
-            || !inspection.idle()
-            || inspection.watch.next.is_none_or(|next| now < next)
-        {
+        if !inspection.idle() || inspection.watch.next.is_none_or(|next| now < next) {
             return;
         }
         let kind = inspection.kind;
-        let threads = matches!(kind, Kind::Threads);
         let (pid, started) = inspection.identity;
         let source = inspection.source;
         let target = self
@@ -353,10 +442,14 @@ impl TerminalApp {
             .filter(|session| session.pane_id == source.pane)
             .context("The selected SSH pane changed")
             .and_then(|session| session.health_target(source.generation));
-        let watch = &mut self.health.process_inspection.as_mut().unwrap().watch;
+        let inspection = self.health.process_inspection.as_mut().unwrap();
+        let watch = &mut inspection.watch;
         let target = match target {
             Ok(target) => target,
             Err(error) => {
+                if matches!(kind, Kind::Memory) {
+                    inspection.error = Some(error.to_string());
+                }
                 watch.fail(error.to_string());
                 return;
             }
@@ -373,33 +466,35 @@ impl TerminalApp {
             },
             slot,
         ));
-        let rejected = dispatch(if threads {
-            Action::ThreadSample(
-                ticket.clone(),
-                Err("Thread CPU history worker is unavailable".into()),
-            )
-        } else {
-            Action::StorageSample(
-                ticket.clone(),
-                Err("Process storage history worker is unavailable".into()),
-            )
+        let error = "Process history worker is unavailable".to_owned();
+        let rejected = dispatch(match kind {
+            Kind::Threads => Action::ThreadSample(ticket.clone(), Err(error)),
+            Kind::Io => Action::StorageSample(ticket.clone(), Err(error)),
+            Kind::Memory => Action::MemorySample(ticket.clone(), Err(error)),
         });
         ctx.spawn_background_with_rejection(
             move |_| {
-                if threads {
-                    return dispatch(Action::ThreadSample(
+                dispatch(match kind {
+                    Kind::Threads => Action::ThreadSample(
                         ticket,
                         target
                             .process_threads_watch_slot_blocking(pid, started, next, canceled)
                             .map_err(|error| format!("{error:#}")),
-                    ));
-                }
-                dispatch(Action::StorageSample(
-                    ticket,
-                    target
-                        .process_storage_watch_slot_blocking(pid, started, next, canceled)
-                        .map_err(|error| format!("{error:#}")),
-                ))
+                    ),
+                    Kind::Io => Action::StorageSample(
+                        ticket,
+                        target
+                            .process_storage_watch_slot_blocking(pid, started, next, canceled)
+                            .map_err(|error| format!("{error:#}")),
+                    ),
+                    Kind::Memory => Action::MemorySample(
+                        ticket,
+                        target
+                            .process_memory_watch_slot_blocking(pid, started, next, canceled)
+                            .map(|sample| sample.map(Arc::new))
+                            .map_err(|error| format!("{error:#}")),
+                    ),
+                })
             },
             rejected,
         );
@@ -466,6 +561,29 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_stop_leaves_the_last_storage_timestamp_and_rates_in_the_final_bucket() {
+        let mut state = State::default();
+        state.set_running(true);
+        state.history.observe(
+            4,
+            Some(Observation::new(
+                Local::now().fixed_offset(),
+                StorageInterval {
+                    elapsed: POLL,
+                    read: Some(0),
+                    write: Some(3072),
+                },
+            )),
+        );
+        let ticket = schedule(&mut state, 5);
+        state.finish(&ticket, Err("PID changed".into()));
+        assert!(!state.running());
+        assert_eq!(state.history.last, Some(4));
+        let last = state.history.points.last().unwrap().as_ref().unwrap();
+        assert_eq!(last.write_bytes_per_second, Some(3072));
+    }
+
+    #[test]
     fn leaves_gaps_and_ages_out_old_measurements_as_slots_advance() {
         let rates = |read, write| {
             Observation::new(
@@ -499,6 +617,50 @@ mod tests {
             [Some(10), None, None, Some(20)]
         );
         history.observe(4 + HISTORY_SLOTS as u64, None);
+        assert!(history.points.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn memory_watch_distinguishes_a_stale_reading_from_a_retired_request() {
+        let mut state = State::default();
+        state.set_running(true);
+        let old = schedule(&mut state, 0);
+        state.cancel_pending();
+        let current = schedule(&mut state, 1);
+        assert!(state.finish_memory(&old, Err("old shell".into())).is_none());
+        assert!(state.memory.is_none());
+        assert!(
+            matches!(state.finish_memory(&current, Ok(None)), Some(Err(s)) if s.contains("timed out"))
+        );
+        assert!(state.running());
+        let changed = schedule(&mut state, 2);
+        assert!(
+            matches!(state.finish_memory(&changed, Err("PID changed".into())), Some(Err(s)) if s == "PID changed")
+        );
+        assert!(!state.running());
+    }
+
+    #[test]
+    fn memory_graph_keeps_real_zero_and_missing_counters_separate() {
+        let mut history = History::default();
+        let reading = MemoryUsage {
+            rss_bytes: Some(8192),
+            pss_bytes: None,
+            private_swap_bytes: Some(0),
+        };
+        history.observe(0, Some(reading));
+        history.observe(2, Some(reading));
+        let fresh = MemoryUsage {
+            rss_bytes: Some(4096),
+            ..reading
+        };
+        history.observe(2, Some(fresh));
+        history.observe(1, Some(reading));
+        assert_eq!(
+            &history.points[HISTORY_SLOTS - 3..],
+            &[Some(reading), None, Some(fresh)]
+        );
+        history.observe(2 + HISTORY_SLOTS as u64, None);
         assert!(history.points.iter().all(Option::is_none));
     }
 

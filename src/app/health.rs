@@ -1272,6 +1272,7 @@ impl TerminalApp {
                             action,
                             process_inspection::Action::StorageSample(..)
                                 | process_inspection::Action::ThreadSample(..)
+                                | process_inspection::Action::MemorySample(..)
                                 | process_inspection::Action::Loaded(..)
                         )) =>
             {

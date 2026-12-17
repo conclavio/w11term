@@ -658,6 +658,12 @@ impl TerminalApp {
                 return;
             }
         };
+        if let Subject::Process(ProcessMetric::Memory, ..) = &subject
+            && let Some(inspection) = &mut self.health.process_inspection
+        {
+            // The recorder reads the same counters on its own five-second clock.
+            inspection.pause_memory_watch();
+        }
         let (cancel, canceled) = oneshot::channel();
         self.health.recording = State::Running {
             ticket: ticket.clone(),
