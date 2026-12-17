@@ -10,6 +10,8 @@
 
 ## Capture Linux packets and open Wireshark
 
+If interface discovery or review finds that `tcpdump` is missing, choose **Copy tcpdump install command** on the original SSH pane. Review the suggested command and run it on that host, then choose **List capture interfaces** or **Review packet capture** again. w11term offers a command only when it recognizes the distribution and package manager. You can still open existing captures on Windows.
+
 In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → Packet capture** or search for it in the command palette. Choose the interface, optional BPF filter, snap length, duration, and byte budget. Turn on **Use RAM-backed scratch storage** to require tmpfs. **Review packet capture** shows the verified host, effective packet limit, scratch location, and tcpdump arguments. **Capture and save…** starts the capture after you choose a new Windows file. **Stop and save** asks the running tcpdump to finish writing its capture, then transfers the verified file. The result reports why the capture ended and how many packets the kernel dropped when tcpdump reports that count.
 
 Expand **Capture settings files** to save the current inputs as a new JSON file or load settings from an earlier run. Loading fills the editable fields and clears the previous review. Select the SSH pane and review the settings for that connection before capturing. The file contains `schema_version: 1` and `options`, using the packet capture request's option fields. It carries the interface, filter, duration, snap length, packet and file limits, byte budget, and scratch settings.

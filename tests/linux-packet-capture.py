@@ -17,7 +17,9 @@ import threading
 import time
 import uuid
 
-SCRIPT = Path("src/ssh/triage/packet-capture.sh").read_text()
+SCRIPT = Path("src/ssh/triage/packet-capture.sh").read_text().replace(
+    "# w11term-tool-probe", Path("src/ssh/triage/tool-probe.sh").read_text()
+)
 RING = Path("src/ssh/triage/packet-ring.py").read_text()
 
 
@@ -36,6 +38,24 @@ def run(mode, root, port, *, mount="", job="", count=3, seconds=8, script=SCRIPT
     if slots is not None:
         args.extend(["w11term-ring-v1", str(slots), RING])
     return args
+
+
+def verify_missing_tcpdump(root, port):
+    script = r"""
+command() {
+    if [[ $1 == -v && $2 == tcpdump ]]; then return 1; fi
+    builtin command "$@"
+}
+""" + SCRIPT
+    for mode in ("interfaces", "inspect", "capture"):
+        result = subprocess.run(run(mode, root, port, script=script), capture_output=True, timeout=8)
+        if mode == "capture":
+            assert result.returncode == 2 and not result.stdout, result
+            assert b"Packet capture requires tcpdump." in result.stderr, result
+        else:
+            assert result.returncode == 0 and not result.stderr, result
+            assert re.fullmatch(rb"w11term-tcpdump-unavailable-v1\t[^\t\n]+\t[^\t\n]+\t\d+\n", result.stdout), result
+    assert not list(root.glob("w11term-pcap-*"))
 
 
 def verify_scoped_review(root, port):
@@ -216,6 +236,7 @@ def smoke():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
             receiver.bind(("127.0.0.1", 0))
             port = receiver.getsockname()[1]
+            verify_missing_tcpdump(root, port)
             # An existing lock with unsafe permissions must fail at review.
             home = root / "home"
             home.mkdir(mode=0o700)

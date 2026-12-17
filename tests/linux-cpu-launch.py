@@ -13,7 +13,8 @@ from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_record
 
 SCRIPTS = Path("src/ssh/triage")
 SUPERVISOR = (SCRIPTS / "cpu-profile-supervisor.sh").read_text()
-WORKER = (SCRIPTS / "cpu-perf-data.sh").read_text() + (SCRIPTS / "cpu-launch-worker.sh").read_text()
+WORKER = ((SCRIPTS / "tool-probe.sh").read_text() + "\n"
+          + (SCRIPTS / "cpu-perf-data.sh").read_text() + (SCRIPTS / "cpu-launch-worker.sh").read_text())
 RUNNER = (SCRIPTS / "cpu-launch-command.sh").read_text()
 PERF = """#!/usr/bin/env python3
 import os

@@ -14,7 +14,8 @@ use std::{
 mod report;
 pub use report::{SyscallCaptureReport, SyscallCaptureReportReview, verify_syscall_capture_report};
 
-const SCRIPT: &str = include_str!("syscall-capture.sh");
+static SCRIPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| super::tool_help::with_probe(include_str!("syscall-capture.sh")));
 const REVIEW_DEADLINE: Duration = Duration::from_secs(8);
 pub(crate) const CONTROL_SECONDS: u64 = 155;
 
@@ -244,6 +245,7 @@ impl Target {
                 16 * 1024,
             )
             .await?;
+        super::tool_help::check_review(&reply, super::tool_help::Tool::Strace)?;
         let line = std::str::from_utf8(&reply)?
             .strip_suffix('\n')
             .context("Incomplete syscall capture review")?;
@@ -377,7 +379,7 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
     };
     let mut command = format!(
         "/bin/bash -c {} w11term-syscall-capture {mode} {} {} {} {} {} {} {} {} {} {}",
-        quote(SCRIPT),
+        quote(&SCRIPT),
         options.seconds,
         options.max_bytes(),
         options.string_size,

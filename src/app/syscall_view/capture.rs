@@ -3,7 +3,7 @@ use crate::app::flame_graph::Connection;
 use std::{num::NonZeroU32, path::PathBuf};
 use w11term::{
     control::{SyscallFilter, SyscallOptions},
-    ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, TriageTarget},
+    ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, ToolUnavailable, TriageTarget},
 };
 
 pub(in crate::app) struct Candidate {
@@ -39,6 +39,7 @@ pub enum Action {
     Preset(TabId, usize),
     SettingsFile(TabId, SettingsFile),
     Review(TabId),
+    CopyStraceInstall(TabId, Connection),
     Choose(TabId),
     Stop(TabId),
     Ready(TabId, Arc<()>, Result<Option<Outcome>, String>),
@@ -46,16 +47,16 @@ pub enum Action {
 
 pub enum Outcome {
     Processes(capture_process::Picker),
-    Reviewed(Connection, Box<SyscallCapturePlan>),
+    Reviewed(Review),
     Destination(PathBuf),
     Saved(SyscallCapture, Result<Arc<Trace>, String>),
     SettingsLoaded(PathBuf, SyscallOptions),
     SettingsSaved(PathBuf),
 }
 
-struct Review {
-    source: Connection,
-    plan: SyscallCapturePlan,
+pub enum Review {
+    Ready(Connection, Box<SyscallCapturePlan>),
+    MissingStrace(Connection, ToolUnavailable),
 }
 
 #[derive(PartialEq, Eq)]
@@ -405,6 +406,18 @@ impl TerminalApp {
                 }
             }
             Action::Review(tab) => self.review_syscall_capture(tab, ctx),
+            Action::CopyStraceInstall(tab, source) => {
+                if self.active_syscall_capture(tab)
+                    && self.target_for_syscall_capture(source).is_ok()
+                    && let Some(page) = self.syscall_capture_input(tab)
+                    && let Some(help) = page.capture.strace_help(source)
+                {
+                    page.status = Some(match w11term::clipboard::write(&help.install_command()) {
+                        Ok(()) => "Copied the strace install command. Nothing was run.".into(),
+                        Err(error) => format!("Could not copy the install command. {error}"),
+                    });
+                }
+            }
             Action::SettingsFile(tab, choice) => self.syscall_settings_file(tab, choice, ctx),
             Action::Choose(tab) => self.choose_syscall_destination(tab, ctx),
             Action::Stop(tab) => {
@@ -437,12 +450,9 @@ impl TerminalApp {
                     Ok(Some(Outcome::Processes(picker))) => {
                         page.capture.picker = Some(picker);
                     }
-                    Ok(Some(Outcome::Reviewed(source, plan))) => {
+                    Ok(Some(Outcome::Reviewed(review))) => {
                         page.capture.scroll_revision = page.capture.scroll_revision.wrapping_add(1);
-                        page.capture.review = Some(Review {
-                            source,
-                            plan: *plan,
-                        });
+                        page.capture.review = Some(review);
                     }
                     Ok(Some(Outcome::Destination(path))) => {
                         self.start_syscall_capture(tab, path, ctx)
@@ -677,7 +687,13 @@ impl TerminalApp {
         page.capture.picker = None;
         let ticket = page.begin("Reviewing the target and Linux tracing tools…");
         run(ctx, tab, ticket, move || {
-            let plan = target.preview_syscall_capture_blocking(options)?;
+            let plan = match target.preview_syscall_capture_blocking(options) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    let help = error.downcast::<ToolUnavailable>()?;
+                    return Ok(Some(Outcome::Reviewed(Review::MissingStrace(source, help))));
+                }
+            };
             if let Some((pid, started)) = expected {
                 anyhow::ensure!(
                     plan.matches_process(pid.get(), started),
@@ -689,24 +705,30 @@ impl TerminalApp {
                     }
                 );
             }
-            Ok(Some(Outcome::Reviewed(source, Box::new(plan))))
+            Ok(Some(Outcome::Reviewed(Review::Ready(
+                source,
+                Box::new(plan),
+            ))))
         });
     }
 
-    fn choose_syscall_destination(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
-        if self.tabs.active_id() != Some(tab)
-            && !self
+    fn active_syscall_capture(&self, tab: TabId) -> bool {
+        self.tabs.active_id() == Some(tab)
+            || self
                 .triage
                 .trace
                 .draft
                 .as_ref()
                 .is_some_and(|draft| draft.id == tab)
-            && !self
+            || self
                 .health
                 .trace_draft
                 .as_ref()
                 .is_some_and(|draft| draft.id == tab)
-        {
+    }
+
+    fn choose_syscall_destination(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
+        if !self.active_syscall_capture(tab) {
             return;
         }
         let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
@@ -716,10 +738,10 @@ impl TerminalApp {
         let Some(page) = self.syscall_capture_input(tab) else {
             return;
         };
-        let Some(review) = &page.capture.review else {
+        let Some(Review::Ready(source, _)) = &page.capture.review else {
             return;
         };
-        let source = review.source;
+        let source = *source;
         let initial = page
             .loaded
             .as_ref()
@@ -743,13 +765,13 @@ impl TerminalApp {
     }
 
     fn start_syscall_capture(&mut self, tab: TabId, path: PathBuf, ctx: &ComponentContext<Self>) {
-        let Some((source, plan)) = self
+        let Some(Review::Ready(source, plan)) = self
             .syscall_capture_input(tab)
             .and_then(|page| page.capture.review.as_ref())
-            .map(|review| (review.source, review.plan.clone()))
         else {
             return;
         };
+        let (source, plan) = (*source, plan.as_ref().clone());
         let target = self.target_for_syscall_capture(source);
         let Some(page) = self.syscall_capture_input(tab) else {
             return;
@@ -850,6 +872,17 @@ pub(super) fn outcome_label(stop_reason: &str, exit_status: Option<u8>) -> Strin
 }
 
 impl ViewState {
+    fn strace_help(&self, selected: Connection) -> Option<ToolUnavailable> {
+        match &self.review {
+            Some(Review::MissingStrace(source, help))
+                if *source == selected && self.source == Some(selected) =>
+            {
+                Some(*help)
+            }
+            _ => None,
+        }
+    }
+
     fn pin_process(&mut self, source: Connection, pid: NonZeroU32, started: u64) {
         self.open = true;
         self.source = Some(source);
@@ -1128,8 +1161,8 @@ impl ViewState {
                     "Review syscall capture"
                 });
             let mut actions = vec![KeyedView::new("review", review)];
-            if let Some(review) = &self.review {
-                let valid = selected.is_some() && Some(review.source) == self.source;
+            if let Some(Review::Ready(source, _)) = &self.review {
+                let valid = selected.is_some() && Some(*source) == self.source;
                 actions.push(KeyedView::new(
                     "save",
                     Button::new()
@@ -1161,14 +1194,28 @@ impl ViewState {
         // Bring the reviewed target into view once. Editing any field must
         // invalidate the review without replacing the editor under the caret.
         let mut body = Vec::new();
-        if let Some(review) = &self.review {
-            let plan = &review.plan;
+        if idle
+            && selected.is_some()
+            && let Some(source) = self.source
+            && let Some(help) = self.strace_help(source)
+        {
+            body.push(text("missing-strace", help.to_string()));
+            body.push(KeyedView::new(
+                "copy-strace-install",
+                Button::new()
+                    .on_click(
+                        ctx.callback(move |_| message(Action::CopyStraceInstall(tab, source))),
+                    )
+                    .content("Copy strace install command"),
+            ));
+        }
+        if let Some(Review::Ready(source, plan)) = &self.review {
             body.extend([
                 text(
                     "endpoint",
                     safe_text(&format!(
                         "{}@{}:{} · Pane {}",
-                        plan.user, plan.host, plan.port, review.source.pane
+                        plan.user, plan.host, plan.port, source.pane
                     )),
                 ),
                 text(

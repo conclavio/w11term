@@ -15,7 +15,8 @@ from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_record
 
 SUPERVISOR = Path("src/ssh/triage/cpu-profile-supervisor.sh").read_text()
 RUNNER = Path("src/ssh/triage/cpu-launch-command.sh").read_text()
-WORKER = (Path("src/ssh/triage/cpu-perf-data.sh").read_text()
+WORKER = (Path("src/ssh/triage/tool-probe.sh").read_text() + "\n"
+          + Path("src/ssh/triage/cpu-perf-data.sh").read_text()
           + Path("src/ssh/triage/cpu-profile-worker.sh").read_text())
 
 

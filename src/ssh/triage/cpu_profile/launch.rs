@@ -14,6 +14,8 @@ use std::{
 };
 
 const WORKER: &str = concat!(
+    include_str!("../tool-probe.sh"),
+    "\n",
     include_str!("../cpu-perf-data.sh"),
     include_str!("../cpu-launch-worker.sh")
 );
@@ -162,7 +164,8 @@ impl Target {
                 REVIEW_BYTES,
             )
             .await?;
-        super::perf::check_review(&stdout)?;
+        use super::super::tool_help::{self, Tool};
+        tool_help::check_review(&stdout, Tool::Perf)?;
         let (resolved, remainder) = command_header(&stdout)?;
         ensure!(remainder.is_empty(), "Unexpected CPU command review output");
         let (host, user, port, fingerprint) = self.link.verified_endpoint();

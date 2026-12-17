@@ -41,6 +41,29 @@ fn native_saved_docker_usage_opens_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks copy-only missing-tool guidance and retry on a live SSH connection"]
+async fn native_diagnostic_tool_help_is_bound_to_the_reviewed_ssh_pane() {
+    let transports = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, transports.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("fixture-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    drive_mixed_gui("ssh-diagnostic-tools-ui.ps1", &ssh, state.path());
+    for marker in ["profile-captured", "pcap-started", "syscall-started"] {
+        assert!(!remote.path().join(marker).exists(), "unexpected {marker}");
+    }
+    assert_eq!(transports.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "round-trips syscall settings and reports, then repeats a stopped native SSH trace"]
 async fn native_syscall_capture_reviews_stops_and_opens_the_verified_trace() {
     let transports = Arc::new(AtomicUsize::new(0));

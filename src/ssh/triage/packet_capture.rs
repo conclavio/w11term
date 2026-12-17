@@ -16,7 +16,8 @@ use std::{
     time::Duration,
 };
 
-const SCRIPT: &str = include_str!("packet-capture.sh");
+static SCRIPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| super::tool_help::with_probe(include_str!("packet-capture.sh")));
 const RING_WORKER: &str = include_str!("packet-ring.py");
 const CAPTURE_FILE: &str = "capture.pcap";
 const METADATA_BYTES: usize = 4096;
@@ -344,12 +345,13 @@ impl Target {
                 "packet capture interface listing",
                 format!(
                     "/bin/bash -c {} w11term-packet-capture interfaces",
-                    quote(SCRIPT)
+                    quote(&SCRIPT)
                 ),
                 Duration::from_secs(8),
                 INTERFACE_BYTES,
             )
             .await?;
+        super::tool_help::check_review(&stdout, super::tool_help::Tool::Tcpdump)?;
         Ok(parse_interfaces(&stdout))
     }
 
@@ -412,6 +414,7 @@ impl Target {
                 METADATA_BYTES,
             )
             .await?;
+        super::tool_help::check_review(&wire, super::tool_help::Tool::Tcpdump)?;
         let line = std::str::from_utf8(&wire)?
             .strip_suffix('\n')
             .context("Incomplete packet capture review")?;
@@ -758,7 +761,7 @@ fn command(
     use std::fmt::Write;
     let mut command = format!(
         "/bin/bash -c {} w11term-packet-capture {mode} {} {} {} {} {} {} {} {} {} {}",
-        quote(SCRIPT),
+        quote(&SCRIPT),
         quote(&options.interface),
         options.snap_length,
         options.effective_packets().unwrap_or(0),

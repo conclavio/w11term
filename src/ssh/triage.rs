@@ -21,6 +21,7 @@ pub(super) mod reviewed;
 mod stream_limit;
 pub use stream_limit::StreamLimit;
 pub(crate) mod syscall_capture;
+pub(crate) mod tool_help;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
 pub use batch_comparison::{

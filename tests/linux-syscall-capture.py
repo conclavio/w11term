@@ -1,6 +1,7 @@
 """Verify the capture supervisor against real strace and local Linux processes."""
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import select
@@ -11,7 +12,10 @@ import tempfile
 import time
 import uuid
 
-SCRIPT = Path("src/ssh/triage/syscall-capture.sh").read_text()
+SCRIPTS = Path("src/ssh/triage")
+SCRIPT = (SCRIPTS / "syscall-capture.sh").read_text().replace(
+    "# w11term-tool-probe", (SCRIPTS / "tool-probe.sh").read_text()
+)
 MIB = 1024 * 1024
 
 
@@ -20,6 +24,29 @@ def command(mode, directory, program, args, *, seconds=15, job="", plan=("", "",
         "/bin/bash", "-c", SCRIPT, "w11term-syscall-capture", mode,
         str(seconds), str(MIB), "128", "all", directory, program, *plan, job, *args,
     ]
+
+
+def missing_strace():
+    with tempfile.TemporaryDirectory(prefix="w11term-no-strace-") as tmp:
+        tools = Path(tmp)
+        (tools / "uname").symlink_to(shutil.which("uname"))
+        (tools / "apt-get").symlink_to("/bin/false")
+        release = tools / "os-release"
+        release.write_text('ID="debian"\n')
+        script = SCRIPT.replace("/usr/sbin:/usr/bin:/sbin:/bin", tmp).replace(
+            "/etc/os-release", str(release)
+        )
+        for suffix, target in (("", "/bin/true"), ("-pid", str(os.getpid()))):
+            for mode in ("inspect", "capture"):
+                cmd = command(mode + suffix, "", target, [])
+                cmd[2] = script
+                result = subprocess.run(cmd, capture_output=True, timeout=5)
+                if mode == "inspect":
+                    expected = f"w11term-strace-unavailable-v1\tdebian\tapt-get\t{os.geteuid()}\n"
+                    assert result.returncode == 0 and result.stdout == expected.encode(), result
+                else:
+                    assert result.returncode == 2 and not result.stdout, result
+                    assert b"Syscall capture requires strace." in result.stderr, result
 
 
 def read_line(process):
@@ -240,5 +267,6 @@ else:
 
 
 if __name__ == "__main__":
+    missing_strace()
     smoke()
     attach_smoke()

@@ -9,6 +9,8 @@
 
 ## Capture Linux syscalls
 
+If review finds that `strace` is missing, **Copy strace install command** copies a suggestion for the selected SSH host. Review and run it in your shell, then choose **Review syscall capture** again. This works for both new commands and running processes. On an unrecognized distribution, install `strace` using the host’s package manager. Installation alone does not grant permission to trace a process.
+
 In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, choose a connected Linux SSH pane and a trace target. Review stays at the top as you scroll. The reviewed target and limits appear first, with **Trace and save…** beside Review. While tracing, the progress bar and **Stop syscall capture** stay in view.
 
 - **Attach to PID** traces a running process for 1–60 seconds. Enter its Linux process ID or use **Find Linux process** beside the PID field to search the selected SSH pane by name or number. A selection also checks the process start time at review. Select a preset and limits, then choose **Review syscall capture**. Review reads the process identity without attaching. **Trace and save…** rechecks the executable and start time before attaching. Stop, timeout, the byte limit and disconnect detach the tracer. Tracing can slow the application and record sensitive data. Linux must permit tracing the target.

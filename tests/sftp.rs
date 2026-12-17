@@ -35,6 +35,14 @@ struct Peer {
     reject: bool,
 }
 
+fn capture_probe_response(root: &Path, tool: &str, normal: impl Into<Vec<u8>>) -> Vec<u8> {
+    if fs::read_to_string(root.join("missing-diagnostic-tool")).is_ok_and(|missing| missing == tool)
+    {
+        return format!("w11term-{tool}-unavailable-v1\tubuntu\tapt-get\t0\n").into_bytes();
+    }
+    normal.into()
+}
+
 fn trace_session_channel(root: &Path, event: &str, channel: ChannelId) -> anyhow::Result<()> {
     let trace = root.join("session-channel-trace");
     if trace.is_file() {
@@ -3413,7 +3421,7 @@ impl server::Handler for Peer {
         {
             s.channel_success(c)?;
             if args == "interfaces" {
-                s.data(c, b"1.any (Pseudo-device) [Up, Running]\n2.eth0 [Up, Running, Connected]\n3.lo [Up, Running, Loopback]\nroute eth0\n".as_slice())?;
+                s.data(c, capture_probe_response(&self.root, "tcpdump", "1.any (Pseudo-device) [Up, Running]\n2.eth0 [Up, Running, Connected]\n3.lo [Up, Running, Loopback]\nroute eth0\n"))?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
                 s.close(c)?;
@@ -3424,7 +3432,11 @@ impl server::Handler for Peer {
                 }
                 s.data(
                     c,
-                    b"w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n".to_vec(),
+                    capture_probe_response(
+                        &self.root,
+                        "tcpdump",
+                        "w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n",
+                    ),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
@@ -3494,8 +3506,11 @@ impl server::Handler for Peer {
                 };
                 s.data(
                     c,
-                    format!("w11term-syscall-plan-v1\t/home/test\t/bin/sh\t{identity}\n")
-                        .into_bytes(),
+                    capture_probe_response(
+                        &self.root,
+                        "strace",
+                        format!("w11term-syscall-plan-v1\t/home/test\t/bin/sh\t{identity}\n"),
+                    ),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
@@ -3625,7 +3640,11 @@ impl server::Handler for Peer {
                         .unwrap_or(800);
                     s.data(
                         c,
-                        format!("w11term-cpu-profile-v1\t{ticks}\td29ya2Vy\n").into_bytes(),
+                        capture_probe_response(
+                            &self.root,
+                            "perf",
+                            format!("w11term-cpu-profile-v1\t{ticks}\td29ya2Vy\n"),
+                        ),
                     )?;
                     s.exit_status_request(c, 0)?;
                 }

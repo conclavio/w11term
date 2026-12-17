@@ -13,7 +13,7 @@ use w11term::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
         PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPair,
         PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketCaptureInterfaces,
-        PacketCapturePlan, PacketConversationEndpoints, ip_protocol_label,
+        PacketCapturePlan, PacketConversationEndpoints, ToolUnavailable, ip_protocol_label,
         open_capture_comparison_in_wireshark, open_capture_in_wireshark,
         open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
         verify_packet_capture_report,
@@ -53,10 +53,11 @@ pub enum Action {
     EditReview,
     Edit(Field, String),
     ListInterfaces,
+    CopyTcpdumpInstall(flame_graph::Connection),
     Interfaces(
         Arc<()>,
         flame_graph::Connection,
-        Result<PacketCaptureInterfaces, String>,
+        anyhow::Result<PacketCaptureInterfaces>,
     ),
     SelectInterface(flame_graph::Connection, String),
     SelectSavedInterface(PathBuf, usize),
@@ -116,6 +117,7 @@ pub enum ComparisonHistory {
 
 pub enum Outcome {
     Reviewed(u64, Box<PacketCapturePlan>),
+    TcpdumpMissing(flame_graph::Connection, ToolUnavailable),
     Destination(PathBuf),
     Saved(PacketCapture),
     ReportSaved(PathBuf, anyhow::Result<()>),
@@ -328,6 +330,7 @@ pub(super) struct Panel {
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
     discovery: Option<Arc<()>>,
+    tcpdump_missing: Option<(flame_graph::Connection, ToolUnavailable)>,
     scroll_revision: u64,
     review: Option<Review>,
     loaded: Option<LoadedCapture>,
@@ -513,6 +516,7 @@ impl Panel {
     fn begin(&mut self, status: &str) -> Arc<()> {
         let ticket = Arc::new(());
         self.discovery = None;
+        self.tcpdump_missing = None;
         self.pending = Some(ticket.clone());
         self.status = Some(status.into());
         ticket
@@ -577,6 +581,34 @@ impl Panel {
                 self.status = Some(format!("Invalid recorded capture settings: {error:#}"))
             }
         }
+    }
+
+    fn missing_tcpdump(&mut self, source: flame_graph::Connection, help: ToolUnavailable) {
+        self.status = None;
+        self.wireshark_missing = false;
+        self.tcpdump_missing = Some((source, help));
+        if self
+            .interfaces
+            .as_ref()
+            .is_some_and(|(bound, _)| *bound == source)
+        {
+            self.interfaces = None;
+        }
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.matches(Some(source)))
+        {
+            self.review = None;
+        }
+    }
+
+    fn tcpdump_help(
+        &self,
+        active: Option<flame_graph::Connection>,
+    ) -> Option<(flame_graph::Connection, ToolUnavailable)> {
+        self.tcpdump_missing
+            .filter(|(source, _)| Some(*source) == active)
     }
 
     fn install_interfaces(
@@ -1247,6 +1279,14 @@ impl Panel {
         }
         if show_help {
             bar.push(wireshark_help(ctx));
+        } else if let Some((source, help)) = self.tcpdump_help(active) {
+            bar.push(text("tcpdump-missing", help.to_string()));
+            bar.push(KeyedView::new(
+                "copy-tcpdump-install",
+                Button::new()
+                    .on_click(ctx.callback(move |_| message(Action::CopyTcpdumpInstall(source))))
+                    .content("Copy tcpdump install command"),
+            ));
         } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
         } else if self.stop.is_none() && self.status.is_none() {
@@ -1569,6 +1609,7 @@ impl TerminalApp {
         });
         panel.discovery = None;
         panel.interfaces = None;
+        panel.tcpdump_missing = None;
         panel.review = None;
         panel.repeat_draft = None;
         panel.comparison = None;
@@ -1604,11 +1645,14 @@ impl TerminalApp {
                 {
                     match result {
                         Ok(list) => panel.install_interfaces(source, list),
-                        Err(error) => {
-                            panel.status = Some(format!(
-                                "Interface discovery failed. Enter a name manually or retry. {error}"
-                            ))
-                        }
+                        Err(error) => match error.downcast::<ToolUnavailable>() {
+                            Ok(help) => panel.missing_tcpdump(source, help),
+                            Err(error) => {
+                                panel.status = Some(format!(
+                                    "Interface discovery failed. Enter a name manually or retry. {error:#}"
+                                ))
+                            }
+                        },
                     }
                 }
             }
@@ -1698,6 +1742,16 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::ListInterfaces if panel.discovery.is_none() => self.list_packet_interfaces(ctx),
+            Action::CopyTcpdumpInstall(source) => {
+                if let Some((bound, help)) = panel.tcpdump_help(active)
+                    && source == bound
+                {
+                    panel.status = Some(match w11term::clipboard::write(&help.install_command()) {
+                        Ok(()) => "Copied the tcpdump install command. Nothing was run.".into(),
+                        Err(error) => format!("Could not copy the install command. {error}"),
+                    });
+                }
+            }
             Action::SelectInterface(source, name) if active == Some(source) => {
                 if (panel.inputs.interface != name || !panel.can_review_from(active))
                     && panel.interfaces.as_ref().is_some_and(|(bound, list)| {
@@ -2023,6 +2077,8 @@ impl TerminalApp {
     }
 
     fn list_packet_interfaces(&mut self, ctx: &ComponentContext<Self>) {
+        self.packet_capture.tcpdump_missing = None;
+        self.packet_capture.status = None;
         let result = (|| -> anyhow::Result<_> {
             let session = self
                 .triage_session()
@@ -2047,13 +2103,11 @@ impl TerminalApp {
         let rejected = message(Action::Interfaces(
             ticket.clone(),
             source,
-            Err("Worker unavailable".into()),
+            Err(anyhow::anyhow!("Worker unavailable")),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = target
-                    .list_packet_interfaces_blocking()
-                    .map_err(|error| format!("{error:#}"));
+                let result = target.list_packet_interfaces_blocking();
                 message(Action::Interfaces(ticket, source, result))
             },
             rejected,
@@ -2066,20 +2120,21 @@ impl TerminalApp {
                 .triage_session()
                 .context("Select a connected Linux SSH pane")?;
             let target = session.triage_target()?;
+            let source = flame_graph::Connection {
+                pane: session.pane_id,
+                generation: target.connection_generation(),
+            };
             anyhow::ensure!(
-                self.packet_capture
-                    .can_review_from(Some(flame_graph::Connection {
-                        pane: session.pane_id,
-                        generation: target.connection_generation(),
-                    })),
+                self.packet_capture.can_review_from(Some(source)),
                 "{}",
                 self.packet_capture.source_hint()
             );
-            Ok((session.pane_id, target, options))
+            Ok((source, target, options))
         });
         let panel = &mut self.packet_capture;
         panel.review = None;
-        let (pane, target, options) = match result {
+        panel.tcpdump_missing = None;
+        let (source, target, options) = match result {
             Ok(review) => review,
             Err(error) => {
                 panel.status = Some(format!("{error:#}"));
@@ -2089,9 +2144,12 @@ impl TerminalApp {
         let ticket = panel.begin("Reviewing the packet capture…");
         let namespace = panel.network_namespace();
         work(ctx, ticket, move || {
-            target
-                .preview_scoped_packet_capture_blocking(options, namespace)
-                .map(|plan| Some(Outcome::Reviewed(pane, Box::new(plan))))
+            match target.preview_scoped_packet_capture_blocking(options, namespace) {
+                Ok(plan) => Ok(Some(Outcome::Reviewed(source.pane, Box::new(plan)))),
+                Err(error) => error
+                    .downcast::<ToolUnavailable>()
+                    .map(|help| Some(Outcome::TcpdumpMissing(source, help))),
+            }
         });
     }
 
@@ -2313,6 +2371,7 @@ impl TerminalApp {
             });
         }
         match result {
+            Ok(Some(Outcome::TcpdumpMissing(source, help))) => panel.missing_tcpdump(source, help),
             Ok(Some(Outcome::Reviewed(pane, plan))) => {
                 panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
                 panel.review = Some(Review { pane, plan: *plan })

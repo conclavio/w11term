@@ -1,4 +1,5 @@
 # w11term-syscall-capture-v1
+# w11term-tool-probe
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 unset CDPATH
@@ -10,6 +11,9 @@ shift 2
 
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 [[ $(uname -s) == Linux ]] || fail 'Syscall capture requires Linux.'
+if [[ $mode == inspect || $mode == inspect-pid ]] && ! command -v strace >/dev/null; then
+    report_unavailable strace
+fi
 for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail getent rm; do
     command -v "$tool" >/dev/null || fail "Syscall capture requires $tool."
 done

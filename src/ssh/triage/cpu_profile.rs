@@ -18,6 +18,8 @@ use std::{
 
 const SUPERVISOR: &str = include_str!("cpu-profile-supervisor.sh");
 const WORKER: &str = concat!(
+    include_str!("tool-probe.sh"),
+    "\n",
     include_str!("cpu-perf-data.sh"),
     include_str!("cpu-profile-worker.sh")
 );
@@ -34,12 +36,10 @@ const PROBE_SECONDS: u64 = 4;
 const END_MARKER: &[u8] = b"\nw11term-cpu-profile-end\n";
 const STOP_MARKER: &[u8] = b"w11term-cpu-profile-stopped-v1\n";
 pub(crate) mod launch;
-mod perf;
 mod raw;
 mod report;
 mod settings;
 pub use launch::CpuWorkloadOutcome;
-pub use perf::PerfUnavailable;
 pub use raw::PerfDataArtifact;
 pub use report::{
     Artifact as CpuProfileReportArtifact, CpuProfileCaptureReport,
@@ -192,7 +192,7 @@ impl Target {
                 PROCESS_WIRE_BYTES,
             )
             .await?;
-        perf::check_review(&bytes)?;
+        super::tool_help::check_review(&bytes, super::tool_help::Tool::Perf)?;
         let (ticks, name, remainder) = process_header(&bytes)?;
         ensure!(
             remainder.is_empty(),

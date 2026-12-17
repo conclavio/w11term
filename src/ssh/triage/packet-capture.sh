@@ -1,4 +1,5 @@
 # w11term-packet-capture-v1
+# w11term-tool-probe
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 unset CDPATH
@@ -10,7 +11,12 @@ fail() {
 }
 [[ $(uname -s) == Linux ]] || fail 'Packet capture requires Linux.'
 for tool in tcpdump timeout; do
-    command -v "$tool" >/dev/null || fail "Packet capture requires $tool."
+    if ! command -v "$tool" >/dev/null; then
+        if [[ $tool == tcpdump && ( $mode == interfaces || $mode == inspect ) ]]; then
+            report_unavailable tcpdump
+        fi
+        fail "Packet capture requires $tool."
+    fi
 done
 if [[ $mode == interfaces ]]; then
     timeout -k 1s 4s tcpdump -D
