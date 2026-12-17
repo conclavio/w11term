@@ -53,7 +53,9 @@ The `proc-cpu-v1` header in the saved stdout gives ticks per second, the start a
 
 In a live report, select a missing utility and choose **Check installation options**. w11term checks the original SSH connection on demand and offers a command for just that package when it recognizes the distribution. Shells sharing the connection can see the results and use **Check again** to refresh availability without changing the recorded samples. Reopened files and separate logins have no installation action.
 
-Choose **Insert** to [place the command at the selected shell’s prompt](diagnostics.md#check-diagnostic-tools) for review or use the copy icon. The command result stays with that shell. To inspect, trace or profile a process from the report, return to the shell that collected it.
+Choose **Insert** to [place the command at the selected shell’s prompt](diagnostics.md#check-diagnostic-tools) for review or use the copy icon. The command result stays with that shell.
+
+To inspect, trace or profile a process after switching panes, choose **Return to source pane** above the report. This selects the original SSH shell and keeps the report and selected sample in place. If the shell closed or reconnected, the report stays readable. Run a new collection to use live process actions on a new connection.
 
 ## Compare two reports
 

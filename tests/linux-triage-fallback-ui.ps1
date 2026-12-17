@@ -19,6 +19,13 @@ function Wait-InstallCheck {
     }
 }
 
+function Wait-TriageReturnLink {
+    Wait-Until 'a link back to the shell that collected the report' {
+        $link = Find-Element $returnLink
+        if ($link -and $link.Current.IsEnabled) { $link }
+    }
+}
+
 function Assert-ToolIsolation([string]$PaneName) {
     $null = Wait-Until "SSH installation help and live inspection are unavailable on the $PaneName" {
         $link = Find-Element $checkName
@@ -34,6 +41,8 @@ try {
     $window = Wait-InputWindow
     $local = (Control @('list')).sessions[0].id
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $returnLink = "Return to triage source pane $remote"
+    $mpstatEvidence = "Fallback stdout${dot}Two /proc/stat snapshots about 2 seconds apart"
     Wait-Focus $remote
     $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
     Run-Palette 'Linux performance triage'
@@ -73,7 +82,7 @@ try {
     $null = Select-NativeComboItem 'Triage samples' "mpstat${dot}Utility missing${dot}/proc/stat" -Close
     $null = Wait-Until 'both CPU snapshots appear alongside the original mpstat failure' {
         $labels = Get-NativeTextLabels
-        ($labels -contains "Fallback stdout${dot}Two /proc/stat snapshots about 2 seconds apart") -and
+        ($labels -contains $mpstatEvidence) -and
         ($labels -contains "Utility missing${dot}Exit 127") -and
         ($labels -match 'mpstat: command not found') -and
         ($labels -match '(?s)cpu0 1 0 0 1 0 0 0 0 0 0.*cpu0 4 0 0 2 0 0 0 0 0 0')
@@ -146,11 +155,12 @@ try {
             (Find-Element "Utility missing${dot}Exit 127") -and
             ([IO.File]::ReadAllText($inventory) -split '\s+' -contains 'mpstat')
     }
-    $null = Control @('focus-pane','--pane',"$remote")
+    Invoke-Button (Wait-TriageReturnLink)
     Wait-Focus $remote
-    $null = Wait-Until 'the original shell shows the sibling recheck and restores live process actions' {
+    $null = Wait-Until 'returning to the original shell keeps mpstat selected and restores live process actions' {
         $inspection = Find-Element $inspect $button
         $inspection -and $inspection.Current.IsEnabled -and (Find-Element $available) -and
+            (Find-Element $mpstatEvidence) -and !(Find-Element $returnLink) -and
             !(Find-Element $sysstat $button) -and !(Find-Element $insert $button)
     }
     # A matching name and PID are insufficient when the new process also
@@ -194,10 +204,28 @@ try {
     Invoke-Button (Wait-Until 'return from live process inspection' { Find-Element 'Back to Linux triage' $button })
     $null = Wait-Until 'the same report and selected mpstat sample return without another collection' {
         (Find-Element $process $button) -and (Find-Element $inspect $button) -and
-            (Find-Element "Fallback stdout${dot}Two /proc/stat snapshots about 2 seconds apart") -and
+            (Find-Element $mpstatEvidence) -and
             !(Find-Element 'Run triage' $button) -and !(Find-Element 'Inspect process memory' $button)
     }
     Wait-Focus $remote
+    # A sibling still owns the transport after the source shell is closed.
+    $probes = @((Get-Content -LiteralPath $trace) -match '^probe ').Count
+    [IO.File]::WriteAllText($inventory, 'no further checks')
+    $null = Control @('focus-pane','--pane',"$sibling")
+    Wait-Focus $sibling
+    $null = Wait-TriageReturnLink
+    $null = Control @('close-pane','--pane',"$remote")
+    Wait-Focus $sibling
+    $null = Wait-Until 'closing the source leaves the report readable without a live process target' {
+        $inspection = Find-Element $inspect $button
+        $inspection -and !$inspection.Current.IsEnabled -and !(Find-Element $returnLink) -and
+            (Find-Element 'The shell that collected this report is no longer connected.') -and
+            (Find-Element $mpstatEvidence) -and (Find-Element "Utility missing${dot}Exit 127")
+    }
+    if (@((Get-Content -LiteralPath $trace) -match '^probe ').Count -ne $probes -or
+        [IO.File]::ReadAllText($inventory) -cne 'no further checks') {
+        throw 'Leaving or closing the source shell triggered an unexpected SSH probe'
+    }
 } finally {
     Close-FixtureApp $app
 }

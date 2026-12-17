@@ -72,6 +72,7 @@ pub enum Action {
     Lookup(NonZeroU32, Weak<TriageReport>, trace::Destination),
     LookupReady(Arc<()>, NonZeroU32, trace::Destination, Result<u64, String>),
     ReturnFromTrace(TabId),
+    ReturnToSource(Weak<TriageReport>, u64),
     OpenRouter,
     OpenRouterComparison,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -82,6 +83,12 @@ pub struct LiveReport {
     connection: Connection,
     started: Instant,
     transport: u64,
+}
+
+impl LiveReport {
+    fn matches(self, connection: Connection, transport: u64) -> bool {
+        self.connection == connection && self.transport == transport
+    }
 }
 
 pub enum Outcome {
@@ -362,6 +369,7 @@ impl Panel {
         export_idle: bool,
         attachments: (View, Option<View>),
         tool_help: Option<KeyedView>,
+        source_link: Option<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
@@ -575,6 +583,7 @@ impl Panel {
                 }
             }
             (None, Some(Content::Report { report, .. }), None) => {
+                fields.extend(source_link);
                 fields.push(KeyedView::new(
                     "compare-report",
                     StackPanel::new()
@@ -841,7 +850,7 @@ impl Panel {
                     "Select a row to profile CPU. Use the icons to inspect the process or trace syscalls.",
                 )
             } else {
-                "Select the original SSH connection to inspect, profile or trace a process."
+                "Live process actions require the shell that collected this report."
             },
         ));
         fields.push(KeyedView::new(
@@ -1023,6 +1032,48 @@ impl TerminalApp {
         Some(&live.session)
     }
 
+    fn triage_origin_tab(&self, origin: LiveReport) -> Option<TabId> {
+        let tab = self.tab_for_pane(origin.connection.pane)?;
+        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let connection = Connection {
+            pane: live.session.pane_id,
+            generation: live.session.health_connection_generation()?,
+        };
+        let link = live.session.ssh_connection_at(connection.generation)?;
+        origin
+            .matches(connection, link.transport_id())
+            .then_some(tab)
+    }
+
+    fn triage_source_link(&self, ctx: &ViewContext<Self>) -> Option<KeyedView> {
+        let (report, _, _) = self.triage.report_selection()?;
+        let origin = self.triage.profile_source?;
+        let Some(tab) = self.triage_origin_tab(origin) else {
+            return Some(detail(
+                "source-pane",
+                "The shell that collected this report is no longer connected.",
+            ));
+        };
+        if self.tabs.active_id() == Some(tab) {
+            return None;
+        }
+        let pane = origin.connection.pane;
+        let epoch = self.selection_epoch;
+        let report = Arc::downgrade(report);
+        Some(KeyedView::new(
+            "source-pane",
+            HyperlinkButton::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .automation_name(format!("Return to triage source pane {pane}"))
+                .on_click(
+                    ctx.callback(move |_| message(Action::ReturnToSource(report.clone(), epoch))),
+                )
+                .content(format!("Return to source pane {pane}")),
+        ))
+    }
+
     pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let active = self.profile_connection();
         let width = if self.triage.comparison.is_some() {
@@ -1038,6 +1089,7 @@ impl TerminalApp {
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
                 self.triage_tool_help(ctx),
+                self.triage_source_link(ctx),
                 ctx,
             )
         };
@@ -1054,6 +1106,25 @@ impl TerminalApp {
     }
 
     pub(super) fn triage_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReturnToSource(owner, epoch) = action {
+            // Revalidate at click time. A queued link must not redirect the user
+            // after a pane switch, a reconnect, or a different report opening.
+            if epoch == self.selection_epoch
+                && self.picker.is_none()
+                && self.switcher.is_none()
+                && self.can_open_window_dialog()
+                && let Some((report, _, _)) = self.triage.report_selection()
+                && owner.ptr_eq(&Arc::downgrade(report))
+                && let Some(origin) = self.triage.profile_source
+                && let Some(tab) = self.triage_origin_tab(origin)
+                && self.tabs.active_id() != Some(tab)
+                && self.tabs.select(tab)
+            {
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
+            return;
+        }
         if let Action::ReturnFromTrace(viewer) = action {
             self.resume_triage_from_trace(viewer, ctx);
             return;
@@ -1760,6 +1831,35 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_return_requires_the_original_pane_generation_and_transport() {
+        let connection = Connection {
+            pane: 8,
+            generation: 3,
+        };
+        let origin = LiveReport {
+            connection,
+            started: Instant::now(),
+            transport: 17,
+        };
+        assert!(origin.matches(connection, 17));
+        assert!(!origin.matches(
+            Connection {
+                pane: 9,
+                ..connection
+            },
+            17
+        ));
+        assert!(!origin.matches(
+            Connection {
+                generation: 4,
+                ..connection
+            },
+            17
+        ));
+        assert!(!origin.matches(connection, 18));
+    }
 
     #[test]
     fn stream_selection_and_run_require_the_current_idle_review() {
