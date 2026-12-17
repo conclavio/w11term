@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::diagnostics::install::{Location, Offer};
 use crate::app::flame_graph::Connection;
 use std::{num::NonZeroU32, path::PathBuf};
 use w11term::{
@@ -39,7 +40,6 @@ pub enum Action {
     Preset(TabId, usize),
     SettingsFile(TabId, SettingsFile),
     Review(TabId),
-    CopyStraceInstall(TabId, Connection),
     Choose(TabId),
     Stop(TabId),
     Ready(TabId, Arc<()>, Result<Option<Outcome>, String>),
@@ -56,7 +56,7 @@ pub enum Outcome {
 
 pub enum Review {
     Ready(Connection, Box<SyscallCapturePlan>),
-    MissingStrace(Connection, ToolUnavailable),
+    MissingStrace(Offer),
 }
 
 #[derive(PartialEq, Eq)]
@@ -406,18 +406,6 @@ impl TerminalApp {
                 }
             }
             Action::Review(tab) => self.review_syscall_capture(tab, ctx),
-            Action::CopyStraceInstall(tab, source) => {
-                if self.active_syscall_capture(tab)
-                    && self.target_for_syscall_capture(source).is_ok()
-                    && let Some(page) = self.syscall_capture_input(tab)
-                    && let Some(help) = page.capture.strace_help(source)
-                {
-                    page.status = Some(match w11term::clipboard::write(&help.install_command()) {
-                        Ok(()) => "Copied the strace install command. Nothing was run.".into(),
-                        Err(error) => format!("Could not copy the install command. {error}"),
-                    });
-                }
-            }
             Action::SettingsFile(tab, choice) => self.syscall_settings_file(tab, choice, ctx),
             Action::Choose(tab) => self.choose_syscall_destination(tab, ctx),
             Action::Stop(tab) => {
@@ -546,6 +534,26 @@ impl TerminalApp {
     fn syscall_capture_input(&mut self, tab: TabId) -> Option<&mut PageState> {
         self.syscall_capture_page(tab)
             .filter(|page| page.capture.open && page.pending.is_none())
+    }
+
+    pub(in crate::app) fn strace_install_offer(
+        &mut self,
+        tab: TabId,
+        source: Connection,
+    ) -> Option<&mut Offer> {
+        if !self.active_syscall_capture(tab) {
+            return None;
+        }
+        self.target_for_syscall_capture(source).ok()?;
+        let capture = &mut self.syscall_capture_input(tab)?.capture;
+        match capture.review.as_mut()? {
+            Review::MissingStrace(offer)
+                if offer.source == source && capture.source == Some(source) =>
+            {
+                Some(offer)
+            }
+            _ => None,
+        }
     }
 
     fn syscall_settings_file(
@@ -691,7 +699,9 @@ impl TerminalApp {
                 Ok(plan) => plan,
                 Err(error) => {
                     let help = error.downcast::<ToolUnavailable>()?;
-                    return Ok(Some(Outcome::Reviewed(Review::MissingStrace(source, help))));
+                    return Ok(Some(Outcome::Reviewed(Review::MissingStrace(
+                        Offer::capture(source, help),
+                    ))));
                 }
             };
             if let Some((pid, started)) = expected {
@@ -872,17 +882,6 @@ pub(super) fn outcome_label(stop_reason: &str, exit_status: Option<u8>) -> Strin
 }
 
 impl ViewState {
-    fn strace_help(&self, selected: Connection) -> Option<ToolUnavailable> {
-        match &self.review {
-            Some(Review::MissingStrace(source, help))
-                if *source == selected && self.source == Some(selected) =>
-            {
-                Some(*help)
-            }
-            _ => None,
-        }
-    }
-
     fn pin_process(&mut self, source: Connection, pid: NonZeroU32, started: u64) {
         self.open = true;
         self.source = Some(source);
@@ -1196,17 +1195,12 @@ impl ViewState {
         let mut body = Vec::new();
         if idle
             && selected.is_some()
-            && let Some(source) = self.source
-            && let Some(help) = self.strace_help(source)
+            && let Some(Review::MissingStrace(offer)) = &self.review
+            && self.source == Some(offer.source)
         {
-            body.push(text("missing-strace", help.to_string()));
             body.push(KeyedView::new(
-                "copy-strace-install",
-                Button::new()
-                    .on_click(
-                        ctx.callback(move |_| message(Action::CopyStraceInstall(tab, source))),
-                    )
-                    .content("Copy strace install command"),
+                "strace-install",
+                offer.view(Location::Strace(tab), ctx),
             ));
         }
         if let Some(Review::Ready(source, plan)) = &self.review {

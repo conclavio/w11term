@@ -1,4 +1,4 @@
-//! Copy-only install suggestions. The remote replies identify the OS, package
+//! Local install suggestions. The remote replies identify the OS, package
 //! manager and effective UID. Every word of the command comes from local code.
 use anyhow::{Result, bail, ensure};
 use std::fmt;

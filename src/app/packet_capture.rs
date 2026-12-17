@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::openrouter_assistance::packets::Origin as PacketOrigin;
 use chrono::{DateTime, Local, TimeZone};
+use diagnostics::install::{Location, Offer};
 use std::{
     num::NonZeroU64,
     ops::{Range, RangeInclusive},
@@ -53,7 +54,6 @@ pub enum Action {
     EditReview,
     Edit(Field, String),
     ListInterfaces,
-    CopyTcpdumpInstall(flame_graph::Connection),
     Interfaces(
         Arc<()>,
         flame_graph::Connection,
@@ -330,7 +330,7 @@ pub(super) struct Panel {
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
     discovery: Option<Arc<()>>,
-    tcpdump_missing: Option<(flame_graph::Connection, ToolUnavailable)>,
+    tcpdump_missing: Option<Offer>,
     scroll_revision: u64,
     review: Option<Review>,
     loaded: Option<LoadedCapture>,
@@ -586,7 +586,7 @@ impl Panel {
     fn missing_tcpdump(&mut self, source: flame_graph::Connection, help: ToolUnavailable) {
         self.status = None;
         self.wireshark_missing = false;
-        self.tcpdump_missing = Some((source, help));
+        self.tcpdump_missing = Some(Offer::capture(source, help));
         if self
             .interfaces
             .as_ref()
@@ -601,14 +601,6 @@ impl Panel {
         {
             self.review = None;
         }
-    }
-
-    fn tcpdump_help(
-        &self,
-        active: Option<flame_graph::Connection>,
-    ) -> Option<(flame_graph::Connection, ToolUnavailable)> {
-        self.tcpdump_missing
-            .filter(|(source, _)| Some(*source) == active)
     }
 
     fn install_interfaces(
@@ -1279,13 +1271,13 @@ impl Panel {
         }
         if show_help {
             bar.push(wireshark_help(ctx));
-        } else if let Some((source, help)) = self.tcpdump_help(active) {
-            bar.push(text("tcpdump-missing", help.to_string()));
+        } else if idle
+            && let Some(offer) = &self.tcpdump_missing
+            && Some(offer.source) == active
+        {
             bar.push(KeyedView::new(
-                "copy-tcpdump-install",
-                Button::new()
-                    .on_click(ctx.callback(move |_| message(Action::CopyTcpdumpInstall(source))))
-                    .content("Copy tcpdump install command"),
+                "tcpdump-install",
+                offer.view(Location::Tcpdump, ctx),
             ));
         } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
@@ -1700,6 +1692,22 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn tcpdump_install_offer(&mut self) -> Option<&mut Offer> {
+        let active = self.profile_connection()?;
+        let panel = &mut self.packet_capture;
+        if !panel.open
+            || panel.pending.is_some()
+            || panel.wireshark_missing
+            || panel.comparison.is_some()
+        {
+            return None;
+        }
+        panel
+            .tcpdump_missing
+            .as_mut()
+            .filter(|offer| offer.source == active)
+    }
+
     fn packet_capture_input(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
@@ -1742,16 +1750,6 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::ListInterfaces if panel.discovery.is_none() => self.list_packet_interfaces(ctx),
-            Action::CopyTcpdumpInstall(source) => {
-                if let Some((bound, help)) = panel.tcpdump_help(active)
-                    && source == bound
-                {
-                    panel.status = Some(match w11term::clipboard::write(&help.install_command()) {
-                        Ok(()) => "Copied the tcpdump install command. Nothing was run.".into(),
-                        Err(error) => format!("Could not copy the install command. {error}"),
-                    });
-                }
-            }
             Action::SelectInterface(source, name) if active == Some(source) => {
                 if (panel.inputs.interface != name || !panel.can_review_from(active))
                     && panel.interfaces.as_ref().is_some_and(|(bound, list)| {

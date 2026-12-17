@@ -9,7 +9,7 @@
 
 ## Capture Linux syscalls
 
-If review finds that `strace` is missing, **Copy strace install command** copies a suggestion for the selected SSH host. Review and run it in your shell, then choose **Review syscall capture** again. This works for both new commands and running processes. On an unrecognized distribution, install `strace` using the host’s package manager. Installation alone does not grant permission to trace a process.
+If review finds that `strace` is missing, choose **Insert** to [place the suggested command at the selected SSH prompt](diagnostics.md#check-diagnostic-tools) or use the copy icon. Review and run it in your shell, then choose **Review syscall capture** again. This works for both new commands and running processes. On an unrecognized distribution, install `strace` using the host’s package manager. Installation alone does not grant permission to trace a process.
 
 In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, choose a connected Linux SSH pane and a trace target. Review stays at the top as you scroll. The reviewed target and limits appear first, with **Trace and save…** beside Review. While tracing, the progress bar and **Stop syscall capture** stay in view.
 

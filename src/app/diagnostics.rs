@@ -10,6 +10,7 @@ mod capture_clock;
 mod deployment_package;
 pub(super) use capture_clock::progress as capture_progress;
 mod files;
+pub(super) mod install;
 mod search;
 mod tools;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
@@ -28,6 +29,7 @@ pub enum Action {
     Open,
     Close,
     Tools(tools::Action),
+    Install(install::Action),
     ResumeScratchpad(TabId, u64, Arc<()>),
     Recent(Arc<Entry>, RecentAction),
     RecentReady(Result<Catalog, String>),
@@ -882,6 +884,7 @@ impl TerminalApp {
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Tools(action) => self.diagnostic_tool_action(action, ctx),
+            Action::Install(action) => self.diagnostic_install_action(action, ctx),
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
             Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
             Action::ResumeScratchpad(id, epoch, ticket)

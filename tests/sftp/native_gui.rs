@@ -4,6 +4,8 @@ mod drive;
 use drive::{drive_gui, drive_mixed_gui};
 #[path = "agent_key_ui.rs"]
 mod agent_key_ui;
+#[path = "diagnostic_insert.rs"]
+mod diagnostic_insert;
 #[path = "docker_unavailable.rs"]
 mod docker_unavailable;
 #[path = "mixed_drop_ui.rs"]
@@ -45,7 +47,7 @@ fn native_saved_docker_usage_opens_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "checks copy-only missing-tool guidance and retry on a live SSH connection"]
+#[ignore = "checks missing-tool guidance and retry on a live SSH connection"]
 async fn native_diagnostic_tool_help_is_bound_to_the_reviewed_ssh_pane() {
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =

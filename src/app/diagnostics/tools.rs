@@ -2,6 +2,7 @@
 //! the drawer, or show an earlier SSH generation's suggestions on a new one.
 use super::*;
 use flame_graph::Connection;
+use install::{Location, Offer};
 use std::sync::Weak;
 use w11term::ssh::{DiagnosticTools, TriageReport, TriageSampleStatus};
 
@@ -25,14 +26,13 @@ impl Source {
 pub enum Action {
     Check(Source),
     Finished(Arc<()>, Result<DiagnosticTools, String>),
-    Copy(Arc<()>, usize),
 }
 
 pub(super) struct Check {
     source: Source,
     ticket: Arc<()>,
     result: Option<Result<DiagnosticTools, String>>,
-    status: Option<(usize, String)>,
+    offers: Vec<Offer>,
 }
 
 fn message(action: Action) -> Message {
@@ -90,44 +90,21 @@ impl Check {
                 ));
             }
         }
-        for (index, command) in report.install_commands.iter().enumerate() {
+        for (index, offer) in self.offers.iter().enumerate() {
             if selected.is_some_and(|wanted| wanted != index) {
                 continue;
             }
-            let ticket = self.ticket.clone();
-            let label = format!("Copy {command}");
             rows.push(KeyedView::new(
                 format!("install-{index}"),
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(6.0)
-                    .children((
-                        TextBlock::new()
-                            .text(command)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new()
-                            .grid_column(1)
-                            .style(ButtonStyle::Subtle)
-                            .automation_name(&label)
-                            .on_click(
-                                ctx.callback(move |_| message(Action::Copy(ticket.clone(), index))),
-                            )
-                            .content(
-                                FontIcon::new()
-                                    .glyph("\u{e8c8}")
-                                    .tooltip_with(title_tools::below(&label)),
-                            ),
-                    )),
+                offer.view(Location::Tools(index), ctx),
             ));
         }
-        let detail = match &self.status {
-            Some((index, text)) if selected.is_none_or(|wanted| wanted == *index) => text.as_str(),
-            _ if !report.install_commands.is_empty() => {
-                "Copy a command to review in your shell. Nothing is installed automatically."
-            }
-            _ if report.missing.is_empty() => "Capture permissions are checked separately.",
-            _ => "Check the host’s packages and PATH. No matching install command is available.",
+        let detail = if !self.offers.is_empty() {
+            "Insert puts the command at a fresh SSH prompt. You press Enter to run it."
+        } else if report.missing.is_empty() {
+            "Capture permissions are checked separately."
+        } else {
+            "Check the host’s packages and PATH. No matching install command is available."
         };
         rows.push(KeyedView::new("detail", note(detail)));
         StackPanel::new().spacing(4.0).keyed_children(rows)
@@ -240,6 +217,18 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn diagnostic_tool_offer(&mut self, index: usize) -> Option<&mut Offer> {
+        let (current, tool) = self.active_tools()?;
+        let check = self.diagnostics_recent.tools.as_mut()?;
+        let report = check.result.as_ref()?.as_ref().ok()?;
+        if !check.source.matches(&current)
+            || tool.is_some_and(|name| report.install_index(name) != Some(index))
+        {
+            return None;
+        }
+        check.offers.get_mut(index)
+    }
+
     pub(super) fn diagnostic_tool_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !self.diagnostics_open && !self.triage.open {
             return;
@@ -273,7 +262,7 @@ impl TerminalApp {
                     source,
                     ticket: ticket.clone(),
                     result: None,
-                    status: None,
+                    offers: Vec::new(),
                 });
                 let rejected = message(Action::Finished(
                     ticket.clone(),
@@ -293,25 +282,14 @@ impl TerminalApp {
                 if let Some(check) = &mut self.diagnostics_recent.tools
                     && Arc::ptr_eq(&ticket, &check.ticket)
                 {
+                    if let Ok(report) = &result {
+                        check.offers = report
+                            .install_commands
+                            .iter()
+                            .map(|line| Offer::new(check.source.connection, line))
+                            .collect();
+                    }
                     check.result = Some(result);
-                }
-            }
-            Action::Copy(ticket, index) => {
-                if let Some((current, tool)) = active
-                    && let Some(check) = &mut self.diagnostics_recent.tools
-                    && check.source.matches(&current)
-                    && Arc::ptr_eq(&ticket, &check.ticket)
-                    && let Some(Ok(report)) = &check.result
-                    && tool.is_none_or(|name| report.install_index(name) == Some(index))
-                    && let Some(command) = report.install_commands.get(index)
-                {
-                    check.status = Some((
-                        index,
-                        match w11term::clipboard::write(command) {
-                            Ok(()) => "Copied the install command. Nothing was run.".into(),
-                            Err(error) => format!("Could not copy the install command. {error}"),
-                        },
-                    ));
                 }
             }
             _ => {}
