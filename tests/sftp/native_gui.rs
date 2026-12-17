@@ -1030,6 +1030,10 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     let logs = root.join("data archive/logs");
     fs::create_dir_all(&logs).unwrap();
     fs::write(logs.join("disk-scan-note.txt"), "log directory").unwrap();
+    let working = root.join("work area");
+    fs::create_dir_all(working.join("reports")).unwrap();
+    fs::write(working.join("working-note.txt"), "working directory").unwrap();
+    fs::write(working.join("reports/run.txt"), "nested report").unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();

@@ -13,6 +13,7 @@ pub enum HistoryDirection {
 pub(super) struct FolderHistory {
     directories: VecDeque<String>,
     current: usize,
+    visit_start: usize,
     visited: VecDeque<String>,
     logs: VecDeque<String>,
     files: VecDeque<(String, PreviewKind)>,
@@ -30,6 +31,18 @@ fn reopenable(path: &str) -> bool {
 }
 
 impl FolderHistory {
+    // Files keeps its own Back/Forward history across visits. When Health
+    // opens a directory, the window Back button should only walk entries
+    // added on this visit. The next successful listing sets its start,
+    // even if REALPATH resolves to the already displayed directory.
+    pub(super) fn begin_visit(&mut self) {
+        self.visit_start = self.directories.len();
+    }
+
+    pub(super) fn has_previous_in_visit(&self) -> bool {
+        self.current > self.visit_start
+    }
+
     pub(super) fn recent_files(&self) -> impl Iterator<Item = &str> {
         self.files.iter().map(|(path, _)| path.as_str())
     }
@@ -102,10 +115,12 @@ impl FolderHistory {
             self.directories.truncate(self.current + 1);
             if self.directories.len() == HISTORY_LIMIT {
                 self.directories.pop_front();
+                self.visit_start = self.visit_start.saturating_sub(1);
             }
             self.directories.push_back(path.into());
             self.current = self.directories.len() - 1;
         }
+        self.visit_start = self.visit_start.min(self.current);
     }
 }
 

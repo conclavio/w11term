@@ -294,7 +294,11 @@ impl TerminalApp {
                 .filter(|&source| self.tabs.get(source).is_some())
                 .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
             Page::Terminal(live) if live.files.open => {
-                live.files.back_message(live.session.pane_id)
+                let pane = live.session.pane_id;
+                live.files.back_message(
+                    pane,
+                    self.files_from_health(pane, live.session.health_connection_generation()),
+                )
             }
             _ => None,
         }

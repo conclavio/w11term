@@ -1197,14 +1197,22 @@ impl TerminalApp {
         self.health.resize.close();
         self.health.open = false;
         self.file_action(action, ctx);
-        if matches!(
-            self.tabs.active().map(|tab| &tab.page),
-            Some(Page::Terminal(live)) if live.session.pane_id == source.pane && live.files.open
-        ) {
+        if let Some(id) = self.tabs.active_id()
+            && let Some(Page::Terminal(live)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            && live.session.pane_id == source.pane
+            && live.files.open
+        {
+            live.files.begin_health_visit();
             self.health.files_return = Some(source);
         } else {
             self.health.open = true;
         }
+    }
+
+    pub(super) fn files_from_health(&self, pane: u64, generation: Option<u64>) -> bool {
+        self.health
+            .files_return
+            .is_some_and(|source| source.pane == pane && generation == Some(source.generation))
     }
 
     pub(super) fn resume_health_after_files(&mut self, pane: u64, generation: Option<u64>) {

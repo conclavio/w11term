@@ -1792,7 +1792,11 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn back_message(&self, pane: u64) -> Option<Message> {
+    pub(super) fn begin_health_visit(&mut self) {
+        self.history.begin_visit();
+    }
+
+    pub(super) fn back_message(&self, pane: u64, from_health: bool) -> Option<Message> {
         if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
             return None;
         }
@@ -1803,9 +1807,10 @@ impl FileDrawer {
             FileAction::Bookmarks(pane, generation, bookmarks::Action::Back)
         } else if let Some(search) = &self.search {
             FileAction::Search(pane, generation, find::Action::Back(search.serial))
-        } else if self
-            .history_target(generation, revision, direction)
-            .is_some()
+        } else if (!from_health || self.history.has_previous_in_visit())
+            && self
+                .history_target(generation, revision, direction)
+                .is_some()
         {
             FileAction::History(pane, generation, revision, direction)
         } else if self.busy() {
@@ -6488,6 +6493,55 @@ mod tests {
                 kind: ListedKind::Known(EntryKind::File),
             })
             .collect()
+    }
+
+    #[test]
+    fn toolbar_back_stops_at_the_health_visit_without_erasing_files_history() {
+        use HistoryDirection::Back;
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/prior".into(), vec![]);
+        drawer.begin_health_visit();
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.accept_listing(None, "/work".into(), vec![]); // Refresh
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        assert!(matches!(
+            drawer.back_message(2, false),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        assert_eq!(drawer.history.target(Back), Some("/prior"));
+
+        drawer.accept_listing(None, "/work/reports".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        drawer.accept_listing(Some(Back), "/work".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+
+        // A second reveal may resolve to the same folder while forward
+        // history still exists. Neither it nor a failed listing should
+        // make toolbar Back fall through to /prior.
+        drawer.begin_health_visit();
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        assert_eq!(drawer.history.target(Back), Some("/prior"));
     }
 
     #[test]

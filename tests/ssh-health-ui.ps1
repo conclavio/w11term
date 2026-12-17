@@ -67,7 +67,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
         $lines += @("mount-end${tick}partial", "space-end${tick}timed-out")
     }
     if (($Second -or $Cooled) -and !$Replaced) {
-        $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
+        # Seed a distinct peak near the missing-pressure check. The first
+        # burst can legitimately age out of the two-minute chart while we
+        # inspect processes, browse folders and exercise disk scans.
+        $cpuPressure = if ($PartialDisk) { '18.75' } elseif ($Cooled) { '1.25' } else { '15.25' }
         $lines += @(
             "pressure${tick}cpu${tick}some avg10=$cpuPressure avg60=5.00 avg300=3.00 total=550000",
             "pressure${tick}cpu${tick}full avg10=99.99 avg60=90.00 avg300=80.00 total=900000",
@@ -213,6 +216,14 @@ try {
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    # A folder from an earlier Files visit must not take precedence over
+    # the process that opened the new visit.
+    Run-Palette 'SFTP files'
+    $null = Wait-Until 'prior Files visit to the fixture root' {
+        (Find-Element 'data archive/' $button) -and (Find-Element 'work area/' $button)
+    }
+    Click-Health 'Close files'
+    $null = Wait-Until 'prior Files visit closed' { !(Find-Element 'Close files' $button) }
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     $first = Wait-Until 'the Health exec request reaches the fixture before its reply' {
         Get-Probes | Select-Object -First 1
@@ -381,7 +392,25 @@ try {
             !(Find-Element 'Filter processes') -and !(Find-Element 'Back to processes')
     }
     Assert-LiveShell $remote 'shell-live-in-ranked-process/'
-    Click-Health 'Back to Health'
+    Click-Health 'Open working directory in Files'
+    $null = Wait-Until 'Files lists the ranked process working directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and
+            !(Find-Element 'Back to Health' $button)
+    }
+    Click-Health 'reports/'
+    Click-Health 'Open folder'
+    $null = Wait-Until 'browse a child within this Files visit' { Find-Element 'run.txt' $button }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back first restores the process working directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button)
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back returns to the selected CPU process instead of older Files history' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
+    }
+    Click-Health 'Go back in active view'
     $null = Wait-Until 'CPU history is still expanded' { Find-Element "Total CPU history${dot}Peak 25%" }
     Set-NativeExpansion 'CPU' $false
     Set-NativeExpansion 'Memory' $true
@@ -585,7 +614,8 @@ try {
     Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Pressure stalls' $true
     $null = Wait-Until 'recent pressure history stays available when the current sample omits it' {
-        (Find-Element 'This Linux host did not report pressure stall data.') -and (Find-Element $pressurePeak)
+        (Find-Element 'This Linux host did not report pressure stall data.') -and
+            (Find-Element "CPU some history${dot}Peak 18.75%")
     }
     Set-NativeExpansion 'Pressure stalls' $false
 
