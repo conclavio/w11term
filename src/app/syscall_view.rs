@@ -355,10 +355,6 @@ impl PageState {
         self.capture.activity.as_ref()
     }
 
-    pub(super) fn capture_open(&self) -> bool {
-        self.capture.open
-    }
-
     fn load(&mut self, trace: Arc<Trace>) {
         self.visible = (0..trace.groups().len()).collect();
         self.loaded = Some(trace);
@@ -417,7 +413,7 @@ impl PageState {
     pub(super) fn view(
         &self,
         id: TabId,
-        targets: Vec<capture::Candidate>,
+        app: &TerminalApp,
         attachment: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -476,7 +472,7 @@ impl PageState {
             ));
         }
         if self.capture.open {
-            return self.capture.view(id, targets, header, idle, ctx);
+            return self.capture.view(id, app, header, idle, ctx);
         }
         header.push(KeyedView::new(
             "syscall-capture",

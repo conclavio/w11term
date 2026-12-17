@@ -10272,19 +10272,12 @@ impl Component for TerminalApp {
                 Page::LocalProfile(draft) => self.local_profile_view(id, draft, context),
                 Page::Workspaces(page) => self.workspace_view(id, page, context),
                 Page::ImportConfig(page) => self.import_view(id, page, context),
-                Page::SyscallTrace(page) => {
-                    let targets = if page.capture_open() {
-                        self.syscall_capture_targets()
-                    } else {
-                        Vec::new()
-                    };
-                    page.view(
-                        id,
-                        targets,
-                        self.syscall_attachment_button(id, context),
-                        context,
-                    )
-                }
+                Page::SyscallTrace(page) => page.view(
+                    id,
+                    self,
+                    self.syscall_attachment_button(id, context),
+                    context,
+                ),
                 Page::NewProfile(draft) => self.profile_form(id, draft, context),
                 Page::OpenRouter(page) => page.view(id, context, self),
                 Page::QuickConnect(draft) => quick_connect::view(self, id, draft, context),

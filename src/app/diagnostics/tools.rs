@@ -46,7 +46,7 @@ fn note(text: &str) -> View {
 }
 
 impl Check {
-    fn view(&self, ctx: &ViewContext<TerminalApp>, tool: Option<&str>) -> View {
+    fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>, tool: Option<&str>) -> View {
         let report = match &self.result {
             None => return note("Checking tools on the selected SSH host…"),
             Some(Err(error)) => return note(&triage::display_output(error)),
@@ -96,7 +96,7 @@ impl Check {
             }
             rows.push(KeyedView::new(
                 format!("install-{index}"),
-                offer.view(Location::Tools(index), ctx),
+                offer.view(Location::Tools(index), app, ctx),
             ));
         }
         let detail = if !self.offers.is_empty() {
@@ -170,7 +170,7 @@ impl TerminalApp {
                     } else {
                         "Check installation options"
                     }),
-                current.map_or_else(View::empty, |check| check.view(ctx, Some(tool))),
+                current.map_or_else(View::empty, |check| check.view(self, ctx, Some(tool))),
             )),
         ))
     }
@@ -212,7 +212,7 @@ impl TerminalApp {
                             .vertical_alignment(VerticalAlignment::Center),
                         button,
                     )),
-                current.map_or_else(View::empty, |check| check.view(ctx, None)),
+                current.map_or_else(View::empty, |check| check.view(self, ctx, None)),
             )),
         )
     }

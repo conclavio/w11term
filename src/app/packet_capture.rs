@@ -681,12 +681,8 @@ impl Panel {
         ))
     }
 
-    fn view(
-        &self,
-        active: Option<flame_graph::Connection>,
-        export_idle: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> View {
+    fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let active = app.profile_connection();
         let idle = self.pending.is_none();
         if let Some(comparison) = &self.comparison {
             return comparison.view(self, export_idle, ctx);
@@ -1277,7 +1273,7 @@ impl Panel {
         {
             bar.push(KeyedView::new(
                 "tcpdump-install",
-                offer.view(Location::Tcpdump, ctx),
+                offer.view(Location::Tcpdump, app, ctx),
             ));
         } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
@@ -1551,11 +1547,9 @@ impl TerminalApp {
         } else {
             (self.workspace_width() * 0.4).clamp(285.0, 520.0)
         };
-        let panel = self.packet_capture.view(
-            self.profile_connection(),
-            self.export.pending.is_none(),
-            ctx,
-        );
+        let panel = self
+            .packet_capture
+            .view(self, self.export.pending.is_none(), ctx);
         self.diagnostics_layout(content, "packet-capture", panel, width)
     }
 

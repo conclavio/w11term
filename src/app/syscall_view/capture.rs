@@ -264,9 +264,7 @@ impl ProcessDraft {
                 ),
             ));
         }
-        self.page
-            .capture
-            .view(id, app.syscall_capture_targets(), header, idle, ctx)
+        self.page.capture.view(id, app, header, idle, ctx)
     }
 }
 
@@ -944,11 +942,12 @@ impl ViewState {
     pub(super) fn view(
         &self,
         tab: TabId,
-        targets: Vec<Candidate>,
+        app: &TerminalApp,
         mut header: Vec<KeyedView>,
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let targets = app.syscall_capture_targets();
         let selected = targets
             .iter()
             .position(|target| Some(target.source) == self.source);
@@ -1200,7 +1199,7 @@ impl ViewState {
         {
             body.push(KeyedView::new(
                 "strace-install",
-                offer.view(Location::Strace(tab), ctx),
+                offer.view(Location::Strace(tab), app, ctx),
             ));
         }
         if let Some(Review::Ready(source, plan)) = &self.review {

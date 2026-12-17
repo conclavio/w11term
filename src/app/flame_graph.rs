@@ -340,7 +340,7 @@ impl Panel {
         &self,
         window_height: f64,
         width: f64,
-        active: Option<Connection>,
+        app: &TerminalApp,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -401,7 +401,7 @@ impl Panel {
             ));
         }
         if let Some(capture) = &self.capture {
-            fields.extend(capture.fields(&mut bar, active, idle, width, ctx));
+            fields.extend(capture.fields(&mut bar, app, idle, width, ctx));
         } else if let Some(source) = self.visible_graph().filter(|graph| graph.hotspots.open) {
             fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
@@ -464,7 +464,7 @@ impl Panel {
             actions.push(KeyedView::new(
                 "capture",
                 Button::new()
-                    .is_enabled(idle && active.is_some())
+                    .is_enabled(idle && app.profile_connection().is_some())
                     .on_click(send(|| Action::Capture(capture::Action::Open)))
                     .content("Capture from SSH"),
             ));
@@ -1032,13 +1032,9 @@ impl TerminalApp {
         } else {
             self.workspace_width()
         };
-        let panel = self.flame_graph.view(
-            height,
-            width,
-            self.profile_connection(),
-            self.export.pending.is_none(),
-            ctx,
-        );
+        let panel = self
+            .flame_graph
+            .view(height, width, self, self.export.pending.is_none(), ctx);
         if full || review_visible {
             return self.diagnostics_layout(content, "flame-graph", panel, width);
         }

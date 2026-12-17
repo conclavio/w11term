@@ -312,11 +312,12 @@ impl Form {
     pub fn fields(
         &self,
         bar: &mut Vec<KeyedView>,
-        active: Option<Connection>,
+        app: &TerminalApp,
         idle: bool,
         width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        let active = app.profile_connection();
         let input = |key, field, label, value: &str| {
             KeyedView::new(
                 key,
@@ -501,7 +502,7 @@ impl Form {
         {
             fields.push(KeyedView::new(
                 "perf-install",
-                offer.view(Location::Perf, ctx),
+                offer.view(Location::Perf, app, ctx),
             ));
         }
         if let Some(review) = &self.review {

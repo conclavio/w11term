@@ -1100,6 +1100,23 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn has_pending_history_save(&self, pane: u64) -> bool {
+        let Some(Page::CommandHistory(page)) = self
+            .history_tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        else {
+            return false;
+        };
+        // A draft for an evicted command is no longer editable.
+        page.save.as_ref().is_some_and(|draft| {
+            !draft.name.is_empty()
+                && self
+                    .history_frame(pane)
+                    .is_some_and(|frame| single_line_command(&frame, draft.target).is_some())
+        })
+    }
+
     pub(super) fn choose_history_output(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         // Preserve any open search, comparison, or unsaved command in this tab.
         if let Some(id) = self.history_tab_for_pane(pane) {

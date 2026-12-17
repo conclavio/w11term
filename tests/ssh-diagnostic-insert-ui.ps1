@@ -8,6 +8,7 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $sysstat = 'Insert apt-get install sysstat at SSH prompt'
 $perf = 'Insert perf install command at SSH prompt'
+$history = 'View install command in history'
 $bracketed = "$([char]27)[200~apt-get install sysstat$([char]27)[201~"
 $plain = 'apt-get install linux-tools-common "linux-tools-$(uname -r)"'
 
@@ -39,12 +40,20 @@ try {
 
     Run-Palette 'Diagnostics overview'
     Invoke-Button (Wait-Until 'diagnostic tool check' { Find-Element 'Check SSH tools' })
-    Check-Insertion $sysstat '' 'fresh SSH prompt'
+    Check-Insertion $sysstat '' 'Return to a fresh SSH prompt'
     [IO.File]::Delete((Join-Path $fixture 'hold-shell-output'))
     Wait-Text $remote 'tools$'
-    Check-Insertion $sysstat $bracketed 'without Enter'
+    Check-Insertion $sysstat $bracketed "Inserted without Enter in pane $remote."
     # A second click must not concatenate a second command at the same prompt.
-    Check-Insertion $sysstat $bracketed 'fresh SSH prompt'
+    Check-Insertion $sysstat $bracketed 'Return to a fresh SSH prompt'
+    [IO.File]::Delete((Join-Path $fixture 'hold-shell-output-start'))
+    Wait-Text $remote 'cpu$'
+    $null = Wait-Until 'the edited sysstat line is not attributed to the original insertion' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*Could not match the inserted command*') -and
+            !($labels -like '*Return to a fresh SSH prompt*') -and
+            !(Find-Element $history)
+    }
     Click 'Close diagnostics overview'
 
     [IO.File]::WriteAllText((Join-Path $fixture 'missing-diagnostic-tool'), 'perf')
@@ -53,15 +62,53 @@ try {
     Set-Field 'Duration in seconds' '2'
     Set-Field 'Linux process ID' '42'
     Click 'Review CPU profile'
-    Check-Insertion $perf $bracketed 'fresh SSH prompt'
+    $null = Wait-Until 'the original SSH pane offers the perf command' { Find-Element $perf $button }
     $null = Control @('focus-pane','--pane',"$neighbor")
     Wait-Focus $neighbor
     $null = Wait-Until 'the local shell cannot insert the remote command' { !(Find-Element $perf $button) }
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
-    [IO.File]::Delete((Join-Path $fixture 'hold-shell-output-start'))
-    Wait-Text $remote 'cpu$'
-    Check-Insertion $perf ($bracketed + $plain) 'without Enter'
+    Check-Insertion $perf ($bracketed + $plain) "Inserted without Enter in pane $remote."
+    if (Find-Element $history) { throw 'Unsubmitted command unexpectedly linked to history' }
+    # The test operator submits the staged line. The peer is an SSH fixture
+    # returning OSC 133 markers and never executes the package manager.
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64','DQ==')
+    $null = Wait-Until 'the exact inserted command starts and has no completed result yet' {
+        ((Get-NativeTextLabels) -like '*Waiting for the shell to finish*') -and
+            !(Find-Element $history)
+    }
+    [IO.File]::Delete((Join-Path $fixture 'hold-shell-output-finish'))
+    Wait-Text $remote 'done$'
+    Invoke-Button (Wait-Until 'the first exit code survives a later success with the same command' {
+        if ((Get-NativeTextLabels) -like '*Install command exited with code 100*') {
+            Find-Element $history
+        }
+    })
+    $null = Wait-Until 'history selects the failed command and shows its output, not the later run' {
+        $labels = Get-NativeTextLabels
+        (Find-Element "Selected, $plain $([char]0xb7) exit 100" $button) -and
+            (Find-Element "$plain $([char]0xb7) exit 0" $button) -and
+            ($labels -like '*fixture-install-failed*') -and !($labels -like '*fixture-install-success*')
+    }
+    # Following the result link must not overwrite an unfinished save for a different run.
+    Click "$plain $([char]0xb7) exit 0"
+    $null = Wait-Until 'the newer command is selected' { Find-Element "Selected, $plain $([char]0xb7) exit 0" $button }
+    Click ('Save as command' + [char]0x2026)
+    Set-Field 'Saved command name' 'Keep this draft'
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Invoke-Button (Wait-Until 'the result link offers to resume saving first' {
+        Find-Element 'Finish saving in command history first'
+    })
+    if ((Read-AnalysisField 'Saved command name') -cne 'Keep this draft') { throw 'Lost the pending command name' }
+    Click 'Cancel saving command'
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Invoke-Button (Wait-Until 'the result link is available again' { Find-Element $history })
+    $null = Wait-Until 'the result link still selects the failed attempt' {
+        Find-Element "Selected, $plain $([char]0xb7) exit 100" $button
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Command tracking changed the clipboard' }
     if ((Control @('get-text','--pane',"$neighbor")).text.Contains('apt-get install')) {
         throw 'Diagnostic input leaked to the local shell'
     }
