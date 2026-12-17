@@ -1,6 +1,6 @@
 //! Keyboard targets in a single committed viewport, in terminal reading order.
 use crate::{
-    interaction::{safe_terminal_url, text_urls},
+    interaction::{safe_terminal_url, target_cell_text, text_urls},
     terminal::Snapshot,
 };
 use std::{
@@ -365,7 +365,8 @@ pub fn viewport_with_patterns(
             .take_while(|c| c.cell_index() < frame.cols)
         {
             let col = cell.cell_index();
-            let link = cell.attrs().hyperlink();
+            let hidden = cell.attrs().invisible();
+            let link = cell.attrs().hyperlink().filter(|_| !hidden);
             if link.map(Arc::as_ptr) != previous_link.as_ref().map(Arc::as_ptr) {
                 if let Some(link) = link
                     && let Some(uri) = scan.explicit_url(link, previous_link.as_deref())
@@ -384,9 +385,9 @@ pub fn viewport_with_patterns(
                 start: text.len(),
                 row,
                 col,
-                occupied: link.is_some(),
+                occupied: hidden || link.is_some(),
             });
-            text.push_str(cell.str());
+            text.push_str(target_cell_text(&cell));
         }
         if !line.last_cell_was_wrapped() || row + 1 == frame.rows.len() {
             line_targets(&text, &mut cells, detect_urls, &mut scan, &mut hints);
@@ -431,6 +432,28 @@ mod tests {
         );
         t.advance_bytes(text.as_bytes());
         Snapshot::capture(&t, None, 1, 0, "test".into(), 0)
+    }
+    #[test]
+    fn hidden_cells_cannot_create_hints_or_change_a_visible_target() {
+        let mut rules = Patterns::default();
+        rules.save(None, "Ticket", r"OPS-.1").unwrap();
+        let frame = screen(
+            "https://good.test\x1b[8m.evil\x1b[28m \"src/\x1b[8mx\x1b[28ma.rs\" OPS-\x1b[8mx\x1b[28m1 keep.rs",
+            17,
+            5,
+        );
+        let hints = viewport_with_patterns(&frame, true, &rules);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].target, Target::Path("keep.rs".into()));
+        let frame = screen(
+            "\x1b]8;;https://example.test\x07\x1b[8m界\x1b[28mgo\x1b]8;;\x07 \x1b[8m\x1b]8;;https://hidden.test\x07hidden\x1b]8;;\x07",
+            40,
+            2,
+        );
+        let hints = viewport(&frame, false);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].col, 2);
+        assert_eq!(hints[0].target, Target::Url("https://example.test".into()));
     }
     #[test]
     fn paths_links_and_labels_follow_visible_logical_lines_and_cells() {

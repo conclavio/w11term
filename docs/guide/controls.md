@@ -85,6 +85,8 @@ Use **Settings → Hint patterns** to add, edit or remove named regular expressi
 
 Patterns match across soft wraps within a visible logical line. Explicit OSC 8 links take priority, followed by custom patterns in saved order, then automatic links and paths. Patterns use Rust regex syntax and must consume at least one character. You can save up to 16 patterns. Each invocation considers up to 512 custom matches across 256 KiB of viewport text and skips logical lines longer than 16 KiB.
 
+Ctrl+click and keyboard hints skip concealed cells, including hidden parts of OSC 8 labels. A detected URL or path that crosses a concealed cell gets no shortcut. For **Quick connect from selected address** and selected file paths, keep the whole selection in view. Soft wraps are fine.
+
 Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with a longer destination or more than 1 KiB of parameters keeps its visible label as text. Keyboard hints include up to 512 explicit links and 256 KiB of their destination text per viewport.
 
 ## Paste confirmation and OSC 52

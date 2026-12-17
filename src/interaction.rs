@@ -608,6 +608,7 @@ fn hyperlink_spans(frame: &Snapshot, link: &Arc<Hyperlink>) -> Vec<(isize, Range
         for cell in line
             .visible_cells()
             .take_while(|cell| cell.cell_index() < frame.cols)
+            .filter(|cell| !cell.attrs().invisible())
         {
             let Some(candidate) = cell.attrs().hyperlink() else {
                 continue;
@@ -636,17 +637,29 @@ fn hyperlink_spans(frame: &Snapshot, link: &Arc<Hyperlink>) -> Vec<(isize, Range
     spans
 }
 
+/// Keep hidden cells inside URL and path tokens so the scanner rejects the
+/// entire match. Whitespace would make a visible prefix a different target.
+pub(crate) fn target_cell_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
+    if cell.attrs().invisible() {
+        "\u{fffc}"
+    } else {
+        cell.str()
+    }
+}
+
 pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
     if point.col >= frame.cols {
         return None;
     }
     let index = usize::try_from(point.row - frame.first_stable_row).ok()?;
     let line = frame.rows.get(index)?;
-    if let Some(cell) = line
+    let cell = line
         .visible_cells()
-        .find(|c| c.cell_index() <= point.col && c.cell_index() + c.width() > point.col)
-        && let Some(link) = cell.attrs().hyperlink()
-    {
+        .find(|c| c.cell_index() <= point.col && c.cell_index() + c.width() > point.col)?;
+    if cell.attrs().invisible() {
+        return None;
+    }
+    if let Some(link) = cell.attrs().hyperlink() {
         if blocked_explicit_link(link) {
             return None;
         }
@@ -676,7 +689,7 @@ pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
             .take_while(|c| c.cell_index() < frame.cols)
         {
             let start = text.len();
-            text.push_str(cell.str());
+            text.push_str(target_cell_text(&cell));
             map.push((
                 start..text.len(),
                 Point {
@@ -684,9 +697,11 @@ pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
                     col: cell.cell_index(),
                 },
                 cell.width().min(frame.cols - cell.cell_index()),
-                cell.attrs()
-                    .hyperlink()
-                    .is_some_and(|link| blocked_explicit_link(link)),
+                cell.attrs().invisible()
+                    || cell
+                        .attrs()
+                        .hyperlink()
+                        .is_some_and(|link| blocked_explicit_link(link)),
             ));
         }
     }
@@ -984,6 +999,49 @@ mod tests {
         );
         assert!(old.large_paste_warning);
     }
+    #[test]
+    fn pointer_links_skip_concealed_labels_and_reject_wrapped_hidden_suffixes() {
+        let frame = screen(
+            "\x1b]8;;https://example.test\x07\x1b[8m界\x1b[28mgo\x1b]8;;\x07".as_bytes(),
+            20,
+        );
+        let row = frame.first_stable_row;
+        for detect in [false, true] {
+            for col in 0..2 {
+                assert!(link_at(&frame, Point { row, col }, detect).is_none());
+            }
+            let link = link_at(&frame, Point { row, col: 2 }, detect).unwrap();
+            assert_eq!(link.spans, [(row, 2..4)]);
+        }
+        let frame = screen(b"https://good.test\x1b[8m.evil\x1b[28m https://ok.test", 17);
+        let row = frame.first_stable_row;
+        assert!(link_at(&frame, Point { row, col: 0 }, true).is_none());
+        assert!(
+            link_at(
+                &frame,
+                Point {
+                    row: row + 1,
+                    col: 1
+                },
+                true
+            )
+            .is_none()
+        );
+        assert_eq!(
+            link_at(
+                &frame,
+                Point {
+                    row: row + 1,
+                    col: 6
+                },
+                true
+            )
+            .unwrap()
+            .uri,
+            "https://ok.test"
+        );
+    }
+
     #[test]
     fn urls_cover_wrapped_lines_explicit_links_and_safe_schemes() {
         let frame = screen(b"https://example.com/a(b).", 12);

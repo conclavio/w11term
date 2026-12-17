@@ -500,12 +500,19 @@ try {
     $invalid = 'https://docs.example.test/'
     $selected = 'ssh://fixture@[2001:db8::1]:2222'
     Send-Remote $remote $invalid
+    $concealed = "`r`nfixture@sam" + [char]27 + '[8mple' + [char]27 + "[28m.test`r`n"
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($concealed))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
     Send-Remote $remote $selected
     Run-Palette 'Enable read-only pane input'
     $null = Wait-Until 'the source pane is read-only' { (Sessions | Where-Object id -eq $remote).read_only }
     Select-NativeTerminalText $endpoint $invalid
     Invoke-NativeMenuAction 'Tab menu' $selectionAction -Submenu 'SSH & profiles'
     Click ('Select one SSH address with a username. Use an ssh:// address  ' + [char]0xb7 + '  Dismiss')
+    Wait-Focus $remote
+    Select-NativeTerminalText $endpoint 'fixture@sam   .test'
+    Run-Palette $selectionAction
+    Click ('Select one fully visible SSH address of at most 2048 bytes.  ' + [char]0xb7 + '  Dismiss')
     Wait-Focus $remote
     Select-NativeTerminalText $endpoint $selected
     Run-Palette $selectionAction

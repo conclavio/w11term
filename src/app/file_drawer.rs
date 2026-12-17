@@ -4116,8 +4116,7 @@ impl TerminalApp {
         }
         let text = self
             .terminal_selection(tab, &frame)?
-            .text_bounded(&frame, true, 4096)
-            .ok()?;
+            .visible_logical_line(&frame, 4096)?;
         let (path, line) = w11term::hints::selected_file_location(&text)?;
         if path.starts_with('~') || path.contains(':') {
             return None;

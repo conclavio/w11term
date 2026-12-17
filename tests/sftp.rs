@@ -4199,6 +4199,14 @@ impl server::Handler for Peer {
                 c,
                 b"\x1b[35mfixture status\x1b[0m\r\n\x1b]133;D;7\x07".as_slice(),
             )?;
+            if self.root.join("shell directory/src/chart.PNG").is_file() {
+                // The first actionable hint must remain src/trace.rs. Neither
+                // a hidden label nor a path with a hidden suffix owns a key.
+                s.data(
+                    c,
+                    b"\x1b[8msecret.log\x1b[28m src/other.rs\x1b[8m.bak\x1b[28m\r\n".as_slice(),
+                )?;
+            }
             s.data(
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
