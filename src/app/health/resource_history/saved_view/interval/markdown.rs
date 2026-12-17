@@ -105,7 +105,7 @@ impl Report {
         )?;
         let [before_oom, after_oom] = [&self.before, &self.after]
             .map(|interval| interval.slot.as_ref().and_then(|slot| slot.oom_increase));
-        if !self.changes_only || before_oom != after_oom {
+        if self.range.is_none() && (!self.changes_only || before_oom != after_oom) {
             wrote |= section(
                 &mut output,
                 "Observed kernel OOM kills",
@@ -164,8 +164,12 @@ impl Report {
                 .iter()
                 .map(|(id, pair)| (format!("CPU {id}"), mode.percent(*pair))),
         )?;
-        if !wrote {
-            writeln!(output, "No differences in the readings.")?;
+        if !wrote && (self.range.is_none() || before_oom == after_oom) {
+            if self.range.is_some() {
+                writeln!(output, "No differences in the endpoint readings.")?;
+            } else {
+                writeln!(output, "No differences in the readings.")?;
+            }
         }
         output.flush()
     }

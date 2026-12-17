@@ -34,6 +34,8 @@ If you change the charts after a reply, use the history icon in the analysis hea
 
 Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.
 
+With **Full range** enabled, select the largest OOM increase between your markers to inspect it. **Back to range** restores the selection. The Markdown export lists each recorded increase with its local time window. Analysis previews use counts and relative offsets, even when **Changes only** hides every plotted metric. An increase can span a sampling gap.
+
 Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` to save the recorded kernel window from a matching connected pane. [Capture the kernel journal for a saved OOM increase](../control/health.md#capture-the-kernel-journal-for-a-saved-oom-increase)
 
 Choose **Save OOM evidence bundle…** from the incident's kernel journal, or use `pack-ssh-oom-evidence` offline. Open the resulting `.w11oom` file in Diagnostics to see the recorded interval and browse its kernel journal. [Share a recorded OOM incident](../control/health.md#share-a-recorded-oom-incident)

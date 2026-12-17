@@ -8,6 +8,7 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $dot = ' ' + [char]0xb7 + ' '
 $selector = 'SSH Health history interval'
+$inspectOom = 'Inspect largest OOM increase in range'
 $preview = 'OpenRouter request preview'
 $review = 'Review interval with OpenRouter' + [char]0x2026
 $comparison = 'Review interval comparison with OpenRouter' + [char]0x2026
@@ -59,6 +60,13 @@ try {
     Select-NativeComboItem $selector ('Latest' + $dot + (Local-Stamp '2026-01-01T00:07:40Z')) -Close
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-CheckBox 'Changes only' On
+    (Wait-CheckBox 'Full range' Off).Toggle()
+    $null = Wait-Until 'the ten-second range excludes the earlier OOM increase' {
+        (Find-Element "Plotted range${dot}2 of 3 sampled") -and !(Find-Element $inspectOom $button) -and
+            !(Find-Element 'Jump to last OOM increase' $button)
+    }
+    (Wait-CheckBox 'Full range' On).Toggle()
+    $null = Wait-CheckBox 'Full range' Off
     Click $comparison
     $null = Wait-Until 'the comparison replaces the review and honors the filter' {
         $text = Get-Draft
@@ -178,8 +186,21 @@ try {
     $rangeReview = 'Review full range with OpenRouter' + [char]0x2026
     $null = Wait-Until 'the range explicitly replaces endpoint-only review' {
         (Find-Element $rangeReview $button) -and (Find-Element $attachRange $button) -and
-            (Find-Element "Plotted range${dot}4 of 5 sampled")
+            (Find-Element "Plotted range${dot}4 of 5 sampled") -and (Find-Element $inspectOom $button)
     }
+    Click $inspectOom
+    $null = Wait-Until 'the OOM increase opens the recorded interval between quiet endpoints' {
+        (Find-Element 'Back to range' $button) -and !(Find-Element 'Full range') -and
+            (Find-Element "Attach selected interval${dot}${minus}15 s" $button) -and
+            (Find-Element "Observed kernel OOM kills${dot}3")
+    }
+    Click 'Back to range'
+    $null = Wait-Until 'the OOM inspection restores the reversed range and pressure plot' {
+        (Find-Element $attachRange $button) -and (Find-Element $inspectOom $button) -and
+            (Find-Element 'Inspect PSI I/O some peak in range' $button) -and !(Find-Element 'Back to range' $button)
+    }
+    $null = Wait-CheckBox 'Changes only' On
+    $null = Wait-CheckBox 'Full range' On
     Click 'Inspect PSI I/O some peak in range'
     $null = Wait-Until 'the pressure peak selects the intermediate reading by itself' {
         (Find-Element 'Back to range' $button) -and !(Find-Element 'Full range') -and
@@ -196,7 +217,7 @@ try {
     $null = Wait-CheckBox 'Changes only' On
     $null = Wait-CheckBox 'Full range' On
     Click $attachRange
-    $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%${dot}PSI I/O some 9.75%"
+    $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%${dot}PSI I/O some 9.75%${dot}3 observed OOM kills"
     $null = Wait-Until 'range preview retains intermediate peaks, filters and gaps in chronological order' {
         $text = Get-Draft
         $text -and $text.Contains($middle) -and $text.Contains("Gap${dot}5 s before latest") -and

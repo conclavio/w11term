@@ -45,8 +45,12 @@ pub(super) fn view(
     } else {
         caption("No readings were recorded in this interval.").into()
     };
+    let summary = range::Summary::new(&loaded.doc.window, inspection, &loaded.charted());
     let oom = current.and_then(|slot| slot.oom_increase).map_or_else(
         || {
+            if summary.is_some() {
+                return View::empty();
+            }
             intervals
                 .iter()
                 .rposition(|(_, slot)| slot.is_some_and(|slot| slot.oom_increase.is_some()))
@@ -140,8 +144,7 @@ pub(super) fn view(
             || range::back(loaded.return_range, visit, ctx),
             |_| comparison_tools(inspection, export_idle, visit, ctx),
         ),
-        range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
-            .map_or_else(View::empty, |range| range.view(review, visit, ctx)),
+        summary.map_or_else(View::empty, |range| range.view(review, visit, ctx)),
         source.map_or_else(View::empty, |source| {
             logs::button(source, &loaded.doc.window, inspection, visit, ctx)
         }),

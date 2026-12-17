@@ -66,9 +66,10 @@ pub(in super::super) fn review_evidence(
             mode.pressure(pair)
         ));
     }
+    let range = range::Summary::new(window, inspection, &charted);
     let kills =
         [before, Some(selected)].map(|slot| slot.and_then(|s| s.oom_increase).map(|v| v.kills));
-    if kills.iter().any(Option::is_some) && (!changes || kills[0] != kills[1]) {
+    if range.is_none() && kills.iter().any(Option::is_some) && (!changes || kills[0] != kills[1]) {
         lines.push("Observed OOM kill increases can span a gap in sampling.".into());
         for (side, count) in ["Before", target].into_iter().zip(kills) {
             if let Some(count) = count {
@@ -114,7 +115,7 @@ pub(in super::super) fn review_evidence(
         |link| mode.link_priority(*link),
         |alias, _, pair| format!("Interface {alias} · {}", mode.link(*pair)),
     );
-    if lines.len() == start {
+    if lines.len() == start && (range.is_none() || kills[0] == kills[1]) {
         lines.push(
             if inspection.full_range {
                 "No differences between endpoints."
@@ -124,7 +125,7 @@ pub(in super::super) fn review_evidence(
             .into(),
         );
     }
-    if let Some(range) = range::Summary::new(window, inspection, &charted) {
+    if let Some(range) = range {
         range.append_review(&mut lines);
     }
     Some(lines.join("\n"))
@@ -300,6 +301,7 @@ mod tests {
     fn dense_full_range_and_endpoint_comparison_fit_the_request_budget() {
         let mut history = History::default();
         let start = Instant::now();
+        let time = DateTime::parse_from_rfc3339("2026-01-01T00:07:00Z").unwrap();
         for i in 0..SLOTS as u32 {
             history.advance(start + POLL * i, 120 + u64::from(i) * POLL.as_secs());
             history.add(
@@ -312,6 +314,9 @@ mod tests {
             );
             let slot = history.current_slot().unwrap();
             slot.pressure.fill(Some(10_000));
+            let at = time + chrono::Duration::seconds(i64::from(i) * 5);
+            let before = at - chrono::Duration::seconds(5);
+            slot.oom_increase = OomIncrease::observe(Some(u64::MAX), [before; 2], [at; 2]);
             let value = if i == 0 { 0 } else { u64::MAX };
             slot.memory_activity = memory_activity::Rates {
                 swap_in_millipages_per_second: Some(value),
@@ -373,6 +378,11 @@ mod tests {
             text.len()
         );
         assert_eq!(text.matches("Range · ").count(), SLOTS);
+        assert_eq!(
+            text.matches("18446744073709551615 observed OOM kills")
+                .count(),
+            SLOTS
+        );
         assert_eq!(text.matches("PSI Memory full 100.00%").count(), SLOTS);
         assert!(!text.contains("secret"));
         assert!(text.contains("Write 18446744073709551615 B/s"));
