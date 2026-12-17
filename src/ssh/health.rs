@@ -28,7 +28,7 @@ pub use block_io::{
     MAX_DEVICES as MAX_BLOCK_DEVICES,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
-pub use disk::{RemotePath, Usage as DiskUsage};
+pub use disk::{FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
     ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,

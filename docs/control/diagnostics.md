@@ -20,7 +20,7 @@ To see what a supervisor started, select its numeric PID in the terminal and cho
 
 In **Services**, type `unit:worker@blue.service` to match a complete systemd unit name. In **Containers**, use `name:web` for an exact Docker name or `id:a1b2` for a full ID or prefix. Names are case-sensitive. An ID prefix shows every match. Combine these filters with ordinary search words, such as `name:web running`. Filtering runs locally on the current list and stays in effect when you refresh it.
 
-If you use **Back** and reopen **Services** in the same SSH pane, Health fetches a fresh list and reapplies your search, status filter and sort order. Closing Health, changing panes or reconnecting resets these choices. Searches in the journal and in Containers stay separate.
+If you use **Back** and reopen **Services**, Health fetches a fresh list and reapplies your search, status filter and sort order for that connection. Closing Health or reconnecting resets these choices. Searches in the journal and in Containers stay separate.
 
 The following Docker filters work in **Containers**, including project and service views, and in live usage snapshots and recordings. Combine terms with spaces to require all of them. Type the field names in lowercase.
 
@@ -40,11 +40,13 @@ Use **Refresh process details** in the Health toolbar to take a new reading or r
 
 From process details, **Open process service journal** checks the process start time while resolving its owning systemd system service and opens that unit’s journal. **Back to process details** restores the inspector, including after a failed lookup. If you arrived through **Inspect main process** in a service, return to that service to see its journal.
 
-Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Switching between panes on the same verified SSH connection keeps polling and graph history intact. Closing Health or moving to an independent connection retires that history. Actions remain bound to the original pane.
+Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Switching between panes on the same verified SSH connection keeps polling and graph history intact. Independent connections have separate histories. While Health is open, it remembers up to three inactive connections and polls only the current one. [SSH Health navigation](../guide/health.md#read-ssh-health)
 
 Expanding **CPU** or **Memory** also collects process details. Each ranking shows up to ten processes visible to the SSH account. CPU ranks activity between consecutive samples, where 100% is one logical CPU. Memory ranks reported resident memory, which can include pages shared by several processes. Closing both sections stops process collection. A limited scan labels its ranking as partial.
 
 In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
+
+After a complete or partial directory scan, **Largest files** runs a separate read-only check using GNU `find` and `stat`. It lists immediate regular files on the same device without following symlinks. Each name is shown separately, so hard links can refer to the same allocation. The check stops after three seconds, 1,025 entries or 512 KiB of file rows. At a limit, **Partial file scan** means a larger file may be missing. **Directories** returns to the previous results immediately.
 
 After a complete or partial scan in **Disk** or **Disk I/O**, choose the folder icon **Open scanned directory in Files** to browse it over SFTP. Close Files to return to the same scan and continue navigating. This action is available when Files can use the exact remote path on the same SSH connection.
 

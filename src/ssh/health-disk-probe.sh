@@ -30,8 +30,25 @@ if ! mount=$(timeout -k 1 1 findmnt --noheadings --raw --output "$columns" --tar
     exit 2
 fi
 
-printf 'w11term-health-disk-v1\0'
-timeout -k 1 3 du -P -x -d 1 -B 1 -0 -- "$directory" 2>/dev/null |
+if [[ ${4:-} == files ]]; then
+    if ! command -v find >/dev/null || ! command -v stat >/dev/null; then
+        printf '%s\n' 'File scans require GNU find and stat.' >&2
+        exit 2
+    fi
+    if ! identity=$(timeout -k 1 1 stat -c '%d %F' -- "$directory" 2>/dev/null) ||
+       [[ ${identity#* } != directory ]]; then
+        printf '%s\n' 'The file scan target is no longer an accessible directory.' >&2
+        exit 2
+    fi
+    # A file itself can be a mountpoint. Include st_dev so the reader can
+    # exclude such entries even though find never descends into a child.
+    printf 'w11term-health-files-v1\0device=%s\0' "${identity%% *}"
+    scan=(find -P "$directory" -xdev -mindepth 1 -maxdepth 1 -type f -printf '%D\t%b\t%s\t%p\0')
+else
+    printf 'w11term-health-disk-v1\0'
+    scan=(du -P -x -d 1 -B 1 -0 -- "$directory")
+fi
+timeout -k 1 3 "${scan[@]}" 2>/dev/null |
     head -z -n 1025 | head -c 524288
 statuses=("${PIPESTATUS[@]}")
 if (( statuses[0] == 0 && statuses[1] == 0 && statuses[2] == 0 )); then

@@ -1,6 +1,13 @@
 use super::*;
 use std::collections::BTreeMap;
-use w11term::ssh::health::{BlockIoSample, DiskUsage, FilesystemScan, Mount, RemotePath};
+use w11term::ssh::health::{
+    BlockIoSample, DiskFiles, DiskUsage, FilesystemScan, Mount, RemotePath,
+};
+
+pub enum Listing {
+    Directories(Arc<DiskUsage>),
+    Files(Arc<DiskFiles>),
+}
 
 pub enum Action {
     DeviceMounts {
@@ -17,12 +24,14 @@ pub enum Action {
         path: RemotePath,
     },
     Child(Arc<()>, RemotePath),
+    LargestFiles(Arc<()>),
+    Directories(Arc<()>),
     Browse(Arc<()>),
     Up(Arc<()>),
     Retry(Arc<()>),
     Stop(Arc<()>),
     Mounts(Arc<()>),
-    Finished(Arc<()>, Result<Box<DiskUsage>, String>),
+    Finished(Arc<()>, Result<Listing, String>),
 }
 
 pub use w11term::ssh::health::saved::history::DeviceId as Device;
@@ -164,6 +173,9 @@ pub(super) struct Navigation {
     ticket: Arc<()>,
     revision: u64,
     phase: Phase,
+    // Present during the optional file scan, including retries and failures.
+    // Back restores the directory listing without another recursive du.
+    directories: Option<Arc<DiskUsage>>,
 }
 
 enum Phase {
@@ -175,6 +187,10 @@ enum Phase {
     Failed(String),
     Ready {
         usage: Arc<DiskUsage>,
+        rows: VirtualSource,
+    },
+    Files {
+        usage: Arc<DiskFiles>,
         rows: VirtualSource,
     },
 }
@@ -313,7 +329,9 @@ fn disk_row(name: &str, label: &str, value: &str, action: Callback<()>) -> View 
 
 impl Navigation {
     pub(super) fn back_action(&self) -> Action {
-        if self.location.directory == self.location.root {
+        if self.directories.is_some() {
+            Action::Directories(self.ticket.clone())
+        } else if self.location.directory == self.location.root {
             Action::Mounts(self.ticket.clone())
         } else {
             Action::Up(self.ticket.clone())
@@ -377,10 +395,31 @@ impl Navigation {
     }
 
     fn files_directory(&self) -> Option<&str> {
-        if !matches!(self.phase, Phase::Ready { .. }) {
+        if !matches!(self.phase, Phase::Ready { .. } | Phase::Files { .. }) {
             return None;
         }
         files_path(self.location.directory.as_bytes())
+    }
+
+    fn file_rows(&self, usage: Arc<DiskFiles>) -> Phase {
+        let data = usage.clone();
+        let rows = VirtualSource::new(
+            self.revision,
+            data.files.len(),
+            |index| format!("file-{index}"),
+            move |index| {
+                let file = &data.files[index];
+                detail(
+                    &path_label(&file.path.name()),
+                    &format!(
+                        "{} allocated · {} logical",
+                        bytes(file.allocated_bytes),
+                        bytes(file.size)
+                    ),
+                )
+            },
+        );
+        Phase::Files { usage, rows }
     }
 
     pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -417,10 +456,52 @@ impl Navigation {
         } else {
             View::empty()
         };
+        let file_view = self.directories.is_some();
+        let switch = if file_view || matches!(self.phase, Phase::Ready { .. }) {
+            let tab = |column, files, label: &'static str| {
+                let ticket = self.ticket.clone();
+                Button::new()
+                    .grid_column(column)
+                    .style(if files == file_view {
+                        ButtonStyle::Default
+                    } else {
+                        ButtonStyle::Subtle
+                    })
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(2.0, 3.0))
+                    .on_click(ctx.callback(move |_| {
+                        message(if files {
+                            Action::LargestFiles(ticket.clone())
+                        } else {
+                            Action::Directories(ticket.clone())
+                        })
+                    }))
+                    .content(TextBlock::new().font_size(12.0).text(label))
+            };
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .children((tab(0, false, "Directories"), tab(1, true, "Largest files")))
+        } else {
+            View::empty()
+        };
         let body: View = match &self.phase {
+            Phase::Scanning { .. } if file_view => {
+                caption("Checking files in this directory…").into()
+            }
             Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
             Phase::Stopped => caption("Disk scan stopped").into(),
             Phase::Failed(error) => caption(&triage::display_output(error)).into(),
+            Phase::Files { usage, rows } => {
+                let summary = match (usage.partial, usage.files.is_empty()) {
+                    (true, _) => "Partial file scan · ranked only among reported files",
+                    (false, true) => "No regular files in this directory",
+                    (false, false) => "Files in this directory · largest allocation first",
+                };
+                StackPanel::new().spacing(3.0).children((
+                    caption(summary),
+                    ItemsRepeater::new().virtual_source(rows.clone()),
+                ))
+            }
             Phase::Ready { usage, rows } => {
                 let coverage = if usage.partial {
                     "Partial disk scan"
@@ -430,14 +511,13 @@ impl Navigation {
                 let summary = usage.total.map_or(coverage.to_owned(), |total| {
                     format!("{coverage} · {} allocated", bytes(total))
                 });
-                let description = if usage.directories.is_empty() {
-                    "No directories reported"
-                } else {
-                    "Largest directories"
-                };
                 StackPanel::new().spacing(3.0).children((
                     caption(&summary),
-                    TextBlock::new().text(description),
+                    if usage.directories.is_empty() {
+                        caption("No directories reported").into()
+                    } else {
+                        View::empty()
+                    },
                     ItemsRepeater::new().virtual_source(rows.clone()),
                 ))
             }
@@ -450,6 +530,7 @@ impl Navigation {
             TextBlock::new()
                 .text(path_label(&self.location.directory.display()))
                 .text_wrapping(TextWrapping::Wrap),
+            switch,
             body,
         ))
     }
@@ -466,7 +547,8 @@ impl TerminalApp {
         if let Action::Finished(job, result) = action {
             if let Some(scan) = self.health.disk_job(&job) {
                 scan.phase = match result {
-                    Ok(usage) => scan.ready(Arc::from(usage), ctx.sender()),
+                    Ok(Listing::Directories(usage)) => scan.ready(usage, ctx.sender()),
+                    Ok(Listing::Files(usage)) => scan.file_rows(usage),
                     Err(error) => Phase::Failed(error),
                 };
             }
@@ -526,6 +608,7 @@ impl TerminalApp {
         } else {
             return;
         };
+        let mut directories = None;
         let location = match action {
             Action::Browse(ticket) => {
                 if let Some(disk) = &health.disk
@@ -573,6 +656,22 @@ impl TerminalApp {
                     return;
                 };
                 match action {
+                    Action::LargestFiles(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        let Phase::Ready { usage, .. } = &disk.phase else {
+                            return;
+                        };
+                        directories = Some(usage.clone());
+                        disk.location.clone()
+                    }
+                    Action::Directories(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        if let Some(usage) = disk.directories.take() {
+                            disk.ticket = Arc::new(());
+                            self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
+                            disk.revision = self.health.disk_revision;
+                            disk.phase = disk.ready(usage, ctx.sender());
+                        }
+                        return;
+                    }
                     Action::Child(ticket, path)
                         if Arc::ptr_eq(&ticket, &disk.ticket)
                             && matches!(&disk.phase, Phase::Ready { usage, .. } if usage.directories.iter().any(|entry| entry.path == path)) =>
@@ -597,6 +696,7 @@ impl TerminalApp {
                     Action::Retry(ticket)
                         if Arc::ptr_eq(&ticket, &disk.ticket) && !disk.scanning() =>
                     {
+                        directories = disk.directories.clone();
                         disk.location.clone()
                     }
                     Action::Stop(ticket)
@@ -628,9 +728,11 @@ impl TerminalApp {
             location.directory.clone(),
         );
         self.health.pending = None;
+        let files = directories.is_some();
         self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
         self.health.disk = Some(Navigation {
             location,
+            directories,
             ticket: Arc::new(()),
             revision: self.health.disk_revision,
             phase: Phase::Scanning {
@@ -645,12 +747,20 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = target
-                    .and_then(|target| match device_number {
-                        Some(number) => target
-                            .disk_usage_on_device_blocking(mount_id, number, directory, canceled),
-                        None => target.disk_usage_blocking(mount_id, directory, canceled),
+                    .and_then(|target| {
+                        if files {
+                            return target
+                                .disk_files_blocking(device_number, mount_id, directory, canceled)
+                                .map(|files| Listing::Files(Arc::new(files)));
+                        }
+                        match device_number {
+                            Some(number) => target.disk_usage_on_device_blocking(
+                                mount_id, number, directory, canceled,
+                            ),
+                            None => target.disk_usage_blocking(mount_id, directory, canceled),
+                        }
+                        .map(|dirs| Listing::Directories(Arc::new(dirs)))
                     })
-                    .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
                 message(Action::Finished(ticket, result))
             },

@@ -94,4 +94,8 @@ Choose **Rank processes by major faults** in Memory, or select **Major page faul
 
 Use **Browse mountpoints** beside a device to see filesystems with that device number, including bind mounts. Choose a mountpoint to run the usual bounded directory scan. The scan checks the mount ID and device number on the SSH host before reading the directory. [Linux mount information](https://docs.kernel.org/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts)
 
+In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files** to check the regular files directly inside it. Results are ranked by allocated space. A sparse file can have a large logical size while occupying very little disk space. A partial scan ranks only the files it could read within the limits.
+
+**Rescan** refreshes the current list. **Directories** or the toolbar **Back** arrow returns to the previous directory results without scanning again. You can switch to another shell sharing the SSH connection while a scan runs.
+
 See also [Open SSH Health and saved diagnostics](../control/diagnostics.md).

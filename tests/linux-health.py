@@ -833,7 +833,7 @@ cgroup_mount_id() {
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
-    def disk_probe(self, path, mount_id=None, device=None):
+    def disk_probe(self, path, mount_id=None, device=None, *, files=False):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
@@ -841,7 +841,9 @@ cgroup_mount_id() {
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
         args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
-        if device is not None:
+        if files:
+            args.extend([device or "", "files"])
+        elif device is not None:
             args.append(device)
         return subprocess.run(
             args,
@@ -886,6 +888,77 @@ cgroup_mount_id() {
             refused = self.disk_probe(link)
             self.assertEqual(refused.returncode, 2)
             self.assertIn(b"symbolic link", refused.stderr)
+
+    def test_disk_files_preserve_names_and_only_report_immediate_regular_files(self):
+        with tempfile.TemporaryDirectory(prefix="w11term files '") as root:
+            directory = os.fsencode(Path(root).resolve())
+            header = b"w11term-health-files-v1\0device=%d\0" % os.stat(directory).st_dev
+            footer = b"\0disk-end=complete\0"
+            empty = self.disk_probe(directory, files=True)
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(empty.stdout, header + footer)
+
+            log = directory + b"/-daily\tlog\xff\n"
+            sparse = directory + b"/.sparse file"
+            with open(log, "wb") as file:
+                file.write(b"x" * 131072)
+            with open(sparse, "wb") as file:
+                file.truncate(32 * 1024 * 1024)
+            os.mkdir(directory + b"/child")
+            os.link(log, directory + b"/child/hidden")
+            os.symlink(log, directory + b"/linked")
+            os.mkfifo(directory + b"/pipe")
+            result = self.disk_probe(directory, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith(header))
+            self.assertTrue(result.stdout.endswith(footer))
+            rows = result.stdout[len(header):-len(footer)].split(b"\0")
+            expected = [b""]
+            for name in log, sparse:
+                info = os.stat(name)
+                expected.append(b"%d\t%d\t%d\t%s" % (info.st_dev, info.st_blocks, info.st_size, name))
+            self.assertCountEqual(rows, expected)
+
+    def test_disk_files_require_the_original_mount_device_and_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            device = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "MAJ:MIN", "--target", directory],
+                text=True,
+            ).strip()
+            self.assertEqual(self.disk_probe(directory, device=device, files=True).returncode, 0)
+            major, minor = map(int, device.split(":"))
+            for target in ({"mount_id": "0"}, {"device": f"{major}:{minor + 1}"}):
+                result = self.disk_probe(directory, files=True, **target)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"selected mount changed", result.stderr)
+            link = directory / "linked"
+            link.symlink_to(directory)
+            refused = self.disk_probe(link, files=True)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(b"symbolic link", refused.stderr)
+            regular = directory / "regular"
+            regular.touch()
+            self.assertEqual(self.disk_probe(regular, files=True).returncode, 2)
+
+    def test_disk_files_cap_rows_and_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            for index in range(1028):
+                (directory / str(index)).touch()
+            result = self.disk_probe(directory, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            body = result.stdout.split(b"\0", 2)[2].rsplit(b"\0disk-end=", 1)[0]
+            self.assertEqual(body.count(b"\0"), 1025)
+            # Long parent paths hit the byte limit before the row limit.
+            nested = directory / ("a" * 200) / ("b" * 200) / ("c" * 200)
+            nested.mkdir(parents=True)
+            for index in range(1028):
+                (nested / str(index)).touch()
+            result = self.disk_probe(nested, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            body = result.stdout.split(b"\0", 2)[2].rsplit(b"\0disk-end=", 1)[0]
+            self.assertEqual(len(body), 524288)
 
     def test_disk_probe_caps_large_directory_lists(self):
         with tempfile.TemporaryDirectory() as directory:

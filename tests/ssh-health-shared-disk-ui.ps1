@@ -49,6 +49,16 @@ function Wait-ChildScan {
     }
 }
 
+function Wait-Files {
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'largest direct files with their allocated and logical sizes' {
+        (Find-Element "Partial file scan${dot}ranked only among reported files") -and
+            (Find-Element 'access.log') -and (Find-Element "4.0 MiB allocated${dot}4.0 MiB logical") -and
+            (Find-Element 'sparse.data') -and (Find-Element "0 B allocated${dot}1.0 GiB logical") -and
+            !(Find-Element 'foreign') -and !(Find-Element 'Scan directory old' $button)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -75,8 +85,12 @@ try {
     [IO.File]::WriteAllText($diskRelease, '')
     Invoke-DiskAction 'Scan directory logs'
     Wait-ChildScan
+    Invoke-DiskAction 'Largest files'
+    Wait-Files
     $null = Control @('focus-pane','--pane',"$first")
     Wait-Focus $first
+    Wait-Files
+    Invoke-DiskAction 'Go back in active view'
     Wait-ChildScan
     Invoke-DiskAction 'Go back in active view'
     $null = Wait-Until 'Back rescans the parent without leaving the device' {
@@ -111,6 +125,10 @@ try {
     Wait-Focus $first
     Invoke-DiskAction 'Scan directory logs'
     Wait-ChildScan
+    Invoke-DiskAction 'Largest files'
+    Wait-Files
+    Invoke-DiskAction 'Directories'
+    Wait-ChildScan
     $null = Control @('focus-pane','--pane',"$peer")
     Wait-Focus $peer
     Wait-ChildScan
@@ -122,9 +140,10 @@ try {
         (Find-Element 'Scan disk /data archive' $button) -and (Find-Element 'Scan disk /net' $button) -and
             !(Find-Element '/data archive/logs') -and !(Find-Element 'Scan directory old' $button)
     }
-    $paths = @(Read-LiveLogTrace $diskTrace | ForEach-Object { $_ -replace '^scan [0-9]+ 22 ', '' })
+    $paths = @(Read-LiveLogTrace $diskTrace | ForEach-Object { $_ -replace '^(scan |files )([0-9]+) 22 ', '$1' -replace '^scan ', '' })
     $root = '/data archive device=259:0'
-    $expected = @($root, '/data archive/logs device=259:0', $root, $root, '/data archive', '/data archive/logs')
+    $expected = @($root, '/data archive/logs device=259:0', 'files /data archive/logs device=259:0',
+        $root, $root, '/data archive', '/data archive/logs', 'files /data archive/logs')
     if (($paths -join '|') -cne ($expected -join '|')) { throw "Unexpected scans: $paths" }
 } finally {
     Close-FixtureApp $app

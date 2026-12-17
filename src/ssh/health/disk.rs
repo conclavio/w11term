@@ -8,6 +8,7 @@ const DEADLINE: Duration = Duration::from_secs(9);
 const MAX_BODY: usize = 512 * 1024;
 const MAX_ROWS: usize = 1025;
 const HEADER: &[u8] = b"w11term-health-disk-v1\0";
+const FILE_HEADER: &[u8] = b"w11term-health-files-v1\0device=";
 const COMPLETE: &[u8] = b"\0disk-end=complete\0";
 const PARTIAL: &[u8] = b"\0disk-end=partial\0";
 
@@ -97,6 +98,19 @@ pub struct Usage {
     pub partial: bool,
 }
 
+#[derive(Debug)]
+pub struct FileEntry {
+    pub path: RemotePath,
+    pub allocated_bytes: u64,
+    pub size: u64,
+}
+
+#[derive(Debug)]
+pub struct FileUsage {
+    pub files: Vec<FileEntry>,
+    pub partial: bool,
+}
+
 impl Target {
     pub fn disk_usage_blocking(
         self,
@@ -104,7 +118,8 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
-        self.disk_usage(None, mount_id, directory, cancel)
+        let output = self.scan(None, mount_id, &directory, false, cancel)?;
+        parse(&output, &directory)
     }
 
     pub fn disk_usage_on_device_blocking(
@@ -114,16 +129,29 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
-        self.disk_usage(Some(device), mount_id, directory, cancel)
+        let output = self.scan(Some(device), mount_id, &directory, false, cancel)?;
+        parse(&output, &directory)
     }
 
-    fn disk_usage(
+    pub fn disk_files_blocking(
         self,
         device: Option<(u32, u32)>,
         mount_id: u32,
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
-    ) -> Result<Usage> {
+    ) -> Result<FileUsage> {
+        let output = self.scan(device, mount_id, &directory, true, cancel)?;
+        parse_files(&output, &directory)
+    }
+
+    fn scan(
+        self,
+        device: Option<(u32, u32)>,
+        mount_id: u32,
+        directory: &RemotePath,
+        files: bool,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<u8>> {
         ensure!(
             directory.as_bytes().len() < 4096,
             "The disk scan path is too long"
@@ -132,27 +160,36 @@ impl Target {
         for byte in directory.as_bytes() {
             write!(escaped, "\\0{byte:03o}").expect("writing octal path to a string");
         }
-        let device = device.map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
+        let mut args =
+            device.map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
+        if files {
+            if device.is_none() {
+                args.push_str(" ''");
+            }
+            args.push_str(" files");
+        }
         let command = format!(
-            "/bin/bash -c {} w11term-health-disk {mount_id} {}{device}",
+            "/bin/bash -c {} w11term-health-disk {mount_id} {}{args}",
             triage::quote(PROBE),
             triage::quote(&escaped)
         );
-        let output = self.read_blocking(
+        // A file scan adds a decimal u64 device ID and its NUL terminator.
+        let header = if files {
+            FILE_HEADER.len() + 21
+        } else {
+            HEADER.len()
+        };
+        self.read_blocking(
             "SSH disk scan",
             command,
             DEADLINE,
-            MAX_BODY + HEADER.len() + COMPLETE.len().max(PARTIAL.len()),
+            MAX_BODY + header + COMPLETE.len().max(PARTIAL.len()),
             cancel,
-        )?;
-        parse(&output, &directory)
+        )
     }
 }
 
-fn parse(output: &[u8], directory: &RemotePath) -> Result<Usage> {
-    let output = output
-        .strip_prefix(HEADER)
-        .context("Missing disk scan header")?;
+fn scan_records(output: &[u8]) -> Result<(&[u8], bool)> {
     let (body, cut_short) = if let Some(body) = output.strip_suffix(COMPLETE) {
         (body, false)
     } else if let Some(body) = output.strip_suffix(PARTIAL) {
@@ -172,7 +209,78 @@ fn parse(output: &[u8], directory: &RemotePath) -> Result<Usage> {
             .rposition(|&byte| byte == 0)
             .map_or(&[][..], |index| &body[..=index])
     };
-    let records = records.strip_suffix(&[0]).unwrap_or(records);
+    Ok((records.strip_suffix(&[0]).unwrap_or(records), cut_short))
+}
+
+fn parse_files(output: &[u8], directory: &RemotePath) -> Result<FileUsage> {
+    fn number(value: &[u8]) -> Result<u64> {
+        ensure!(
+            value.len() <= 20 && value.iter().all(u8::is_ascii_digit),
+            "Invalid file measurement"
+        );
+        Ok(std::str::from_utf8(value)?.parse()?)
+    }
+    let output = output
+        .strip_prefix(FILE_HEADER)
+        .context("Missing file scan header")?;
+    let end = output
+        .iter()
+        .position(|&byte| byte == 0)
+        .context("Missing file scan device")?;
+    let device = number(&output[..end])?;
+    let (records, mut partial) = scan_records(&output[end + 1..])?;
+    let mut entries = BTreeMap::new();
+    for (index, row) in records
+        .split(|&byte| byte == 0)
+        .filter(|row| !row.is_empty())
+        .enumerate()
+    {
+        ensure!(index < MAX_ROWS, "File scan exceeds its row limit");
+        partial |= index + 1 == MAX_ROWS;
+        let mut fields = row.splitn(4, |&byte| byte == b'\t');
+        let [Some(source), Some(blocks), Some(size), Some(path)] =
+            std::array::from_fn(|_| fields.next())
+        else {
+            bail!("Invalid file scan row");
+        };
+        let path = RemotePath::new(path.to_vec())?;
+        ensure!(
+            path.parent().as_ref() == Some(directory),
+            "File scan row is outside the requested directory"
+        );
+        // find -xdev doesn't descend into foreign mounts, but a mounted
+        // regular file can still appear in its output.
+        if number(source)? != device {
+            continue;
+        }
+        let allocated = number(blocks)?
+            .checked_mul(512)
+            .context("File allocation overflow")?;
+        ensure!(
+            entries.insert(path, (allocated, number(size)?)).is_none(),
+            "Duplicate file in disk scan"
+        );
+    }
+    let mut files: Vec<_> = entries
+        .into_iter()
+        .map(|(path, (allocated_bytes, size))| FileEntry {
+            path,
+            allocated_bytes,
+            size,
+        })
+        .collect();
+    files.sort_unstable_by(|a, b| {
+        (Reverse(a.allocated_bytes), &a.path).cmp(&(Reverse(b.allocated_bytes), &b.path))
+    });
+    Ok(FileUsage { files, partial })
+}
+
+fn parse(output: &[u8], directory: &RemotePath) -> Result<Usage> {
+    let (records, cut_short) = scan_records(
+        output
+            .strip_prefix(HEADER)
+            .context("Missing disk scan header")?,
+    )?;
     let mut total = None;
     let mut directories = BTreeMap::new();
     for (index, row) in records
@@ -225,6 +333,56 @@ mod tests {
 
     fn reply(body: &[u8], ending: &[u8]) -> Vec<u8> {
         [HEADER, body, ending].concat()
+    }
+
+    fn files(body: &[u8], ending: &[u8]) -> Result<FileUsage> {
+        let output = [FILE_HEADER, b"91\0", body, ending].concat();
+        parse_files(&output, &RemotePath::mount(b"/logs").unwrap())
+    }
+
+    #[test]
+    fn files_rank_allocations_and_keep_apparent_size_and_raw_names() {
+        let body = [
+            b"91\t0\t1073741824\t/logs/sparse\0".as_slice(),
+            b"91\t8\t6\t/logs/\xff\tnew\n\0",
+            b"92\t5000\t128\t/logs/foreign\0",
+            b"91\t8\t1\t/logs/a\0",
+        ]
+        .concat();
+        let result = files(&body, COMPLETE).unwrap();
+        assert!(!result.partial);
+        assert_eq!(result.files.len(), 3);
+        assert_eq!(result.files[0].path.name(), "a");
+        assert_eq!(result.files[1].path.as_bytes(), b"/logs/\xff\tnew\n");
+        assert_eq!(result.files[1].allocated_bytes, 4096);
+        assert_eq!(result.files[2].size, 1 << 30);
+        assert_eq!(result.files[2].allocated_bytes, 0);
+        assert!(files(b"", COMPLETE).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn file_scans_drop_partial_records_and_check_paths_counts_and_sizes() {
+        let rows = b"91\t1\t4\t/logs/a\x0091\t0\t4\t/logs/part";
+        let result = files(rows, PARTIAL).unwrap();
+        assert!(result.partial);
+        assert_eq!(result.files.len(), 1);
+        assert!(files(rows, COMPLETE).is_err());
+        for body in [
+            b"91\t18446744073709551615\t4\t/logs/x\0".as_slice(),
+            b"91\t0\t4\t/logs\0",
+            b"91\t0\t4\t/logs/../a\0",
+            b"91\t0\t4\t/logs/a/b\0",
+            b"91\t0\t4\t/other/a\0",
+            b"91\t0\t4\t/logs/a\x0091\t0\t4\t/logs/a\0",
+        ] {
+            assert!(files(body, COMPLETE).is_err());
+        }
+        let mut many = (0..MAX_ROWS)
+            .map(|i| format!("91\t1\t4\t/logs/{i}\0"))
+            .collect::<String>();
+        assert!(files(many.as_bytes(), COMPLETE).unwrap().partial);
+        many.push_str("91\t1\t4\t/logs/over\0");
+        assert!(files(many.as_bytes(), PARTIAL).is_err());
     }
 
     #[test]
