@@ -155,7 +155,22 @@ try {
     $button = [System.Windows.Automation.ControlType]::Button
     $dot = " $([char]0xb7) "
     $null = Control @('rename-pane','--pane',"$original",'--name','Restarted')
-    Open-TabQuery 'ssh:here ^Restarted$'
+    Open-TabQuery 'addr:here ^build$'
+    $null = Wait-Until 'all three tabs include the same SSH user, host and port' {
+        (Find-Element 'Build    Tab 1' $button) -and
+            (Find-Element 'Build    Tab 2' $button) -and
+            (Find-Element "Build    Tab 3$($dot)Current" $button)
+    }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find pane' 'F4 on a tab with independent logins'
+    $null = Wait-Until 'the address includes both the restarted pane and the original split' {
+        $rows = @(Get-PickerRows)
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Trim() -ceq 'addr:here' -and
+            $rows.Count -eq 2 -and $rows[0] -match 'Tab 1 / pane 1' -and $rows[1] -match 'Tab 1 / pane 2'
+    }
+    Press-Key 27
+    $editor = Wait-PickerEditor 'Search tabs' 'return from SSH address search'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ssh:here ^Restarted$')
     $null = Wait-Until 'a split on the restarted login cannot supply the pane name' {
         Find-Element 'No matching tabs on the current SSH connection'
     }
@@ -230,6 +245,24 @@ try {
     $sibling = $before.id
     $local = (Control @('open','--profile','Palette PowerShell')).pane
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Wait-Focus $current
+    Open-PickerQuery 'addr:here ^tab\ 2$'
+    $null = Wait-Until 'the address includes a separate profile on the second tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 2 / pane 1'
+    }
+    $field = Wait-PickerEditor 'Find pane' 'search by the SSH address'
+    $filter = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filter.SetValue('^tab\ 5$')
+    $null = Wait-Until 'the fifth tab contains a local shell' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'PowerShell'
+    }
+    $filter.SetValue('addr:here ^tab\ 5$')
+    $null = Wait-Until 'the address excludes the local shell' {
+        Find-Element 'No matching panes at this SSH address'
+    }
+    Press-Key 27
     Wait-Focus $current
     $named = @($original,$child,$sibling,$current)
     $all = $named + $local

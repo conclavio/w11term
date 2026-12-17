@@ -586,6 +586,7 @@ impl PaneFilters {
             // or folder without moving the cursor to the beginning.
             let (here, remaining) = Here::parse(mode, text);
             flags.here.login |= here.login;
+            flags.here.address |= here.address;
             flags.here.folder |= here.folder;
             text = remaining;
             if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
@@ -1124,13 +1125,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
+                "Try cwd:here, ssh:here, addr:here for all logins at this SSH address, ssh:offline, is:unread, is:watched or is:waiting.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent for recent panes in this window, cwd:here, ssh:here, ssh:offline, is:unread, is:watched or is:waiting.",
+                "Try is:recent for recent panes in this window, cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1235,6 +1236,8 @@ impl Picker {
                     "No matching panes in the current folder"
                 } else if filters.here.login {
                     "No matching panes on the current SSH connection"
+                } else if filters.here.address {
+                    "No matching panes at this SSH address"
                 } else {
                     "No matching panes"
                 }),

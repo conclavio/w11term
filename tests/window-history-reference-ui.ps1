@@ -46,7 +46,7 @@ try {
     $palette.GetCurrentPattern($value).SetValue($find)
     Click $find
     $field = Wait-PickerEditor 'Search commands across panes' 'SSH command history'
-    $field.GetCurrentPattern($value).SetValue('cwd:here git')
+    $field.GetCurrentPattern($value).SetValue('addr:here cwd:here git')
     $null = Wait-Until 'only commands started in the current folder match' {
         (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
             !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
@@ -174,6 +174,10 @@ try {
     $field.GetCurrentPattern($value).SetValue('ssh:here')
     $null = Wait-Until 'PowerShell cannot fall back to unrelated SSH commands' {
         Find-Element 'No matching commands on the current SSH connection'
+    }
+    $field.GetCurrentPattern($value).SetValue('addr:here')
+    $null = Wait-Until 'local shells cannot search unrelated SSH addresses' {
+        Find-Element 'No matching commands at this SSH address'
     }
     $field.GetCurrentPattern($value).SetValue('missing-retained-command')
     $null = Wait-Until 'no selection offers a manual with no matching history' {

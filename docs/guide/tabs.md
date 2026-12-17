@@ -84,13 +84,13 @@ While testing an SSH profile, the tab tooltip, **Ctrl+Tab** and **Find tab** sho
 
 When a draft has matching SSH panes, choose **2 open** (or the count shown) or press **F4** to preview them across windows. The username, host and port must match exactly. Press **Escape** to restore the tab search or **Enter** to focus a pane. Pressing **Enter** on the draft itself still opens the editor.
 
-To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. The pane search keeps any `ssh:here` and `cwd:here` filters. Remove them to include other panes in that tab.
+To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. The pane search keeps any `ssh:here`, `addr:here` and `cwd:here` filters. Remove them to include other panes in that tab.
 
 For a direct jump from **Find tab**, press **Ctrl+Enter** or choose **Focus matching pane** beside the search field. The arrow appears when the match is in a different split from the one you last used. Plain Enter still returns to the last active split.
 
 Press **Ctrl+Shift+C** or choose the copy icon in **Find tab** to copy the SSH address of the matching pane or draft. Hover over the icon to check the exact `user@host:port`. A title-only match uses the tab’s last focused pane. Copying leaves the search open and the target window in place. Local panes and drafts without a complete, unambiguous address have no copy action.
 
-Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Separate logins to the same address stay out of the results. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
+Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Use `addr:here` to include separate logins at the same SSH user, host and port. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
 
 Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and restore the tab's last focused pane, and Escape to keep your current tab. To focus a particular split, use **Find pane**. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
 

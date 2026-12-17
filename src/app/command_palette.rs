@@ -225,6 +225,9 @@ impl Search {
             Self::Tabs if pane_picker::Here::tabs(query).login => {
                 "No matching tabs on the current SSH connection"
             }
+            Self::Tabs if pane_picker::Here::tabs(query).address => {
+                "No matching tabs at this SSH address"
+            }
             Self::Tabs => "No matching tabs",
             Self::Windows => "No matching windows",
             Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
@@ -250,6 +253,9 @@ impl Search {
             Self::CommandHistory if pane_picker::Here::command_query(query, false).0.login => {
                 "No matching commands on the current SSH connection"
             }
+            Self::CommandHistory if pane_picker::Here::command_query(query, false).0.address => {
+                "No matching commands at this SSH address"
+            }
             Self::CommandHistory => "No matching commands in this window",
             Self::RunningCommands if query.trim().is_empty() => {
                 "No running shell commands in this window"
@@ -259,6 +265,9 @@ impl Search {
             }
             Self::RunningCommands if pane_picker::Here::command_query(query, false).0.login => {
                 "No matching running commands on the current SSH connection"
+            }
+            Self::RunningCommands if pane_picker::Here::command_query(query, false).0.address => {
+                "No matching running commands at this SSH address"
             }
             Self::RunningCommands => "No matching running commands",
             Self::Profiles(_) => "No matching profiles",
@@ -2715,7 +2724,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
-                "Use cwd:here for this folder, ssh:here for this login or Window 2. F4 previews panes. Ctrl+Enter focuses the match.",
+                "Use cwd:here for this folder, ssh:here for this login or addr:here for this SSH address. F4 previews panes. Ctrl+Enter focuses the match.",
             ],
         ),
         Search::Windows => (
@@ -2801,7 +2810,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::CommandHistory => (
             "Command history search syntax",
             [
-                "Start with cwd:here for this folder or ssh:here for this login. Combine them in either order.",
+                "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches the start of a command. :2290$ matches the end of an SSH address.",
                 "!debug excludes a term. build | test matches either term.",
@@ -2811,7 +2820,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::RunningCommands => (
             "Running command search syntax",
             [
-                "Start with cwd:here for this folder or ssh:here for this login. Combine them in either order.",
+                "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches a command prefix. :2290$ matches the end of an SSH address.",
                 "!debug excludes a term. build | test matches either term.",
