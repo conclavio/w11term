@@ -30,7 +30,7 @@ Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s le
 
 ## Check recent CPU usage
 
-Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
+Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and follows the verified SSH connection.
 
 ## Check memory and swap
 
@@ -67,6 +67,10 @@ Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI
 Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
 
 The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
+
+Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Switching between shells on the same SSH connection keeps the selected device, directory and scan. A running scan continues on its original channel while that shell stays connected. A stopped scan stays stopped. Choose **Rescan** for fresh results.
+
+**Back** or **Up** scans the parent directory. At the root, **Back** returns to the mount list. **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
 
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](../control/health.md#collect-an-ssh-health-snapshot)
 

@@ -244,6 +244,7 @@ struct Rankings {
 enum SharedView {
     Inventory(inventory::SharedView),
     Process(Box<process_list::details::SharedProcess>),
+    Disk(Box<disk::SharedDisk>),
 }
 
 #[derive(Default)]
@@ -422,7 +423,10 @@ impl Panel {
             }
             return inventory.take_shared_view().map(SharedView::Inventory);
         }
-        self.take_shared_process().map(SharedView::Process)
+        if self.processes.is_some() {
+            return self.take_shared_process().map(SharedView::Process);
+        }
+        self.take_shared_disk().map(SharedView::Disk)
     }
 
     fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
@@ -443,6 +447,11 @@ impl Panel {
                     if self.inventory.is_none() && self.processes.is_some() =>
                 {
                     self.restore_shared_process(*process, connection);
+                }
+                Some(SharedView::Disk(disk))
+                    if self.inventory.is_none() && self.processes.is_none() =>
+                {
+                    self.restore_shared_disk(*disk);
                 }
                 _ => {}
             }
@@ -1105,10 +1114,10 @@ impl TerminalApp {
             } else {
                 process_list::Action::Back(processes.visit.clone())
             })
-        } else if let Some(mounts) = &panel.device_mounts {
-            Action::Disk(mounts.back_action())
         } else if let Some(disk) = &panel.disk {
             Action::Disk(disk.back_action())
+        } else if let Some(mounts) = &panel.device_mounts {
+            Action::Disk(mounts.back_action())
         } else {
             Action::Close
         };
@@ -1411,6 +1420,9 @@ impl TerminalApp {
             link.transport_id(),
         );
         self.health.recent.observe(link.transport_changes());
+        if let Some(scan) = &mut self.health.disk {
+            scan.bind_visit(ctx.sender());
+        }
         if let Some(stream) = self
             .health
             .inventory

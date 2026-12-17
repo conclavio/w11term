@@ -1,0 +1,131 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$diskMode = Join-Path $fixture 'disk-mode'
+$diskTrace = Join-Path $fixture 'disk-trace'
+$diskRelease = Join-Path $fixture 'disk-release'
+$trace = Join-Path $fixture 'health-trace'
+$sample = @(
+    'w11term-health-v1', "uptime`t100.5", "load`t0.1`t0.2`t0.3", "cpu`tcpu`t100`t0`t0`t400",
+    "memory`tMemTotal`t8192", "memory`tMemAvailable`t6144", "memory`tMemFree`t4096",
+    "mount`t21`t/`text4`t8:0", "mount`t22`t/data\040archive`txfs`t259:0",
+    "mount`t23`t/archive-bind`txfs`t259:0", "mount`t42`t/net`tnfs4`t0:50",
+    "block-io`t259`t0`tnvme0n1`t15`t100`t200`t8000`t7", "block-io-end`t100.5`tcomplete", 'end'
+)
+[IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($sample -join "`n") + "`n")
+[IO.File]::WriteAllText((Join-Path $fixture 'health-mode'), 'sample')
+[IO.File]::WriteAllText($diskMode, 'hold')
+
+function Invoke-DiskAction([string]$Name) {
+    $search = @{ scroll = $null }
+    $null = Wait-Until "enabled disk action '$Name'" {
+        try {
+            $item = Find-Element $Name $button
+            if (!$item -or !$item.Current.IsEnabled) { return }
+            if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $search; return }
+            Invoke-Button $item
+            $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Wait-DeviceMounts {
+    $null = Wait-Until 'only the two mounts for nvme0n1' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Scan disk /data archive' $button) -and
+            (Find-Element 'Scan disk /archive-bind' $button) -and !(Find-Element 'Scan disk /net' $button)
+    }
+}
+
+function Wait-ChildScan {
+    $null = Wait-Until 'the partial logs scan and a usable parent link' {
+        $up = Find-Element 'Up' $button
+        $up -and $up.Current.IsEnabled -and (Find-Element '/data archive/logs') -and
+            (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $first = (Control @('list')).sessions[0].id
+    $generation = (Control @('wait-ssh-connected','--pane',"$first",'--timeout','15')).connection_generation
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Set-NativeExpansion 'Disk I/O' $true
+    Invoke-DiskAction 'Browse mountpoints for nvme0n1'
+    Wait-DeviceMounts
+    Invoke-DiskAction 'Scan disk /data archive'
+    $rootScan = '^scan [0-9]+ 22 /data archive device=259:0$'
+    $pending = Wait-Until 'a held scan on the selected device' {
+        Read-LiveLogTrace $diskTrace | Where-Object { $_ -match $rootScan } | Select-Object -First 1
+    }
+    $peer = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    Wait-Focus $peer
+    $null = Wait-Until 'the original scan is still pending on the sibling' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Stop disk scan' $button)
+    }
+    if ((Read-LiveLogTrace $trace) -contains "close $($pending.Split(' ')[1])") { throw 'Opening the sibling canceled the pending scan' }
+    [IO.File]::WriteAllText($diskMode, 'sample')
+    [IO.File]::WriteAllText($diskRelease, '')
+    Invoke-DiskAction 'Scan directory logs'
+    Wait-ChildScan
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-ChildScan
+    Invoke-DiskAction 'Go back in active view'
+    $null = Wait-Until 'Back rescans the parent without leaving the device' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Scan directory logs' $button)
+    }
+
+    Remove-Item -LiteralPath $diskRelease -ErrorAction Stop
+    [IO.File]::WriteAllText($diskMode, 'hold')
+    Invoke-DiskAction 'Rescan'
+    $held = Wait-Until 'the explicit rescan starts' {
+        $scans = @(Read-LiveLogTrace $diskTrace | Where-Object { $_ -match $rootScan })
+        if ($scans.Count -eq 3) { $scans[-1].Split(' ')[1] }
+    }
+    Invoke-DiskAction 'Stop disk scan'
+    $null = Wait-Until 'the rescan channel closes' {
+        (Find-Element 'Disk scan stopped') -and ((Read-LiveLogTrace $trace) -contains "close $held")
+    }
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    $null = Wait-Until 'the sibling keeps the stopped scan' { Find-Element 'Disk scan stopped' }
+    Invoke-DiskAction 'Mounts'
+    Wait-DeviceMounts
+    Invoke-DiskAction 'Back to Disk I/O'
+    Set-NativeExpansion 'Disk I/O' $false
+
+    # The same mount reached through Disk has no device constraint.
+    [IO.File]::WriteAllText($diskMode, 'sample')
+    Set-NativeExpansion 'Disk' $true
+    Invoke-DiskAction 'Scan disk /data archive'
+    $null = Wait-Until 'the completed mount scan before the pane switch' { Find-Element 'Scan directory logs' $button }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Invoke-DiskAction 'Scan directory logs'
+    Wait-ChildScan
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    Wait-ChildScan
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    Wait-Focus $other
+    Set-NativeExpansion 'Disk' $true
+    $null = Wait-Until 'an independent login starts at its own mount list' {
+        (Find-Element 'Scan disk /data archive' $button) -and (Find-Element 'Scan disk /net' $button) -and
+            !(Find-Element '/data archive/logs') -and !(Find-Element 'Scan directory old' $button)
+    }
+    $paths = @(Read-LiveLogTrace $diskTrace | ForEach-Object { $_ -replace '^scan [0-9]+ 22 ', '' })
+    $root = '/data archive device=259:0'
+    $expected = @($root, '/data archive/logs device=259:0', $root, $root, '/data archive', '/data archive/logs')
+    if (($paths -join '|') -cne ($expected -join '|')) { throw "Unexpected scans: $paths" }
+} finally {
+    Close-FixtureApp $app
+}

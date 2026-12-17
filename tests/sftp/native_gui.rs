@@ -999,6 +999,33 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps live and completed disk scans within one SSH transport"]
+async fn native_ssh_health_keeps_shared_disk_scans() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for trace in ["health-trace", "disk-trace", "pty-trace"] {
+        fs::write(root.join(trace), []).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-shared-disk-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("pty-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "preserves a live systemd inventory reply while inspecting a saved SSH Health recording"]
 async fn native_ssh_health_returns_to_the_completed_service_inventory() {
     let accepted = Arc::new(AtomicUsize::new(0));
