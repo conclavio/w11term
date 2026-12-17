@@ -364,6 +364,37 @@ impl<'a> ProcessFilter<'a> {
     }
 }
 
+// Only list controls carry over. PIDs, samples, and inspection targets
+// must come from the current browser.
+#[derive(Default)]
+pub(super) struct Preferences {
+    query: String,
+    order: Order,
+    tree: bool,
+    page: usize,
+}
+
+impl Preferences {
+    pub(super) fn ranked(order: Order) -> Self {
+        Self {
+            order,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn open(&self, reading: Option<&Reading>) -> Browser {
+        let mut browser = Browser {
+            query: self.query.clone(),
+            order: self.order,
+            page: self.page,
+            ..Browser::default()
+        };
+        browser.tree.enabled = self.tree;
+        browser.replace(reading);
+        browser
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) visit: Arc<()>,
@@ -391,10 +422,45 @@ impl Browser {
         self.inspection.as_ref()
     }
 
-    pub(super) fn new(reading: Option<&Reading>) -> Self {
-        let mut browser = Self::default();
-        browser.replace(reading);
-        browser
+    pub(super) fn edit(&mut self, action: Action, prefs: &mut Preferences) {
+        if self.inspection.is_some() {
+            return;
+        }
+        let paging = matches!(&action, Action::Page(..) | Action::ExpandBranch(..));
+        // A terminal lookup or resource ranking can temporarily override
+        // other controls. Remember only the control the user changed.
+        match action {
+            Action::Filter(visit, query)
+                if Arc::ptr_eq(&visit, &self.visit) && query != self.query =>
+            {
+                self.filter(query);
+                prefs.query.clone_from(&self.query);
+            }
+            Action::Order(visit, order)
+                if Arc::ptr_eq(&visit, &self.visit) && order != self.order =>
+            {
+                self.order(order);
+                prefs.order = order;
+            }
+            Action::Tree(visit, enabled)
+                if Arc::ptr_eq(&visit, &self.visit) && enabled != self.tree.enabled =>
+            {
+                self.set_tree(enabled);
+                prefs.tree = enabled;
+            }
+            Action::Page(visit, page) if Arc::ptr_eq(&visit, &self.visit) => self.page(page),
+            Action::ExpandBranch(visit, id, expanded) if Arc::ptr_eq(&visit, &self.visit) => {
+                self.set_branch(id, expanded);
+            }
+            _ => return,
+        }
+        if !paging
+            || (self.query == prefs.query
+                && self.order == prefs.order
+                && self.tree.enabled == prefs.tree)
+        {
+            prefs.page = self.page;
+        }
     }
 
     pub(super) fn replace(&mut self, reading: Option<&Reading>) {
@@ -557,7 +623,11 @@ impl Browser {
         } else {
             self.matches = ordered;
         }
-        self.page(self.page);
+        // A reopened list can be waiting for its first process sample.
+        // Clamp its page once actual rows arrive.
+        if self.status.is_none() {
+            self.page(self.page);
+        }
     }
 
     pub(super) fn view(
@@ -776,6 +846,65 @@ mod tests {
             storage: None,
             major_millifaults_per_second: None,
         }
+    }
+
+    #[test]
+    fn process_controls_survive_a_connecting_split_but_not_a_new_login() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        let sibling = Connection { pane: 2, ..first };
+        panel.select_live(first, "dev@host:22".into(), 17);
+        panel.process_action(Action::Open);
+        let visit = panel.processes.as_ref().unwrap().visit.clone();
+        panel.process_action(Action::Filter(visit.clone(), "worker".into()));
+        panel.process_action(Action::Order(visit.clone(), Order::Storage));
+        panel.process_action(Action::Tree(visit.clone(), true));
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        panel.suspend_live();
+        let waiting = panel.processes.as_ref().unwrap();
+        assert!(waiting.query.is_empty() && !waiting.tree.enabled);
+        panel.process_action(Action::Filter(waiting.visit.clone(), "stale".into()));
+        panel.select_live(sibling, "dev@host:22".into(), 17);
+        panel.process_action(Action::Filter(visit, "late".into()));
+        let restored = panel.processes.as_ref().unwrap();
+        assert!(restored.tree.enabled && restored.wants_storage());
+        assert_eq!(restored.query, "worker");
+        panel.process_action(Action::Back(restored.visit.clone()));
+        assert!(panel.processes.is_none());
+        panel.process_action(Action::Open);
+        assert_eq!(panel.processes.as_ref().unwrap().query, "worker");
+        panel.select_live(first, "dev@host:22".into(), 18);
+        let fresh = panel.processes.as_ref().unwrap();
+        assert!(fresh.order == Order::Cpu && !fresh.tree.enabled && fresh.query.is_empty());
+    }
+
+    #[test]
+    fn temporary_process_lookups_and_rankings_leave_the_saved_page_alone() {
+        let mut prefs = Preferences::default();
+        let mut list = Browser {
+            rows: (1..=35).map(|pid| row(pid, "worker", 0, None)).collect(),
+            ..Browser::default()
+        };
+        list.edit(
+            Action::Filter(list.visit.clone(), "worker".into()),
+            &mut prefs,
+        );
+        list.edit(Action::Page(list.visit.clone(), 1), &mut prefs);
+        list.filter("42".into());
+        list.edit(Action::Page(list.visit.clone(), 0), &mut prefs);
+        let mut ranked = Preferences::ranked(Order::MajorFaults).open(None);
+        ranked.edit(Action::Page(ranked.visit.clone(), 0), &mut prefs);
+        let mut reopened = prefs.open(None);
+        assert_eq!(reopened.query, "worker");
+        assert!(reopened.order == Order::Cpu);
+        assert_eq!(reopened.page, 1);
+        reopened.status = None;
+        reopened.rows = [row(1, "worker", 0, None)].into();
+        reopened.update_matches();
+        assert_eq!(reopened.page, 0);
     }
 
     #[test]

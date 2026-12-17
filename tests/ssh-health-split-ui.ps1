@@ -18,11 +18,21 @@ function Click-Health([string]$Name) {
         if ($item -and $item.Current.IsEnabled) { $item }
     })
 }
-function Get-ServiceChoice([string]$Name) {
+function Get-HealthChoice([string]$Name) {
     $field = Find-Element $Name ([System.Windows.Automation.ControlType]::ComboBox)
     if ($field) {
         $pattern = $field.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
         $pattern.Current.GetSelection() | ForEach-Object { $_.Current.Name }
+    }
+}
+function Wait-FilteredProcesses {
+    $null = Wait-CheckBox 'Process tree' On
+    $null = Wait-Until 'PID order and the filtered worker with its parent' {
+        $field = Find-Element 'Filter processes'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'worker ppid:42' -and
+            (Get-HealthChoice 'Process order') -ceq 'PID' -and
+            (Find-Element ('1 of 28 processes ' + [char]0xb7 + ' 1 parent row')) -and
+            (Find-Element 'PID 42') -and (Find-Element 'PID 222')
     }
 }
 function Wait-FilteredServices([int]$Total) {
@@ -33,8 +43,8 @@ function Wait-FilteredServices([int]$Total) {
         $field = Find-Element 'Filter systemd services'
         $recent -and $older -and $recent.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top -and
             $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'worker' -and
-            (Get-ServiceChoice 'Service status') -ceq 'Running' -and
-            (Get-ServiceChoice 'Service order') -ceq 'Recent starts'
+            (Get-HealthChoice 'Service status') -ceq 'Running' -and
+            (Get-HealthChoice 'Service order') -ceq 'Recent starts'
     }
 }
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -48,7 +58,7 @@ try {
     $null = Wait-Until 'the first sample' { Find-Element '2.0 MiB available of 8.0 MiB' }
     Write-Sample '105.00' 6144
     $null = Wait-Until 'a cooler sample in another time interval' { (Get-RamPeaks $first) -contains 25 } 20
-    # Split while the terminal has keyboard focus, before editing service filters.
+    # Split while the terminal has keyboard focus, before editing Health filters.
     Press-Key 0x7d # F14, split the focused SSH shell without specifying a profile
     $sibling = Wait-Until 'the second shell' {
         ((Control @('list')).sessions | Where-Object id -ne $first | Select-Object -First 1).id
@@ -56,6 +66,12 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$sibling",'--timeout','15')
     $null = Control @('focus-pane','--pane',"$first")
     Wait-Focus $first
+    Click-Health 'Processes'
+    $null = Wait-Until 'the original process sample' { Find-Element '28 of 28 processes' }
+    (Wait-CheckBox 'Process tree' Off).Toggle()
+    Select-NativeComboItem 'Process order' 'PID' -Close
+    (Find-Element 'Filter processes').GetCurrentPattern($value).SetValue('worker ppid:42')
+    Wait-FilteredProcesses
     Click-Health 'Systemd services'
     $null = Wait-Until 'the original unfiltered inventory' { Find-Element '4 of 4 services' }
     Select-NativeComboItem 'Service status' 'Running' -Close
@@ -87,6 +103,8 @@ try {
         Wait-Focus $pane
         if ((Get-RamPeaks $pane) -notcontains 75) { throw "Lost the original RAM peak on pane $pane" }
     }
+    Click-Health 'Processes'
+    Wait-FilteredProcesses
     Click-Health 'Systemd services'
     Wait-FilteredServices 4
     # The unrelated fifth service proves the pane fetched a fresh inventory.
@@ -104,8 +122,8 @@ try {
         if (!(Find-Element '5 of 5 services')) { return }
         $field = Find-Element 'Filter systemd services'
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
-            (Get-ServiceChoice 'Service status') -ceq 'All states' -and
-            (Get-ServiceChoice 'Service order') -ceq 'Failures first'
+            (Get-HealthChoice 'Service status') -ceq 'All states' -and
+            (Get-HealthChoice 'Service order') -ceq 'Failures first'
     }
     Click-Health 'Back to Health'
     $null = Wait-Until 'a new reading' { Find-Element '6.0 MiB available of 8.0 MiB' }
@@ -118,6 +136,14 @@ try {
         $field = Find-Element 'Filter Docker containers'
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
             (Find-Element '5 of 5 containers') -and (Find-Element 'Logs for web-next' $button)
+    }
+    Click-Health 'Processes'
+    $null = Wait-CheckBox 'Process tree' Off
+    $null = Wait-Until 'a separate SSH connection starts with default process controls' {
+        $field = Find-Element 'Filter processes'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
+            (Get-HealthChoice 'Process order') -ceq 'CPU usage' -and
+            (Find-Element '28 of 28 processes')
     }
 } finally {
     Close-FixtureApp $app

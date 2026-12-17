@@ -277,6 +277,7 @@ pub(super) struct Panel {
     inventory: Option<inventory::Browser>,
     inventory_preferences: inventory::Preferences,
     processes: Option<process_list::Browser>,
+    process_preferences: process_list::Preferences,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
     inventory_control: inventory_control::Operations,
@@ -374,11 +375,13 @@ impl Panel {
         self.network_history = None;
         self.disk_history = None;
         self.inventory_preferences = Default::default();
+        self.process_preferences = Default::default();
         self.error = None;
         self.reset_pane(connection, endpoint);
     }
 
     fn reset_pane(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        let was_connected = self.connection.is_some();
         self.trace_draft = None;
         self.connection = connection;
         self.handles = None;
@@ -394,10 +397,16 @@ impl Panel {
             // a verified sibling can reuse them, with a new inventory read.
             inventory.reset(connection.map(|_| &self.inventory_preferences));
         }
-        if let Some(processes) = &mut self.processes
-            && (self.reading.is_none() || processes.inspection().is_some())
-        {
-            *processes = process_list::Browser::new(self.reading.as_ref());
+        if let Some(processes) = &mut self.processes {
+            if connection.is_none() {
+                *processes = process_list::Browser::default();
+            } else if !was_connected || self.reading.is_none() || processes.inspection().is_some() {
+                *processes = self.process_preferences.open(self.reading.as_ref());
+            } else {
+                // Retain the live list and expanded branches, but discard
+                // callbacks bound to the previously focused pane.
+                processes.visit = Arc::new(());
+            }
         }
         self.endpoint = endpoint;
         self.disk = None;
@@ -410,9 +419,6 @@ impl Panel {
         if self.transport == Some(transport) {
             if let Some(reading) = self.suspended_reading.take() {
                 self.reading = Some(*reading);
-                if let Some(browser) = &mut self.processes {
-                    browser.replace(self.reading.as_ref());
-                }
             }
             self.reset_pane(Some(connection), Some(endpoint));
         } else {
@@ -487,7 +493,7 @@ impl Panel {
         self.sampling.scope_changed(next, canceled, now);
     }
 
-    fn open_processes(&mut self, order: process_list::Order) {
+    fn open_processes(&mut self, ranking: Option<process_list::Order>) {
         if self.connection.is_some()
             && self.saved.is_none()
             && self.inventory.is_none()
@@ -495,9 +501,10 @@ impl Panel {
             && self.processes.is_none()
         {
             self.disk = None;
-            let mut browser = process_list::Browser::new(self.reading.as_ref());
-            browser.order(order);
-            self.processes = Some(browser);
+            self.processes = Some(match ranking {
+                Some(order) => process_list::Preferences::ranked(order).open(self.reading.as_ref()),
+                None => self.process_preferences.open(self.reading.as_ref()),
+            });
         }
     }
 
@@ -505,12 +512,12 @@ impl Panel {
         use process_list::Action;
         let was = self.process_scope();
         match action {
-            Action::Open => self.open_processes(process_list::Order::Cpu),
+            Action::Open => self.open_processes(None),
             Action::OpenStorage(source) if self.resource_is_open(Resource::BlockIo, source) => {
-                self.open_processes(process_list::Order::Storage);
+                self.open_processes(Some(process_list::Order::Storage));
             }
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
-                self.open_processes(process_list::Order::MajorFaults);
+                self.open_processes(Some(process_list::Order::MajorFaults));
             }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
@@ -519,32 +526,13 @@ impl Panel {
             {
                 self.processes = None;
             }
-            Action::Filter(visit, query) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.filter(query);
+            _ => {
+                if let Some(browser) = &mut self.processes
+                    && self.connection.is_some()
+                {
+                    browser.edit(action, &mut self.process_preferences);
                 }
             }
-            Action::Order(visit, order) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.order(order);
-                }
-            }
-            Action::Page(visit, page) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.page(page);
-                }
-            }
-            Action::Tree(visit, enabled) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.set_tree(enabled);
-                }
-            }
-            Action::ExpandBranch(visit, id, expanded) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.set_branch(id, expanded);
-                }
-            }
-            _ => {}
         }
         self.adjust_process_sampling(was);
     }

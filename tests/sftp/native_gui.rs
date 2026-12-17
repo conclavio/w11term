@@ -644,6 +644,11 @@ async fn native_ssh_health_follows_shared_shells_only() {
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(root.join("health-mode"), "sample").unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(
+        root.join("health-process-sample"),
+        process_browser_sample(0),
+    )
+    .unwrap();
     fs::write(root.join("services-mode"), "ok").unwrap();
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("services-output"), SERVICE_FILTER_FIXTURE).unwrap();
