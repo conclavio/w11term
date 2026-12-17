@@ -42,6 +42,16 @@ function Wait-ThreadOrder([string]$FirstRow, [string]$SecondRow) {
     }
 }
 
+function Wait-InspectedThread([string]$Usage) {
+    $null = Wait-Until "the original TID 43 at $Usage with sample navigation and polling paused" {
+        (Find-Element "1 of 3 threads$($dot)By sample CPU") -and (Find-Element $hotWorker) -and
+            (Find-Element "CPU $Usage$($dot)Running$($dot)Last CPU 2") -and
+            !(Find-Element "CPU 10.0%$($dot)Running$($dot)Last CPU 2") -and
+            (Find-Element 'Previous thread sample' $button) -and (Find-Element 'Next thread sample' $button) -and
+            (Find-Element 'Return to latest threads' $button) -and !(Find-Element 'Pause thread CPU history' $button)
+    }
+}
+
 [IO.File]::WriteAllText($mode, 'sample')
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -121,6 +131,32 @@ try {
     Wait-ThreadOrder $worker $hotWorker
     Select-NativeComboItem 'Sort process threads' 'Latest CPU' -Close
     Wait-ThreadOrder $hotWorker $worker
+
+    # The original worker's spike is still inspectable after Linux recycled its TID.
+    Set-Field 'Filter process threads' '43'
+    Wait-ThreadHistory 'Pause thread CPU history' $replacement
+    Click 'Inspect peak thread CPU'
+    Wait-InspectedThread '60.0%'
+    $reviewed = Get-ProbeCount 'thread-probe'
+    Click 'Next thread sample'
+    Wait-InspectedThread '5.0%'
+    Click 'Previous thread sample'
+    Wait-InspectedThread '60.0%'
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-InspectedThread '60.0%'
+    Click 'Return to latest threads'
+    Wait-ThreadHistory 'Resume thread CPU history' $replacement
+    $null = Wait-Until 'the latest reading belongs to the replacement thread' {
+        (Find-Element "CPU 10.0%$($dot)Running$($dot)Last CPU 2") -and !(Find-Element $original)
+    }
+    if ((Get-ProbeCount 'thread-probe') -ne $reviewed) {
+        throw 'Reviewing thread samples or switching shells restarted polling'
+    }
+    Click 'Resume thread CPU history'
+    Wait-ThreadHistory 'Pause thread CPU history' $replacement
+    $null = Wait-Until 'the original shell resumes live sampling' { (Get-ProbeCount 'thread-probe') -gt $reviewed }
+
     $other = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
     Wait-Focus $other

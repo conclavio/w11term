@@ -57,6 +57,7 @@ impl Kind {
                 .map(Details::Memory),
             Self::Threads => target
                 .process_threads_blocking(pid, started, canceled)
+                .map(Arc::new)
                 .map(Details::Threads),
             Self::Io => target
                 .process_io_blocking(pid, started, canceled)
@@ -84,6 +85,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     ThreadOrder(Arc<()>, threads::Order),
+    ThreadSelection(Arc<()>, Option<u64>),
     Watch(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
@@ -99,7 +101,7 @@ pub struct Reading {
 
 enum Details {
     Memory(Arc<ProcessMemory>),
-    Threads(ThreadSnapshot),
+    Threads(Arc<ThreadSnapshot>),
     Io(Box<IoSnapshot>),
 }
 
@@ -120,6 +122,7 @@ pub(super) struct Browser {
     query: String,
     page: usize,
     thread_order: threads::Order,
+    thread_selection: Option<u64>,
     memory_expanded: [bool; 3],
     watch: watch::State,
 }
@@ -318,22 +321,18 @@ impl Browser {
             Kind::Memory => views.extend(self.watch.memory_rows(&self.visit, ctx)),
         }
         if let Some(reading) = &self.reading {
-            let review = if let Details::Memory(memory) = &reading.details {
-                let visit = self.visit.clone();
-                let memory = memory.clone();
-                let stale = self.error.is_some();
-                Some(review_memory_button(
-                    can_review && self.pending.is_none(),
-                    ctx.callback(move |_| {
-                        dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
-                    }),
-                ))
-            } else {
-                None
-            };
-            views.push(sample_time_with_action(reading.sampled_at, review));
             match &reading.details {
                 Details::Memory(counters) => {
+                    let visit = self.visit.clone();
+                    let memory = counters.clone();
+                    let stale = self.error.is_some();
+                    let review = review_memory_button(
+                        can_review && self.pending.is_none(),
+                        ctx.callback(move |_| {
+                            dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
+                        }),
+                    );
+                    views.push(sample_time_with_action(reading.sampled_at, Some(review)));
                     views.extend(memory_rows(counters, self.memory_expanded, |section| {
                         let visit = self.visit.clone();
                         ctx.callback(move |expanded| {
@@ -341,8 +340,13 @@ impl Browser {
                         })
                     }));
                 }
-                Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
-                Details::Io(snapshot) => views.extend(io::rows(snapshot)),
+                Details::Threads(threads) => {
+                    views.extend(self.thread_rows(threads, reading.sampled_at, ctx))
+                }
+                Details::Io(snapshot) => {
+                    views.push(sample_time(reading.sampled_at));
+                    views.extend(io::rows(snapshot));
+                }
             }
         }
         views
@@ -637,6 +641,7 @@ impl TerminalApp {
                     query: String::new(),
                     page: 0,
                     thread_order: threads::Order::default(),
+                    thread_selection: None,
                     memory_expanded: [false; 3],
                     watch: watch::State::default(),
                 });
@@ -682,6 +687,7 @@ impl TerminalApp {
             Action::Refresh(visit)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.can_refresh() =>
             {
+                inspection.leave_thread_sample();
                 self.load_process_inspection(ctx);
             }
             Action::ExpandMemory(visit, section, expanded)
@@ -701,9 +707,17 @@ impl TerminalApp {
             Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 inspection.page = page;
             }
+            Action::ThreadSelection(visit, slot)
+                if Arc::ptr_eq(&inspection.visit, &visit)
+                    && matches!(inspection.kind, Kind::Threads)
+                    && inspection.pending.is_none() =>
+            {
+                inspection.select_thread_sample(slot);
+            }
             Action::ThreadOrder(visit, order)
                 if Arc::ptr_eq(&inspection.visit, &visit)
                     && matches!(inspection.kind, Kind::Threads)
+                    && inspection.thread_selection.is_none()
                     && inspection.watch.thread_history().is_some()
                     && inspection.thread_order != order =>
             {
@@ -714,6 +728,9 @@ impl TerminalApp {
                 if inspection.can_watch(&self.health.recording)
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
             {
+                if enabled {
+                    inspection.leave_thread_sample();
+                }
                 inspection.watch.set_running(enabled);
             }
             Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
@@ -733,11 +750,8 @@ impl TerminalApp {
                 }
             }
             Action::ThreadSample(ticket, result) if matches!(inspection.kind, Kind::Threads) => {
-                if let Some(snapshot) = inspection.watch.finish_threads(&ticket, result) {
-                    inspection.reading = Some(Box::new(Reading {
-                        details: Details::Threads(snapshot),
-                        sampled_at: Local::now().fixed_offset(),
-                    }));
+                if let Some(reading) = inspection.watch.finish_threads(&ticket, result) {
+                    inspection.reading = Some(Box::new(reading));
                     inspection.error = None;
                 }
             }

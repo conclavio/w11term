@@ -62,20 +62,38 @@ pub(super) struct History {
 
 struct Sample {
     slot: u64,
+    sampled_at: DateTime<FixedOffset>,
+    snapshot: Arc<ThreadSnapshot>,
     usage: BTreeMap<(NonZeroU32, u64), u64>,
 }
 
+fn matching(query: &str) -> impl Fn(&&ThreadReading) -> bool {
+    let query = query.trim().to_lowercase();
+    let tid = query.parse::<u32>().ok();
+    move |thread| {
+        query.is_empty()
+            || tid.map_or_else(
+                || thread.name.to_lowercase().contains(&query),
+                |tid| thread.tid.get() == tid,
+            )
+    }
+}
+
 impl History {
-    pub(super) fn observe(&mut self, slot: u64, snapshot: Option<&ThreadSnapshot>) {
+    pub(super) fn observe(
+        &mut self,
+        slot: u64,
+        snapshot: Option<ThreadSnapshot>,
+    ) -> Option<Reading> {
         if self.latest.is_some_and(|last| slot < last) {
-            return;
+            return None;
         }
         self.latest = Some(slot);
         let oldest = slot.saturating_sub(HISTORY_SLOTS as u64 - 1);
         while self.samples.front().is_some_and(|s| s.slot < oldest) {
             self.samples.pop_front();
         }
-        let Some(snapshot) = snapshot else { return };
+        let snapshot = Arc::new(snapshot?);
         // Pausing and resuming within the same slot replaces the reading.
         if self.samples.back().is_some_and(|s| s.slot == slot) {
             self.samples.pop_back();
@@ -85,7 +103,41 @@ impl History {
             .iter()
             .filter_map(|thread| Some(((thread.tid, thread.started), thread.cpu_tenths_percent?)))
             .collect();
-        self.samples.push_back(Sample { slot, usage });
+        let sampled_at = Local::now().fixed_offset();
+        self.samples.push_back(Sample {
+            slot,
+            sampled_at,
+            snapshot: snapshot.clone(),
+            usage,
+        });
+        Some(Reading {
+            sampled_at,
+            details: Details::Threads(snapshot),
+        })
+    }
+
+    // Search historical names and identities, even if the worker has since
+    // exited. Ties favor the newer slot.
+    fn peak(&self, query: &str) -> Option<u64> {
+        let matches = matching(query);
+        self.samples
+            .iter()
+            .filter_map(|sample| {
+                let busiest = sample
+                    .snapshot
+                    .threads
+                    .iter()
+                    .filter(&matches)
+                    .filter_map(|thread| thread.cpu_tenths_percent)
+                    .max()?;
+                Some((busiest, sample.slot))
+            })
+            .max()
+            .map(|(_, slot)| slot)
+    }
+
+    fn index(&self, slot: u64) -> Option<usize> {
+        self.samples.iter().position(|sample| sample.slot == slot)
     }
 
     fn series(&self, thread: &ThreadReading) -> [Option<u64>; HISTORY_SLOTS] {
@@ -102,31 +154,124 @@ impl History {
 }
 
 impl Browser {
+    pub(super) fn leave_thread_sample(&mut self) {
+        if self.thread_selection.take().is_some() {
+            self.page = 0;
+        }
+    }
+
+    pub(super) fn select_thread_sample(&mut self, slot: Option<u64>) {
+        let Some(slot) = slot else {
+            self.leave_thread_sample();
+            return;
+        };
+        // A queued click can outlive the oldest point on a running chart.
+        if self
+            .watch
+            .thread_history()
+            .and_then(|h| h.index(slot))
+            .is_none()
+        {
+            return;
+        }
+        self.watch.set_running(false);
+        self.thread_selection = Some(slot);
+        self.page = 0;
+    }
+
+    fn sample_navigation(
+        &self,
+        history: &History,
+        index: usize,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let button = |name, glyph, enabled, slot| {
+            let visit = self.visit.clone();
+            saved::comparison_button(
+                name,
+                glyph,
+                enabled,
+                ctx.callback(move |_| dispatch(Action::ThreadSelection(visit.clone(), slot))),
+            )
+        };
+        let previous = index.checked_sub(1).map(|i| history.samples[i].slot);
+        let next = history.samples.get(index + 1).map(|s| s.slot);
+        KeyedView::new(
+            "thread-sample",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    caption(&format!(
+                        "Sample {} of {}",
+                        index + 1,
+                        history.samples.len()
+                    ))
+                    .vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .children((
+                            button(
+                                "Previous thread sample",
+                                "\u{e76b}",
+                                previous.is_some(),
+                                previous,
+                            ),
+                            button("Next thread sample", "\u{e76c}", next.is_some(), next),
+                            button("Return to latest threads", "\u{e72a}", true, None),
+                        )),
+                )),
+        )
+    }
+
     pub(super) fn thread_rows(
         &self,
-        snapshot: &ThreadSnapshot,
+        latest: &ThreadSnapshot,
+        sampled_at: DateTime<FixedOffset>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
-        let query = self.query.trim().to_lowercase();
-        let tid = query.parse::<u32>().ok();
+        let history = self.watch.thread_history();
+        let mut rows = Vec::new();
+        let snapshot = if let Some((history, index)) =
+            history.and_then(|h| Some((h, h.index(self.thread_selection?)?)))
+        {
+            let sample = &history.samples[index];
+            rows.push(self.sample_navigation(history, index, ctx));
+            rows.push(sample_time(sample.sampled_at));
+            &*sample.snapshot
+        } else {
+            let inspect = history.map(|history| {
+                let owner = self.visit.clone();
+                let slot = history.peak(&self.query);
+                saved::comparison_button(
+                    "Inspect peak thread CPU",
+                    "\u{e9d9}",
+                    slot.is_some() && self.pending.is_none(),
+                    ctx.callback(move |_| dispatch(Action::ThreadSelection(owner.clone(), slot))),
+                )
+            });
+            rows.push(sample_time_with_action(sampled_at, inspect));
+            latest
+        };
         let mut matches: Vec<_> = snapshot
             .threads
             .iter()
-            .filter(|thread| {
-                tid.map_or_else(
-                    || thread.name.to_lowercase().contains(&query),
-                    |tid| thread.tid.get() == tid,
-                )
-            })
+            .filter(matching(&self.query))
             .collect();
-        let history = self.watch.thread_history();
         let count = caption(&format!(
             "{} of {} threads",
             matches.len(),
             snapshot.threads.len()
         ));
-        let header = if let Some(history) = history {
+        let header = if self.thread_selection.is_some() {
+            caption(&format!(
+                "{} of {} threads · By sample CPU",
+                matches.len(),
+                snapshot.threads.len()
+            ))
+            .into()
+        } else if let Some(history) = history {
             self.thread_order.sort(&mut matches, history);
             let owner = self.visit.clone();
             Grid::new()
@@ -154,7 +299,7 @@ impl Browser {
         } else {
             count.into()
         };
-        let mut rows = vec![
+        rows.extend([
             KeyedView::new(
                 "interval",
                 caption(&format!(
@@ -174,7 +319,7 @@ impl Browser {
                     ),
             ),
             KeyedView::new("count", header),
-        ];
+        ]);
         if snapshot.partial {
             rows.push(KeyedView::new(
                 "coverage",
@@ -311,26 +456,33 @@ mod tests {
 
     #[test]
     fn rank_spikes_before_paging_without_losing_ties_or_unmeasured_threads() {
-        let mut sample = reading(1, Some(700));
-        sample.threads = (1..=PAGE + 2)
-            .map(|id| {
-                let mut thread = task(1, Some(0));
-                thread.tid = NonZeroU32::new(id as u32).unwrap();
-                thread
-            })
-            .collect();
-        sample.threads[0].cpu_tenths_percent = Some(400);
-        sample.threads[1].cpu_tenths_percent = Some(400);
-        sample.threads[PAGE].cpu_tenths_percent = Some(700);
-        sample.threads[PAGE + 1].cpu_tenths_percent = None;
+        let sample = |cooled: bool| {
+            let mut sample = reading(1, Some(700));
+            sample.threads = (1..=PAGE + 2)
+                .map(|id| {
+                    let mut thread = task(1, Some(0));
+                    thread.tid = NonZeroU32::new(id as u32).unwrap();
+                    thread
+                })
+                .collect();
+            sample.threads[0].cpu_tenths_percent = Some(if cooled { 550 } else { 400 });
+            sample.threads[1].cpu_tenths_percent = sample.threads[0].cpu_tenths_percent;
+            sample.threads[PAGE].cpu_tenths_percent = Some(if cooled { 0 } else { 700 });
+            sample.threads[PAGE + 1].cpu_tenths_percent = None;
+            sample
+        };
         let mut history = History::default();
-        history.observe(0, Some(&sample));
-        sample.threads[0].cpu_tenths_percent = Some(550);
-        sample.threads[1].cpu_tenths_percent = Some(550);
-        sample.threads[PAGE].cpu_tenths_percent = Some(0);
-        history.observe(1, Some(&sample));
+        history.observe(0, Some(sample(false)));
+        history.observe(1, Some(sample(true)));
         let first_ids = |order: Order, history: &History| {
-            let mut rows = sample.threads.iter().collect::<Vec<_>>();
+            let mut rows = history
+                .samples
+                .back()
+                .unwrap()
+                .snapshot
+                .threads
+                .iter()
+                .collect::<Vec<_>>();
             order.sort(&mut rows, history);
             assert_eq!(rows.last().unwrap().cpu_tenths_percent, None);
             rows[..3]
@@ -341,18 +493,20 @@ mod tests {
         assert_eq!(first_ids(Order::Latest, &history), [1, 2, 3]);
         assert_eq!(first_ids(Order::Peak, &history), [PAGE as u32 + 1, 1, 2]);
         assert_eq!(first_ids(Order::Mean, &history), [1, 2, PAGE as u32 + 1]);
-        history.observe(HISTORY_SLOTS as u64, Some(&sample));
+        history.observe(HISTORY_SLOTS as u64, Some(sample(true)));
         assert_eq!(first_ids(Order::Peak, &history), [1, 2, 3]);
     }
 
     #[test]
     fn same_tid_and_name_cannot_inherit_a_previous_threads_peak() {
         let mut history = History::default();
-        history.observe(0, Some(&reading(8, Some(850))));
+        history.observe(0, Some(reading(8, Some(850))));
         history.observe(1, None);
-        history.observe(2, Some(&reading(8, Some(0))));
-        history.observe(4, Some(&reading(9, None)));
-        history.observe(5, Some(&reading(9, Some(55))));
+        history.observe(2, Some(reading(8, Some(0))));
+        history.observe(4, Some(reading(9, None)));
+        history.observe(5, Some(reading(9, Some(55))));
+        assert_eq!(history.peak("43"), Some(0));
+        assert_eq!(history.samples[0].snapshot.threads[0].started, 8);
         assert_eq!(
             &history.series(&task(8, None))[HISTORY_SLOTS - 6..],
             &[Some(850), None, Some(0), None, None, None]
@@ -363,14 +517,57 @@ mod tests {
     }
 
     #[test]
+    fn peak_finds_a_departed_worker_by_old_name_and_keeps_its_exact_reading() {
+        let mut history = History::default();
+        let mut burst = reading(8, Some(850));
+        burst.threads[0].name = "Compiler".into();
+        burst.threads[0].state = 'R';
+        burst.threads[0].last_cpu = Some(4);
+        let original = history.observe(0, Some(burst)).unwrap();
+        history.observe(1, None);
+        history.observe(2, Some(reading(9, Some(900))));
+        history.observe(3, Some(reading(9, Some(900))));
+        assert_eq!(history.peak(" CoMP "), Some(0));
+        assert_eq!(history.peak(""), Some(3));
+        assert_eq!(history.peak("43"), Some(3));
+        assert_eq!(history.peak("4"), None);
+        assert_eq!(history.index(1), None);
+        assert_eq!(history.index(2), Some(1));
+        let saved = &history.samples[0];
+        assert_eq!(saved.sampled_at, original.sampled_at);
+        assert!(saved.snapshot.partial);
+        let task = &saved.snapshot.threads[0];
+        assert_eq!(
+            (&*task.name, task.last_cpu, task.state),
+            ("Compiler", Some(4), 'R')
+        );
+        history.observe(HISTORY_SLOTS as u64, None);
+        assert_eq!(history.peak("compiler"), None);
+        assert_eq!(history.index(0), None);
+    }
+
+    #[test]
+    fn historical_peak_distinguishes_idle_from_missing_and_replaces_a_slot() {
+        let mut history = History::default();
+        assert_eq!(history.peak(""), None);
+        history.observe(1, Some(reading(1, None)));
+        assert_eq!(history.peak(""), None);
+        history.observe(2, Some(reading(1, Some(0))));
+        history.observe(2, None);
+        assert_eq!(history.peak(""), Some(2));
+        history.observe(2, Some(reading(1, None)));
+        assert_eq!(history.peak(""), None);
+    }
+
+    #[test]
     fn history_cannot_accumulate_threads_beyond_the_visible_window() {
         let mut history = History::default();
         for slot in 0..100 {
-            history.observe(slot, Some(&reading(slot, Some(99))));
+            history.observe(slot, Some(reading(slot, Some(99))));
         }
         assert_eq!(history.samples.len(), HISTORY_SLOTS);
-        history.observe(99, Some(&reading(99, Some(120))));
-        history.observe(93, Some(&reading(99, Some(999))));
+        history.observe(99, Some(reading(99, Some(120))));
+        history.observe(93, Some(reading(99, Some(999))));
         assert_eq!(history.samples.len(), HISTORY_SLOTS);
         assert_eq!(
             history.series(&task(99, None)).into_iter().flatten().max(),

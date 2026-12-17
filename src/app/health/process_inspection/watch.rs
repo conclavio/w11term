@@ -265,12 +265,11 @@ impl State {
         &mut self,
         ticket: &Arc<()>,
         result: Result<Option<ThreadSnapshot>, String>,
-    ) -> Option<ThreadSnapshot> {
+    ) -> Option<Reading> {
         let Delivery::Slot(slot, sample) = self.accept(ticket, result, "thread CPU") else {
             return None;
         };
-        self.threads.observe(slot, sample.as_ref());
-        sample
+        self.threads.observe(slot, sample)
     }
 
     pub(super) fn finish(
