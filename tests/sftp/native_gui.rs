@@ -2424,7 +2424,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .lines()
         .filter_map(|line| line.strip_prefix("process-details "))
         .collect();
-    assert_eq!(details.len(), 4, "{trace}");
+    assert_eq!(details.len(), 3, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
     assert_handle_channels(root, pty.trim(), 6);
     let watch = fs::read_to_string(root.join("descriptor-watch-trace")).unwrap();
@@ -10679,7 +10679,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     assert_eq!(scopes.first(), Some(&"installed"));
     assert_eq!(
         scopes.iter().filter(|scope| **scope == "installed").count(),
-        10
+        8
     );
     assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 4);
     assert_eq!(timer_queries.len(), 2);
@@ -10712,7 +10712,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        6
+        4
     );
     assert_eq!(
         trace
@@ -10825,8 +10825,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 14),
-        ("timer-details ", 16),
+        ("timers ", 12),
+        ("timer-details ", 14),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

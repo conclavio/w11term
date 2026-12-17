@@ -1198,13 +1198,14 @@ try {
     $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
         (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
     }
+    Click-ProcessView 'Close files'
+    $null = Wait-Until 'closing Files returns directly to the inspected process' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+    }
     [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($rebootedId, $bootId).Replace('/var/log/worker.log (deleted)', '/work area/working-note.txt'))
     $pathMode = Join-Path $fixture 'process-handle-path-mode'
     [IO.File]::WriteAllText($pathMode, 'stale')
-    Run-Palette 'SSH Health'
-    Click-ProcessView 'Processes'
-    Filter-Processes '42'
-    Click-ProcessView 'Inspect PID 42'
     Click-ProcessView 'Open files and handles'
     Click-ProcessView 'Show FD 3 in SSH Files'
     $null = Wait-Until 'a stale descriptor leaves the Health snapshot visible' {
@@ -1212,15 +1213,35 @@ try {
             (Find-Element '4 of 4 handles')
     }
     [IO.File]::WriteAllText($pathMode, 'valid')
+    Click-ProcessView 'Set baseline'
+    $handles = Wait-Until 'filter the new baseline' {
+        if (Find-Element 'Clear baseline' $button) { Find-Element 'Filter open files and handles' $editType }
+    }
+    $handles.GetCurrentPattern($value).SetValue('working-note')
+    $null = Wait-Until 'one file matches the pinned baseline' { Find-Element '1 of 4 descriptor numbers' }
+    $priorRequests = @(Get-Content -LiteralPath $handleTrace).Count
     Click-ProcessView 'Show FD 3 in SSH Files'
     $null = Wait-Until 'a verified descriptor selects the captured file in its directory' {
         $actions = Find-Element 'Selected entry actions' $button
         (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
             $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
     }
-    Run-Palette 'SSH Health'
-    Click-ProcessView 'Processes'
-    Filter-Processes '42'
+    Click-ProcessView 'Close files'
+    $null = Wait-Until 'closing Files preserves the descriptor baseline and filter' {
+        $field = Find-Element 'Filter open files and handles' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'working-note' -and
+            (Find-Element '1 of 4 descriptor numbers') -and (Find-Element 'Clear baseline' $button) -and
+            (Find-Element "0 added${dot}0 removed${dot}0 changed target") -and (Find-Element 'Show FD 3 in SSH Files' $button)
+    }
+    if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests) {
+        throw 'Returning from Files read the descriptor snapshot again'
+    }
+    Click-ProcessView 'Back to process details'
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'both Files visits preserve the original process filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and (Find-Element 'Inspect PID 42' $button)
+    }
     $captureScroll = @{ scroll = $null }
     $revealCapture = {
         $trigger = Find-Element 'Capture for PID 42' $button

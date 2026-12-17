@@ -19,6 +19,8 @@ Use the inspect icon beside a service or **Inspect service** from its journal to
 
 Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. When the unit has overrides, **Drop-ins** lists them in the order systemd reports. Select any path to preview that file. Close the read-only preview to browse the containing folder with the file selected. [systemd drop-in files](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
 
+Close Files to return to the service or timer you were inspecting. Health keeps your list filter and the details you already loaded. Opening the main process’s working directory also returns you to that process when you close Files.
+
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 
 Once the main process loads, you can switch shells on that SSH connection while inspecting [memory, threads, storage I/O or open handles](processes.md). The inspector keeps its last reading, filters and watch state. **Back to process details** returns to the same PID, then **Back to service details** returns to the unit. A pending or failed main process lookup does not transfer.

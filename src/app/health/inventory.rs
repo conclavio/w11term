@@ -4570,8 +4570,7 @@ impl TerminalApp {
                 name.into(),
                 crate::app::file_drawer::PreviewKind::Text(None),
             );
-            self.close_health();
-            self.file_action(action, ctx);
+            self.show_files_from_health(source, action, ctx);
         }
     }
 
@@ -4584,12 +4583,12 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
             .and_then(|browser| browser.inspection.as_ref())
             .and_then(|inspection| inspection.main_process_directory(visit));
         if let (Some(source), Some(directory)) = (source, directory) {
             let action = FileAction::Reveal(source.pane, source.generation, directory.into(), None);
-            self.close_health();
-            self.file_action(action, ctx);
+            self.show_files_from_health(source, action, ctx);
         }
     }
 

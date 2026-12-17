@@ -304,13 +304,27 @@ mod tests {
 
     #[test]
     fn saved_report_keeps_live_handle_reads_moving_without_revealing_paths() {
+        check_covered_handle_reads(false);
+    }
+
+    #[test]
+    fn files_keeps_the_descriptor_watch_ready_for_the_next_sample() {
+        check_covered_handle_reads(true);
+    }
+
+    fn check_covered_handle_reads(files_open: bool) {
         let load_ticket = Arc::new(());
         let count_ticket = Arc::new(());
         let (cancel_load, _load) = oneshot::channel();
         let (cancel_count, _count) = oneshot::channel();
+        let source = Connection {
+            pane: 2,
+            generation: 1,
+        };
         let mut panel = Panel {
-            open: true,
-            saved: Some(saved::ViewState::Loading {
+            open: !files_open,
+            files_return: files_open.then_some(source),
+            saved: (!files_open).then(|| saved::ViewState::Loading {
                 ticket: Arc::new(()),
                 comparison: false,
             }),
@@ -318,10 +332,7 @@ mod tests {
                 visit: Arc::new(()),
                 live: Some(LiveProcess {
                     owner: Arc::new(()),
-                    source: Connection {
-                        pane: 2,
-                        generation: 1,
-                    },
+                    source,
                 }),
                 identity: (NonZeroU32::new(3).unwrap(), 4),
                 pending: Some(Pending {
@@ -423,10 +434,17 @@ mod tests {
                 .is_none()
         );
         assert!(!panel.handles.as_ref().unwrap().pending());
-        assert!(matches!(
-            panel.saved,
-            Some(saved::ViewState::Loading { .. })
-        ));
+        let back = Action::Back(panel.handles.as_ref().unwrap().visit.clone());
+        if files_open {
+            assert!(panel.finish_process_handle_read(back).is_none());
+            assert!(panel.files_return == Some(source));
+        } else {
+            assert!(panel.finish_process_handle_read(back).is_some());
+            assert!(matches!(
+                panel.saved,
+                Some(saved::ViewState::Loading { .. })
+            ));
+        }
     }
 
     #[test]

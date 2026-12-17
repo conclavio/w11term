@@ -726,7 +726,10 @@ impl Panel {
                     let _ = browser.reveal.finish(&ticket);
                 }
             }
-            action => return Some(action),
+            // Files can cover a running descriptor watch. Finish the outstanding
+            // reads above, but never handle UI actions while Health is hidden.
+            action if self.open => return Some(action),
+            _ => {}
         }
         None
     }

@@ -1323,7 +1323,9 @@ impl TerminalApp {
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
-            Action::ProcessHandles(action) if self.health.open => {
+            Action::ProcessHandles(action)
+                if self.health.open || self.health.files_return.is_some() =>
+            {
                 self.process_handles_action(action, ctx);
             }
             Action::ProcessInspection(action)
@@ -1514,6 +1516,15 @@ impl TerminalApp {
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
         self.release_stale_capture();
+        // Closing or moving the source pane can bypass Files' close action.
+        // Keep a covered inspector only while its original SSH session exists.
+        if self.health.files_return.is_some_and(|source| {
+            self.history_log_session(source.pane, source.generation)
+                .is_none()
+        }) {
+            self.close_health();
+            return;
+        }
         // The local SFTP index belongs to one analysis. Hide the sidebar on
         // other tabs, and release the file when that conversation is replaced.
         if let Some(source) = &self.health.sftp_review {

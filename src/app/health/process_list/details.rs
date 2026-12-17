@@ -495,13 +495,7 @@ impl TerminalApp {
                 }
             }
             Action::Browse(visit) => {
-                let Some(current) = self
-                    .health
-                    .processes
-                    .as_ref()
-                    .and_then(Browser::inspection)
-                    .filter(|current| Arc::ptr_eq(&current.visit, &visit))
-                else {
+                let Some(current) = self.health.active_details(&visit) else {
                     return;
                 };
                 let State::Ready(details) = &current.state else {
@@ -512,8 +506,8 @@ impl TerminalApp {
                     && self.can_reveal_health_path(source)
                 {
                     let directory = directory.to_owned();
-                    self.close_health();
-                    self.file_action(
+                    self.show_files_from_health(
+                        source,
                         FileAction::Reveal(source.pane, source.generation, directory, None),
                         ctx,
                     );

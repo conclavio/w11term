@@ -173,8 +173,8 @@ impl TerminalApp {
             }
         };
         if self.can_reveal_health_path(source) {
-            self.close_health();
-            self.file_action(
+            self.show_files_from_health(
+                source,
                 FileAction::Reveal(
                     source.pane,
                     source.generation,

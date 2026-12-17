@@ -733,11 +733,11 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
         }
     }
 }
-function Get-ScrollableMenuAction([string]$TriggerName, [string]$Name, [switch]$VisibleItem, [switch]$AllowDisabled) {
+function Get-ScrollableMenuAction([string]$TriggerName, [string]$Name, [switch]$VisibleItem, [switch]$AllowDisabled, [switch]$HalfPage) {
     $button = [System.Windows.Automation.ControlType]::Button
     $search = @{ scroll = $null }
     Get-NativeMenuAction $TriggerName $Name -VisibleItem:$VisibleItem -AllowDisabled:$AllowDisabled -Reveal {
-        Move-NativeControlIntoView (Find-Element $TriggerName $button) $search
+        Move-NativeControlIntoView (Find-Element $TriggerName $button) $search -HalfPage:$HalfPage
     }
 }
 function Get-RunAction([string]$Name) {
