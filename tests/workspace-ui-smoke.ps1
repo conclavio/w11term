@@ -71,20 +71,26 @@ function Assert-FailedLaunch([string]$Name, [string]$Expected, [string]$Mode = '
     } finally { Stop-WorkspaceGui $child }
 }
 
-function Open-WorkspacePicker([switch]$AfterWindowSwitch) {
+function Open-WorkspacePicker([switch]$AfterWindowSwitch, [switch]$SinglePress) {
     # A native flyout can dismiss when activation moves between the fixture's
     # windows. Address the Workspaces action to the intended HWND each time.
     Press-Key 0x77 # F8 in this fixture
     $retry = [Diagnostics.Stopwatch]::StartNew()
-    Wait-Until "workspace search box in process $($app.Id)" {
+    $scenario = (Get-PSCallStack)[1].Command
+    Wait-Until "workspace search box in process $($app.Id) for $scenario" {
         $field = Find-Element 'Find workspace' ([System.Windows.Automation.ControlType]::Edit)
         if ($field) { return $field }
-        # A newly launched or reactivated window can still be completing the
-        # previous switch. Show reuses the Workspaces page. Never repeat a
-        # workspace selection or a launch, and keep single-window F8 coverage.
-        if ($AfterWindowSwitch -and $retry.ElapsedMilliseconds -ge 1000) {
+        # The control pipe can answer before the new demo window finishes
+        # activating. Allow one more Show on startup, within the original
+        # timeout. Never replay a selection, layout edit or launch.
+        if (!$SinglePress -and $retry.IsRunning -and $retry.ElapsedMilliseconds -ge 1000) {
+            if (!$AfterWindowSwitch) {
+                $retry.Stop()
+                if (Find-Element 'Workspaces' ([System.Windows.Automation.ControlType]::TabItem)) { return }
+            }
+            Write-Host "Retrying workspace picker in process $($app.Id) for $scenario"
             Press-Key 0x77
-            $retry.Restart()
+            if ($AfterWindowSwitch) { $retry.Restart() }
         }
     }
 }
@@ -128,7 +134,8 @@ function Test-OpenOneTab {
         }
         Press-Key 27
         $null = Wait-Until 'the workspace finder closes' { !(Find-Element 'Search workspaces') }
-        $field = Open-WorkspacePicker
+        # This window already handled F9 and Escape. Require the very first F8.
+        $field = Open-WorkspacePicker -SinglePress
         $field.GetCurrentPattern($value).SetValue('is:split !has:missing')
         $null = Wait-Until 'the workspace page excludes the incomplete layout' {
             (Find-Element 'Manage workspace two-tabs') -and !(Find-Element 'Manage workspace missing-profile')
