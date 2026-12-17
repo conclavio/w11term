@@ -34,6 +34,12 @@ impl Usage {
         self.poll.due(Instant::now())
     }
 
+    pub fn cancel_poll(&mut self) {
+        // Wait one normal interval after a canceled read. Rapid focus
+        // changes must not start a new SSH channel on every switch.
+        self.poll.finished(Instant::now());
+    }
+
     pub fn peak_log_range(&self, metric: UsageMetric) -> Option<LogRange> {
         LogRange::around_sample(self.history.peak(metric)?.1)
     }

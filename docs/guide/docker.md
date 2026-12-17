@@ -87,6 +87,8 @@ Choose **Networks** in the Docker container list to browse all networks the daem
 
 Choose **Start live usage** in the inspector to read the selected container’s CPU, memory, network and block I/O, and process and thread counts. Each reading shows when it arrived in Windows local time. The next request starts five seconds after the current one finishes. A failed refresh keeps the last reading with its timestamp and shows the error. **Pause live usage** keeps the displayed reading and its charts, and leaving the inspector ends sampling. [Docker live container statistics](https://docs.docker.com/reference/cli/docker/container/stats/)
 
+If you opened **Container details** from the Docker or Compose container list, switching shells on the same SSH connection keeps the selected container, charts, and live or paused state. An in-progress usage read is canceled and live sampling resumes after the usual interval. **Back** reloads the list with your filters. A separate login to the same host gets its own view.
+
 The charts show recent CPU and memory-limit usage from oldest to newest. CPU readings can exceed 100% on multicore hosts. A dot marks a missing reading, and the chart tooltip lists the readings in order. **Logs around peak** opens a five-minute window for the same container centered on the selected CPU or memory peak. **Back to container details** restores the charts and their sampling state.
 
 ## Capture and compare usage

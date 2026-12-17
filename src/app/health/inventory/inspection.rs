@@ -129,6 +129,26 @@ impl Inspection {
         matches!(self.view, Section::Details)
     }
 
+    pub(super) fn prepare_for_sibling(&mut self, pending: Option<&Request>) -> bool {
+        let (InventoryTarget::Container(id), Some(Details::Container(_))) =
+            (&self.target, &self.details)
+        else {
+            return false;
+        };
+        if !self.showing_details() || self.requested {
+            return false;
+        }
+        match pending {
+            None => {}
+            Some(Request::ContainerUsage(current)) if current == id => self.usage.cancel_poll(),
+            _ => return false,
+        }
+        // Retire even actions on the same full ID, including shell launch
+        // and restart policy changes from the previous pane.
+        self.visit = Arc::new(());
+        true
+    }
+
     pub fn editing_container_restart_policy(&self) -> bool {
         matches!(self.view, Section::ContainerRestart(_))
     }

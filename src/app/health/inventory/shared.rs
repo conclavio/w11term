@@ -11,6 +11,7 @@ pub(in crate::app::health) struct SharedView {
 enum Content {
     Log(Box<SharedLog>),
     Activity(Box<docker_activity::History>),
+    Container(Box<inspection::Inspection>),
 }
 
 struct SharedLog {
@@ -55,9 +56,7 @@ impl Browser {
     }
 
     pub(in crate::app::health) fn take_shared_view(&mut self) -> Option<SharedView> {
-        if self.pending()
-            || self.inspection.is_some()
-            || self.action_review.is_some()
+        if self.action_review.is_some()
             || self.docker_catalog.is_some()
             || self.direct
             || self.process.is_some()
@@ -68,7 +67,26 @@ impl Browser {
         {
             return None;
         }
-        let content = if let Some(activity) = &self.docker_activity {
+        let content = if self.inspection.is_some() {
+            // Only an inspector opened directly from a container list can
+            // return to that list without carrying a pane-specific parent.
+            if self.kind != Kind::Docker
+                || !self.listing()
+                || !self.inspection_path.is_empty()
+                || self.shows_compose_index()
+                || self.shows_compose_services()
+                || !self
+                    .inspection
+                    .as_mut()?
+                    .prepare_for_sibling(self.pending.as_ref().map(|pending| &pending.request))
+            {
+                return None;
+            }
+            self.pending = None;
+            Content::Container(Box::new(self.inspection.take()?))
+        } else if self.pending() {
+            return None;
+        } else if let Some(activity) = &self.docker_activity {
             if self.kind != Kind::Docker || self.shows_compose_services() {
                 return None;
             }
@@ -121,6 +139,9 @@ impl Browser {
             self.page = location.page;
         }
         match view.content {
+            Content::Container(inspection) => {
+                self.inspection = Some(*inspection);
+            }
             Content::Log(log) => {
                 self.loaded_filter = log.selected.0.journal_filter().cloned().unwrap_or_default();
                 self.selected = Some(log.selected);
@@ -140,6 +161,104 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn docker_inspector() -> (Browser, ContainerId) {
+        let id = ContainerId::parse("a".repeat(64)).unwrap();
+        let mut browser = Browser::new(Kind::Docker);
+        browser.inspection = Some(inspection::Inspection::new(
+            InventoryTarget::Container(id.clone()),
+            "web".into(),
+        ));
+        let request = browser.next_request().unwrap();
+        let details = serde_json::from_value(serde_json::json!({
+            "id": id.full(), "name": "/web", "status": "running", "mounts": [], "networks": [],
+            "restart_policy": "no", "restart_max_retries": 0, "auto_remove": false
+        }))
+        .unwrap();
+        let inspector = browser.inspection.as_mut().unwrap();
+        inspector.finish(
+            &request,
+            Ok(Data::Details(inspection::Details::Container(details))),
+        );
+        inspector.monitor_usage(true);
+        let usage = serde_json::from_value(serde_json::json!({
+            "ID": id.full(), "CPUPerc": "218.75%", "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%"
+        }))
+        .unwrap();
+        let poll = inspector.next_request().unwrap();
+        inspector.finish(&poll, Ok(Data::ContainerUsage(Some(usage))));
+        (browser, id)
+    }
+
+    #[test]
+    fn sibling_retires_the_usage_read_and_old_actions_but_keeps_the_peak() {
+        let (mut browser, id) = docker_inspector();
+        let inspector = browser.inspection.as_ref().unwrap();
+        let old = inspector.visit.clone();
+        let metric = container_details::UsageMetric::Cpu;
+        let peak = inspector.container_usage_log_target(&old, metric).unwrap();
+        let (cancel, mut canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        browser.pending = Some(Pending {
+            ticket: ticket.clone(),
+            request: Request::ContainerUsage(id.clone()),
+            _cancel: cancel,
+            refresh: None,
+        });
+        let view = browser.take_shared_view().unwrap();
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let mut sibling = Browser::new(Kind::Docker);
+        sibling.restore_shared_view(view);
+        assert!(sibling.finish_request(&ticket, true).is_none());
+        assert!(sibling.next_request().is_none());
+        let inspector = sibling.inspection.as_mut().unwrap();
+        assert!(inspector.container_shell_target(&old).is_none());
+        assert!(inspector.container_usage_log_target(&old, metric).is_none());
+        assert_eq!(
+            inspector.container_shell_target(&inspector.visit),
+            Some((&id, "web"))
+        );
+        assert_eq!(
+            inspector.container_usage_log_target(&inspector.visit, metric),
+            Some(peak)
+        );
+        inspector.open_container_restart_policy(&old);
+        assert!(inspector.showing_details());
+        inspector.open_container_restart_policy(&inspector.visit.clone());
+        assert!(inspector.editing_container_restart_policy());
+        assert!(sibling.take_shared_view().is_none());
+    }
+
+    #[test]
+    fn sibling_container_details_resume_the_compose_list_but_exclude_nested_owners() {
+        let (mut browser, id) = docker_inspector();
+        browser.compose_projects.get_or_insert_default().select(
+            "edge-prod".into(),
+            "edge".into(),
+            0,
+        );
+        browser.query = "gateway".into();
+        let mut sibling = Browser::new(Kind::Docker);
+        sibling.restore_shared_view(browser.take_shared_view().unwrap());
+        assert!(sibling.next_request().is_none());
+        let parent = sibling.inspection.take().unwrap();
+        assert_eq!(sibling.query, "gateway");
+        assert_eq!(sibling.compose_project(), Some("edge-prod"));
+        assert!(matches!(
+            sibling.next_request(),
+            Some(Request::Inventory(Kind::Docker))
+        ));
+
+        let (mut browser, _) = docker_inspector();
+        browser.inspection_path.push(parent);
+        assert!(browser.take_shared_view().is_none());
+        browser.inspection_path.clear();
+        browser.select_target_log(InventoryTarget::Container(id), "web".into());
+        assert!(browser.take_shared_view().is_none());
+    }
 
     #[test]
     fn shared_compose_snapshots_keep_source_ids_and_failures_until_back() {
