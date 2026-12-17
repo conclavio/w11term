@@ -120,6 +120,8 @@ Click a pane to focus it, drag a divider to resize, or zoom one pane and restore
 
 **Panes → Focus previous pane** returns to the last terminal pane you used in this window, including a pane in another tab. Invoke it again to switch back. For example, you can alternate between an SSH editor and a PowerShell build. From Settings, the action returns to the terminal you just left. Find it in the command palette or assign a shortcut under **Settings → Keyboard**. In split tabs it lives under **Panes → Focus and resize**.
 
+For an earlier shell, choose **Recently used panes…** in the command palette. The list shows previously focused terminals in this window, newest first. The current pane is omitted. Preview a result with the arrow keys, then press **Enter** to switch to it or **Esc** to keep working where you are. Previewing a pane leaves the order unchanged. [Filter recent panes](search.md#recently-used-panes)
+
 Choose **More → Tabs → Pin tab** or use the command palette to keep a terminal tab on the left of the strip. A pushpin marks the tab and its close button disappears. **Close tab** and **Close pane** leave it open when the action would close the whole tab. You can still close an individual split, move the live tab to another window, or close the window itself. Choose **Unpin tab** to restore the tab’s close button. Saved workspaces remember pins.
 
 Right-click a tab header to rename it, set its color, pin or unpin it, duplicate its layout, or close it. Rename, color, pin and close can operate on a background tab while your current pane stays selected. Duplicating opens and selects the new tab.

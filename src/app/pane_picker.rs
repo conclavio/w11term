@@ -571,36 +571,47 @@ impl StatusFilter {
 }
 
 #[derive(Default)]
-struct AlertFilters {
+struct PaneFilters {
+    here: Here,
+    recent: bool,
     watched: bool,
     unread: bool,
 }
 
-impl AlertFilters {
+impl PaneFilters {
     fn parse(mode: Mode, mut text: &str) -> (Self, &str) {
         let mut flags = Self::default();
-        if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
-            loop {
-                let trimmed = text.trim_start();
-                let (word, rest) = trimmed
-                    .split_once(char::is_whitespace)
-                    .unwrap_or((trimmed, ""));
-                if word.eq_ignore_ascii_case("is:watched") {
-                    flags.watched = true;
-                } else if word.eq_ignore_ascii_case("is:unread") {
-                    flags.unread = true;
-                } else {
-                    break;
-                }
-                text = rest.trim_start();
+        loop {
+            // A prefilled picker can be narrowed to the current login
+            // or folder without moving the cursor to the beginning.
+            let (here, remaining) = Here::parse(mode, text);
+            flags.here.login |= here.login;
+            flags.here.folder |= here.folder;
+            text = remaining;
+            if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+                break;
             }
+            let trimmed = text.trim_start();
+            let (word, rest) = trimmed
+                .split_once(char::is_whitespace)
+                .unwrap_or((trimmed, ""));
+            if word.eq_ignore_ascii_case("is:watched") {
+                flags.watched = true;
+            } else if word.eq_ignore_ascii_case("is:unread") {
+                flags.unread = true;
+            } else if mode == Mode::Focus && word.eq_ignore_ascii_case("is:recent") {
+                flags.recent = true;
+            } else {
+                break;
+            }
+            text = rest.trim_start();
         }
         (flags, text)
     }
 }
 
 struct PaneQuery {
-    alerts: AlertFilters,
+    filters: PaneFilters,
     status: Option<StatusFilter>,
     positions: command_palette::query::Positions,
     needle: String,
@@ -616,19 +627,18 @@ struct PaneSearchLayout {
 
 impl PaneQuery {
     fn uses_activity(mode: Mode, text: &str) -> bool {
-        let (_, text) = Here::parse(mode, text);
-        let (_, text) = AlertFilters::parse(mode, text);
+        let (_, text) = PaneFilters::parse(mode, text);
         StatusFilter::parse(mode, text).is_some()
     }
 
-    fn uses_alerts(mode: Mode, text: &str) -> bool {
-        let (flags, _) = AlertFilters::parse(mode, text);
-        flags.watched || flags.unread
+    fn uses_live_filters(mode: Mode, text: &str) -> bool {
+        let (flags, _) = PaneFilters::parse(mode, text);
+        flags.recent || flags.here.active() || flags.watched || flags.unread
     }
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
-        let (alerts, text) = AlertFilters::parse(mode, text);
+        let (filters, text) = PaneFilters::parse(mode, text);
         let status = StatusFilter::parse(mode, text);
         let text = status.map_or(text, |(_, rest)| rest);
         let (positions, needle, terms) = match mode {
@@ -649,7 +659,7 @@ impl PaneQuery {
             _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
-            alerts,
+            filters,
             status: status.map(|(filter, _)| filter),
             positions,
             needle,
@@ -856,10 +866,10 @@ impl Picker {
         let mut matches: Vec<_> = choices
             .into_iter()
             .filter_map(|mut choice| {
-                if query.alerts.unread && choice.unread == 0 {
+                if query.filters.unread && choice.unread == 0 {
                     return None;
                 }
-                if query.alerts.watched && choice.watches == PaneWatches::default() {
+                if query.filters.watched && choice.watches == PaneWatches::default() {
                     return None;
                 }
                 if let Some(filter) = query.status
@@ -890,7 +900,7 @@ impl Picker {
                             .chain(
                                 choice
                                     .watch_labels()
-                                    .filter(|_| query.alerts.watched)
+                                    .filter(|_| query.filters.watched)
                                     .map(|label| (label, false)),
                             )
                             .chain(
@@ -919,8 +929,20 @@ impl Picker {
                 Some((rank, choice))
             })
             .collect();
-        matches.sort_by_key(|(rank, _)| *rank);
+        // Recent results are ordered by committed visits after filtering.
+        if !query.filters.recent {
+            matches.sort_by_key(|(rank, _)| *rank);
+        }
         matches.into_iter().map(|(_, choice)| choice).collect()
+    }
+
+    fn in_visit_order(matches: Vec<Choice>, visits: impl Iterator<Item = u64>) -> Vec<Choice> {
+        let mut local: std::collections::HashMap<_, _> = matches
+            .into_iter()
+            .filter(|row| row.window.is_none())
+            .map(|row| (row.pane, row))
+            .collect();
+        visits.filter_map(|pane| local.remove(&pane)).collect()
     }
 
     fn replace_matches(&mut self, matches: Vec<Choice>) {
@@ -1108,7 +1130,7 @@ impl Picker {
             (
                 "pane",
                 "Pane search syntax",
-                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
+                "Try is:recent for recent panes in this window, cwd:here, ssh:here, ssh:offline, is:unread, is:watched or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1198,6 +1220,7 @@ impl Picker {
             children.push(KeyedView::new(format!("pane-{id}"), hit.content(button)));
         }
         if self.matches.is_empty() {
+            let (filters, _) = PaneFilters::parse(self.mode, &self.query);
             children.push(KeyedView::new(
                 "empty",
                 TextBlock::new().text(if moving && self.query.is_empty() {
@@ -1206,9 +1229,11 @@ impl Picker {
                     "No matching SSH hosts in this roster"
                 } else if let Some(scope) = scope {
                     scope.empty_label()
-                } else if Here::parse(self.mode, &self.query).0.folder {
+                } else if filters.recent {
+                    "No matching recent panes in this window"
+                } else if filters.here.folder {
                     "No matching panes in the current folder"
-                } else if Here::parse(self.mode, &self.query).0.login {
+                } else if filters.here.login {
                     "No matching panes on the current SSH connection"
                 } else {
                     "No matching panes"
@@ -1405,8 +1430,10 @@ impl TerminalApp {
     }
 
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
-        let (scope, terms) = Here::parse(mode, query);
-        let (Some(query), Some(filter)) = (PaneQuery::new(mode, terms), scope.filter(self)) else {
+        let Some(query) = PaneQuery::new(mode, query) else {
+            return Vec::new();
+        };
+        let Some(filter) = query.filters.here.filter(self) else {
             return Vec::new();
         };
         if matches!(mode, Mode::HostRoster(_)) {
@@ -1428,29 +1455,36 @@ impl TerminalApp {
                     .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
-        for tab_windows::WindowEntries {
-            window,
-            name,
-            entries,
-        } in self.sibling_pane_search_entries()
-        {
-            if allowed(window) {
-                choices.extend(
-                    entries
-                        .iter()
-                        .filter(|entry| filter.includes(entry))
-                        .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
-                );
+        if !query.filters.recent {
+            for tab_windows::WindowEntries {
+                window,
+                name,
+                entries,
+            } in self.sibling_pane_search_entries()
+            {
+                if allowed(window) {
+                    choices.extend(
+                        entries
+                            .iter()
+                            .filter(|entry| filter.includes(entry))
+                            .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
+                    );
+                }
             }
         }
-        if query.alerts.unread {
+        if query.filters.unread {
             let counts = self.unread_panes_by_window();
             for row in &mut choices {
                 let key = (row.window.unwrap_or(local), row.pane);
                 row.unread = counts.get(&key).copied().unwrap_or_default();
             }
         }
-        Picker::filter(choices, &query)
+        let matches = Picker::filter(choices, &query);
+        if query.filters.recent {
+            Picker::in_visit_order(matches, self.tabs.recent_panes(AppTab::visited_terminal))
+        } else {
+            matches
+        }
     }
 
     pub(super) fn open_command_palette(&mut self, ctx: &ComponentContext<Self>) {
@@ -2992,8 +3026,7 @@ impl TerminalApp {
         // Background panes can reconnect or change folders while the picker is open.
         if self.picker.as_ref().is_some_and(|picker| {
             picker.open_panes.is_some()
-                || Here::parse(picker.mode, &picker.query).0.active()
-                || PaneQuery::uses_alerts(picker.mode, &picker.query)
+                || PaneQuery::uses_live_filters(picker.mode, &picker.query)
                 || PaneQuery::uses_activity(picker.mode, &picker.query)
                 || picker
                     .matches
@@ -3424,6 +3457,45 @@ mod tests {
     }
 
     #[test]
+    fn recent_search_keeps_visit_order_across_filters_and_never_includes_sibling_windows() {
+        let mut a = row(1, "api", "Production", "root@prod");
+        let mut b = row(2, "is:recent", "Staging", "root@api");
+        let mut sibling = row(3, "api", "Other", "root@api");
+        a.unread = 2;
+        b.watches.command = true;
+        sibling.window = Some(9);
+        let search = |text| {
+            let query = PaneQuery::new(Mode::Focus, text).unwrap();
+            let matches = Picker::filter(vec![a.clone(), b.clone(), sibling.clone()], &query);
+            let rows = if query.filters.recent {
+                Picker::in_visit_order(matches, [3, 2, 1].into_iter())
+            } else {
+                matches
+            };
+            rows.into_iter().map(|row| row.pane).collect::<Vec<_>>()
+        };
+        assert_eq!(search(" IS:RECENT  api"), [2, 1]);
+        assert_eq!(search("is:unread is:recent"), [1]);
+        assert_eq!(search("is:recent is:watched"), [2]);
+        assert_eq!(search("'is:recent"), [2]);
+        let query = PaneQuery::new(Mode::Focus, "is:recent ssh:here is:unread cwd:here").unwrap();
+        assert!(query.filters.recent && query.filters.here.login && query.filters.here.folder);
+        assert!(query.filters.unread);
+        assert!(PaneQuery::uses_activity(
+            Mode::Focus,
+            "is:recent ssh:here ssh:connected"
+        ));
+        for mode in [
+            Mode::HostRoster(1),
+            Mode::Destination { source: 2 },
+            Mode::Text,
+        ] {
+            assert!(!PaneQuery::uses_live_filters(mode, "is:recent"));
+        }
+        assert!(!PaneQuery::uses_live_filters(Mode::Focus, "is:recently"));
+    }
+
+    #[test]
     fn unread_filter_uses_source_counts_and_combines_with_watches_and_status() {
         let plain = row(1, "is:unread", "Logs", "root@ops");
         let mut watched = row(2, "Build", "prod", "root@ops");
@@ -3454,9 +3526,12 @@ mod tests {
                 mode,
                 "ssh:here is:unread ssh:connected"
             ));
-            assert!(!PaneQuery::uses_alerts(mode, "is:unread-count"));
+            assert!(!PaneQuery::uses_live_filters(mode, "is:unread-count"));
         }
-        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:unread"));
+        assert!(!PaneQuery::uses_live_filters(
+            Mode::HostRoster(1),
+            "is:unread"
+        ));
     }
 
     #[test]
@@ -3485,8 +3560,14 @@ mod tests {
         assert_eq!(ids("is:watched quiet"), [2]);
         assert_eq!(ids("is:watched output"), [3]);
         assert_eq!(ids("'is:watched"), [1]);
-        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:watched"));
-        assert!(!PaneQuery::uses_alerts(Mode::Focus, "is:watched-more"));
+        assert!(!PaneQuery::uses_live_filters(
+            Mode::HostRoster(1),
+            "is:watched"
+        ));
+        assert!(!PaneQuery::uses_live_filters(
+            Mode::Focus,
+            "is:watched-more"
+        ));
         for label in ["Matching line", "Command finish", "Quiet 1m"] {
             assert!(ssh.caption().contains(label));
         }

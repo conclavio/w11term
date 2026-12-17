@@ -255,7 +255,8 @@ impl TerminalApp {
         query: &str,
         ctx: &ComponentContext<Self>,
     ) -> Option<crate::ui_timer::RetryTimer> {
-        let (scope, _) = Here::parse(mode, query);
+        let (filters, _) = PaneFilters::parse(mode, query);
+        let scope = filters.here;
         if !scope.active() {
             return None;
         }
@@ -276,7 +277,11 @@ impl TerminalApp {
         let mut folders = Vec::new();
         if scope.folder {
             let local = self.pane_search_entries();
-            let siblings = self.sibling_pane_search_entries();
+            let siblings = if filters.recent {
+                Vec::new()
+            } else {
+                self.sibling_pane_search_entries()
+            };
             for pane in local
                 .iter()
                 .chain(siblings.iter().flat_map(|w| w.entries.iter()))
@@ -308,6 +313,28 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_watches_follow_the_same_folder_and_login_as_the_filtered_list() {
+        let both = Here {
+            login: true,
+            folder: true,
+        };
+        for query in [
+            "is:recent ssh:here cwd:here",
+            "cwd:here is:unread is:recent ssh:here",
+            "ssh:here is:recent cwd:here",
+        ] {
+            let (filters, terms) = PaneFilters::parse(Mode::Focus, query);
+            assert_eq!(filters.here, both);
+            assert!(filters.recent && terms.is_empty());
+        }
+        let (tabs, rest) =
+            PaneFilters::parse(Mode::Commands(Search::Tabs), "ssh:here cwd:here is:recent");
+        assert_eq!(tabs.here, both);
+        assert!(!tabs.recent);
+        assert_eq!(rest, "is:recent");
+    }
 
     #[test]
     fn folder_filter_combines_with_login_and_preserves_position_status_and_literal_queries() {

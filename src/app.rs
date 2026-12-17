@@ -8730,6 +8730,7 @@ impl Component for TerminalApp {
                 Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindUnreadPanes => self.open_picker("is:unread ", context),
+                Shortcut::FindRecentPanes => self.open_picker("is:recent ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
                 Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),
