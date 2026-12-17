@@ -38,6 +38,10 @@ impl History {
 }
 
 impl State {
+    pub(super) fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
     pub(super) fn set_running(&mut self, enabled: bool) {
         if enabled {
             if self.next.is_none() {
@@ -394,6 +398,30 @@ mod tests {
         );
         history.observe(4 + HISTORY_SLOTS as u64, None);
         assert!(history.points.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn switching_shells_cancels_only_the_inflight_slot() {
+        let mut state = State::default();
+        state.set_running(true);
+        let deadline = state.next;
+        let (cancel, mut canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        state.pending = Some((
+            Pending {
+                ticket: ticket.clone(),
+                _cancel: cancel,
+            },
+            1,
+        ));
+        state.cancel_pending();
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        state.finish(&ticket, Err("old channel".into()));
+        assert_eq!(state.next, deadline);
+        assert!(state.error.is_none());
     }
 
     #[test]

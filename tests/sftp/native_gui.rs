@@ -1533,6 +1533,30 @@ async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps the process I/O inspector and watch across sibling SSH shells"]
+async fn native_ssh_health_keeps_shared_process_io() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-shared-process-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let requests = fs::read_to_string(root.join("health-trace")).unwrap();
+    let details = requests
+        .lines()
+        .filter(|s| s.starts_with("process-details "));
+    assert_eq!(details.count(), 1, "{requests}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches verified process storage rates over a sibling SSH channel"]
 async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
     let accepted = Arc::new(AtomicUsize::new(0));

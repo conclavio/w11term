@@ -142,6 +142,18 @@ fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn prepare_for_sibling(mut self) -> Option<Self> {
+        self.pending = None;
+        self.watch.cancel_pending();
+        self.reading.is_some().then_some(self)
+    }
+
+    pub(super) fn rebind(&mut self, source: Connection, owner: Arc<()>) {
+        self.visit = Arc::new(());
+        self.source = source;
+        self.owner = owner;
+    }
+
     pub(super) fn back_action(&self) -> super::Action {
         super::Action::ProcessInspection(Action::Back(self.visit.clone()))
     }

@@ -16,6 +16,8 @@ Use a row’s journal icon to open its owning systemd system service’s journal
 
 Process details and systemd main-process details group their tools in one row below the process identity. Hover over an icon for its action name. The folder icon opens the working directory in SSH Files when the action is available.
 
+When you open a process from **Processes** or a CPU or memory ranking, you can switch between shells sharing that SSH connection and keep the same process on screen. Completed memory, thread, I/O and open-file readings stay in place, including filters and pinned handle comparisons. Running watches continue on their usual schedule and paused charts stay paused. An interrupted sample can leave a gap. A separate login starts with its own process list, even on the same host.
+
 ## Memory and cgroup limits
 
 From process details or a service’s main process, choose **Inspect process memory** for resident memory, its anonymous, file-backed, and shared-memory parts, peak RSS, and private anonymous swap. When Linux allows access to `smaps_rollup`, the view also shows proportional memory (PSS), which apportions shared pages among processes, plus private clean and dirty memory and proportional swap when available. Choose **Refresh process memory** for a new sample. The view shows the sample time in Windows local time and keeps the previous reading if a refresh fails. [Linux procfs memory counters](https://docs.kernel.org/filesystems/proc.html)

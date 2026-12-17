@@ -74,6 +74,21 @@ pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn prepare_for_sibling(mut self) -> Option<Self> {
+        let snapshot = self.result.as_mut()?;
+        self.pending = None;
+        self.reveal = reveal::State::default();
+        self.watch.cancel_pending();
+        // RevealPath checks the snapshot pointer separately from the visit.
+        *snapshot = Arc::new((**snapshot).clone());
+        Some(self)
+    }
+
+    pub(super) fn rebind(&mut self, source: Connection, owner: Arc<()>) {
+        self.visit = Arc::new(());
+        self.live = Some(LiveProcess { owner, source });
+    }
+
     fn snapshot_with_history(&self) -> Option<Arc<Snapshot>> {
         let snapshot = self.result.as_ref()?;
         let Some(history) = self.watch.history() else {

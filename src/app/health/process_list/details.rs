@@ -33,6 +33,66 @@ enum State {
     Error(String),
 }
 
+pub(in crate::app::health) struct SharedProcess {
+    list: Browser,
+    inspector: Option<process_inspection::Browser>,
+    handles: Option<process_handles::Browser>,
+}
+
+impl Panel {
+    pub(in crate::app::health) fn take_shared_process(&mut self) -> Option<Box<SharedProcess>> {
+        let current = self.processes.as_ref()?.inspection()?;
+        if self.connection != Some(current.source())
+            || self.trace_draft.is_some()
+            || self.saved.is_some()
+            || self.log_inspection.is_some()
+            || self.command_logs.is_some()
+            || !matches!(&current.state, State::Ready(details) if details.started == current.target.started)
+        {
+            return None;
+        }
+        // Leave a list in place while a new shell's transport is unknown.
+        // Only carry children of this exact PID, start time and detail visit.
+        let inspector = self
+            .process_inspection
+            .take()
+            .filter(|view| view.matches_live(self))
+            .and_then(process_inspection::Browser::prepare_for_sibling);
+        let handles = self
+            .handles
+            .take()
+            .filter(|view| view.matches_live(self))
+            .and_then(process_handles::Browser::prepare_for_sibling);
+        Some(Box::new(SharedProcess {
+            list: std::mem::take(self.processes.as_mut()?),
+            inspector,
+            handles,
+        }))
+    }
+
+    pub(in crate::app::health) fn restore_shared_process(
+        &mut self,
+        mut process: SharedProcess,
+        source: Connection,
+    ) {
+        let Some(current) = &mut process.list.inspection else {
+            return;
+        };
+        process.list.visit = Arc::new(());
+        current.target.source = source;
+        current.visit = Arc::new(());
+        if let Some(view) = &mut process.inspector {
+            view.rebind(source, current.visit.clone());
+        }
+        if let Some(view) = &mut process.handles {
+            view.rebind(source, current.visit.clone());
+        }
+        self.processes = Some(process.list);
+        self.process_inspection = process.inspector;
+        self.handles = process.handles;
+    }
+}
+
 fn dispatch(action: Action) -> Message {
     message(super::Action::Details(action))
 }

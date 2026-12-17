@@ -241,6 +241,11 @@ struct Rankings {
     storage: Option<process_list::StorageCoverage>,
 }
 
+enum SharedView {
+    Inventory(inventory::SharedView),
+    Process(Box<process_list::details::SharedProcess>),
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
@@ -261,7 +266,7 @@ pub(super) struct Panel {
     transport: Option<u64>,
     recent: recent::Connections,
     suspended_reading: Option<Box<Reading>>,
-    suspended_view: Option<inventory::SharedView>,
+    suspended_view: Option<SharedView>,
     endpoint: Option<String>,
     expanded: [bool; 6],
     core_page: usize,
@@ -408,19 +413,33 @@ impl Panel {
         self.baseline_error = None;
     }
 
+    fn take_shared_view(&mut self) -> Option<SharedView> {
+        if let Some(inventory) = &mut self.inventory {
+            return inventory.take_shared_view().map(SharedView::Inventory);
+        }
+        self.take_shared_process().map(SharedView::Process)
+    }
+
     fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
         if self.transport == Some(transport) {
-            let view = self.suspended_view.take().or_else(|| {
-                self.inventory
-                    .as_mut()
-                    .and_then(inventory::Browser::take_shared_view)
-            });
+            let view = self
+                .suspended_view
+                .take()
+                .or_else(|| self.take_shared_view());
             if let Some(reading) = self.suspended_reading.take() {
                 self.reading = Some(*reading);
             }
             self.reset_pane(Some(connection), Some(endpoint));
-            if let Some((inventory, view)) = self.inventory.as_mut().zip(view) {
-                inventory.restore_shared_view(view);
+            match view {
+                Some(SharedView::Inventory(view)) if let Some(browser) = &mut self.inventory => {
+                    browser.restore_shared_view(view);
+                }
+                Some(SharedView::Process(process))
+                    if self.inventory.is_none() && self.processes.is_some() =>
+                {
+                    self.restore_shared_process(*process, connection);
+                }
+                _ => {}
             }
         } else {
             self.change_transport(Some(transport), Some(connection), Some(endpoint));
@@ -431,10 +450,7 @@ impl Panel {
     // the old sample until we know whether the new pane reused its transport.
     fn suspend_live(&mut self) {
         self.suspended_reading = self.reading.take().map(Box::new);
-        self.suspended_view = self
-            .inventory
-            .as_mut()
-            .and_then(inventory::Browser::take_shared_view);
+        self.suspended_view = self.take_shared_view();
         self.pending = None;
         self.reset_pane(None, None);
     }

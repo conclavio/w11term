@@ -17,6 +17,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
     pub(super) fn start(&mut self, boot_id: Option<&str>) {
         if self.next.is_none() {
             if self.boot_id.is_none() {
@@ -423,6 +427,87 @@ mod tests {
             panel.saved,
             Some(saved::ViewState::Loading { .. })
         ));
+    }
+
+    #[test]
+    fn sibling_keeps_counts_but_retires_the_old_path_and_watch_requests() {
+        let old = Arc::new(Snapshot {
+            handles: Arc::new(ProcessHandles {
+                entries: vec![],
+                boot_id: Some("boot".into()),
+                usage: None,
+                limited: false,
+                sockets_limited: false,
+                capture_namespace: None,
+            }),
+            observed_at: Local::now().fixed_offset(),
+            descriptor_history: None,
+        });
+        let visit = Arc::new(());
+        let ticket = Arc::new(());
+        let (cancel, mut canceled) = oneshot::channel();
+        let mut watch = State::default();
+        watch.start(Some("boot"));
+        watch.record(0, sample(13, true, "boot"));
+        watch.pending = Some((
+            Pending {
+                ticket: ticket.clone(),
+                _cancel: cancel,
+            },
+            1,
+        ));
+        let mut reveal = reveal::State::default();
+        let (path, mut path_canceled) = reveal.begin(7);
+        let browser = Browser {
+            visit: visit.clone(),
+            live: Some(LiveProcess {
+                owner: Arc::new(()),
+                source: Connection {
+                    pane: 1,
+                    generation: 3,
+                },
+            }),
+            identity: (NonZeroU32::new(42).unwrap(), 9),
+            pending: None,
+            result: Some(old.clone()),
+            baseline: Some(old.clone()),
+            changes_only: true,
+            error: None,
+            reveal,
+            watch,
+            query: "log".into(),
+            page: 0,
+        };
+        let mut moved = browser.prepare_for_sibling().unwrap();
+        let sibling = Connection {
+            pane: 2,
+            generation: 8,
+        };
+        let owner = Arc::new(());
+        moved.rebind(sibling, owner.clone());
+        for canceled in [&mut canceled, &mut path_canceled] {
+            assert!(matches!(
+                canceled.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+        }
+        assert!(moved.reveal.finish(&path).is_none());
+        moved.watch.finish(&ticket, Err("retired".into()));
+        assert!(moved.watch.next.is_some());
+        assert_eq!(
+            moved.watch.history().unwrap().latest().unwrap().usage.count,
+            13
+        );
+        assert!(
+            moved
+                .live
+                .as_ref()
+                .is_some_and(|live| live.source == sibling && Arc::ptr_eq(&live.owner, &owner))
+        );
+        assert!(!Arc::ptr_eq(&visit, &moved.visit));
+        assert!(!Arc::ptr_eq(&old, moved.result.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(&old, moved.baseline.as_ref().unwrap()));
+        assert!(moved.changes_only && moved.query == "log");
     }
 
     #[test]
