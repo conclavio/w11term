@@ -39,8 +39,8 @@ impl Journals<'_> {
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
-        saved_logs::peak_button(
-            PEAK_LOGS,
+        saved_logs::journal_button(
+            saved_logs::JournalMenu::Summary(PEAK_LOGS),
             self.reports.visit,
             self.targets(None),
             enabled,
@@ -54,10 +54,13 @@ impl Journals<'_> {
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
-        let targets = self.targets(Some(slot));
-        (!targets.is_empty()).then(|| {
-            saved_logs::storage_interval_button(slot, self.reports.visit, targets, enabled, ctx)
-        })
+        saved_logs::journal_button(
+            saved_logs::JournalMenu::StorageInterval(slot),
+            self.reports.visit,
+            self.targets(Some(slot)),
+            enabled,
+            ctx,
+        )
     }
 
     fn targets(&self, slot: Option<usize>) -> Vec<saved_logs::Peak> {

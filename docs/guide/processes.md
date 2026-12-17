@@ -50,6 +50,8 @@ Choose **Save process memory report…** in the Memory header to keep the displa
 
 Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. If the process disappears after a reading, the recording keeps the earlier samples and shows when it ended. Choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
 
+To see what else happened at a particular reading, select it and choose **Journal around selected memory sample** beside the timestamp. Pick the system, kernel or service journal for the five minutes centered on that reading. **Back to memory history** keeps the selection and any pinned baseline. The icon appears for recorded readings when the active SSH pane matches the recording.
+
 To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. **Back to memory samples** restores your place. This works offline, too.
 
 To check for related events, open **Journal between memory samples…** in that comparison. Choose the system, kernel or service journal. This uses the matching active SSH session and keeps the terminal available.

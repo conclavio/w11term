@@ -218,6 +218,8 @@ In a process memory history comparison, expand **Memory budgets** to enter peak 
 
 To compare two readings in a completed or saved recording, choose **Use memory sample as baseline**, select a different measured reading, then choose **Compare memory samples**. The pinned reading is Before, even if it happened later. Gaps cannot be compared. The comparison labels show the scheduled slot number and offset. Swap, filter, or save the displayed pair as a process memory comparison archive. **Back to memory samples** restores the original pin and selection.
 
+**Journal around selected memory sample** opens a five-minute window centered on the selected reading’s recorded timestamp. The action requires a matching active SSH pane and a recorded sample. Changing the selection invalidates the previous menu. A pinned baseline stays in place.
+
 With an active SSH pane matching the recording’s host, account and port, **Journal between memory samples…** opens the system, kernel or service journal for the two observation times. The query includes both boundary seconds. It follows the recording order even if you reverse the comparison. The option stays hidden if the clock went backward between those samples, the range exceeds five minutes, or the reports were opened separately. **Back to memory history** returns to the comparison.
 
 In a process memory recording or comparison, **Journal around memory peak…** opens a five-minute system, kernel or service journal window centered on the recorded RSS, PSS, or private swap peak. A comparison lists the matching Before and After peaks separately. The menu requires an active SSH pane with the recorded host, account, and port. **Back to memory history** returns to the same recording or comparison.

@@ -264,7 +264,21 @@ impl State {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, export_idle && can_review, ctx)
                 }
-                Loaded::History(history) => history.view(visit, export_idle, can_review, ctx),
+                Loaded::History(history) => {
+                    let index = history.selected;
+                    let journal = session
+                        .and_then(|session| self.sample_journal(session, index))
+                        .and_then(|(visit, targets)| {
+                            saved_logs::journal_button(
+                                saved_logs::JournalMenu::MemorySample(index),
+                                visit,
+                                targets,
+                                export_idle,
+                                ctx,
+                            )
+                        });
+                    history.view(visit, export_idle, can_review, journal, ctx)
+                }
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, export_idle, ctx)
@@ -274,7 +288,13 @@ impl State {
         let body = if let Some(journal) = session
             .and_then(|session| self.journal_peaks(session))
             .and_then(|(visit, peaks)| {
-                saved_logs::peak_button(self.journal_menu(), visit, peaks, export_idle, ctx)
+                saved_logs::journal_button(
+                    saved_logs::JournalMenu::Summary(self.journal_menu()),
+                    visit,
+                    peaks,
+                    export_idle,
+                    ctx,
+                )
             }) {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {

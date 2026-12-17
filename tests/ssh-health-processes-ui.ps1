@@ -133,18 +133,18 @@ function Assert-MemoryHistoryMarkdown([string]$Archive, [string]$Before, [string
     }
 }
 
-function Open-MemoryPeakJournal([string]$Peak, [string]$Source, [DateTimeOffset]$Time, [string]$Event) {
-    $menuName = 'Journal around memory peak' + [char]0x2026
+function Open-MemoryJournal([string]$Reading, [string]$Source, [DateTimeOffset]$Time, [string]$Event,
+                            [string]$MenuName = ('Journal around memory peak' + [char]0x2026)) {
     $scroll = @{ scroll = $null }
     $reveal = {
         $trigger = Find-Element $menuName $button
         if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
     }.GetNewClosure()
-    Invoke-Button (Get-NativeMenuAction $menuName "$Peak${dot}$Source" -VisibleItem -Reveal $reveal)
+    Invoke-Button (Get-NativeMenuAction $MenuName "$Reading${dot}$Source" -VisibleItem -Reveal $reveal)
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
     $start = $Time.AddSeconds(-150).ToLocalTime().ToString($format)
     $end = $Time.AddSeconds(150).ToLocalTime().ToString($format)
-    $null = Wait-Until "$Source at the recorded $Peak" {
+    $null = Wait-Until "$Source at the recorded $Reading" {
         (Find-Element "From $start${dot}Before $end") -and
             (Find-Element "$Source${dot}historical range") -and
             ((Read-DisplayedHealthLog $window) -like "*$Event*")
@@ -208,7 +208,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     ))
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "2026-11-01T08:20:00+0000 memory PSS peak event`n")
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "2026-11-01T08:20:05+0000 memory RSS peak event`n")
-    Open-MemoryPeakJournal 'Before PSS peak' 'System journal' $pssPeak 'memory PSS peak event'
+    Open-MemoryJournal 'Before PSS peak' 'System journal' $pssPeak 'memory PSS peak event'
     $null = Wait-Until 'journal Back restores the live comparison budget' {
         (Find-Element 'Memory budget exceeded') -and (Find-Element 'Current recording')
     }
@@ -218,7 +218,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 6.0 MiB") -and
             (Find-Element 'Memory budgets passed')
     }
-    Open-MemoryPeakJournal 'After RSS peak' 'Kernel journal' $rssPeak 'memory RSS peak event'
+    Open-MemoryJournal 'After RSS peak' 'Kernel journal' $rssPeak 'memory RSS peak event'
     $null = Wait-Until 'journal Back preserves the swapped order and budget' {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element 'Memory budgets passed')
     }
@@ -268,16 +268,25 @@ function Test-MemorySampleJournal([string]$Path) {
     [IO.File]::WriteAllText($journalMode, 'journal-windows')
     [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-journal-windows'), @(
         "--since=@$from --until=@${to}.999999 --system -- _TRANSPORT=kernel",
-        "--since=@$from --until=@${to}.999999 --system"
+        "--since=@$from --until=@${to}.999999 --system",
+        "--since=@$($from - 150) --until=@$($from + 149).999999 --system"
     ))
     $stamp = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "${stamp}+0000 sample kernel event`n")
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "${stamp}+0000 sample system event`n")
+    $selectedStamp = $first.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-2'), "${selectedStamp}+0000 selected memory event`n")
 
     Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
     Click-ProcessView 'Use memory sample as baseline'
     $null = Wait-Until 'later memory sample pinned' { Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB" }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the earlier sample is selected' { Find-Element '1.5 MiB' }
+    Open-MemoryJournal 'Selected sample' 'System journal' $first 'selected memory event' 'Journal around selected memory sample'
+    $null = Wait-Until 'Back preserves the selected reading and the later baseline' {
+        (Find-Element '1.5 MiB') -and (Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB") -and
+            (Find-Element 'Compare memory samples' $button)
+    }
     Click-ProcessView 'Compare memory samples'
     $menuName = 'Journal between memory samples' + [char]0x2026
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
@@ -307,8 +316,8 @@ function Test-MemorySampleJournal([string]$Path) {
     }
     $journalCalls = @(Read-LiveLogTrace $journalTrace)
     $interactiveChannel = [IO.File]::ReadAllText((Join-Path $fixture 'pty-trace')).Trim()
-    if ($journalCalls.Count -ne 2 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
-        throw 'Expected a separate channel for each journal range'
+    if ($journalCalls.Count -ne 3 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
+        throw 'Expected three tool requests for the selected memory sample and the two comparison ranges'
     }
     [IO.File]::Delete($journalMode)
     Click-ProcessView 'Back to memory samples'
@@ -1535,11 +1544,13 @@ try {
         (Find-Element 'Saved SSH process memory history') -and
             (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
             (Find-Element "RSS history${dot}Peak 8.0 MiB") -and (Find-Element "Sampled${dot}$lastLocal") -and
-            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button)
+            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button) -and
+            !(Find-Element 'Journal around selected memory sample' $button)
     }
     Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
     $null = Wait-Until 'selecting a gap clears the previous sample counters' {
-        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB')
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB') -and
+            !(Find-Element 'Journal around selected memory sample' $button)
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
     $null = Wait-Until 'the initial sample retains its time and proportional memory' {

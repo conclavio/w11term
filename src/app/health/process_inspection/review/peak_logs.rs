@@ -2,6 +2,29 @@ use super::*;
 use w11term::ssh::health::process_memory::history::History;
 
 impl State {
+    pub(in crate::app::health) fn sample_journal(
+        &self,
+        session: &Session,
+        index: usize,
+    ) -> Option<(&Arc<()>, Vec<saved_logs::Peak>)> {
+        let Self::Ready { loaded, .. } = self else {
+            return None;
+        };
+        let Loaded::History(review) = loaded.as_ref() else {
+            return None;
+        };
+        if !review.baseline.idle() || review.selected != index {
+            return None;
+        }
+        let sample = review.history.buckets().get(index)?.as_ref()?;
+        let target = saved_logs::Peak {
+            label: "Selected sample",
+            source: saved_logs::connection(session, sample.endpoint())?,
+            range: saved_logs::range_around(sample.sampled_at)?,
+        };
+        Some((&review.log_visit, vec![target]))
+    }
+
     pub(super) fn journal_menu(&self) -> &'static str {
         if matches!(self, Self::Ready { loaded, .. } if matches!(loaded.as_ref(), Loaded::Pair(_)))
         {
