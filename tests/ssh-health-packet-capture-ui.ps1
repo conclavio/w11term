@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'pcap-review-trace'
@@ -17,7 +18,15 @@ function Click-Capture([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        if ($item.Current.IsOffscreen) {
+            $reveal = $null
+            if (!$scroll.tried -and $item.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$reveal)) {
+                $scroll.tried = $true
+                $reveal.ScrollIntoView()
+            } else {
+                Move-NativeControlIntoView $item $scroll
+            }
+        }
         else { $item }
     })
 }
@@ -144,6 +153,13 @@ try {
     $null = Wait-Until 'the socket draft must pass explicit review' {
         $saveButton = Find-Element $save $button
         $saveButton -and $saveButton.Current.IsEnabled
+    }
+    Click-Capture $save
+    $dialog = Wait-Until 'destination for the reviewed capture' { Find-OwnedDialog 'Save packet capture' }
+    $null = Get-ExportSuggestion $dialog 'packet-capture.pcap'
+    $null = Wait-Until 'cancel the suggested capture destination' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the capture ready to save' {
+        !(Find-OwnedDialog 'Save packet capture') -and (Find-Element $save $button).Current.IsEnabled
     }
     Click-Capture 'Start a new capture'
     $null = Wait-Until 'starting a new capture clears the socket draft' {

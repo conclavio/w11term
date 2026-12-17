@@ -702,9 +702,11 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
         }
     }
     try {
-        $null = Wait-Until "select '$Name' in '$Selector'" $probe
+        # At high DPI a virtualized timeline can take more than 15 seconds
+        # to page to its final interval. Keep the exact visible-item check.
+        $null = Wait-Until "select '$Name' in '$Selector'" $probe 45
     } catch {
-        throw "$_ Last state=$($search.last). Reopens=$($search.retried)."
+        throw "$_ Last state=$($search.last). Reopens=$($search.retried). Scrolled to $($search.next). Revealed=$($search.revealed)."
     }
     if ($Close) {
         $null = Wait-Until "'$Selector' dropdown to close" {
