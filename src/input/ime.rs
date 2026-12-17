@@ -637,7 +637,12 @@ mod tests {
         assert!(state.handle(&key(WM_KEYDOWN)));
         assert_eq!(
             &*actions.borrow(),
-            &[Shortcut::SubmitSessionSearch(1, 2, 3)]
+            &[Shortcut::SessionSearch(
+                1,
+                2,
+                3,
+                crate::input::SessionSearchKey::Attach
+            )]
         );
     }
 

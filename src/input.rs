@@ -319,7 +319,7 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     NavigateBack,
-    SubmitSessionSearch(u64, u64, u64),
+    SessionSearch(u64, u64, u64, SessionSearchKey),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
     StepTriageSearch(u64, bool),
@@ -480,6 +480,16 @@ pub enum Shortcut {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionSearchKey {
+    Previous,
+    Next,
+    PageUp,
+    PageDown,
+    ClearSelection,
+    Attach,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogNavigation {
     Find { previous: bool },
     Line,
@@ -594,8 +604,17 @@ impl SearchField {
             (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
                 Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
             }
-            (Self::Sessions(tab, listing, query), Primary, 0x0d) => {
-                Some(Shortcut::SubmitSessionSearch(tab, listing, query))
+            (Self::Sessions(tab, listing, query), Primary, _) => {
+                let key = match vk {
+                    0x26 => SessionSearchKey::Previous,
+                    0x28 => SessionSearchKey::Next,
+                    0x21 => SessionSearchKey::PageUp,
+                    0x22 => SessionSearchKey::PageDown,
+                    0x1b => SessionSearchKey::ClearSelection,
+                    0x0d => SessionSearchKey::Attach,
+                    _ => return None,
+                };
+                Some(Shortcut::SessionSearch(tab, listing, query, key))
             }
             (Self::Files(pane, generation, search), Primary, 0x0d) => {
                 Some(Shortcut::SubmitFileSearch(pane, generation, search))
@@ -4920,6 +4939,33 @@ mod tests {
     }
 
     #[test]
+    fn session_navigation_uses_only_unmodified_keys_in_the_search_box() {
+        let field = SearchField::Sessions(17, 3, 5);
+        for (vk, key) in [
+            (0x26, SessionSearchKey::Previous),
+            (0x28, SessionSearchKey::Next),
+            (0x21, SessionSearchKey::PageUp),
+            (0x22, SessionSearchKey::PageDown),
+            (0x1b, SessionSearchKey::ClearSelection),
+            (0x0d, SessionSearchKey::Attach),
+        ] {
+            let shortcut = |mods| field.shortcut(FocusedField::Primary, vk, mods);
+            assert_eq!(
+                shortcut(KeyModifiers::NONE),
+                Some(Shortcut::SessionSearch(17, 3, 5, key))
+            );
+            assert_eq!(shortcut(KeyModifiers::SHIFT), None);
+            assert_eq!(shortcut(KeyModifiers::CTRL), None);
+        }
+        for vk in [0x23, 0x24, 0x25, 0x27] {
+            assert_eq!(
+                field.shortcut(FocusedField::Primary, vk, KeyModifiers::NONE),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn remote_session_search_keeps_native_input_local_and_submits_only_from_its_text_field() {
         let _window = WindowScope::default().enter();
         window::activated(true);
@@ -4959,7 +5005,7 @@ mod tests {
         assert!(!state.handle(&key(WM_CHAR, 0x0d, 0x1c, false)));
         assert_eq!(
             &*actions.borrow(),
-            &[Shortcut::SubmitSessionSearch(17, 3, 5)]
+            &[Shortcut::SessionSearch(17, 3, 5, SessionSearchKey::Attach)]
         );
         assert!(input.try_recv().is_err());
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false))); // a fresh terminal Enter

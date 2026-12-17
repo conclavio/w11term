@@ -6976,7 +6976,9 @@ impl Component for TerminalApp {
                     quick_connect::Action::Focus(..) | quick_connect::Action::Focused(..)
                 )
                 | Message::Discovery(
-                    session_browser::Action::Query(..) | session_browser::Action::Focus(..)
+                    session_browser::Action::Query(..)
+                        | session_browser::Action::Focus(..)
+                        | session_browser::Action::Reveal(..)
                 )
                 | Message::PaneText(..)
                 | Message::HostGroup(host_groups::Action::Tick | host_groups::Action::Edit(..))
@@ -8684,8 +8686,8 @@ impl Component for TerminalApp {
                 }
             }
             Message::Shortcut(shortcut) => match shortcut {
-                Shortcut::SubmitSessionSearch(id, listing, query) => {
-                    self.submit_session_search(id, listing, query)
+                Shortcut::SessionSearch(id, listing, query, key) => {
+                    self.session_search_key(id, listing, query, key)
                 }
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
