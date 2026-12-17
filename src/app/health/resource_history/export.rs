@@ -332,7 +332,11 @@ mod tests {
         history.add(Some(25), [].into_iter(), MemoryUsage::default());
         let slot = history.current_slot().unwrap();
         slot.last_sampled_at = Some(later);
-        slot.oom_increase = Some(reported);
+        slot.record_oom(reported);
+        let next = OomIncrease::observe(Some(3), [observed; 2], [later; 2]).unwrap();
+        let combined = slot.record_oom(next).unwrap();
+        assert_eq!(next.kills.get(), 3);
+        assert_eq!(combined.kills.get(), 5);
         let mut report = history
             .window()
             .report_document(("host", "alice", 22), later, false)
@@ -341,10 +345,13 @@ mod tests {
             |doc: &Value| super::super::import::Opened::parse(&serde_json::to_vec(doc).unwrap());
         let reopened = parse(&report).unwrap();
         let (_, slot) = reopened.window.intervals().last().unwrap();
-        assert_eq!(slot.unwrap().oom_increase, Some(reported));
+        assert_eq!(slot.unwrap().oom_increase, Some(combined));
+        assert_eq!(reopened.window.oom_age(combined), Some(0));
+        assert_eq!(reopened.window.observed_oom_kills(), 5);
 
         let mut malformed = report.clone();
-        malformed["buckets"][23]["oom_increase"]["from"] = json!(timestamp(later));
+        malformed["buckets"][23]["oom_increase"]["from"] =
+            json!(timestamp(later + chrono::Duration::seconds(1)));
         assert!(parse(&malformed).is_err());
         report["boot_id"] = Value::Null;
         assert!(parse(&report).is_err());

@@ -110,8 +110,14 @@ try {
         (Find-Reading 'Kernel OOM kills since boot' '7') -and !(Find-Element $journal $button)
     }
 
+    Set-NativeExpansion 'Memory' $false
+    if (Find-Element '7 OOM kills in history') { throw 'The boot total was counted as a new incident' }
     Set-Sample $boot 105 9
     Invoke-Button (Wait-Until 'refresh is enabled' { Find-Element 'Refresh SSH Health' $button })
+    $null = Wait-Until 'collapsed Memory flags only kills observed since the baseline' {
+        Find-Element '2 OOM kills in history'
+    }
+    Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'the observed increase is associated with the original boot' {
         (Find-Reading 'Kernel OOM kills since boot' '9') -and (Find-Reading 'Last observed OOM increase' '2')
     }
@@ -216,6 +222,10 @@ try {
     $null = Wait-Until 'the different boot resets the incident even with higher uptime and counter' {
         (Find-Reading 'Kernel OOM kills since boot' '17') -and
             !(Find-Element 'Last observed OOM increase') -and !(Find-Element $journal $button)
+    }
+    Set-NativeExpansion 'Memory' $false
+    if ((Find-Element '2 OOM kills in history') -or (Find-Element '17 OOM kills in history')) {
+        throw 'The new boot retained or invented an OOM warning'
     }
     if ((Control @('wait-ssh-connected','--pane',"$pane",'--timeout','3')).connection_generation -ne $generation) {
         throw 'The OOM workflow replaced the SSH connection'

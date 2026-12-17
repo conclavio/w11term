@@ -816,7 +816,9 @@ impl Reading {
             core_usage: sample.cores,
             network_peak: sample.window.network_peak().map(Arc::new),
             history: sample.window,
-            oom_increase,
+            // A journal bundle must match the whole interval saved in history.
+            // Only the fresh delta above contributes to the next history update.
+            oom_increase: sample.oom_interval.or(oom_increase),
             mounts,
             network,
             block_io,
@@ -2024,6 +2026,10 @@ fn health_resources(
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
         let expanded = health.expanded[index];
+        let mut header = detail(label, &caption);
+        if index == Resource::Memory as usize && !expanded {
+            header = oom::memory_header(header, reading.history.observed_oom_kills());
+        }
         KeyedView::new(
             label,
             Expander::new()
@@ -2034,7 +2040,7 @@ fn health_resources(
                     ctx.callback(move |open| Message::Health(Action::Expanded(index, open))),
                 )
                 .slots([
-                    SlotView::new(ExpanderSlot::Header, detail(label, &caption)),
+                    SlotView::new(ExpanderSlot::Header, header),
                     SlotView::new(
                         ExpanderSlot::Content,
                         if expanded { content() } else { View::empty() },

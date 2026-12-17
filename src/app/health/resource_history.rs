@@ -58,6 +58,14 @@ struct Slot {
 }
 
 impl Slot {
+    fn record_oom(&mut self, increase: OomIncrease) -> Option<OomIncrease> {
+        self.oom_increase = match self.oom_increase {
+            Some(before) => before.combine(increase),
+            None => Some(increase),
+        };
+        self.oom_increase
+    }
+
     fn add_pressure(&mut self, sample: &PressureStalls) {
         for (peak, value) in self
             .pressure
@@ -163,6 +171,7 @@ pub(super) struct Window {
 pub(super) struct Sample {
     pub(super) total: Option<u8>,
     pub(super) cores: Arc<[(u32, Option<u8>)]>,
+    pub(super) oom_interval: Option<OomIncrease>,
     pub(super) window: Window,
 }
 
@@ -313,6 +322,7 @@ impl History {
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
             memory,
         );
+        let mut oom_interval = None;
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
             slot.processes.observe(
@@ -324,12 +334,7 @@ impl History {
             slot.memory_activity
                 .retain_peaks(snapshot.memory_activity(previous));
             slot.oom_kills_since_boot = snapshot.oom_kills;
-            if let Some(increase) = oom_increase {
-                slot.oom_increase = match slot.oom_increase {
-                    Some(before) => before.combine(increase),
-                    None => Some(increase),
-                };
-            }
+            oom_interval = oom_increase.and_then(|increase| slot.record_oom(increase));
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
                 slot.add_traffic(network);
@@ -339,6 +344,7 @@ impl History {
         Sample {
             total,
             cores,
+            oom_interval,
             window: self.window(),
         }
     }
@@ -415,6 +421,14 @@ pub(super) fn from_recording(
 }
 
 impl Window {
+    pub(super) fn observed_oom_kills(&self) -> u128 {
+        self.measured
+            .iter()
+            .filter_map(|slot| slot.oom_increase)
+            .map(|increase| u128::from(increase.kills.get()))
+            .sum()
+    }
+
     pub(super) fn oom_age(&self, increase: OomIncrease) -> Option<u64> {
         self.intervals()
             .find_map(|(age, slot)| (slot?.oom_increase == Some(increase)).then_some(age))
@@ -780,6 +794,49 @@ pub(super) fn core_rows(reading: &Reading, page: usize, ctx: &ViewContext<Termin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_oom_evidence_matches_the_whole_interval_and_ages_out_once() {
+        let start = Instant::now();
+        let time = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+        let mut history = History::default();
+        let mut record = |seconds, kills| {
+            let at = time + chrono::Duration::seconds(seconds);
+            let previous = at - chrono::Duration::seconds(1);
+            let increase = OomIncrease::observe(Some(kills), [previous; 2], [at; 2]);
+            history.advance(
+                start + Duration::from_secs(seconds as u64),
+                100 + seconds as u64,
+            );
+            history.add(Some(10), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            let interval = increase.and_then(|increase| slot.record_oom(increase));
+            (history.window(), interval)
+        };
+        let (baseline, _) = record(0, 0);
+        assert_eq!(baseline.observed_oom_kills(), 0);
+        let (first, before) = record(1, 2);
+        let (second, incident) = record(2, 3);
+        let incident = incident.unwrap();
+        assert_eq!(incident.from, time);
+        assert_eq!(incident.observed_at, time + chrono::Duration::seconds(2));
+        assert_eq!(incident.kills.get(), 5);
+        assert_eq!(second.oom_age(incident), Some(0));
+        assert_eq!(second.oom_age(before.unwrap()), None);
+        assert_eq!(first.observed_oom_kills(), 2);
+        let (quiet, fresh) = record(3, 0);
+        assert!(fresh.is_none());
+        assert_eq!(quiet.oom_age(incident), Some(0));
+        assert_eq!(quiet.observed_oom_kills(), 5);
+        let (later, _) = record(10, 1);
+        assert_eq!(later.oom_age(incident), Some(10));
+        assert_eq!(later.observed_oom_kills(), 6);
+        let expires = POLL.as_secs() as i64 * SLOTS as i64;
+        let (last, _) = record(expires, 0);
+        assert_eq!(last.oom_age(incident), None);
+        assert_eq!(last.observed_oom_kills(), 1);
+        assert_eq!(record(expires + 10, 0).0.observed_oom_kills(), 0);
+    }
 
     #[test]
     fn scheduled_slots_and_observation_intervals_are_independent() {
