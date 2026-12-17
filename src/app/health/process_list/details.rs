@@ -1,9 +1,14 @@
 use super::*;
 use w11term::ssh::health::ProcessDetails;
 
+// A detail can contain a command line of up to 16 KiB. Bound the return
+// path even when a remote process list changes during the investigation.
+const MAX_PARENTS: usize = 32;
+
 pub enum Action {
     Open(Arc<()>, u32, u64),
     Ranked(RankedTarget),
+    Parent(Arc<()>, u32, u64),
     Back(Arc<()>),
     Refresh(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
@@ -79,6 +84,9 @@ impl Panel {
             return;
         };
         process.list.visit = Arc::new(());
+        for child in &mut process.list.inspection_path {
+            child.target.source = source;
+        }
         current.target.source = source;
         current.visit = Arc::new(());
         if let Some(view) = &mut process.inspector {
@@ -156,17 +164,23 @@ impl Inspection {
         } else {
             format!("{} · PID {}", self.target.name, self.target.pid)
         };
+        let back = match app
+            .health
+            .processes
+            .as_ref()
+            .and_then(|list| list.inspection_path.last())
+        {
+            Some(child) => format!("Back to PID {}", child.target.pid),
+            None if self.from_overview => "Back to Health".into(),
+            None => "Back to processes".into(),
+        };
         let mut body = vec![
             KeyedView::new(
                 "back",
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
-                    .content(if self.from_overview {
-                        "Back to Health"
-                    } else {
-                        "Back to processes"
-                    }),
+                    .content(back),
             ),
             KeyedView::new(
                 "process",
@@ -186,9 +200,28 @@ impl Inspection {
             return body;
         };
         let visit = self.visit.clone();
+        let parent = app.health.inspected_parent(&self.visit).map(|row| {
+            let (pid, started) = (row.pid, row.started);
+            let visit = self.visit.clone();
+            KeyedView::new(
+                "Parent PID",
+                StackPanel::new().children((
+                    caption("Parent PID"),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .automation_name(format!("Inspect parent PID {pid}"))
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .on_click(ctx.callback(move |_| {
+                            dispatch(Action::Parent(visit.clone(), pid, started))
+                        }))
+                        .content(format!("{pid} · {} →", row.name)),
+                )),
+            )
+        });
         body.extend(ready_fields(
             details,
             &self.visit,
+            parent,
             app.can_reveal_health_path(self.source()),
             ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
             ctx,
@@ -200,6 +233,7 @@ impl Inspection {
 pub(in crate::app::health) fn ready_fields(
     details: &ProcessDetails,
     owner: &Arc<()>,
+    parent: Option<KeyedView>,
     can_browse: bool,
     browse: windows_reactor::Callback<()>,
     ctx: &ViewContext<TerminalApp>,
@@ -211,7 +245,7 @@ pub(in crate::app::health) fn ready_fields(
             "process-tools",
             process_tools::toolbar(owner, directory, ctx),
         ),
-        field("Parent PID", details.parent_pid.to_string()),
+        parent.unwrap_or_else(|| field("Parent PID", details.parent_pid.to_string())),
         field(
             "Real UID",
             details
@@ -275,8 +309,48 @@ fn display_bytes(value: &[u8]) -> String {
     }
 }
 
+// Resolve both ends in the same live sample. A stored PPID alone could
+// identify a different process after exit, reuse or reparenting.
+fn sampled_parent<'a>(
+    rows: &'a [Row],
+    child: &ProcessTarget,
+    parent: u32,
+    path: &[Inspection],
+) -> Option<&'a Row> {
+    if parent == 0
+        || parent == child.pid.get()
+        || path.len() >= MAX_PARENTS
+        || path.iter().any(|entry| entry.target.pid.get() == parent)
+    {
+        return None;
+    }
+    let row = rows.iter().find(|row| row.pid == child.pid.get())?;
+    if row.started != child.started || row.parent_pid != Some(parent) {
+        return None;
+    }
+    rows.iter().find(|row| {
+        row.pid == parent
+            && row.started <= child.started
+            && row.parent_pid != Some(child.pid.get())
+            && row.parent_pid != Some(parent)
+    })
+}
+
 impl Panel {
-    fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {
+    fn inspected_parent(&self, visit: &Arc<()>) -> Option<&Row> {
+        let current = self.active_details(visit)?;
+        let State::Ready(details) = &current.state else {
+            return None;
+        };
+        sampled_parent(
+            &self.reading.as_ref()?.rankings.as_ref()?.process_rows,
+            &current.target,
+            details.parent_pid,
+            &self.processes.as_ref()?.inspection_path,
+        )
+    }
+
+    fn active_details(&self, visit: &Arc<()>) -> Option<&Inspection> {
         let current = self.processes.as_ref()?.inspection()?;
         (self.open
             && self.connection == Some(current.source())
@@ -288,8 +362,20 @@ impl Panel {
             && self.trace_draft.is_none()
             && !current.loading()
             && Arc::ptr_eq(&current.visit, visit))
-        .then(|| (current.target.clone(), current.from_overview))
+        .then_some(current)
     }
+
+    fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {
+        let current = self.active_details(visit)?;
+        Some((current.target.clone(), current.from_overview))
+    }
+}
+
+enum Open {
+    List,
+    Overview,
+    Refresh(bool),
+    Parent,
 }
 
 impl TerminalApp {
@@ -308,7 +394,7 @@ impl TerminalApp {
                         started,
                         name: row.name.clone(),
                     };
-                    self.inspect_health_process(target, false, ctx);
+                    self.inspect_health_process(target, Open::List, ctx);
                 }
             }
             Action::Ranked(target) => {
@@ -322,12 +408,28 @@ impl TerminalApp {
                         started: row.started,
                         name: row.name.clone(),
                     };
-                    self.inspect_health_process(target, true, ctx);
+                    self.inspect_health_process(target, Open::Overview, ctx);
+                }
+            }
+            Action::Parent(visit, pid, started) => {
+                if let Some(row) = self.health.inspected_parent(&visit)
+                    && row.pid == pid
+                    && row.started == started
+                    && let Some(pid) = NonZeroU32::new(pid)
+                    && let Some(source) = self.health.connection
+                {
+                    let target = ProcessTarget {
+                        source,
+                        pid,
+                        started,
+                        name: row.name.clone(),
+                    };
+                    self.inspect_health_process(target, Open::Parent, ctx);
                 }
             }
             Action::Refresh(visit) => {
                 if let Some((target, from_overview)) = self.health.process_refresh(&visit) {
-                    self.inspect_health_process(target, from_overview, ctx);
+                    self.inspect_health_process(target, Open::Refresh(from_overview), ctx);
                 }
             }
             Action::Back(visit) => {
@@ -335,7 +437,12 @@ impl TerminalApp {
                     && let Some(current) = browser.inspection.as_ref()
                     && Arc::ptr_eq(&current.visit, &visit)
                 {
-                    if current.from_overview {
+                    if let Some(mut child) = browser.inspection_path.pop() {
+                        // Retired callbacks cannot act on a restored snapshot.
+                        child.visit = Arc::new(());
+                        browser.inspection = Some(child);
+                        return;
+                    } else if current.from_overview {
                         self.health.processes = None;
                     } else {
                         browser.inspection = None;
@@ -384,7 +491,7 @@ impl TerminalApp {
     fn inspect_health_process(
         &mut self,
         process: ProcessTarget,
-        from_overview: bool,
+        open: Open,
         ctx: &ComponentContext<Self>,
     ) {
         let ProcessTarget {
@@ -428,10 +535,23 @@ impl TerminalApp {
             }
             Err(error) => State::Error(format!("{error:#}")),
         };
-        self.health
-            .processes
-            .get_or_insert_with(Browser::default)
-            .inspection = Some(Inspection {
+        let browser = self.health.processes.get_or_insert_with(Browser::default);
+        let from_overview = match open {
+            Open::Parent => {
+                let Some(child) = browser.inspection.take() else {
+                    return;
+                };
+                let from_overview = child.from_overview;
+                browser.inspection_path.push(child);
+                from_overview
+            }
+            Open::List | Open::Overview => {
+                browser.inspection_path.clear();
+                matches!(open, Open::Overview)
+            }
+            Open::Refresh(from_overview) => from_overview,
+        };
+        browser.inspection = Some(Inspection {
             visit,
             target: process,
             from_overview,
@@ -460,6 +580,46 @@ mod tests {
             from_overview,
             state: State::Loading { _cancel: cancel },
         }
+    }
+
+    #[test]
+    fn parent_links_require_a_current_child_and_a_compatible_parent() {
+        let child = loading_details(false).target;
+        let row = |pid, started, parent_pid| Row {
+            pid,
+            started,
+            parent_pid,
+            name: "worker".into(),
+            folded: "worker".into(),
+            cpu: None,
+            resident: 0,
+            storage: None,
+            major_millifaults_per_second: None,
+        };
+        let mut rows = [row(42, 7, Some(20)), row(20, 5, Some(1))];
+        assert_eq!(sampled_parent(&rows, &child, 20, &[]).unwrap().started, 5);
+        assert!(sampled_parent(&rows[0..1], &child, 20, &[]).is_none());
+        assert!(sampled_parent(&rows[1..], &child, 20, &[]).is_none());
+        assert!(sampled_parent(&rows, &child, 0, &[]).is_none());
+        assert!(sampled_parent(&rows, &child, 42, &[]).is_none());
+        let mut previous = loading_details(false);
+        previous.target.pid = NonZeroU32::new(20).unwrap();
+        assert!(sampled_parent(&rows, &child, 20, &[previous]).is_none());
+        rows[0].started += 1;
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
+        rows[0] = row(42, 7, None);
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
+        rows[0] = row(42, 7, Some(1));
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
+        rows[0] = row(42, 7, Some(20));
+        rows[1].started = 8;
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
+        rows[1] = row(20, 7, Some(42));
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
+        rows[1].parent_pid = None;
+        assert!(sampled_parent(&rows, &child, 20, &[]).is_some());
+        let full: Vec<_> = (0..MAX_PARENTS).map(|_| loading_details(true)).collect();
+        assert!(sampled_parent(&rows, &child, 20, &full).is_none());
     }
 
     #[test]

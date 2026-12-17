@@ -407,6 +407,7 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     page: usize,
     inspection: Option<details::Inspection>,
+    inspection_path: Vec<details::Inspection>,
     tree: tree::Tree,
     storage: Option<StorageCoverage>,
 }

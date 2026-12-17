@@ -1110,6 +1110,7 @@ impl MainProcess {
                 fields.extend(super::super::process_list::details::ready_fields(
                     details,
                     &self.visit,
+                    None,
                     files_allowed,
                     ctx.callback(move |_| {
                         message(Action::BrowseMainProcessDirectory(visit.clone()))

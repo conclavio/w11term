@@ -2919,10 +2919,22 @@ impl server::Handler for Peer {
             && command.starts_with("/bin/sh -c '# w11term-health-process-details-v2")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))
         {
-            if !command.ends_with(" w11term-health-process-details 42 7 16385") {
-                s.channel_failure(c)?;
-                return Ok(());
-            }
+            let (parent, started) = match mode.as_str() {
+                "parents" if command.ends_with(" w11term-health-process-details 124 15 16385") => {
+                    ("222", "15")
+                }
+                "parents" if command.ends_with(" w11term-health-process-details 222 12 16385") => {
+                    ("42", "12")
+                }
+                "parents" if command.ends_with(" w11term-health-process-details 42 7 16385") => {
+                    ("0", "7")
+                }
+                _ if command.ends_with(" w11term-health-process-details 42 7 16385") => ("10", "7"),
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
@@ -2932,12 +2944,12 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let fields = [
                 "w11term-health-process-details-v2",
-                "10",
+                parent,
                 "1000",
                 "/usr/bin/worker",
                 "/work area",
                 if mode == "same-directory" { "1" } else { "0" },
-                "7",
+                started,
                 "1",
                 "worker",
                 "--label",

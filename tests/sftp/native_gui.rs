@@ -790,6 +790,48 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "follows sampled process parents and restores each child on a shared SSH connection"]
+async fn native_ssh_health_inspects_parent_processes() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(
+        root.join("health-process-sample"),
+        process_browser_sample(0),
+    )
+    .unwrap();
+    fs::write(root.join("process-details-mode"), "parents").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-health-parent-process-ui.ps1", &ssh, state.path());
+    let reads = fs::read_to_string(root.join("health-trace")).unwrap();
+    // Each explicit inspection asks for the pinned PID and start ticks.
+    // Neither switching shared shells nor Back should fetch details again.
+    assert_eq!(
+        reads
+            .lines()
+            .filter(|line| line.starts_with("process-details "))
+            .count(),
+        5,
+        "{reads}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("pty-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks live Health history and inventory filters on shared and independent SSH shells"]
 async fn native_ssh_health_follows_shared_shells_only() {
     let accepted = Arc::new(AtomicUsize::new(0));
