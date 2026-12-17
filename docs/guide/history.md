@@ -110,7 +110,7 @@ With **Include command output** enabled, use **F3** or **Shift+F3** to step thro
 
 The arrow beside **Copy matching output line** lets you copy all matching lines or save them as UTF-8 text. Both actions search the selected command’s full output, including lines outside the preview. A line with several matches appears once. Repeated lines remain separate, in their original order. The text uses Windows line breaks between records.
 
-Choose **Show matching output lines** from that arrow to browse numbered excerpts, 32 matching lines per page. The list opens at the selected match. Choose a line to read it in context, or choose **Back to output** to keep your place. Line numbers include intervening blank and unmatched lines. The match count above the list counts individual occurrences.
+Choose **Show matching output lines** from that arrow to browse numbered excerpts, 32 matching lines per page. The list opens at the selected match. Choose a line to read it in context. The window’s **Back** arrow and **Back to output** both return to the original match. Use the folder icon in the Command toolbar to open the command’s directory while browsing matches. **Back** in SSH Files restores that list first. Line numbers include intervening blank and unmatched lines. The match count above the list counts individual occurrences.
 
 To explain only the current page of matches, use the OpenRouter icon in the Output toolbar while browsing the list. The paperclip attaches that page to a follow-up in the same session. Both actions prepare an editable preview with the exit status and numbered excerpts. Choose **Back to output** to restore the usual command preview.
 

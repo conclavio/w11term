@@ -186,6 +186,11 @@ try {
             Where-Object { (Find-Element 'Output page 3 of 3') -and $_.Current.Name.Contains('remote result [42]') } |
             Select-Object -First 1
     }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $matchingLine = "Line 481${dot}remote result [42]"
+    $null = Wait-Until 'browse the matching output line before opening Files' {
+        Find-Element $matchingLine ([System.Windows.Automation.ControlType]::Button)
+    }
     Click 'Open command directory'
     Wait-Focus $remote
     $fileButton = [System.Windows.Automation.ControlType]::Button
@@ -200,6 +205,11 @@ try {
     Click 'Go back in active view'
     $null = Wait-Until 'window Back returns to the command directory first' {
         (Find-Element '/remote history start') -and (Find-Element 'history-proof' $fileButton)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back from the command directory restores the matching lines list' {
+        (Find-Element $matchingLine $fileButton) -and (Find-Element 'Back to output' $fileButton) -and
+            !(Find-Element 'Close files' $fileButton)
     }
     Click 'Go back in active view'
     $null = Wait-Until 'Back returns to the original history output page and occurrence' {

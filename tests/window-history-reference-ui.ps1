@@ -114,6 +114,15 @@ try {
             ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
     }
     Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'matching lines are open over the scoped command preview' {
+        Find-Element ('Line 3' + $dot + 'TRACE-KEY second') $button
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'window Back preserves the second occurrence before returning to search' {
+        !(Find-Element 'Back to output' $button) -and !(Picker-Search) -and
+            ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
     Click ('Line 1' + $dot + 'trace-key first')
     $null = Wait-Until 'select the earlier match in the scoped search' {
         (Get-NativeTextLabels) -like 'Output match 1 of 2 *'

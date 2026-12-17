@@ -58,7 +58,6 @@ impl HistoryPage {
         let (link, owner) = self.directory_visit.as_ref()?;
         (owner.ptr_eq(&Arc::downgrade(visit))
             && self.shows_command(pane, *link)
-            && self.browser.is_none()
             && self.setup_review.is_none()
             && self.save.is_none())
         .then_some(*link)
@@ -72,6 +71,8 @@ impl HistoryPage {
             review.back()
         } else if let Some(panel) = &self.comparison {
             HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
+        } else if let Some(browser) = &self.browser {
+            browser.back()
         } else if self.window_search.is_some() {
             HistoryAction::ReturnToWindowSearch
         } else if let Some(target) = self.setup_return {
@@ -2051,42 +2052,45 @@ impl TerminalApp {
                 && page.showing.is_none()
                 && self.tab_for_pane(pane).is_some()
         });
-        let directory = selected
-            .and_then(|entry| {
-                self.history_directory(pane, generation, entry)
-                    .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
-            })
-            .map_or_else(View::empty, |(id, path, can_open)| {
-                let link = CommandLink { generation, id };
-                let shell = if self.command_shell_target(pane, link).is_some() {
-                    View::component::<CommandMenuButton>(CommandMenu {
-                        kind: MenuKind::Shell,
-                        pane,
-                        link,
-                        sender: ctx.sender(),
-                    })
-                } else {
-                    View::empty()
-                };
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new()
-                        .text(format!("Working directory · {}", path.display()))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .is_text_selection_enabled(true),
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(4.0)
-                        .children((
-                            Button::new()
-                                .is_enabled(can_open)
-                                .on_click(ctx.callback(move |_| {
-                                    action(HistoryAction::OpenDirectory((generation, id)))
-                                }))
-                                .content("Open command directory"),
-                            shell,
-                        )),
-                ))
-            });
+        let directory = selected.and_then(|entry| {
+            self.history_directory(pane, generation, entry)
+                .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
+        });
+        let directory_target = directory
+            .as_ref()
+            .filter(|(_, _, can_open)| *can_open)
+            .map(|(id, _, _)| (generation, *id));
+        let directory = directory.map_or_else(View::empty, |(id, path, can_open)| {
+            let link = CommandLink { generation, id };
+            let shell = if self.command_shell_target(pane, link).is_some() {
+                View::component::<CommandMenuButton>(CommandMenu {
+                    kind: MenuKind::Shell,
+                    pane,
+                    link,
+                    sender: ctx.sender(),
+                })
+            } else {
+                View::empty()
+            };
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new()
+                    .text(format!("Working directory · {}", path.display()))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(can_open)
+                            .on_click(ctx.callback(move |_| {
+                                action(HistoryAction::OpenDirectory((generation, id)))
+                            }))
+                            .content("Open command directory"),
+                        shell,
+                    )),
+            ))
+        });
         let timing = selected.map_or_else(View::empty, |entry| {
             TextBlock::new()
                 .automation_id("command-timing")
@@ -2190,6 +2194,17 @@ impl TerminalApp {
                     single_line_target.filter(|_| page.save.is_none()),
                     HistoryAction::BeginSave,
                 ),
+                // The matching lines replace the normal directory row.
+                if browser.is_some() && directory_target.is_some() {
+                    tool(
+                        "Open command directory",
+                        "\u{e8b7}",
+                        directory_target,
+                        HistoryAction::OpenDirectory,
+                    )
+                } else {
+                    View::empty()
+                },
                 group("Output").margin(Thickness::new(10.0, 0.0, 0.0, 0.0)),
                 tool(
                     "Show output in pane",
@@ -2443,6 +2458,37 @@ mod tests {
         assert_eq!(page.owns_directory_visit(4, &visit), None);
         page.selected = Some((8, 15));
         assert_eq!(page.owns_directory_visit(4, &visit), None);
+    }
+
+    #[test]
+    fn window_back_leaves_the_matches_list_before_leaving_the_capture() {
+        let mut page = history_page();
+        let link = CommandLink {
+            generation: 7,
+            id: 15,
+        };
+        let visit = Arc::new(());
+        page.directory_visit = Some((link, Arc::downgrade(&visit)));
+        let offer = matching_lines::Offer {
+            query: "word".into(),
+            range: 0..4,
+        };
+        page.browser = Some(Box::new(
+            browser::scan("word\n", link, offer, None, false, || false).unwrap(),
+        ));
+        assert_eq!(page.owns_directory_visit(4, &visit), Some(link));
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(
+                4,
+                HistoryAction::Browse(_)
+            )))
+        ));
+        page.browser = None;
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
     }
 
     #[test]

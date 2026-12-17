@@ -106,6 +106,10 @@ pub(super) fn scan(
 }
 
 impl Browser {
+    pub(super) fn back(&self) -> HistoryAction {
+        HistoryAction::Browse(Action(self.token.clone(), Choice::Back))
+    }
+
     fn page_label(&self) -> String {
         let first = self.page * PAGE_SIZE;
         format!(
@@ -278,8 +282,19 @@ impl TerminalApp {
             return;
         };
         let link = browser.link;
-        if !Arc::ptr_eq(&browser.token, &token)
-            || !page.shows_command(page.pane, link)
+        if !Arc::ptr_eq(&browser.token, &token) {
+            return;
+        }
+        // A command can expire while its list is open. Dismissing that
+        // exact list never needs to read the capture again.
+        if let Choice::Back = choice {
+            if let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page {
+                page.stepping = None;
+                page.browser = None;
+            }
+            return;
+        }
+        if !page.shows_command(page.pane, link)
             || !self
                 .review_history_frame(page.pane)
                 .is_some_and(|frame| frame.has_command(link))
@@ -332,16 +347,12 @@ impl TerminalApp {
         let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
             return;
         };
-        if let Choice::Jump(index) = choice {
-            if page.stepping.is_none()
-                && let Some(browser) = &page.browser
-                && let Some(hit) = browser.hit(index)
-            {
-                page.jump_to_output_match(link, hit, browser.from_window);
-            }
-        } else {
-            page.stepping = None;
-            page.browser = None;
+        if let Choice::Jump(index) = choice
+            && page.stepping.is_none()
+            && let Some(browser) = &page.browser
+            && let Some(hit) = browser.hit(index)
+        {
+            page.jump_to_output_match(link, hit, browser.from_window);
         }
     }
 }
