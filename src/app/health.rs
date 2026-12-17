@@ -436,8 +436,14 @@ impl Panel {
             .as_mut()
             .and_then(inventory::Browser::take_shared_view);
         self.pending = None;
-        self.error = None;
         self.reset_pane(None, None);
+    }
+
+    // Keep the failure with its retry deadline, but don't display a host's
+    // error while a connecting pane's identity is still unknown.
+    fn sample_error(&self) -> Option<&str> {
+        self.connection?;
+        self.error.as_deref()
     }
 
     fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
@@ -1712,7 +1718,7 @@ impl TerminalApp {
         }
         if handles.is_none()
             && inventory.is_none()
-            && let Some(error) = &health.error
+            && let Some(error) = health.sample_error()
         {
             body.insert(
                 0,

@@ -164,6 +164,28 @@ mod tests {
     }
 
     #[test]
+    fn failure_and_retry_deadline_stay_together_until_the_next_probe() {
+        let mut panel = Panel::default();
+        let first = login(1);
+        let other = login(2);
+        let now = Instant::now();
+        focus(&mut panel, &first, 1);
+        panel.sample_failed("Host declined the probe".into(), now);
+        panel.suspend_live();
+        assert!(panel.sample_error().is_none());
+        focus(&mut panel, &first, 101);
+        assert_eq!(panel.sample_error(), Some("Host declined the probe"));
+        assert!(panel.sampling.is_waiting(now));
+        panel.suspend_live();
+        focus(&mut panel, &other, 2);
+        assert!(panel.sample_error().is_none() && !panel.sampling.is_waiting(now));
+        focus(&mut panel, &first, 1);
+        assert_eq!(panel.sample_error(), Some("Host declined the probe"));
+        assert!(panel.sampling.is_waiting(now));
+        assert!(!panel.sampling.is_waiting(now + Duration::from_secs(15)));
+    }
+
+    #[test]
     fn forgets_closed_logins_and_limits_inactive_hosts_by_recency() {
         let mut panel = Panel::default();
         let logins: Vec<_> = (1..=5).map(login).collect();

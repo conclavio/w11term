@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 $keymap.shortcuts.split_right = 'F14'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -11,6 +12,10 @@ function Write-Sample($uptime, $available) {
 function Get-RamPeaks($pane) {
     (Control @('ssh-health-history','--pane',"$pane")).history.buckets |
         ForEach-Object { $_.peaks.memory.ram_used_percent }
+}
+function Get-HealthProbeCount {
+    $events = Read-LiveLogTrace (Join-Path $fixture 'health-trace')
+    @($events | Where-Object { $_ -like 'probe *' }).Count
 }
 function Click-Health([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -103,6 +108,12 @@ try {
         Wait-Focus $pane
         if ((Get-RamPeaks $pane) -notcontains 75) { throw "Lost the original RAM peak on pane $pane" }
     }
+    # Give the independent-login checks their own recent peak. On busy
+    # runners the first reading can age out of the two-minute window.
+    Write-Sample '107.00' 2048
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'a new 75 percent peak on the original login' { Find-Element '2.0 MiB available of 8.0 MiB' }
+    Write-Sample '108.00' 6144
     Click-Health 'Processes'
     Wait-FilteredProcesses
     Click-Health 'Systemd services'
@@ -172,6 +183,7 @@ try {
             (Find-Element '1 of 5 containers')
     }
     Click-Health 'Back to Health'
+    $null = Wait-Until 'the final Docker list has closed' { Find-Element '6.0 MiB available of 8.0 MiB' }
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $null = Wait-Until 'no previous host reading is shown beside PowerShell' {
@@ -180,10 +192,10 @@ try {
             !(Find-Element '4.0 MiB available of 8.0 MiB')
     }
     # Wait more than a polling interval with both logins hidden.
-    $trace = Join-Path $fixture 'health-trace'
-    $before = [IO.File]::ReadAllText($trace)
+    # A channel opened before switching can still report its close.
+    $before = Get-HealthProbeCount
     Start-Sleep -Seconds 6
-    if ([IO.File]::ReadAllText($trace) -cne $before) { throw 'A hidden connection kept polling' }
+    if ((Get-HealthProbeCount) -ne $before) { throw 'A hidden connection kept polling' }
     foreach ($pane in $separate,$first) {
         $null = Control @('focus-pane','--pane',"$pane")
         Wait-Focus $pane
