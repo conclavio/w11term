@@ -1,11 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, TryLockError},
+    fs::File,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
 };
 
 mod path_aliases;
@@ -573,36 +571,22 @@ impl Store {
     fn update(
         &self,
         aliases: &mut PathAliases,
-        change: impl Fn(&mut Catalog, &mut PathAliases) -> Result<()>,
+        change: impl FnOnce(&mut Catalog, &mut PathAliases) -> Result<()>,
     ) -> Result<Catalog> {
-        // Two open windows can finish captures together. Retry contention
-        // briefly, and always read the catalog under the write lock.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let result = crate::stored_json::update(&self.path, LABEL, || {
-                let mut catalog = self.load(aliases)?;
-                change(&mut catalog, aliases)?;
-                Ok(catalog)
-            });
-            match result {
-                Err(error)
-                    if Instant::now() < deadline
-                        && matches!(
-                            error.downcast_ref::<TryLockError>(),
-                            Some(TryLockError::WouldBlock)
-                        ) =>
-                {
-                    thread::sleep(Duration::from_millis(25));
-                }
-                result => return result,
-            }
-        }
+        // The diagnostics worker consumes each edit once. A slow flush in
+        // another window must not discard the next edit in this queue.
+        crate::stored_json::update_waiting(&self.path, LABEL, || {
+            let mut catalog = self.load(aliases)?;
+            change(&mut catalog, aliases)?;
+            Ok(catalog)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{thread, time::Duration};
 
     fn diagnostic_file(directory: &Path, name: &str) -> (PathBuf, PathBuf) {
         let path = directory.join(name);
@@ -1054,31 +1038,46 @@ mod tests {
     }
 
     #[test]
-    fn history_waits_for_a_temporarily_busy_writer() {
+    fn history_keeps_an_edit_when_a_writer_exceeds_the_old_five_second_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.json");
+        let store = Store { path: path.clone() };
+        let first = Artifact {
+            kind: Kind::CpuProfile,
+            paths: vec![dir.path().join("before.folded")],
+        };
+        store.remember(&first).unwrap();
         let lock = File::create(path.with_extension("lock")).unwrap();
         lock.lock().unwrap();
-        let store = Store { path };
         let artifact = Artifact {
             kind: Kind::CpuProfile,
             paths: vec![dir.path().join("after.folded")],
         };
         thread::scope(|scope| {
             let (started, waiting) = std::sync::mpsc::channel();
+            let (finished, result) = std::sync::mpsc::channel();
             let (store, artifact) = (&store, &artifact);
             let writer = scope.spawn(move || {
                 started.send(()).unwrap();
-                store.remember(artifact)
+                finished.send(store.remember(artifact)).unwrap();
             });
             waiting.recv().unwrap();
-            // Model the interval that a slow sync or scheduler stall can
-            // keep a previous writer's lock held.
-            thread::sleep(Duration::from_secs(1));
+            let early = result.recv_timeout(Duration::from_millis(5500));
             lock.unlock().unwrap();
-            writer.join().unwrap().unwrap();
+            assert!(matches!(
+                early,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            result
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
+            writer.join().unwrap();
         });
-        assert_eq!(store.list().unwrap()[0].artifact, artifact);
+        let entries = store.list().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].artifact, artifact);
+        assert_eq!(entries[1].artifact, first);
     }
 
     #[test]
