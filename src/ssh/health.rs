@@ -15,7 +15,7 @@ mod docker;
 mod follow;
 pub mod group;
 mod interval;
-pub use interval::{ActivityCounters, ActivityInterval};
+pub use interval::{ActivityCounters, ActivityInterval, DiskActivity, InterfaceActivity};
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;

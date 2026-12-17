@@ -189,7 +189,7 @@ impl PageState {
                     }))
                     .content(FontIcon::new().glyph("\u{e9d9}"))
                     .tooltip_with(title_tools::below(format!(
-                        "Collect SSH Health from pane {} · Load, RAM, swap and pressure. Collect twice within 30 seconds for CPU and paging activity.", source.0
+                        "Collect SSH Health from pane {} · Load, RAM, swap and pressure. Collect twice within 30 seconds for CPU, paging, disk and network activity.", source.0
                     ))),
                 title_tools::button("Collect shell output")
                     .is_enabled(idle && !self.redaction_pending())
@@ -425,7 +425,7 @@ impl PageState {
                                 }))
                                 .content("Measure 5 s")
                                 .tooltip_with(title_tools::below(
-                                    "Collect two fresh SSH Health readings five seconds apart into one new result.",
+                                    "Measure CPU, paging, disk and network activity over five seconds using two fresh SSH Health readings.",
                                 ))
                         } else {
                             View::empty()

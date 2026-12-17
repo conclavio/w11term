@@ -16,10 +16,15 @@ pub struct BlockIoSample {
 struct Device {
     name: Vec<u8>,
     sequence: u64,
+    in_flight: u32,
+    counters: Counters,
+}
+
+#[derive(Debug)]
+pub(super) struct Counters {
     read_sectors: u64,
     written_sectors: u64,
     busy_ms: u64,
-    in_flight: u32,
     timing: Option<TimingCounters>,
 }
 
@@ -84,6 +89,22 @@ impl BlockIoTiming {
 }
 
 impl BlockIoSample {
+    pub(super) fn into_activity(
+        self,
+        key: &std::hash::RandomState,
+    ) -> Option<super::interval::AnonymousSet<Counters>> {
+        if self.partial {
+            return None;
+        }
+        super::interval::AnonymousSet::new(
+            key,
+            self.uptime,
+            self.devices
+                .into_iter()
+                .map(|(id, device)| ((id, device.name, device.sequence), device.counters)),
+        )
+    }
+
     pub fn readings<'a>(
         &'a self,
         previous: Option<&'a Self>,
@@ -157,6 +178,12 @@ impl Device {
         if self.name != before.name || self.sequence != before.sequence {
             return None;
         }
+        self.counters.usage(&before.counters, elapsed)
+    }
+}
+
+impl Counters {
+    pub(super) fn usage(&self, before: &Self, elapsed: Duration) -> Option<BlockIoUsage> {
         let rate = |after: u64, before| {
             let sectors = u128::from(after.checked_sub(before)?);
             units_per_second(sectors * SECTOR_BYTES, elapsed)
@@ -209,15 +236,17 @@ impl Decoder {
         let mut device = Device {
             name: name.to_vec(),
             sequence: number(fields.next()?)?,
-            read_sectors: number(fields.next()?)?,
-            written_sectors: number(fields.next()?)?,
-            busy_ms: number(fields.next()?)?,
+            counters: Counters {
+                read_sectors: number(fields.next()?)?,
+                written_sectors: number(fields.next()?)?,
+                busy_ms: number(fields.next()?)?,
+                timing: None,
+            },
             in_flight: number(fields.next()?)?,
-            timing: None,
         };
         if let Some(first) = fields.next() {
-            device.timing = TimingCounters::decode(first, fields);
-            self.malformed |= device.timing.is_none();
+            device.counters.timing = TimingCounters::decode(first, fields);
+            self.malformed |= device.counters.timing.is_none();
         }
         self.devices.insert(identifier, device);
         Some(())

@@ -121,9 +121,15 @@ async fn exercise(scenario: Scenario) {
                     "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
                     "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
                     "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
+                    "block-io\t8\t0\tprivate-disk\t9\t{1}\t{2}\t{4}\t0\nblock-io-end\t{0}\tcomplete\n",
+                    "network\tprivate-link\t3\t{1}\t{2}\t0\t{3}\t0\t0\nnetwork-end\t{0}\tcomplete\n",
                     "mount\t17\t/health-private\text4\t8:1\nend\n",
                 ),
-                uptime, busy, idle, faults
+                uptime,
+                busy,
+                idle,
+                faults,
+                busy * 20
             )
         };
         fs::write(peer.join("health-sample"), sample("100.5", 100, 400, 20)).unwrap();
@@ -407,6 +413,9 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 assert!(evidence.contains("[masked load]") && evidence.contains("RAM available"));
                 assert!(evidence.contains("CPU busy 50%"));
                 assert!(evidence.contains("Busiest CPU [masked] at 100%"));
+                assert!(evidence.contains("Busy 40%") && evidence.contains("Write 10240 B/s"));
+                assert!(evidence.contains("RX 20 B/s") && evidence.contains("RX drops 1"));
+                assert!(!payload.contains("private-disk") && !payload.contains("private-link"));
                 assert!(evidence.contains("Major page faults 0.200 faults/s"));
                 assert!(!evidence.contains("7.25") && !evidence.contains("Busiest CPU 1"));
                 assert!(!payload.contains("health-private") && !payload.contains("0b95c6a7"));

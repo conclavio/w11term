@@ -49,6 +49,10 @@ Choose **Collect SSH Health** beside **Collect shell output** to take one fresh 
 
 Collect again within 30 seconds to see activity since the previous reading. **Local interval** can show total CPU utilization, the busiest logical CPU, swap rates, major page faults and the increase in OOM kills. The elapsed time comes from the remote host. The readings must be from the same connection and Linux boot. Missing or reset counters are omitted.
 
+The same pair of readings can show the block device with the highest busy percentage and the interface with the most combined receive and transmit traffic. Each shows its own measurement duration and byte rates. Device wait times and average queue depth appear when available. Interface errors and drops are increases over the interval. A high busy percentage alone does not establish storage saturation.
+
+These are individual measurements. The busiest device or interface can change between intervals. Names and identifiers stay out of the result. A partial inventory, changed membership or reset rate counter skips that ranking. Missing timing or packet counters leave the other measurements available.
+
 For a fresh interval, open **View and edit** on an SSH Health result and choose **Measure 5 s**. w11term takes two new readings five seconds apart and adds one result. Your earlier edits stay intact. **Stop collecting** cancels the measurement, including the wait between readings. Collection stops after the second reading.
 
 Choose **Summaries only** to stage just the interval for review. Editing the reading removes that shortcut. Editing or deleting the most recent reading also clears its counters, so the next reading starts a new baseline.

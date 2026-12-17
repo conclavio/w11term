@@ -1,10 +1,13 @@
 //! Minimal numeric baseline for a pair of user-requested readings. A scratchpad
 //! should never have to retain the full snapshot or an identifiable boot ID.
-use super::{CpuTicks, ProcessScope, Snapshot, Target, comparable_interval, memory_activity};
+use super::{
+    BlockIoUsage, CpuTicks, PacketProblems, ProcessScope, Snapshot, Target, block_io,
+    comparable_interval, memory_activity, network,
+};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeMap,
-    hash::{BuildHasher, RandomState},
+    hash::{BuildHasher, Hash, RandomState},
     sync::LazyLock,
     time::Duration,
 };
@@ -17,6 +20,8 @@ pub struct ActivityCounters {
     cores: BTreeMap<u32, CpuTicks>,
     memory: memory_activity::Counters,
     oom_kills: Option<u64>,
+    disks: Option<AnonymousSet<block_io::Counters>>,
+    interfaces: Option<AnonymousSet<network::Interface>>,
 }
 
 pub struct ActivityInterval {
@@ -25,6 +30,64 @@ pub struct ActivityInterval {
     pub busiest: Option<(u32, u8)>,
     pub memory: memory_activity::Rates,
     pub oom_kills: Option<u64>,
+    pub disk: Option<DiskActivity>,
+    pub network: Option<InterfaceActivity>,
+}
+
+pub struct DiskActivity {
+    pub elapsed: Duration,
+    pub usage: BlockIoUsage,
+}
+
+pub struct InterfaceActivity {
+    pub elapsed: Duration,
+    pub rx_bytes_per_second: u64,
+    pub tx_bytes_per_second: u64,
+    pub problems: Option<PacketProblems>,
+}
+
+// The two probes can have different sample times. Keep each subsystem's
+// clock and comparable numeric counters, never the names of its devices.
+pub(super) struct AnonymousSet<T> {
+    uptime: Duration,
+    members: BTreeMap<u64, T>,
+}
+
+impl<T> AnonymousSet<T> {
+    pub(super) fn new<K: Hash>(
+        key: &RandomState,
+        uptime: Duration,
+        items: impl IntoIterator<Item = (K, T)>,
+    ) -> Option<Self> {
+        let mut members = BTreeMap::new();
+        for (identity, counters) in items {
+            if members.insert(key.hash_one(identity), counters).is_some() {
+                return None;
+            }
+        }
+        Some(Self { uptime, members })
+    }
+
+    // A partial set, changed identity or counter reset prevents a reliable
+    // ranking. Keep the rest of the Health interval independently usable.
+    fn peak<K: Ord, V>(
+        &self,
+        previous: &Self,
+        measure: impl Fn(&T, &T, Duration) -> Option<(K, V)>,
+    ) -> Option<V> {
+        if self.members.len() != previous.members.len() {
+            return None;
+        }
+        let elapsed = comparable_interval(self.uptime, previous.uptime)?;
+        let mut best = None;
+        for (tag, current) in &self.members {
+            let (score, sample) = measure(current, previous.members.get(tag)?, elapsed)?;
+            if best.as_ref().is_none_or(|(prior, _)| score > *prior) {
+                best = Some((score, sample));
+            }
+        }
+        best.map(|(_, sample)| sample)
+    }
 }
 
 impl Target {
@@ -64,6 +127,8 @@ impl Snapshot {
             cores: self.cores,
             memory: self.memory_activity,
             oom_kills: self.oom_kills,
+            disks: self.block_io.and_then(|sample| sample.into_activity(&KEY)),
+            interfaces: self.network.and_then(|sample| sample.into_activity(&KEY)),
         })
     }
 }
@@ -96,12 +161,43 @@ impl ActivityCounters {
             .oom_kills
             .zip(before.oom_kills)
             .and_then(|(n, old)| n.checked_sub(old));
-        (cpu.is_some() || memory.available() || oom_kills.is_some()).then_some(ActivityInterval {
+        let disk = self
+            .disks
+            .as_ref()
+            .zip(before.disks.as_ref())
+            .and_then(|(now, old)| {
+                now.peak(old, |current, previous, elapsed| {
+                    let usage = current.usage(previous, elapsed)?;
+                    let bytes = u128::from(usage.read_bytes_per_second)
+                        + u128::from(usage.write_bytes_per_second);
+                    Some(((usage.busy_percent, bytes), DiskActivity { elapsed, usage }))
+                })
+            });
+        let network = self
+            .interfaces
+            .as_ref()
+            .zip(before.interfaces.as_ref())
+            .and_then(|(now, old)| {
+                now.peak(old, |current, previous, elapsed| {
+                    let reading = current.activity(previous, elapsed)?;
+                    let bytes = u128::from(reading.rx_bytes_per_second)
+                        + u128::from(reading.tx_bytes_per_second);
+                    Some((bytes, reading))
+                })
+            });
+        (cpu.is_some()
+            || memory.available()
+            || oom_kills.is_some()
+            || disk.is_some()
+            || network.is_some())
+        .then_some(ActivityInterval {
             elapsed,
             cpu,
             busiest,
             memory,
             oom_kills,
+            disk,
+            network,
         })
     }
 }
@@ -121,6 +217,84 @@ mod tests {
             "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\nuptime\t{uptime}\nload\t0\t0\t0\ncpu\tcpu\t{busy}\t0\t0\t{idle}\ncpu\tcpu0\t100\t0\t0\t{idle}\ncpu\tcpu1\t{busy}\t0\t0\t400\nmemory\tMemTotal\t8\nmemory\tMemFree\t4\nmemory-activity\tpswpin\t{swapped}\nmemory-activity\tpgmajfault\t10\noom-kill\t{kills}\nend\n"
         );
         parse(sample.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn paired_devices_rank_by_busy_time_and_combined_traffic_on_independent_clocks() {
+        let interval = probe(AFTER).since(&probe(BEFORE)).unwrap();
+        let disk = interval.disk.unwrap();
+        assert_eq!(disk.elapsed, Duration::from_secs(4));
+        assert_eq!(disk.usage.busy_percent, 75);
+        assert_eq!(disk.usage.read_bytes_per_second, 512);
+        assert_eq!(disk.usage.write_bytes_per_second, 0);
+        assert_eq!(disk.usage.timing.read_wait_micros, Some(1000));
+        assert_eq!(disk.usage.timing.write_wait_micros, None);
+        assert_eq!(disk.usage.timing.average_queue_thousandths, Some(500));
+        let link = interval.network.unwrap();
+        assert_eq!(link.elapsed, Duration::from_secs(6));
+        assert_eq!(link.rx_bytes_per_second, 150);
+        assert_eq!(link.tx_bytes_per_second, 120);
+        let problems = link.problems.unwrap();
+        assert_eq!(problems.receive_drops, 3);
+        assert_eq!(problems.transmit_errors, 0);
+    }
+
+    const BEFORE: &str = concat!(
+        "block-io\t8\t0\tdiskA\t9\t10\t10\t100\t0\t2\t5\t0\t0\t70\n",
+        "block-io\t8\t1\tdiskB\t7\t1\t1\t1\t0\nblock-io-end\t100\tcomplete\n",
+        "network\tlanA\t1\t40\t50\t1\t8\t9\t5\nnetwork\tlanB\t2\t9\t10\nnetwork-end\t100\tcomplete"
+    );
+    const AFTER: &str = concat!(
+        "block-io\t8\t0\tdiskA\t9\t14\t10\t3100\t0\t6\t9\t0\t0\t2070\n",
+        "block-io\t8\t1\tdiskB\t7\t9000\t1\t1000\t0\nblock-io-end\t104\tcomplete\n",
+        "network\tlanA\t1\t940\t770\t1\t11\t9\t5\nnetwork\tlanB\t2\t1209\t10\nnetwork-end\t106\tcomplete"
+    );
+
+    fn probe(data: &str) -> ActivityCounters {
+        let mut disks = block_io::Decoder::default();
+        let mut links = network::Decoder::default();
+        for line in data.lines() {
+            if line.starts_with("network") {
+                links.record(line.as_bytes());
+            } else {
+                disks.record(line.as_bytes());
+            }
+        }
+        let mut sample = reading(data != BEFORE);
+        sample.block_io = disks.finish();
+        sample.network = links.finish();
+        sample.into_activity_counters().unwrap()
+    }
+
+    #[test]
+    fn incomplete_changed_and_reset_devices_only_hide_the_affected_ranking() {
+        let before = probe(BEFORE);
+        for data in [
+            AFTER.replace("104\tcomplete", "104\tpartial"),
+            AFTER.replace("diskB\t7", "diskB\t8"),
+            AFTER.replace("diskB", "other"),
+            AFTER.replace("9000", "0"),
+            AFTER.replace("104\tcomplete", "100\tcomplete"),
+        ] {
+            let interval = probe(&data).since(&before).unwrap();
+            assert!(interval.disk.is_none());
+            assert!(interval.network.is_some());
+        }
+        for data in [
+            AFTER.replace("106\tcomplete", "106\tpartial"),
+            AFTER.replace("lanB\t2", "lanB\t3"),
+            AFTER.replace("lanB", "other"),
+            AFTER.replace("1209", "0"),
+            AFTER.replace("106\tcomplete", "140\tcomplete"),
+        ] {
+            let interval = probe(&data).since(&before).unwrap();
+            assert!(interval.disk.is_some());
+            assert!(interval.network.is_none());
+        }
+        let reset = probe(&AFTER.replace("\t11\t9", "\t7\t9"));
+        let link = reset.since(&before).unwrap().network.unwrap();
+        assert_eq!(link.rx_bytes_per_second, 150);
+        assert_eq!(link.problems, None);
     }
 
     #[test]

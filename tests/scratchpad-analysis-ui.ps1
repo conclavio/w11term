@@ -189,7 +189,7 @@ function Test-HealthScratchpad {
     foreach ($expected in 'SSH Health snapshot','Load average','7.25','RAM available','Swap','CPU some','14.5','Memory full','I/O full') {
         if (!$reading.Contains($expected)) { throw "Missing '$expected' in the Health snapshot" }
     }
-    if ($reading -match '0b95c6a7|health-private|127\.0\.0\.1|palette-ssh') {
+    if ($reading -match '0b95c6a7|health-private|127\.0\.0\.1|palette-ssh|private-disk|private-link|Busiest block|Highest traffic') {
         throw 'The snapshot included private host or filesystem information'
     }
     if (Find-Element 'Review scratchpad check 1 again' $button) {
@@ -217,6 +217,7 @@ function Test-HealthScratchpad {
     Click 'Edit scratchpad result 2'
     $latest = Read-AnalysisField 'Scratchpad result 2'
     foreach ($expected in 'SSH Health over 5 s', 'CPU busy 50%', 'Busiest CPU 1 at 100%',
+                          'Busy 40%', 'Write 10240 B/s', 'RX 20 B/s', 'TX 20 B/s', 'RX drops 1',
                           'Swap in 0.000 pages/s', 'Swap out 20.000 pages/s', 'Major page faults 0.200 faults/s') {
         if (!$latest.Contains($expected)) { throw "Missing '$expected' in the measured interval" }
     }
@@ -249,6 +250,8 @@ function Test-HealthScratchpad {
     Click 'Edit scratchpad result 3'
     $timed = Read-AnalysisField 'Scratchpad result 3'
     if (!$timed.Contains('CPU busy 25%') -or !$timed.Contains('Swap out 6.000 pages/s') -or
+        !$timed.Contains('Busy 12%') -or !$timed.Contains('Write 9216 B/s') -or
+        !$timed.Contains('TX 18 B/s') -or !$timed.Contains('RX drops 3') -or
         !$timed.Contains('Major page faults 0.600 faults/s')) {
         throw 'Timed result did not use its own fresh baseline'
     }
