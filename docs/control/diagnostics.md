@@ -127,6 +127,8 @@ The JSON result includes `pane`, `connection_generation`, `distribution`, `avail
 
 ### List saved diagnostics
 
+Closing a window leaves its queued history updates running. After the last window closes, w11term allows up to two seconds for those updates to finish. If another process keeps the history file locked, a recent item may be missing on restart. You can still open the saved file directly.
+
 `w11term-cli list-saved-diagnostics` reads the current user's Diagnostics catalog while the app is open or closed. The JSON reply contains `result.entries` and `result.comparisons`. Each entry gives its `kind`, absolute `paths`, an optional `capture_report`, and `pinned: true` for a pin. Each comparison gives its `kind`, two sets of paths in `sides`, and the corresponding optional paths in `capture_reports`. Index 0 is Before or Working and index 1 is After or Failing. Split traces retain every member path.
 
 Use `--section pinned`, `--section recent`, or `--section comparisons` to select one part of the catalog. Combine it with `--kind KIND` from `open-diagnostic --help` and `--path-contains TEXT` for a case-insensitive literal match on any source or associated capture report path. Each section retains the catalog order. A new or unmatched catalog returns empty arrays. Entries remain listed if their files moved. Opening or comparing the source files performs the normal verification.

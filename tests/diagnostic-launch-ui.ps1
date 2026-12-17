@@ -532,11 +532,37 @@ try {
     }
     Close-Artifact
 
-    Open-Artifact @('--open-syscall-trace','"reported working.strace"','--working-report','"working capture report.json"',
-        '--compare-with','"reported failing.strace"','--failing-report','"failing capture report.json"') 'Syscall trace viewer'
-    $null = Wait-Until 'startup attaches both syscall capture reports' {
-        (Find-Element $presetMismatch) -and (Find-Element "Working${dot}reported working.strace") -and
-            (Find-Element "Failing${dot}reported failing.strace")
+    # The worker must outlive the window even when another process owns the
+    # catalog lock at close. Release it only after the UI has gone away.
+    $historyLock = [IO.File]::Open([IO.Path]::ChangeExtension($history, 'lock'),
+        [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+    try {
+        $historyLock.Lock(0, 1)
+        Open-Artifact @('--open-syscall-trace','"reported working.strace"','--working-report','"working capture report.json"',
+            '--compare-with','"reported failing.strace"','--failing-report','"failing capture report.json"') 'Syscall trace viewer'
+        $null = Wait-Until 'startup attaches both syscall capture reports' {
+            (Find-Element $presetMismatch) -and (Find-Element "Working${dot}reported working.strace") -and
+                (Find-Element "Failing${dot}reported failing.strace")
+        }
+        if (!$app.CloseMainWindow()) { throw 'The fixture could not close the syscall viewer' }
+        $null = Wait-Until 'the window closes while history is locked' {
+            $app.Refresh()
+            $app.MainWindowHandle -eq [IntPtr]::Zero
+        }
+    } finally { $historyLock.Dispose() }
+    if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'Shutdown did not finish cleanly after releasing history' }
+    $catalog = Read-AtomicFixtureJson $history
+    $pair = $catalog.comparisons[0]
+    if ($pair.kind -cne 'syscall-trace' -or $pair.capture_reports.Count -ne 2) { throw 'Shutdown lost the syscall comparison' }
+    foreach ($i in 0..1) {
+        $tracePath = @($baselineTraceFile, $comparisonTraceFile)[$i]
+        $reportPath = @($baselineReport, $comparisonReport)[$i]
+        $entry = Find-RecentArtifact $catalog.entries @([IO.Path]::GetFileName($tracePath))
+        if (!$entry -or ![FixtureDialog]::SameFile($entry.capture_report, $reportPath) -or
+            $pair.sides[$i].Count -ne 1 -or ![FixtureDialog]::SameFile($pair.sides[$i][0], $tracePath) -or
+            ![FixtureDialog]::SameFile($pair.capture_reports[$i], $reportPath)) {
+            throw "Shutdown lost the verified trace or comparison association for $tracePath"
+        }
     }
     Close-Artifact
 

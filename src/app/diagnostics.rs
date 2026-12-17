@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::file_drawer::folder_report::saved::deployment_compare::Input as DeploymentComparisonInput;
 use std::{cell::RefCell, collections::VecDeque, path::Path};
-use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
+use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison};
 pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
@@ -85,7 +85,7 @@ pub(super) struct Recent {
     entries: Vec<RecentRow>,
     comparisons: Vec<ComparisonRow>,
     baseline: Option<Arc<Entry>>,
-    edits: VecDeque<Edit>,
+    receipts: VecDeque<crate::diagnostic_writer::Receipt>,
     pending: bool,
     status: Option<String>,
     catalog_error: Option<String>,
@@ -978,7 +978,7 @@ impl TerminalApp {
             }
             Action::RecentReady(result) if self.diagnostics_recent.pending => {
                 self.diagnostics_recent.receive_catalog(result);
-                self.write_next_diagnostics_edit(ctx);
+                self.receive_next_diagnostics_edit(ctx);
                 self.refresh_saved_diagnostics_picker();
             }
             _ => (),
@@ -1063,8 +1063,10 @@ impl TerminalApp {
     }
 
     fn edit_diagnostics_recent(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
-        self.diagnostics_recent.edits.push_back(edit);
-        self.write_next_diagnostics_edit(ctx);
+        self.diagnostics_recent
+            .receipts
+            .push_back(crate::diagnostic_writer::submit(edit));
+        self.receive_next_diagnostics_edit(ctx);
     }
 
     pub(super) fn reload_diagnostics_history(&mut self, ctx: &ComponentContext<Self>) {
@@ -1206,20 +1208,20 @@ impl TerminalApp {
         self.compare_history_entries(&before, &after, ctx);
     }
 
-    fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
+    fn receive_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
         let recent = &mut self.diagnostics_recent;
         if recent.pending {
             return;
         }
-        let Some(edit) = recent.edits.pop_front() else {
+        let Some(receipt) = recent.receipts.pop_front() else {
             return;
         };
         recent.pending = true;
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = Store::user()
-                    .and_then(|store| store.apply(edit))
-                    .map_err(|error: anyhow::Error| format!("{error:#}"));
+                let result = receipt
+                    .recv()
+                    .unwrap_or_else(|_| Err("Diagnostic history worker unavailable".into()));
                 Message::Diagnostics(Action::RecentReady(result))
             },
             Message::Diagnostics(Action::RecentReady(Err(
