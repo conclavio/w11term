@@ -67,11 +67,16 @@ try {
 
     Click-Docker 'Inspect container web'
     $identity = 'ID ' + [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
-    $null = Wait-Until 'the selected container details' { Find-Element $identity }
+    # The selected ID appears before the SSH inspection finishes. Only a
+    # completed inspection can be carried across to the other shell.
+    $null = Wait-Until 'the selected container details' {
+        (Find-Element $identity) -and (Find-Element 'Start live usage' $button)
+    }
     $null = Control @('focus-pane','--pane',"$first")
     Wait-Focus $first
     $null = Wait-Until 'the same container details on the first shell' {
-        (Find-Element $identity) -and (Find-Element 'Back to Docker usage' $button)
+        (Find-Element $identity) -and (Find-Element 'Start live usage' $button) -and
+            (Find-Element 'Back to Docker usage' $button)
     }
     Click-Docker 'Back to Docker usage'
     Wait-Ranking 'Start live Docker comparison' $updated
