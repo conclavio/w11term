@@ -710,6 +710,7 @@ pub(super) struct Picker {
     preview: Option<Preview>,
     fuzzy_search: bool,
     running_output: Option<running_commands::OutputPreview>,
+    pub(super) alert_output: bool,
     running_copy: Option<running_commands::CopyNotice>,
     running_interrupt: running_interrupt::State,
     _scope_timer: Option<crate::ui_timer::RetryTimer>,
@@ -2730,6 +2731,7 @@ impl TerminalApp {
             preview: None,
             fuzzy_search: false,
             running_output: None,
+            alert_output: false,
             running_copy: None,
             running_interrupt: Default::default(),
             _scope_timer: None,
@@ -2773,6 +2775,29 @@ impl TerminalApp {
             Mode::Text => PickerStage::TextSearch,
             Mode::Placement { .. } => PickerStage::Placement,
         }));
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn toggle_alert_output(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.mode == Mode::Commands(Search::Alerts))
+        else {
+            return;
+        };
+        if !picker.alert_output
+            && picker
+                .commands
+                .rows
+                .get(picker.selected)
+                .and_then(|row| self.alert_command(&row.id))
+                .is_none()
+        {
+            return;
+        }
+        let picker = self.picker.as_mut().unwrap();
+        picker.alert_output = !picker.alert_output;
         self.focus_picker_input(0, ctx);
     }
 

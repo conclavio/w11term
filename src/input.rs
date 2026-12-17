@@ -458,6 +458,7 @@ pub enum Shortcut {
     PickerCopyMatch,
     PickerCopyAlert,
     PickerToggleAlertRead,
+    PickerAlertOutput,
     PickerTextStep { previous: bool },
     PickerHistoryStep { previous: bool },
     HistoryStep { page: u64, previous: bool },
@@ -2268,6 +2269,9 @@ impl State {
                     (_, 0x1b) => Shortcut::PickerCancel,
                     (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerToggleAlertRead
+                    }
+                    (PickerStage::Alerts, 0x78) if modifiers().is_empty() => {
+                        Shortcut::PickerAlertOutput
                     }
                     (PickerStage::CommandHistory | PickerStage::RunningCommands, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
@@ -4107,7 +4111,7 @@ mod tests {
     }
 
     #[test]
-    fn holding_f6_in_alert_search_toggles_only_one_row() {
+    fn holding_alert_shortcuts_only_toggles_once() {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -4120,9 +4124,17 @@ mod tests {
         assert!(state.handle(&f6(WM_KEYDOWN, false)));
         assert!(state.handle(&f6(WM_KEYDOWN, true)));
         assert!(state.handle(&f6(WM_KEYUP, false)));
+        let f9 = |msg, repeat| find_key(msg, 0x78, 0x43, repeat);
+        assert!(state.handle(&f9(WM_KEYDOWN, false)));
+        assert!(state.handle(&f9(WM_KEYDOWN, true)));
+        assert!(state.handle(&f9(WM_KEYUP, false)));
         state.picker = Some(PickerStage::SearchSyntax);
         assert!(!state.handle(&f6(WM_KEYDOWN, false)));
-        assert_eq!(actions.take(), [Shortcut::PickerToggleAlertRead]);
+        assert!(!state.handle(&f9(WM_KEYDOWN, false)));
+        assert_eq!(
+            actions.take(),
+            [Shortcut::PickerToggleAlertRead, Shortcut::PickerAlertOutput]
+        );
     }
 
     #[test]

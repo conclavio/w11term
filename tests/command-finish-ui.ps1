@@ -252,6 +252,32 @@ try {
     if ($failures.Count -ne 1 -or $failures[0].exit_code -ne 17 -or $failures[0].PSObject.Properties['message']) {
         throw 'Expected exactly one failed command with its numeric exit code and no message text'
     }
+    Run-Palette 'Find alert'
+    $editor = Wait-PickerEditor 'Search alerts' 'search failed commands while PowerShell is active'
+    $filter = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filter.SetValue("is:unread exit:failed pane:$remote")
+    $output = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'alert-command-output')
+    $null = Wait-Until 'the linked command offers an output preview' { Find-Element 'Preview alert command output' }
+    if ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)) { throw 'Command output should be hidden by default' }
+    Press-Key 0x78
+    $null = Wait-Until 'F9 shows the original failed command even after a later success' {
+        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+        $text -and $text.Current.Name.Contains('preview-update') -and
+            !$text.Current.Name.Contains('not-rearmed') -and (Find-Element "exit 17 $dot $buildPreview")
+    }
+    Wait-Focus $local
+    $filter.SetValue("exit:0 pane:$remote")
+    $null = Wait-Until 'a missing result clears the previous preview' {
+        (Find-Element 'No matching alerts') -and !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+    }
+    $filter.SetValue("exit:17 pane:$remote")
+    $null = Wait-Until 'preview follows the selected alert' { $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
+    Invoke-Button (Wait-Until 'hide the alert preview' { Find-Element 'Hide alert command output' })
+    $null = Wait-Until 'preview hidden again' { !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
+    Press-Key 0x1b
+    $null = Wait-Until 'exit alert search without acknowledgement' { !(Find-Element 'Search alerts') }
+    Wait-Focus $local
     Invoke-Button (Wait-Until 'one unread command notification' { Find-Element 'Attention inbox, 1 unread' })
     $field = Wait-Until 'command inbox filter' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
     $alertQuery = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)

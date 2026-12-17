@@ -8890,6 +8890,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerToggleAlertRead => {
                     self.accept_picker(pane_picker::CommandAction::ToggleAlertRead, context)
                 }
+                Shortcut::PickerAlertOutput => self.toggle_alert_output(context),
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
                 Shortcut::PickerHistoryStep { previous } => {
                     self.step_history_output(previous, context)

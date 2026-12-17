@@ -2769,7 +2769,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Search open sources by message or name. Newest first.",
                 "Try is:unread type:ssh. For commands use exit:failed, exit:17 or exit:unknown.",
                 "Filter by pane:17, run:3 or local date with on:2026-12-13, before: or after:.",
-                "F6 marks read or unread. Ctrl+Shift+C copies the message.",
+                "F9 previews command output. F6 marks read or unread. Ctrl+Shift+C copies the message.",
                 "Enter focuses the source without marking it read. Esc goes back.",
             ],
         ),
@@ -3144,6 +3144,8 @@ pub(super) fn page_layout<'a>(
         }
     } else if mode == Search::RunningCommands {
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
+    } else if mode == Search::Alerts && app.picker.as_ref().is_some_and(|p| p.alert_output) {
+        288.0
     } else if mode.stacks_profile_destination(app.width) {
         194.0
     } else if mode.fuzzy_search_label().is_some() {
@@ -3429,9 +3431,32 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let alert_entry = rows
+        .get(selected)
+        .filter(|_| mode == Search::Alerts)
+        .and_then(|row| app.alert_command(&row.id));
+    let show_alert_output =
+        mode == Search::Alerts && app.picker.as_ref().is_some_and(|p| p.alert_output);
     let selection_info =
         if let Some(picker) = running {
             picker.running_directory_button(app, ctx)
+        } else if show_alert_output || alert_entry.is_some() {
+            let label = if show_alert_output {
+                "Hide alert command output"
+            } else {
+                "Preview alert command output"
+            };
+            title_tools::button(label)
+                .grid_column(3)
+                .height(32.0)
+                .width(32.0)
+                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerAlertOutput)))
+                .content(FontIcon::new().glyph(if show_alert_output {
+                    "\u{ed1a}"
+                } else {
+                    "\u{e7b3}"
+                }))
+                .tooltip_with(title_tools::below(format!("{label} · F9")))
         } else if mode.is_profiles() {
             let label = if details.is_some() {
                 "Hide profile details"
@@ -4194,6 +4219,11 @@ pub(super) fn view(
             pin,
             history_actions,
             running_controls,
+            if show_alert_output {
+                TerminalApp::alert_output_view(alert_entry.as_deref())
+            } else {
+                View::empty()
+            },
         )),
         (app.width - 32.0).clamp(1.0, 660.0),
     )

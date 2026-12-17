@@ -812,6 +812,21 @@ impl Inbox {
         Some(row.message.clone())
     }
 
+    /// Resolve the original command only while this exact alert is retained.
+    pub fn arrival_command(&self, arrival: u64, target: NoticeTarget) -> Option<CommandLink> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| {
+                row.arrival == arrival
+                    && row.target == target
+                    && row.category == NoticeCategory::Command
+            })?
+            .command
+    }
+
     /// Return just the retained summary, even if another row now has the same target.
     pub fn arrival_message(&self, arrival: u64, target: NoticeTarget) -> Option<String> {
         self.state
