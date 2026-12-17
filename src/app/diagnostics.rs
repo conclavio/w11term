@@ -353,6 +353,14 @@ impl Activity {
     }
 }
 
+pub(super) fn companion_checkbox(checked: bool, enabled: bool, on_change: Callback<bool>) -> View {
+    CheckBox::new()
+        .is_checked(checked)
+        .is_enabled(enabled)
+        .on_is_checked_changed(on_change)
+        .content("Save JSON report alongside capture")
+}
+
 fn overview_action(label: &str, name: &str, glyph: &str, action: Callback<()>) -> View {
     overview_button(label, name, glyph, true, action)
 }

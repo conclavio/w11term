@@ -1,5 +1,5 @@
 use super::{
-    Action as ViewerAction, CapturedProfile, Outcome, Profile, ProfileSource, message, text,
+    Action as ViewerAction, CapturedProfile, Outcome, Profile, ProfileSource, message, report, text,
 };
 use crate::app::*;
 use diagnostics::install::{Location, Offer};
@@ -34,8 +34,9 @@ pub enum Action {
     Mode(usize),
     TargetMode(usize),
     KeepRaw(bool),
+    Companion(Arc<()>, bool),
     Review,
-    Record,
+    Record(Arc<()>),
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +53,23 @@ pub enum Field {
 pub struct Review {
     connection: Connection,
     plan: ReviewedTarget,
+    ticket: Arc<()>,
+    companion: bool,
+}
+
+impl Review {
+    fn new(connection: Connection, plan: ReviewedTarget) -> Self {
+        Self {
+            connection,
+            plan,
+            ticket: Arc::new(()),
+            companion: false,
+        }
+    }
+
+    fn current(&self, ticket: &Arc<()>, active: Option<Connection>) -> bool {
+        Arc::ptr_eq(&self.ticket, ticket) && Some(self.connection) == active
+    }
 }
 
 pub struct Recording {
@@ -456,11 +474,12 @@ impl Form {
                 });
             let mut actions = vec![KeyedView::new("profile-review", review)];
             if let Some(review) = &self.review {
+                let ticket = review.ticket.clone();
                 actions.push(KeyedView::new(
                     "record",
                     Button::new()
                         .is_enabled(Some(review.connection) == active)
-                        .on_click(ctx.callback(|_| send(Action::Record)))
+                        .on_click(ctx.callback(move |_| send(Action::Record(ticket.clone()))))
                         .content("Record CPU profile"),
                 ));
             }
@@ -507,7 +526,24 @@ impl Form {
         }
         if let Some(review) = &self.review {
             let ready = Some(review.connection) == active;
+            let ticket = review.ticket.clone();
             review.plan.describe(&mut fields);
+            fields.push(KeyedView::new(
+                "companion",
+                diagnostics::companion_checkbox(
+                    review.companion,
+                    idle && ready,
+                    ctx.callback(move |checked| send(Action::Companion(ticket.clone(), checked))),
+                ),
+            ));
+            fields.push(text(
+                "companion-details",
+                if self.launches() {
+                    "Includes the SSH endpoint, working directory, command and literal arguments. Arguments may contain secrets."
+                } else {
+                    "Includes the SSH endpoint, process name and PID, sample counts and SHA-256."
+                },
+            ));
             fields.push(KeyedView::new(
                 "keep-raw",
                 CheckBox::new()
@@ -795,6 +831,16 @@ impl TerminalApp {
                     form.keep_raw = checked;
                 }
             }
+            Action::Companion(ticket, checked) => {
+                let active = self.profile_connection();
+                if self.flame_graph.open
+                    && let Some(form) = &mut self.flame_graph.capture
+                    && let Some(review) = &mut form.review
+                    && review.current(&ticket, active)
+                {
+                    review.companion = checked;
+                }
+            }
             Action::Mode(index) => {
                 if let Some(form) = &mut self.flame_graph.capture
                     && index != usize::from(matches!(form.mode, CpuCallGraph::Dwarf))
@@ -809,7 +855,7 @@ impl TerminalApp {
                 }
             }
             Action::Review => self.review_cpu_capture(ctx),
-            Action::Record => self.record_cpu_capture(ctx),
+            Action::Record(ticket) => self.record_cpu_capture(&ticket, ctx),
         }
     }
 
@@ -930,7 +976,7 @@ impl TerminalApp {
                             }
                         );
                     }
-                    Ok(Some(Outcome::Reviewed(Box::new(Review { connection, plan }))))
+                    Ok(Some(Outcome::Reviewed(Box::new(Review::new(connection, plan)))))
                 })().map_err(|error| format!("{error:#}"));
                 message(ViewerAction::Finished(ticket, result))
             },
@@ -938,7 +984,7 @@ impl TerminalApp {
         );
     }
 
-    fn record_cpu_capture(&mut self, ctx: &ComponentContext<Self>) {
+    fn record_cpu_capture(&mut self, ticket: &Arc<()>, ctx: &ComponentContext<Self>) {
         let Some((review, keep_raw, original)) =
             self.flame_graph.capture.as_ref().and_then(|form| {
                 form.review
@@ -948,7 +994,7 @@ impl TerminalApp {
         else {
             return;
         };
-        if self.profile_connection() != Some(review.connection) {
+        if !self.flame_graph.open || !review.current(ticket, self.profile_connection()) {
             return;
         }
         let target = match self
@@ -1061,12 +1107,20 @@ impl TerminalApp {
                             path.display()
                         )
                     })?;
+                    let report = review.companion.then(|| {
+                        report::save_companion(&profile, &path, summary.capture_report.as_deref())
+                    });
+                    let source = ProfileSource {
+                        profile: Arc::new(profile),
+                        path,
+                        report,
+                    };
                     let capture = Box::new(CapturedProfile {
                         summary,
                         repeat: Repeat { review, keep_raw },
                         original,
                     });
-                    Ok(Some(Outcome::Captured(Arc::new(profile), path, capture)))
+                    Ok(Some(Outcome::Captured(source, capture)))
                 })()
                 .map_err(|error| format!("{error:#}"));
                 message(ViewerAction::Finished(ticket, result))
@@ -1080,13 +1134,12 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn toolbar_back_leaves_a_review_before_leaving_a_cpu_draft() {
+    fn process_draft() -> (Form, Review) {
         let connection = Connection {
             pane: 8,
             generation: 2,
         };
-        let mut form = Form::from_process(
+        let form = Form::from_process(
             connection,
             NonZeroU32::new(42).unwrap(),
             ProcessOrigin::Triage {
@@ -1094,13 +1147,12 @@ mod tests {
             },
         );
         assert!(form.expected_process == Some((connection, 77)));
-        assert!(matches!(form.back_action(), Action::Back));
         let Options::Process(options) = form.options().unwrap() else {
             unreachable!()
         };
-        form.reviewed(Review {
+        let review = Review::new(
             connection,
-            plan: ReviewedTarget::Process(CpuProfilePlan {
+            ReviewedTarget::Process(CpuProfilePlan {
                 connection_generation: 2,
                 user: "test".into(),
                 host: "example".into(),
@@ -1114,8 +1166,41 @@ mod tests {
                 max_recording_bytes: 1024,
                 max_stack_output_bytes: 512,
             }),
-        });
+        );
+        (form, review)
+    }
+
+    #[test]
+    fn toolbar_back_leaves_a_review_before_leaving_a_cpu_draft() {
+        let (mut form, review) = process_draft();
+        assert!(matches!(form.back_action(), Action::Back));
+        form.reviewed(review);
         assert!(matches!(form.back_action(), Action::EditDraft));
+    }
+
+    #[test]
+    fn companion_choice_belongs_to_one_review_and_is_independent_of_raw_perf() {
+        let (mut form, mut review) = process_draft();
+        let active = review.connection;
+        let ticket = review.ticket.clone();
+        assert!(review.current(&ticket, Some(active)));
+        assert!(!review.current(&ticket, None));
+        assert!(!review.current(
+            &ticket,
+            Some(Connection {
+                generation: active.generation + 1,
+                ..active
+            })
+        ));
+        review.companion = true;
+        form.reviewed(review.clone());
+        assert!(!form.keep_raw);
+        form.keep_raw = true;
+        form.reviewed(Review::new(active, review.plan));
+        let next = form.review.as_ref().unwrap();
+        assert!(!next.current(&ticket, Some(active)));
+        assert!(!next.companion);
+        assert!(form.keep_raw);
     }
 
     #[test]

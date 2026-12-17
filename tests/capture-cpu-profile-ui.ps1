@@ -183,6 +183,9 @@ try {
     Wait-Disabled 'Record CPU profile'
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
+    $autoReport = 'Save JSON report alongside capture'
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     Click-CaptureButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile save dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter the folded stack destination' {
@@ -219,13 +222,9 @@ try {
         throw 'The saved profile does not contain the reviewed stack'
     }
     $reportPath = "$output.json"
-    Click-CaptureButton ('Save capture report' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save CPU profile report'
-    $null = Wait-Until 'choose the PID capture report destination' {
-        [FixtureDialog]::SetFilename($dialog, $reportPath, [IO.Path]::GetFileName($reportPath))
+    $null = Wait-Until 'stopped PID capture saved the companion without a second dialog' {
+        [IO.File]::Exists($reportPath)
     }
-    $null = Wait-Until 'confirm the PID capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'PID capture report is saved' { Find-Element 'Saved CPU profile report' }
     $proof = & $Cli verify-cpu-profile-report $output $reportPath | ConvertFrom-Json
     $report = $proof.result.report
     if ($LASTEXITCODE -ne 0 -or !$proof.ok -or $report.reviewed.target.mode -ne 'process' -or

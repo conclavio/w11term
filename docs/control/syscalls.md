@@ -67,6 +67,8 @@ $plan = (& $ctl --pid 12345 preview-syscall-capture @traceOptions | ConvertFrom-
 
 The trace includes per-call timing and decoded descriptor details. When following descendants, one byte budget covers the full stream. w11term checks the SFTP download's size and SHA-256 before acknowledging remote cleanup and saving a new local file. [strace manual](https://github.com/strace/strace/blob/master/doc/strace.1.in)
 
+In the Windows app, select **Save JSON report alongside capture** during review to save a report such as `worker.strace.json` next to `worker.strace`. The checkbox starts off for each new review. Check the endpoint, paths and arguments before sharing a report. Existing reports are preserved, with later files named `worker.strace-2.json`, `worker.strace-3.json` and so on. A report error leaves the saved trace available.
+
 Add `--report-file '.\working report.json'` to `capture-syscalls` to save a JSON report alongside the trace. It records the reviewed SSH endpoint, the resolved executable and working directory, the literal strace arguments, the stop reason, and the trace's byte count and SHA-256. The reply gives `result.report_path` on success. If the report cannot be written after capture, the trace is still available and `result.report_error` explains the report failure.
 
 ```powershell

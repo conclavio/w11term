@@ -893,13 +893,13 @@ impl Panel {
                 ),
                 KeyedView::new(
                     "companion",
-                    CheckBox::new()
-                        .is_checked(review.companion)
-                        .is_enabled(idle && ready)
-                        .on_is_checked_changed(ctx.callback(move |checked| {
+                    diagnostics::companion_checkbox(
+                        review.companion,
+                        idle && ready,
+                        ctx.callback(move |checked| {
                             message(Action::Companion(ticket.clone(), checked))
-                        }))
-                        .content("Save JSON report alongside capture"),
+                        }),
+                    ),
                 ),
                 text(
                     "companion-details",
@@ -2383,15 +2383,15 @@ impl TerminalApp {
         if let Some(activity) = &mut panel.activity {
             activity.finish(&ticket, &result, |outcome| match outcome {
                 Outcome::Saved(capture, report) => Some(format!(
-                    "Saved packet capture\n{}\n{}{}",
+                    "Saved packet capture\n{}{}\n{}",
                     stop_reason(capture.stop_reason),
-                    capture.path.display(),
                     match report.as_deref() {
                         Some(report::Status::Verified(path, _)) =>
                             format!("\nVerified report · {}", path.display()),
                         Some(report::Status::Unavailable(warning)) => format!("\n{warning}"),
                         None => String::new(),
                     },
+                    capture.path.display(),
                 )),
                 _ => None,
             });

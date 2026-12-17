@@ -262,6 +262,11 @@ fn thread_identity(identity: &str, tid: u32) -> Result<(u64, u64)> {
 }
 
 impl Capture {
+    /// Digest of the bytes verified during transfer, independent of any local edits.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     pub fn options(&self) -> &SyscallOptions {
         &self.reviewed.options
     }

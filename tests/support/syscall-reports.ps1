@@ -1,4 +1,4 @@
-function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Side) {
+function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Side, [string]$ExpectedName) {
     $ellipsis = [char]0x2026
     if ($Side) {
         Set-NativeExpansion 'Syscall comparison capture reports' $true
@@ -15,6 +15,9 @@ function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Si
     }
     $suggestion = [IO.Path]::GetFileName($Trace) + '.json'
     $null = Wait-Until "enter the filename in '$title'" {
+        if ($ExpectedName) {
+            return [FixtureDialog]::SetFilename($dialog, $Path, $ExpectedName)
+        }
         [FixtureDialog]::SetFilename($dialog, $Path, $suggestion) -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }

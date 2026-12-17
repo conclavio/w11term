@@ -15,6 +15,8 @@ $ticks = Join-Path $fixture 'thread-start-ticks'
 $started = Join-Path $fixture 'syscall-started'
 $verified = Join-Path $fixture 'syscall-verified'
 $destination = Join-Path $State 'Health thread.strace'
+$sidecar = $destination + '.json'
+$saveReport = 'Save JSON report alongside capture'
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $tabItem = [System.Windows.Automation.ControlType]::TabItem
@@ -54,6 +56,9 @@ function Review-ThreadTrace {
     $null = Wait-Until 'the reviewed trace covers only the selected thread' {
         (Find-Element "$scope$($dot)/bin/sh") -and (Find-Element $saveTrace $button).Current.IsEnabled
     }
+    # The second review must not inherit consent from the cancelled one.
+    (Wait-CheckBox $saveReport Off).Toggle()
+    $null = Wait-CheckBox $saveReport On
     Click $saveTrace
     $dialog = Wait-OwnedDialog 'Save syscall trace'
     if ([IO.File]::Exists($started)) { throw 'Tracing started before approving a destination' }
@@ -125,7 +130,7 @@ try {
         !(Find-OwnedDialog 'Save syscall trace') -and (Find-Element $saveTrace $button).Current.IsEnabled -and
             (Find-Element "$scope$($dot)/bin/sh") -and !(Find-Element 'Syscall trace viewer' $tabItem)
     }
-    if ([IO.File]::Exists($started)) { throw 'Cancel started tracing' }
+    if ([IO.File]::Exists($started) -or [IO.File]::Exists($sidecar)) { throw 'Cancel started tracing or saved a report' }
     Click 'Go back in active view'
     $null = Wait-Until 'Back returns to editing the same thread' {
         (Find-Element 'Only thread ID 43') -and !(Find-Element $saveTrace $button)
@@ -147,6 +152,21 @@ try {
     $null = Wait-Until 'the verified trace retains its thread scope' {
         [IO.File]::Exists($verified) -and [IO.File]::Exists($destination) -and
             (Find-Element "Capture coverage$($dot)Partial$($dot)Stopped by request$($dot)$scope")
+    }
+    $history = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'Recent links the thread trace to the automatic report beside it' {
+        if (![IO.File]::Exists($sidecar) -or ![IO.File]::Exists($history)) { return }
+        $entries = ([IO.File]::ReadAllText($history) | ConvertFrom-Json).entries
+        $entries | Where-Object { $_.kind -eq 'syscall-trace' -and $_.paths.Count -eq 1 -and $_.capture_report -and
+            [FixtureDialog]::SameFile($_.paths[0], $destination) -and [FixtureDialog]::SameFile($_.capture_report, $sidecar) }
+    }
+    $checked = & $Cli verify-syscall-capture-report $destination $sidecar | ConvertFrom-Json
+    $saved = $checked.result.report
+    if ($LASTEXITCODE -ne 0 -or !$checked.ok -or $saved.file_name -cne [IO.Path]::GetFileName($destination) -or
+        $saved.stop_reason -cne 'stopped' -or $saved.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or
+        $saved.reviewed.options.target_pid -ne 42 -or $saved.reviewed.options.target_tid -ne 43 -or
+        $saved.reviewed.process_start_ticks -ne 7 -or $saved.reviewed.thread_start_ticks -ne 8) {
+        throw 'The automatic report did not verify against the trace and the reviewed thread'
     }
     $byListItem = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
@@ -172,7 +192,7 @@ try {
     Run-Palette 'Syscall trace viewer'
     $report = Join-Path $State 'Health thread.json'
     $renamed = Join-Path $State 'Unlinked worker.strace'
-    Choose-Report $report $destination -Save
+    Choose-Report $report $destination -Save -ExpectedName 'Health thread.strace-2.json'
     $null = Wait-Until 'the thread report is saved' { [IO.File]::Exists($report) }
     [IO.File]::Copy($destination, $renamed)
     Open-SavedTrace $renamed
@@ -181,7 +201,7 @@ try {
     $null = Wait-Until 'the unverified summary uses PID' { Find-Element 'Summary PID' $edit }
     Click 'Back to syscall groups'
     Set-Field 'Search syscall trace' 'pending-search-with-no-matches'
-    Choose-Report $report $renamed
+    Choose-Report $sidecar $renamed
     $null = Wait-Until 'linking the report updates the row without applying the draft search' {
         (Test-ThreadRow $actor) -and (Read-AnalysisField 'Search syscall trace') -eq 'pending-search-with-no-matches'
     }

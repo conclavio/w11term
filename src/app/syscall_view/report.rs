@@ -24,6 +24,48 @@ pub(super) struct ViewState {
     expanded: bool,
 }
 
+pub(super) fn save_companion(
+    capture: &SyscallCapture,
+    trace: Option<&mut Arc<Trace>>,
+) -> Result<PathBuf, String> {
+    let path = file_picker::save_companion(&capture.path, |file| capture.save_report(file))
+        .map_err(|error| {
+            format!(
+                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
+            )
+        })?;
+    verify_companion(trace, &capture.path, capture.sha256(), &path).map_err(|error| {
+        format!(
+            "Saved the report but could not verify it · {} · {error:#}",
+            path.display()
+        )
+    })
+}
+
+fn verify_companion(
+    trace: Option<&mut Arc<Trace>>,
+    capture_path: &Path,
+    capture_sha256: &str,
+    path: &Path,
+) -> anyhow::Result<PathBuf> {
+    if let Some(trace) = trace {
+        // open_capture already checked the snapshot against the live capture.
+        // Only attach after verifying the disk files and the same snapshot.
+        let attachment = trace.prepare_capture_report(path.to_owned())?;
+        *trace = attachment.attach().0;
+        return trace
+            .take_report_path_to_remember()
+            .context("The verified report path is missing");
+    }
+    // Even a trace the viewer could not parse can have a valid receipt.
+    let verified = w11term::ssh::verify_syscall_capture_report(capture_path, path)?;
+    anyhow::ensure!(
+        verified.sha256 == capture_sha256,
+        "The trace changed before the report could be verified."
+    );
+    Ok(path.to_owned())
+}
+
 impl TerminalApp {
     pub(super) fn syscall_report_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
@@ -363,20 +405,61 @@ fn preview(value: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_reopened_thread_report_cannot_repeat_as_a_whole_process() {
-        let report: SyscallCaptureReport = serde_json::from_value(serde_json::json!({
+    fn thread_report() -> SyscallCaptureReport {
+        serde_json::from_value(serde_json::json!({
             "schema_version": 1, "kind": "syscall-capture", "file_name": "trace.strace",
             "bytes": 42, "sha256": "a".repeat(64), "stop_reason": "detached",
             "reviewed": {
                 "host": "example.test", "user": "test", "port": 22, "host_key_fingerprint": "fixture",
-                "program": "/bin/worker", "directory": "/tmp", "strace_arguments": ["-p", "43"],
+                "program": "/bin/worker", "directory": "/tmp",
+                "strace_arguments": ["-I", "1", "-ttt", "-T", "-yy", "-s", "128", "-e",
+                                     "trace=all", "-o", "<private trace stream>", "-p", "43"],
                 "process_start_ticks": 700, "thread_start_ticks": 710,
                 "options": {"target_pid": 42, "target_tid": 43, "seconds": 15,
                             "max_mib": 1, "string_size": 128, "filter": "all"}
             }
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn companion_verification_retains_thread_context_and_consumes_the_history_link_once() {
+        use sha2::{Digest, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let capture = directory.path().join("trace.strace");
+        let path = directory.path().join("report.json");
+        let raw = b"1700000000.123456 getpid() = 42 <0.000002>\n";
+        let mut report = thread_report();
+        report.bytes = raw.len() as u64;
+        report.sha256 = format!("{:x}", bytes::Bytes::copy_from_slice(&Sha256::digest(raw)));
+        std::fs::write(&capture, raw).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+
+        let mut trace = Arc::new(Trace::open(vec![capture.clone()]).unwrap());
+        assert_eq!(
+            verify_companion(Some(&mut trace), &capture, &report.sha256, &path).unwrap(),
+            path
+        );
+        assert_eq!(trace.captured_thread().unwrap().tid, 43);
+        assert_eq!(trace.verified_capture_report().unwrap().0, path);
+        assert!(trace.take_report_path_to_remember().is_none());
+        assert_eq!(
+            verify_companion(None, &capture, &report.sha256, &path).unwrap(),
+            path
+        );
+        assert!(verify_companion(None, &capture, &"b".repeat(64), &path).is_err());
+
+        let original = trace.clone();
+        std::fs::write(&capture, b"different bytes").unwrap();
+        assert!(verify_companion(Some(&mut trace), &capture, &report.sha256, &path).is_err());
+        assert!(Arc::ptr_eq(&original, &trace));
+        assert_eq!(trace.captured_thread().unwrap().tid, 43);
+        assert!(trace.take_report_path_to_remember().is_none());
+    }
+
+    #[test]
+    fn a_reopened_thread_report_cannot_repeat_as_a_whole_process() {
+        let report = thread_report();
         let thread = CapturedThread::from_report(&report).unwrap();
         assert_eq!(thread_label(thread), "PID 42 · TID 43 only");
         let state = ViewState::default();

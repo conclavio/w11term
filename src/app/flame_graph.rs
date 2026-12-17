@@ -63,7 +63,7 @@ pub enum Outcome {
     Reviewed(Box<capture::Review>),
     PerfUnavailable(Connection, PerfUnavailable),
     Destination(Box<capture::Recording>),
-    Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
+    Captured(ProfileSource, Box<CapturedProfile>),
     Exported,
     Report(report::Outcome),
     Settings(capture::settings::Outcome),
@@ -239,27 +239,16 @@ impl Panel {
         ticket
     }
 
-    fn load(
-        &mut self,
-        profile: Arc<Profile>,
-        path: PathBuf,
-        capture: Option<Box<CapturedProfile>>,
-    ) {
+    fn load(&mut self, source: ProfileSource, capture: Option<Box<CapturedProfile>>) {
         self.comparison = None;
         self.inspection = None;
-        self.loaded = Some(Loaded::new(profile, path, capture, 0));
+        let mut loaded = Loaded::new(source.profile, source.path, capture, 0);
+        loaded.report = source.report;
+        self.loaded = Some(loaded);
     }
 
     fn load_saved(&mut self, source: ProfileSource) {
-        let ProfileSource {
-            profile,
-            path,
-            report,
-        } = source;
-        self.load(profile, path, None);
-        if let Some(loaded) = &mut self.loaded {
-            loaded.report = report;
-        }
+        self.load(source, None);
     }
 
     fn back_from_comparison(&mut self) {
@@ -566,14 +555,19 @@ impl Loaded {
     }
 
     fn source(&self) -> ProfileSource {
+        // A failed companion export must not hide live sampling metadata
+        // when this capture is used as a comparison baseline.
+        let report = match &self.report {
+            Some(report::Source::Verified(_)) => self.report.clone(),
+            _ => report::capture_report(self)
+                .filter(|report| report.matches_profile(&self.profile))
+                .map(|report| report::Source::Captured(report.clone()))
+                .or_else(|| self.report.clone()),
+        };
         ProfileSource {
             profile: self.profile.clone(),
             path: self.path.clone(),
-            report: self.report.clone().or_else(|| {
-                report::capture_report(self)
-                    .filter(|report| report.matches_profile(&self.profile))
-                    .map(|report| report::Source::Captured(report.clone()))
-            }),
+            report,
         }
     }
 
@@ -1426,10 +1420,22 @@ impl TerminalApp {
                 self.diagnostic_control.finish(&ticket, &result);
                 if let Some(activity) = &mut panel.activity {
                     activity.finish(&ticket, &result, |outcome| match outcome {
-                        Outcome::Captured(_, path, capture) => {
+                        Outcome::Captured(source, capture) => {
                             let outcome = profile_outcome(&capture.summary)
                                 .map_or_else(String::new, |outcome| format!("\n{outcome}"));
-                            Some(format!("Saved CPU profile{outcome}\n{}", path.display()))
+                            let report = match &source.report {
+                                Some(report::Source::Verified(verified)) => {
+                                    format!("\nVerified report · {}", verified.path.display())
+                                }
+                                Some(report::Source::Unavailable(warning)) => {
+                                    format!("\n{warning}")
+                                }
+                                _ => String::new(),
+                            };
+                            Some(format!(
+                                "Saved CPU profile{outcome}{report}\n{}",
+                                source.path.display()
+                            ))
                         }
                         _ => None,
                     });
@@ -1541,11 +1547,28 @@ impl TerminalApp {
                             form.perf_unavailable(connection, help);
                         }
                     }
-                    Ok(Some(Outcome::Captured(profile, path, capture))) => {
-                        panel.load(profile, path.clone(), Some(capture));
+                    Ok(Some(Outcome::Captured(source, capture))) => {
+                        let path = source.path.clone();
+                        let verified = match &source.report {
+                            Some(report::Source::Verified(verified)) => Some(verified.path.clone()),
+                            _ => None,
+                        };
+                        panel.status = Some(
+                            if matches!(source.report, Some(report::Source::Unavailable(_))) {
+                                "Captured CPU profile · Check the report warning"
+                            } else {
+                                "Captured CPU profile"
+                            }
+                            .into(),
+                        );
+                        panel.load(source, Some(capture));
                         panel.capture = None;
-                        panel.status = Some("Captured CPU profile".into());
-                        self.remember_diagnostic_capture(ArtifactKind::CpuProfile, path, None, ctx);
+                        self.remember_diagnostic_capture(
+                            ArtifactKind::CpuProfile,
+                            path,
+                            verified,
+                            ctx,
+                        );
                     }
                     Ok(Some(Outcome::Destination(recording))) => {
                         self.start_cpu_capture(*recording, ctx);
