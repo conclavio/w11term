@@ -34,6 +34,10 @@ If you select a process in the report to prepare a CPU profile, you can switch p
 
 In a live report, choose **Network** under **Findings by resource**. Beside **Peak interface traffic**, choose **Review packet capture on eth0** (the name follows the measured device). w11term checks the interface list on the original SSH connection. If that name is missing, refresh the list or explicitly choose a different interface. A saved report only shows the evidence.
 
+If the host lacks `sar`, look for **/proc/net/dev fallback**. The shortcut uses the non-loopback interface with the largest increase in received and transmitted bytes across two readings. Choose **Show evidence** to see the second reading. The finding lists both line numbers. Idle, incomplete or invalid readings leave the shortcut hidden.
+
+If `tcpdump` is missing, you can copy the suggested install command. After installing it on the host, refresh the interface list to continue.
+
 Review the filter, duration and size limit before choosing **Capture and save…**. Opening the draft does not start recording. Use **Back** to return to the report and again to return to Health.
 
 ## Resize SSH Health

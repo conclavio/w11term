@@ -2638,6 +2638,21 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
         "SwapTotal: 8192 kB\nSwapFree: 6144 kB\n",
     ));
     let free_error = STANDARD.encode("free: command not found\n");
+    // br0 has the largest totals, lo the biggest delta. The busiest
+    // non-loopback device changes rows between the two snapshots.
+    let interfaces = STANDARD.encode(concat!(
+        "Inter-| Receive | Transmit\n",
+        "face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+        "eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0\n",
+        "lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        "br0: 80000 100 0 0 0 0 0 0 80000 100 0 0 0 0 0 0\n",
+        "Inter-| Receive | Transmit\n",
+        "face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+        "lo: 9000 9 0 0 0 0 0 0 9000 9 0 0 0 0 0 0\n",
+        "eth0: 1100 2 0 0 0 0 0 0 2200 4 0 0 0 0 0 0\n",
+        "br0: 80100 101 0 0 0 0 0 0 80100 101 0 0 0 0 0 0\n",
+    ));
+    let sar_error = STANDARD.encode("sar: command not found\n");
     let response = TRIAGE_RESPONSE
         .replacen("\t2000\t124\n", "\t3000\t0\n", 1)
         .replace(
@@ -2652,6 +2667,10 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
             "pidstat\t1000\t2000\t0\t\t\n",
             &format!("pidstat\t1000\t3000\t127\t{processes}\t{pid_error}\t/proc/PID/stat\n"),
         )
+        .replace(
+            "sar-dev\t1000\t2000\t0\t\t\n",
+            &format!("sar-dev\t1000\t3000\t127\t{interfaces}\t{sar_error}\t/proc/net/dev\n"),
+        )
         .replace("sar-tcp\t1000\t-\t-", "sar-tcp\t1000\t2000\t0")
         .replace(
             "mpstat\t1000\t1010\t127\t\t\n",
@@ -2663,6 +2682,7 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
         "mpstat sar strace",
     )
     .unwrap();
+    fs::write(remote.path().join("pcap-review-trace"), []).unwrap();
     let wire = remote.path().join("keyboard-input.bin");
     fs::write(&wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -2674,16 +2694,22 @@ async fn native_linux_triage_shows_paired_fallback_for_missing_mpstat() {
     drive_mixed_gui("linux-triage-fallback-ui.ps1", &ssh, state.path());
     assert!(remote.path().join("triage-command").exists());
     assert!(remote.path().join("diagnostic-tool-inspection").exists());
-    // Three PTYs, triage, two installation checks, profile review and one details
-    // request. The process probes also include automatic live Health samples
-    // while the selected process is open.
+    assert!(
+        fs::read(remote.path().join("pcap-review-trace"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!remote.path().join("pcap-started").exists());
+    // Three PTYs, triage, two interface listings, two installation checks,
+    // profile review and one details request. The process probes also
+    // include automatic Health samples while the selected process is open.
     let trace = fs::read_to_string(remote.path().join("health-trace")).unwrap();
     let probes = trace
         .lines()
         .filter(|line| line.starts_with("probe "))
         .count();
     assert!(probes >= 3, "{trace}");
-    assert_eq!(channels.load(Ordering::Relaxed), 8 + probes, "{trace}");
+    assert_eq!(channels.load(Ordering::Relaxed), 10 + probes, "{trace}");
     assert!(!remote.path().join("profile-captured").exists());
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();

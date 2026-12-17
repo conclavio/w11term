@@ -52,8 +52,8 @@ try {
             (Find-Element 'If free or uptime is missing, triage reads /proc/meminfo or /proc/loadavg once. For missing vmstat, mpstat, pidstat, iostat or sar, it reads counters twice, about 2 seconds apart. Process readings include PIDs and names.')) { $run }
     })
     $null = Wait-Until 'fallback evidence is separate from successful utility checks' {
-        (Find-Element '5 of 10 checks complete') -and
-        (Find-Element "/proc fallbacks${dot}4") -and
+        (Find-Element '4 of 10 checks complete') -and
+        (Find-Element "/proc fallbacks${dot}5") -and
         (Find-Element 'Show evidence for /proc/stat fallback' $button)
     }
     $loadLabel = "Snapshot from /proc/loadavg${dot}uptime unavailable"
@@ -70,6 +70,38 @@ try {
         (Find-Element $memoryLabel) -and (Find-Element "Evidence${dot}free output line 2") -and
             (Find-Element 'MemAvailable: 49152 kB') -and (Find-Element "Utility missing${dot}Exit 127") -and
             ((Get-NativeTextLabels) -match 'free: command not found')
+    }
+    $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
+    Invoke-Button (Wait-Until 'interface counter finding' { Find-Element 'Show evidence for /proc/net/dev fallback' $button })
+    $networkEvidence = "Evidence${dot}sar-dev output line 9"
+    $captureName = 'Review packet capture on eth0'
+    $capture = Wait-Until 'the non-loopback delta selects the second eth0 row and preserves the sar error' {
+        $action = Find-Element $captureName $button
+        if ($action -and $action.Current.IsEnabled -and (Find-Element $networkEvidence) -and
+            (Find-Element "Fallback stdout${dot}Two /proc/net/dev snapshots about 2 seconds apart") -and
+            ((Get-NativeTextLabels) -match 'sar: command not found')) { $action }
+    }
+    # Check both paths without running an install command or starting a capture.
+    $missing = Join-Path $fixture 'missing-diagnostic-tool'
+    [IO.File]::WriteAllText($missing, 'tcpdump')
+    Invoke-Button $capture
+    $copyTcpdump = 'Copy tcpdump install command'
+    $null = Wait-Until 'missing tcpdump offers installation help and blocks review' {
+        $review = Find-Element 'Review packet capture' $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $copyTcpdump $button).Current.IsEnabled -and
+            ((Get-NativeTextLabels) -split '\r?\n') -ccontains 'apt-get install tcpdump'
+    }
+    [IO.File]::WriteAllText($missing, 'mpstat sar strace')
+    Invoke-Button (Wait-Until 'retry discovery' { Find-Element 'List capture interfaces' $button })
+    $null = Wait-Until 'fresh discovery confirms the measured interface and clears the install offer' {
+        $device = Find-Element 'Linux network interface' ([System.Windows.Automation.ControlType]::Edit)
+        $device -and $device.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'eth0' -and
+            (Find-Element 'Capture interfaces' ([System.Windows.Automation.ControlType]::ComboBox)) -and
+            (Find-Element 'Review packet capture' $button).Current.IsEnabled -and !(Find-Element $copyTcpdump $button)
+    }
+    Invoke-Button (Wait-Until 'return from capture draft' { Find-Element 'Go back in active view' $button })
+    $null = Wait-Until 'the selected network evidence returns' {
+        (Find-Element $networkEvidence) -and (Find-Element $captureName $button)
     }
     $null = Select-NativeComboItem 'Triage resources' 'CPU' -Close
     $process = "Profile worker${dot}PID 42${dot}125.0% interval CPU"

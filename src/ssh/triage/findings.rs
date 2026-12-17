@@ -43,6 +43,9 @@ pub struct Finding {
     pub stdout_line: Option<usize>,
     #[serde(skip)]
     measurement: Option<Measurement>,
+    // A procfs counter pair has counts, not a rate comparable to sar.
+    #[serde(skip)]
+    interface_interval: Option<Box<super::intervals::InterfaceInterval>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
@@ -198,12 +201,28 @@ impl Measurement {
 impl Finding {
     /// The measured interface, independent of the human-readable summary.
     pub fn peak_traffic_interface(&self) -> Option<&str> {
+        if let Some(pair) = &self.interface_interval {
+            // Don't suggest an arbitrary device when all counters were idle.
+            return pair.has_traffic().then_some(&pair.name);
+        }
         self.measurement(Metric::InterfaceTraffic)?
             .subject
             .as_deref()
     }
 
+    /// Include both readings when selecting evidence for a limited excerpt.
+    pub fn evidence_lines(&self) -> impl Iterator<Item = usize> {
+        self.interface_interval
+            .as_ref()
+            .map(|pair| pair.first)
+            .into_iter()
+            .chain(self.stdout_line)
+    }
+
     pub(crate) fn anonymous_value(&self) -> String {
+        if let Some(pair) = &self.interface_interval {
+            return pair.counts();
+        }
         let Some(m) = self.measurement.as_ref().filter(|m| m.subject.is_some()) else {
             return self.value.clone();
         };
@@ -284,7 +303,17 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                 );
             }
             if let Some(source) = sample.fallback_source() {
+                let mut interface = None;
                 let (line, observation) = match source {
+                    "/proc/net/dev" => {
+                        interface = sample
+                            .complete_fallback()
+                            .and_then(super::intervals::interface);
+                        interface
+                            .as_ref()
+                            .map(|pair| (Some(pair.last), pair.description()))
+                            .unwrap_or_else(|| (None, "No comparable counter pair".into()))
+                    }
                     "/proc/meminfo" | "/proc/loadavg" => sample
                         .complete_fallback()
                         .and_then(|text| super::snapshots::observation(source, text))
@@ -312,6 +341,10 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                     format!("{source} fallback"),
                     observation,
                 );
+                summary
+                    .last_mut()
+                    .expect("just added finding")
+                    .interface_interval = interface.map(Box::new);
             }
             continue;
         }
@@ -362,6 +395,7 @@ fn add(
         sample_id: sample.id.clone(),
         stdout_line,
         measurement: None,
+        interface_interval: None,
     });
 }
 
@@ -1060,6 +1094,38 @@ mod tests {
             .iter()
             .find(|finding| finding.label == label)
             .unwrap_or_else(|| panic!("Missing {label}"))
+    }
+
+    #[test]
+    fn idle_invalid_or_incomplete_proc_snapshots_never_offer_capture() {
+        let raw = concat!(
+            "Inter-| Receive | Transmit\n",
+            " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+            " eth0: 50 1 0 0 0 0 0 0 10 1 0 0 0 0 0 0\n"
+        );
+        let observe = |after: &str, clipped| {
+            let mut pair = sample("sar-dev", &format!("{raw}{after}"));
+            pair.started_unix_ms = Some(1000);
+            pair.finished_unix_ms = Some(3000);
+            pair.status = SampleStatus::Missing;
+            pair.exit_status = Some(127);
+            pair.fallback_source = Some("/proc/net/dev".into());
+            pair.stdout.at_byte_limit = clipped;
+            collect(vec![pair])
+        };
+        let observations = observe(raw, false);
+        let idle = finding(&observations, "/proc/net/dev fallback");
+        assert_eq!(idle.stdout_line, Some(6));
+        assert!(idle.peak_traffic_interface().is_none());
+        for (after, clipped) in [
+            (raw.replace("50", "9"), false),
+            (raw.replace("50", "90"), true),
+        ] {
+            let observations = observe(&after, clipped);
+            let invalid = finding(&observations, "/proc/net/dev fallback");
+            assert_eq!(invalid.stdout_line, None);
+            assert!(invalid.peak_traffic_interface().is_none());
+        }
     }
 
     #[test]

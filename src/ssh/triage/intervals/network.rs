@@ -62,7 +62,38 @@ fn devices<'a>(
     Some(rows)
 }
 
-pub(super) fn interface(text: &str) -> Option<String> {
+pub(in crate::ssh::triage) struct InterfaceInterval {
+    pub name: String,
+    pub first: usize,
+    pub last: usize,
+    delta: [u64; 16],
+}
+
+impl InterfaceInterval {
+    pub fn counts(&self) -> String {
+        let d = &self.delta;
+        format!(
+            "RX {} B, drops {}, errors {} · TX {} B, drops {}, errors {}",
+            d[0], d[3], d[2], d[8], d[11], d[10]
+        )
+    }
+
+    pub fn description(&self) -> String {
+        format!(
+            "Largest RX + TX excluding lo · {} · {} · stdout lines {} and {}",
+            self.name,
+            self.counts(),
+            self.first,
+            self.last,
+        )
+    }
+
+    pub fn has_traffic(&self) -> bool {
+        self.delta[0] != 0 || self.delta[8] != 0
+    }
+}
+
+pub(in crate::ssh::triage) fn interface(text: &str) -> Option<InterfaceInterval> {
     let mut lines = text.strip_suffix('\n')?.split('\n').enumerate().peekable();
     let before = devices(&mut lines)?;
     let after = devices(&mut lines)?;
@@ -84,11 +115,13 @@ pub(super) fn interface(text: &str) -> Option<String> {
             largest_bytes = bytes;
         }
     }
-    let (name, first, last, d) = largest?;
-    Some(format!(
-        "Largest RX + TX excluding lo · {name} · RX {} B, drops {}, errors {} · TX {} B, drops {}, errors {} · stdout lines {first} and {last}",
-        d[0], d[3], d[2], d[8], d[11], d[10]
-    ))
+    let (name, first, last, delta) = largest?;
+    Some(InterfaceInterval {
+        name: name.to_owned(),
+        first,
+        last,
+        delta,
+    })
 }
 
 fn tcp_fields<'a>(header: &'a str, values: &str) -> Option<BTreeMap<&'a str, u64>> {
@@ -162,7 +195,7 @@ mod tests {
             + " eth0: 11 11 2 3 0 0 0 0 50 21 4 5 0 0 0 0\n";
         let text = format!("{HEAD}{before}{HEAD}{after}");
         assert_eq!(
-            interface(&text).unwrap(),
+            interface(&text).unwrap().description(),
             "Largest RX + TX excluding lo · eth0 · RX 1 B, drops 3, errors 2 · TX 30 B, drops 5, errors 4 · stdout lines 3 and 10"
         );
         for line in [3, 10] {
@@ -186,7 +219,13 @@ mod tests {
     fn interface_rejects_unmatched_or_extra_snapshots_and_ranks_without_overflow() {
         let before = format!("{HEAD}{}", device("enp0s3.5", 0, 0));
         let after = format!("{HEAD}{}", device("enp0s3.5", u64::MAX, u64::MAX));
-        assert!(interface(&format!("{before}{after}")).unwrap().len() < 350);
+        assert!(
+            interface(&format!("{before}{after}"))
+                .unwrap()
+                .description()
+                .len()
+                < 350
+        );
         assert!(interface(&format!("{before}{after}{before}")).is_none());
         assert!(interface(&format!("{before}{after}{}", device("extra", 0, 0))).is_none());
         assert!(interface(&format!("{before}{after}").replace("enp0s3.5", "lo")).is_none());

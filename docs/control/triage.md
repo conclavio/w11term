@@ -44,10 +44,12 @@ For the checks below, the collector reads counters twice, about two seconds apar
 | `pidstat` | `/proc/PID/stat` | CPU usage by process over one measured interval |
 | `vmstat` | `/proc/vmstat` | Paging, swap activity and major faults |
 | `iostat` | `/proc/diskstats` | Activity on the busiest observed device |
-| `sar -n DEV` | `/proc/net/dev` | Traffic, errors and drops on the busiest non-loopback interface |
+| `sar -n DEV` | `/proc/net/dev` | Bytes received and sent, errors and drops on the busiest non-loopback interface |
 | `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
 
 The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
+
+The `/proc/net/dev` finding matches interfaces by name across readings and cites both rows. A live report can [prepare a packet capture](../guide/health.md) for the interface with the largest positive increase in combined RX and TX bytes, excluding `lo`. These byte counts do not supply the KiB/s rates used by interface comparisons and budgets.
 
 For **Interval CPU**, 100% represents one logical CPU. A multithreaded process can exceed 100%. The collector matches the PID, kernel start time and process name across both reads. It skips processes that exit, change identity, lose counter values or cannot be read. The scan requires `awk`, `getconf` and at most 4,096 visible process entries. A report with no valid matches or a full output buffer falls back to the existing `top` snapshot when available. The process comparison and budgets still require `pidstat` for UID and interval data.
 

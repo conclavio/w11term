@@ -6,6 +6,7 @@ mod cpu;
 mod disk;
 mod memory;
 mod network;
+pub(super) use network::{InterfaceInterval, interface};
 mod pressure;
 pub mod process;
 pub use pressure::PressureSnapshot;
@@ -71,7 +72,7 @@ pub(super) fn observation(source: &str, stdout: &str) -> Option<String> {
         "/proc/stat" => cpu::summarize(stdout),
         "/proc/diskstats" => disk::summarize(stdout),
         "/proc/vmstat" => memory::summarize(stdout),
-        "/proc/net/dev" => network::interface(stdout),
+        "/proc/net/dev" => interface(stdout).map(|pair| pair.description()),
         "/proc/net/snmp" => network::tcp(stdout),
         _ => None,
     }

@@ -983,6 +983,66 @@ mod tests {
     }
 
     #[test]
+    fn proc_interface_evidence_survives_reload_without_becoming_a_sar_rate() {
+        use crate::triage_comparison::{Comparison, check_complete};
+        const HEADER: &str = concat!(
+            "Inter-| Receive | Transmit\n",
+            " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+        );
+        let row = |name: &str, rx: u64, tx: u64| {
+            format!(" {name}: {rx} 1 0 0 0 0 0 0 {tx} 1 0 0 0 0 0 0\n")
+        };
+        let raw = format!(
+            "{HEADER}{}{}{HEADER}{}{}",
+            row("private0", 20, 10),
+            row("lan1", 1000, 2000),
+            row("lan1", 1001, 2000),
+            row("private0", 27, 21)
+        );
+        let wire = paired_wire().replace(
+            "sar-dev\t1000\t3000\t0\t\t\n",
+            &format!(
+                "sar-dev\t1000\t3000\t127\t{}\t{}\t/proc/net/dev\n",
+                STANDARD.encode(raw),
+                STANDARD.encode("sar unavailable\n")
+            ),
+        );
+        let mut report = paired_report();
+        report.target.probes[7].fallback_source = Some("/proc/net/dev".into());
+        report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+        let report = std::sync::Arc::new(
+            serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+                .unwrap()
+                .validate_loaded()
+                .unwrap(),
+        );
+        assert!(!check_complete(&report, 7));
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.label == "/proc/net/dev fallback")
+            .unwrap();
+        assert_eq!(finding.peak_traffic_interface(), Some("private0"));
+        assert_eq!(finding.evidence_lines().collect::<Vec<_>>(), [3, 8]);
+        assert!(finding.measurement(Metric::InterfaceTraffic).is_none());
+        // A summary lists changes only. Compare with the earlier report
+        // which had no /proc/net/dev observation.
+        let comparison =
+            Comparison::new([report, std::sync::Arc::new(paired_report())], [None, None]);
+        let change = comparison
+            .changes()
+            .iter()
+            .find(|c| comparison.title(c) == "/proc/net/dev fallback")
+            .unwrap();
+        let anonymous = comparison.change_measurement(change);
+        assert!(anonymous.contains("RX 7 B") && anonymous.contains("TX 11 B"));
+        assert!(!anonymous.contains("private0") && !anonymous.contains("KiB/s"));
+        let (number, text) = comparison.observation_line(change, 0).unwrap();
+        assert_eq!(number, 8);
+        assert!(text.contains("private0: 27"));
+    }
+
+    #[test]
     fn paired_report_preserves_missing_tool_and_recomputes_the_observation() {
         use crate::triage_comparison::{check_complete, check_status, coverage_summary};
 

@@ -146,7 +146,7 @@ pub(in crate::app::openrouter_assistance) fn build(
                     .findings
                     .iter()
                     .filter(|f| f.sample_id == stream.id)
-                    .filter_map(|f| f.stdout_line),
+                    .flat_map(|f| f.evidence_lines()),
             );
         }
         append_rows(
