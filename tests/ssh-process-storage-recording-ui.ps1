@@ -166,14 +166,14 @@ try {
         $report.buckets[-1].read_bytes_per_second -ne 1024 -or $report.buckets[-1].write_bytes_per_second -ne 2048) {
         throw 'The saved recording differs from the inspection'
     }
-    Click-Button 'Return to process storage recording'
-    $null = Wait-Until 'Back restores the same recording' {
+    Click-Button 'Go back in active view'
+    $null = Wait-Until 'toolbar Back restores the same recording' {
         (Find-Element 'Process storage I/O recording') -and
             (Find-Element "Storage write rate history${dot}Peak 2.0 KiB/s") -and
             !(Find-Element 'Current recording')
     }
-    Click-Button 'Return to SSH Health'
-    $null = Wait-Until 'the completed process recording remains in Health after saving' {
+    Click-Button 'Go back in active view'
+    $null = Wait-Until 'a second toolbar Back keeps the completed recording in Health' {
         (Find-Element 'SSH Health panel') -and (Find-Element 'Process storage recording ready')
     }
     Click-Button 'Dismiss process storage recording'

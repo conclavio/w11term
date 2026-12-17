@@ -134,6 +134,16 @@ impl State {
         self.recording_review().map(|(visit, _)| visit)
     }
 
+    pub(in crate::app::health) fn comparison_back(&self) -> Option<Message> {
+        let Self::Ready { visit, loaded } = self else {
+            return None;
+        };
+        loaded.return_recording()?;
+        Some(recording_baseline::message(
+            recording_baseline::Action::Back(visit.clone()),
+        ))
+    }
+
     pub(in crate::app::health) fn recording_for_save(
         &self,
         expected: &Arc<()>,

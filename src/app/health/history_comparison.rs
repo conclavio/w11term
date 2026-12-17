@@ -73,6 +73,14 @@ pub(super) enum State {
 }
 
 impl State {
+    pub(super) fn comparison_back(&self) -> Option<Message> {
+        let Self::Ready(browser) = self else {
+            return None;
+        };
+        browser.return_recording.as_ref()?;
+        Some(message(Action::ReturnToRecording(browser.visit.clone())))
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket) => Some(ticket.clone()),

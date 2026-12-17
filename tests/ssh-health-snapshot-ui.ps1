@@ -339,7 +339,7 @@ try {
         $recordingPair.after.name -cne 'Timed recording' -or $ramDelta.delta -cne '-18') {
         throw 'The archive could not reproduce the baseline and the unsaved recording without the source file'
     }
-    Click-HealthSnapshot 'Return to SSH Health recording'
+    Click-HealthSnapshot 'Go back in active view'
     $null = Wait-Until 'return restores the chosen interval and its baseline' {
         (Find-Element 'SSH Health recording') -and (Find-Element 'No readings were recorded in this interval.') -and
             (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
@@ -383,7 +383,7 @@ try {
     $null = Wait-Until 'the comparison identifies the rolling source' {
         (Find-Element 'SSH Health history comparison') -and (Find-Element "After${dot}Frozen live history")
     }
-    Click-HealthSnapshot 'Return to recent SSH Health history'
+    Click-HealthSnapshot 'Go back in active view'
     $null = Wait-Until 'the interval pin survives the comparison' {
         (Find-Element $recent) -and (Find-Element 'Clear interval baseline')
     }

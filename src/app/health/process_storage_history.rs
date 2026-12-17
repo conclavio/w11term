@@ -244,6 +244,13 @@ impl State {
         }
     }
 
+    pub(super) fn comparison_back(&self) -> Option<Message> {
+        let Self::Compared { visit, .. } = self else {
+            return None;
+        };
+        Some(history_message(HistoryAction::Back(visit.token.clone())))
+    }
+
     pub(super) fn watch_for_save(&self, expected: &Arc<()>) -> Option<Arc<Report>> {
         match self {
             Self::Watch { visit, report, .. } if Arc::ptr_eq(visit, expected) => {
@@ -952,6 +959,51 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use std::num::NonZeroU32;
+
+    #[test]
+    fn toolbar_back_targets_only_the_current_recording_comparison() {
+        let report = Arc::new(Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            chrono::Local::now().fixed_offset(),
+            Status::Paused,
+            [const { None }; HISTORY_SLOTS],
+        ));
+        let baseline = || SavedHistory {
+            location: Location::File("before.json".into()),
+            report: report.clone(),
+        };
+        let State::Recording(recording) = State::recording(Arc::new(()), report.clone()) else {
+            unreachable!()
+        };
+        let mut state = State::Compared {
+            visit: Visit::default(),
+            baseline: Box::new(baseline()),
+            recording,
+        };
+        let previous = state.comparison_visit().unwrap().clone();
+        state.renew_log_visit();
+        let current = state.comparison_visit().unwrap().clone();
+        let saved = saved::ViewState::ProcessStorageHistory(state);
+        assert!(matches!(
+            saved.back_message(None),
+            Message::Health(Action::ProcessStorageHistory(HistoryAction::Back(ticket)))
+                if Arc::ptr_eq(&ticket, &current) && !Arc::ptr_eq(&ticket, &previous)
+        ));
+
+        let standalone = saved::ViewState::ProcessStorageHistory(State::Ready(
+            Visit::default(),
+            Box::new(Loaded {
+                before: baseline(),
+                after: Some(baseline()),
+                archive: None,
+            }),
+        ));
+        assert!(matches!(
+            standalone.back_message(None),
+            Message::Diagnostics(diagnostics::Action::Open)
+        ));
+    }
 
     #[test]
     fn storage_watch_exports_its_own_report_and_retires_controls_after_the_journal() {

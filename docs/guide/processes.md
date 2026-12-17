@@ -52,7 +52,7 @@ Use **Record process memory** in the same header to sample every five seconds fo
 
 To see what else happened at a particular reading, select it and choose **Journal around selected memory sample** beside the timestamp. Pick the system, kernel or service journal for the five minutes centered on that reading. **Back to memory history** keeps the selection and any pinned baseline. The icon appears for recorded readings when the active SSH pane matches the recording.
 
-To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. **Back to memory samples** restores your place. This works offline, too.
+To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. The window’s **Back** arrow or **Back to memory samples** restores the selected reading and pinned baseline. This works offline, too.
 
 To check for related events, open **Journal between memory samples…** in that comparison. Choose the system, kernel or service journal. This uses the matching active SSH session and keeps the terminal available.
 
@@ -60,7 +60,7 @@ Pick a measured sample and choose **Review memory recording with OpenRouter…**
 
 Want to compare the full counters? Select another measured row and choose **Attach memory sample** under the answer. Edit the preview, then ask a follow-up. Only the chosen sample’s details are added.
 
-While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, save a comparison that embeds both recordings, or return to the sample you were inspecting.
+While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, or save a comparison that embeds both recordings. Use the window’s **Back** arrow once to return to the sample you were inspecting and again to return to SSH Health.
 
 Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
 
@@ -128,7 +128,7 @@ Choose **Review storage history with OpenRouter…** on an inspected watch, reco
 
 Choose **Record process storage I/O** in the process inspector and pick a duration. The timed capture stays with the original process while you use the terminal, switch panes, or close Health. Return to Health to cancel an active capture, or to inspect, save, or dismiss a completed one. [Timed process storage recordings](../control/health.md#record-process-storage-io-for-a-fixed-duration)
 
-While inspecting a completed capture, choose **Compare with saved process storage history…** to use an earlier file as Before and the current capture as After. You can return to the recording or save it from the comparison.
+While inspecting a completed capture, choose **Compare with saved process storage history…** to use an earlier file as Before and the current capture as After. You can save the recording from the comparison. Use the window’s **Back** arrow once to return to the recording and again to return to SSH Health.
 
 Choose **Save reopenable process storage comparison…** to keep both histories in one JSON file. Open it from Diagnostics or use it directly with the offline budget checker after the original files move. [Process storage archives](../control/health.md#check-saved-process-storage-history-budgets)
 

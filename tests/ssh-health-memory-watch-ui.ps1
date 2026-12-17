@@ -62,8 +62,14 @@ function Test-WatchRecording {
         (Find-Element 'SSH process memory comparison') -and
             ((Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*')
     }
-    Click 'Back to memory samples'
-    Click 'Return to SSH Health'
+    Click 'Go back in active view'
+    $null = Wait-Until 'toolbar Back restores the selected memory reading and pinned baseline' {
+        (Find-Element 'Process memory recording') -and
+            (Find-Element "Baseline$($dot)+0 s$($dot)RSS 4.0 MiB") -and
+            (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
+            (Find-Element 'Compare memory samples' $button)
+    }
+    Click 'Go back in active view'
     $null = Wait-Until 'the live inspector returns paused with the same history' {
         (Find-Element 'Resume memory history' $button) -and (Find-Element 'Memory history paused') -and
             (Find-Element 'Inspect memory history' $button) -and (Find-Element $updated) -and

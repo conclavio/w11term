@@ -89,6 +89,17 @@ impl ViewState {
     }
 
     pub(super) fn back_message(&self, log_origin: Option<log_comparison::Origin>) -> Message {
+        // A comparison can own a suspended recording. Return to that
+        // recording before leaving its inspection or returning to Diagnostics.
+        let back = match self {
+            Self::HistoryComparison(state) => state.comparison_back(),
+            Self::ProcessMemory(state) => state.comparison_back(),
+            Self::ProcessStorageHistory(state) => state.comparison_back(),
+            _ => None,
+        };
+        if let Some(back) = back {
+            return back;
+        }
         // The comparison keeps its own origin while inspecting a source
         // entry. Only step out of the view that is currently visible.
         if let Self::Log(state) = self
