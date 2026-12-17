@@ -5,13 +5,17 @@ use super::*;
 pub(in crate::app::health) struct SharedView {
     kind: Kind,
     content: Content,
-    compose: Option<Box<ComposeLocation>>,
+    location: Option<Box<ListLocation>>,
 }
 
 enum Content {
     Log(Box<SharedLog>),
     Activity(Box<docker_activity::History>),
     Timers(Box<timers::Picker>),
+    Ranking {
+        panel: Box<docker_usage_ranking::Panel>,
+        current: Option<Box<inspection::Inspection>>,
+    },
     Inspection {
         current: Box<inspection::Inspection>,
         path: Vec<inspection::Inspection>,
@@ -24,9 +28,10 @@ struct SharedLog {
     failures: Vec<ComposeLogFailure>,
 }
 
-// Project and service navigation contain only names, filters and page numbers.
-struct ComposeLocation {
-    projects: compose_projects::Projects,
+// Preserve the exact comparison scope, including temporary filters that
+// can differ from the connection's normal container list preferences.
+struct ListLocation {
+    projects: Option<compose_projects::Projects>,
     query: String,
     page: usize,
 }
@@ -71,7 +76,33 @@ impl Browser {
         {
             return None;
         }
-        let content = if self.inspection.is_some() {
+        let content = if self.docker_usage_ranking.is_some() {
+            if self.kind != Kind::Docker
+                || !self.list_or_usage_ranking()
+                || self.timers.is_some()
+                || !self.inspection_path.is_empty()
+                || self.shows_compose_index()
+                || self.shows_compose_services()
+            {
+                return None;
+            }
+            let panel = self.docker_usage_ranking.as_mut()?;
+            let pending = self.pending.as_ref().map(|pending| &pending.request);
+            if let Some(current) = &mut self.inspection {
+                let (id, _) = current.current_container()?;
+                panel.name(id)?;
+                if !current.prepare_for_sibling(pending) {
+                    return None;
+                }
+            } else if !panel.prepare_for_sibling(pending) {
+                return None;
+            }
+            self.pending = None;
+            Content::Ranking {
+                panel: Box::new(self.docker_usage_ranking.take()?),
+                current: self.inspection.take().map(Box::new),
+            }
+        } else if self.inspection.is_some() {
             if !self.listing() || self.timers.is_some() {
                 return None;
             }
@@ -142,9 +173,11 @@ impl Browser {
                 failures: std::mem::take(&mut self.compose_log_failures),
             }))
         };
-        let compose = self.compose_projects.take().map(|projects| {
-            Box::new(ComposeLocation {
-                projects,
+        let location = (self.compose_projects.is_some()
+            || matches!(content, Content::Ranking { .. }))
+        .then(|| {
+            Box::new(ListLocation {
+                projects: self.compose_projects.take(),
                 query: std::mem::take(&mut self.query),
                 page: self.page,
             })
@@ -152,7 +185,7 @@ impl Browser {
         Some(SharedView {
             kind: self.kind,
             content,
-            compose,
+            location,
         })
     }
 
@@ -160,12 +193,16 @@ impl Browser {
         if self.kind != view.kind || !self.listing() {
             return;
         }
-        if let Some(location) = view.compose {
-            self.compose_projects = Some(location.projects);
+        if let Some(location) = view.location {
+            self.compose_projects = location.projects;
             self.query = location.query;
             self.page = location.page;
         }
         match view.content {
+            Content::Ranking { panel, current } => {
+                self.docker_usage_ranking = Some(*panel);
+                self.inspection = current.map(|view| *view);
+            }
             Content::Timers(timers) => self.timers = Some(*timers),
             Content::Inspection { current, path } => {
                 self.inspection = Some(*current);

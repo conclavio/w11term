@@ -97,6 +97,8 @@ Choose **Usage** in the Docker, Compose project, or Compose service container li
 
 Choose **Start live** in **Docker container usage** to refresh the same scope and sort order. The next request starts five seconds after the current one finishes. **Pause live** cancels a pending read and keeps the last snapshot. Live refresh waits while you inspect a container and resumes when you return. Leaving the comparison ends it.
 
+Switching between shells on the same SSH connection keeps the comparison, its sort order, and the live or paused setting. If you switch while inspecting a container, **Back to Docker usage** returns to those same results. **Back to containers** reloads the filtered inventory. A separate login starts with its own container list.
+
 Use the save icon in **Docker container usage** to write the displayed result to a versioned JSON file. It includes the verified SSH endpoint, Windows-local sample time and offset, the filter and Compose scope, and containers in the displayed order. Measurements use basis points for percentages and estimated bytes for Docker’s rounded memory values. Missing readings are `null`. A failed refresh marks the retained snapshot as stale. Live updates continue while the Save dialog is open.
 
 Open a Docker usage JSON file with **Open saved diagnostic…** in **Diagnostics**. The viewer works offline and shows the original SSH endpoint and capture scope. It opens in the saved order and can filter by container name or full ID, or re-sort by the available metrics. Diagnostics keeps the report in its recent files.

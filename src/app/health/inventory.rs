@@ -2086,9 +2086,12 @@ impl Browser {
     }
 
     pub(super) fn listing(&self) -> bool {
+        self.docker_usage_ranking.is_none() && self.list_or_usage_ranking()
+    }
+
+    fn list_or_usage_ranking(&self) -> bool {
         self.selected.is_none()
             && self.docker_disk_usage.is_none()
-            && self.docker_usage_ranking.is_none()
             && self.docker_catalog.is_none()
             && self.docker_activity.is_none()
             && self.compose_configuration.is_none()

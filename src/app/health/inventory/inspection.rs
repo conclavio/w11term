@@ -517,7 +517,7 @@ impl Inspection {
         Some((id, details, details.editable_restart_policy()?))
     }
 
-    fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
+    pub(super) fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
         if self.requested || self.error.is_some() {
             return None;
         }
