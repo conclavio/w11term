@@ -20,7 +20,9 @@ function Write-Counters([int]$Uptime, [int]$Read, [int]$Write) {
 }
 
 function Watch-Requests {
-    @([IO.File]::ReadAllLines($trace)).Count
+    # The SSH fixture can be appending a channel ID during this poll.
+    # Share the file with the writer and count only newline-terminated IDs.
+    @(Read-LiveLogTrace $trace).Count
 }
 
 function Click-Inspector([string]$Name, [string]$Next) {
