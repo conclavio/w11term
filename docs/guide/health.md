@@ -48,6 +48,10 @@ Open **Network** to see average receive and transmit rates and the number of int
 
 Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
 
+An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
+
+In a saved history, select a network interface on the timeline to inspect spikes alongside CPU, memory and traffic. The error and drop plots appear when the selected interface recorded an increase. You can compare two intervals or drag across a range. Older files without packet counters still show throughput.
+
 Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
 
 Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI limits on packet counts and original bytes across saved captures. [Packet comparison limits](../control/packets.md#check-packet-comparison-limits)

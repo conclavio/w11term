@@ -63,6 +63,7 @@ impl Opened {
                     oom_increase: sample.oom_increase,
                     pressure: sample.pressure,
                     network: sample.network,
+                    packet_problem_peaks: sample.packet_problem_peaks,
                     block: sample.block,
                 })
             })

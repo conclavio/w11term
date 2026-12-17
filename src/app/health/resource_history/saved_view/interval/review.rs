@@ -97,13 +97,21 @@ pub(in super::super) fn review_evidence(
         |pair| pair.iter().flatten().map(|d| d.busy_percent).max(),
         |alias, _, pair| format!("Disk {alias} · {}", mode.device(*pair)),
     );
+    let has_peaks = data.links.iter().any(|(_, link)| mode.show_peaks(*link));
+    if has_peaks {
+        lines.push(PACKET_NOTE.into());
+    }
     ranked(
         &mut lines,
-        "Interfaces by highest RX or TX rate",
+        if has_peaks {
+            "Interfaces by highest error or drop increase, then traffic"
+        } else {
+            "Interfaces by highest RX or TX rate"
+        },
         &data.links,
         charted.link,
         4,
-        |pair| pair.iter().flatten().map(|&(rx, tx)| rx.max(tx)).max(),
+        |link| mode.link_priority(*link),
         |alias, _, pair| format!("Interface {alias} · {}", mode.link(*pair)),
     );
     if lines.len() == start {
@@ -212,6 +220,44 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_packet_peak_survives_flat_traffic_filter_and_keeps_the_interface_private() {
+        let mut history = History::default();
+        let start = Instant::now();
+        let id = network::InterfaceId {
+            name: (&b"private0"[..]).into(),
+            index: 2,
+        };
+        for i in 0..2 {
+            history.advance(start + POLL * i, 120 + u64::from(i) * POLL.as_secs());
+            history.add(Some(0), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            slot.network.insert(id.clone(), (0, 0));
+            slot.packet_problem_peaks.insert(
+                id.clone(),
+                PacketProblems {
+                    receive_drops: u64::from(i) * 12,
+                    ..Default::default()
+                },
+            );
+        }
+        let selection = Inspection {
+            selected: SLOTS - 1,
+            baseline: Some(SLOTS - 2),
+            changes_only: true,
+            full_range: false,
+        };
+        let text =
+            review_evidence(&history.window(), selection, false, Charted::default()).unwrap();
+        assert!(text.contains(PACKET_NOTE));
+        assert!(
+            text.contains(
+                "Interface 1 · Peak increases · RX drops Before 0 · After 12 · Change +12"
+            )
+        );
+        assert!(!text.contains("private") && !text.contains(" B/s") && !text.contains("TX drops"));
+    }
+
+    #[test]
     fn plotted_range_is_opt_in_and_uses_only_the_visible_device_instance() {
         let (window, mut inspection) = sample();
         inspection.baseline = Some(SLOTS - 1);
@@ -273,12 +319,19 @@ mod tests {
                 major_millifaults_per_second: Some(value),
             };
             for n in 0..4u32 {
-                slot.network.insert(
-                    network::InterfaceId {
-                        name: format!("secret{n}").into_bytes().into(),
-                        index: n + 1,
+                let id = network::InterfaceId {
+                    name: format!("secret{n}").into_bytes().into(),
+                    index: n + 1,
+                };
+                slot.network.insert(id.clone(), (value, value));
+                slot.packet_problem_peaks.insert(
+                    id,
+                    PacketProblems {
+                        receive_errors: value,
+                        receive_drops: value,
+                        transmit_errors: value,
+                        transmit_drops: value,
                     },
-                    (value, value),
                 );
                 slot.block.insert(
                     disk::Device {

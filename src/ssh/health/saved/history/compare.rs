@@ -1,7 +1,7 @@
 use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory, oom};
 use crate::diagnostic_text::bytes;
 use crate::ssh::health::{
-    BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, memory_activity,
+    BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, PacketProblems, memory_activity,
 };
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -49,6 +49,10 @@ pub enum Metric {
     IoFullStall,
     NetworkReceive,
     NetworkTransmit,
+    NetworkReceiveErrors,
+    NetworkReceiveDrops,
+    NetworkTransmitErrors,
+    NetworkTransmitDrops,
     DiskBusy,
     DiskRead,
     DiskWrite,
@@ -63,6 +67,7 @@ pub enum Unit {
     Percent,
     BasisPoints,
     BytesPerSecond,
+    Count,
     MillipagesPerSecond,
     MillifaultsPerSecond,
     Microseconds,
@@ -100,6 +105,15 @@ fn host_readings(sample: &Reading) -> impl Iterator<Item = (Metric, u64)> {
         .into_iter()
         .zip(totals.into_iter().chain(activity).chain(pressure))
         .filter_map(|(metric, value)| value.map(|value| (metric, value)))
+}
+
+fn packet_readings(peaks: &PacketProblems) -> [(Metric, u64); 4] {
+    [
+        (Metric::NetworkReceiveErrors, peaks.receive_errors),
+        (Metric::NetworkReceiveDrops, peaks.receive_drops),
+        (Metric::NetworkTransmitErrors, peaks.transmit_errors),
+        (Metric::NetworkTransmitDrops, peaks.transmit_drops),
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -541,6 +555,12 @@ impl SavedHistory {
                 observe(Metric::NetworkReceive, identity, receive);
                 observe(Metric::NetworkTransmit, identity, transmit);
             }
+            // Byte rates can exist without comparable error and drop counters.
+            for (id, counters) in &sample.packet_problem_peaks {
+                for (metric, value) in packet_readings(counters) {
+                    observe(metric, Some(Identity::Interface(id)), value);
+                }
+            }
             for (id, usage) in &sample.block {
                 let identity = Some(Identity::Device(id));
                 for metric in DISK_METRICS {
@@ -595,6 +615,10 @@ impl Metric {
             Self::IoFullStall => (2, "I/O full"),
             Self::NetworkReceive => (3, "RX"),
             Self::NetworkTransmit => (3, "TX"),
+            Self::NetworkReceiveErrors => (3, "RX errors"),
+            Self::NetworkReceiveDrops => (3, "RX drops"),
+            Self::NetworkTransmitErrors => (3, "TX errors"),
+            Self::NetworkTransmitDrops => (3, "TX drops"),
             Self::DiskBusy => (4, "Busy"),
             Self::DiskRead => (4, "Read"),
             Self::DiskWrite => (4, "Write"),
@@ -617,6 +641,10 @@ impl Metric {
             Self::NetworkReceive | Self::NetworkTransmit | Self::DiskRead | Self::DiskWrite => {
                 Unit::BytesPerSecond
             }
+            Self::NetworkReceiveErrors
+            | Self::NetworkReceiveDrops
+            | Self::NetworkTransmitErrors
+            | Self::NetworkTransmitDrops => Unit::Count,
             Self::DiskReadWait | Self::DiskWriteWait => Unit::Microseconds,
             Self::DiskAverageQueue => Unit::ThousandthsOfRequest,
             Self::SwapIn | Self::SwapOut => Unit::MillipagesPerSecond,
@@ -644,6 +672,7 @@ impl Unit {
             Self::Percent => format!("{value}{suffix}"),
             Self::BasisPoints => format!("{}.{:02}{suffix}", value / 100, value % 100),
             Self::BytesPerSecond => format!("{}/s", bytes(value)),
+            Self::Count => value.to_string(),
             Self::Microseconds => BlockIoTiming::format_wait(value),
             Self::ThousandthsOfRequest => BlockIoTiming::format_queue(value),
             Self::MillipagesPerSecond => memory_activity::Metric::SwapIn.format(value),
@@ -664,6 +693,11 @@ impl Measurement {
             (Metric::NetworkTransmit, Some(Resource::Interface(id))) => {
                 sample.network.get(id).map(|rates| rates.1)
             }
+            (metric, Some(Resource::Interface(id))) => {
+                packet_readings(sample.packet_problem_peaks.get(id)?)
+                    .into_iter()
+                    .find_map(|(reading, value)| (reading == metric).then_some(value))
+            }
             (metric, Some(Resource::Device(id))) => metric.disk_reading(sample.block.get(id)?),
             (metric, None) => host_readings(sample)
                 .find_map(|(reading, value)| (reading == metric).then_some(value)),
@@ -681,4 +715,61 @@ pub fn format_sample_time(time: DateTime<FixedOffset>) -> String {
     time.with_timezone(&Local)
         .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packet_drilldowns_preserve_measured_zero_and_skip_reused_names() {
+        let link = |index| InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index,
+        };
+        let sample = Reading {
+            number: 23,
+            sampled_at: DateTime::UNIX_EPOCH.fixed_offset(),
+            total_cpu: None,
+            cores: BTreeMap::new(),
+            ram: None,
+            swap: None,
+            memory_activity: Default::default(),
+            oom_kills_since_boot: None,
+            oom_increase: None,
+            pressure: [None; 5],
+            network: BTreeMap::from([(link(1), (80, 0)), (link(2), (80, 0))]),
+            packet_problem_peaks: BTreeMap::from([(
+                link(2),
+                PacketProblems {
+                    receive_errors: 0,
+                    receive_drops: 1,
+                    transmit_errors: 2,
+                    transmit_drops: 3,
+                },
+            )]),
+            block: BTreeMap::new(),
+        };
+        for (metric, expected) in [
+            (Metric::NetworkReceiveErrors, 0),
+            (Metric::NetworkReceiveDrops, 1),
+            (Metric::NetworkTransmitErrors, 2),
+            (Metric::NetworkTransmitDrops, 3),
+        ] {
+            let row = |index| Measurement {
+                metric,
+                resource: Some(Resource::Interface(link(index))),
+                source: None,
+                split_by_boot: false,
+                peaks: [None, None],
+            };
+            assert_eq!(row(1).reading(&sample), None);
+            assert_eq!(row(2).reading(&sample), Some(expected));
+            assert_eq!(json!(metric.unit()), "count");
+            assert_eq!(
+                metric.unit().format_value(expected, true),
+                expected.to_string()
+            );
+        }
+    }
 }

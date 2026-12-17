@@ -496,7 +496,8 @@ impl Browser {
         let scale = match unit {
             Unit::Percent => 100,
             Unit::BasisPoints => peak.max(100),
-            Unit::BytesPerSecond
+            Unit::Count
+            | Unit::BytesPerSecond
             | Unit::Microseconds
             | Unit::ThousandthsOfRequest
             | Unit::MillipagesPerSecond

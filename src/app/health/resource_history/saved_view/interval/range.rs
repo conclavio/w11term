@@ -140,6 +140,7 @@ pub(super) struct Summary {
 fn value(n: u64, half: bool, measure: Measure) -> String {
     let fraction = if half { ".5" } else { "" };
     match measure {
+        Measure::Count => format!("{n}{fraction}"),
         Measure::Percent => format!("{n}{fraction}%"),
         // Inputs have two decimal places. Even-sized ranges can have a
         // median halfway between consecutive hundredths of one percent.
@@ -237,6 +238,11 @@ impl Summary {
             add("TX", Measure::BytesPerSecond, &|s| {
                 Some(s.network.get(id)?.1)
             });
+            for (name, read) in PACKET_COUNTERS {
+                add(name, Measure::Count, &|s| {
+                    s.packet_problem_peaks.get(id).copied().map(read)
+                });
+            }
         }
         if let Some(id) = charted.disk {
             sources.push(disk_title(id, &display(&String::from_utf8_lossy(&id.name))));
@@ -256,6 +262,10 @@ impl Summary {
 
     fn has_pressure(&self) -> bool {
         self.rows.iter().any(|row| row.measure == Measure::Pressure)
+    }
+
+    fn has_packet_peaks(&self) -> bool {
+        self.rows.iter().any(|row| row.measure == Measure::Count)
     }
 
     fn title(&self) -> String {
@@ -357,6 +367,9 @@ impl Summary {
         if self.has_pressure() {
             lines.push(PSI_NOTE.into());
         }
+        if self.has_packet_peaks() {
+            lines.push(PACKET_NOTE.into());
+        }
         for (i, column) in self.columns.iter().enumerate() {
             if !column.sampled {
                 lines.push(format!("Gap · {} s before latest", column.age));
@@ -398,6 +411,9 @@ impl Summary {
         if self.has_pressure() {
             writeln!(output, "{PSI_NOTE}\n")?;
         }
+        if self.has_packet_peaks() {
+            writeln!(output, "{PACKET_NOTE}\n")?;
+        }
         for source in &self.sources {
             writeln!(output, "- {}", markdown_literal(source))?;
         }
@@ -436,6 +452,60 @@ mod tests {
             changes_only: true,
             full_range: true,
         }
+    }
+
+    #[test]
+    fn packet_ranges_use_independent_peaks_and_skip_unmeasured_and_replaced_links() {
+        let mut history = History::default();
+        let start = Instant::now();
+        let id = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        for i in [0, 1, 3, 4] {
+            history.advance(start + POLL * i, 100 + u64::from(i) * 5);
+            history.add(Some(0), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            let mut key = id.clone();
+            if i == 4 {
+                key.index = 3;
+            }
+            slot.network.insert(key.clone(), (0, 0));
+            if i != 0 {
+                slot.packet_problem_peaks.insert(
+                    key,
+                    PacketProblems {
+                        receive_errors: match i {
+                            1 => 0,
+                            3 => 5,
+                            _ => 999,
+                        },
+                        transmit_drops: if i == 1 { 9 } else { 0 },
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let charted = Charted {
+            link: Some(&id),
+            ..Default::default()
+        };
+        let range = Summary::new(&history.window(), inspect(), &charted).unwrap();
+        let rx = range.rows.iter().find(|r| r.name == "RX errors").unwrap();
+        assert_eq!(rx.readings, [None, Some(0), None, Some(5), None]);
+        assert_eq!((&*rx.median, &*rx.peak, rx.peak_column), ("2.5", "5", 3));
+        let tx = range.rows.iter().find(|r| r.name == "TX drops").unwrap();
+        assert_eq!((&*tx.median, &*tx.peak, tx.peak_column), ("4.5", "9", 1));
+        let mut text = Vec::new();
+        range.write(&mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("| RX errors | 2.5 | 5 | 5 s before latest"));
+        assert!(text.contains(PACKET_NOTE));
+        let mut lines = Vec::new();
+        range.append_review(&mut lines);
+        let evidence = lines.join("\n");
+        assert!(evidence.contains("RX errors –") && evidence.contains("TX drops 9"));
+        assert!(!evidence.contains("eth0") && !evidence.contains("999"));
     }
 
     #[test]

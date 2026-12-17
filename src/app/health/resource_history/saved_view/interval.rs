@@ -1,4 +1,5 @@
 use super::*;
+use w11term::ssh::health::PacketProblems;
 
 mod compare;
 mod markdown;
@@ -10,6 +11,14 @@ pub(super) use markdown::Report;
 pub(super) use review::review_evidence;
 
 const SELECTOR: &str = "SSH Health history interval";
+const PACKET_NOTE: &str = "Error and drop peaks are the largest increases between consecutive samples, measured separately for each counter.";
+type PacketCounter = (&'static str, fn(PacketProblems) -> u64);
+const PACKET_COUNTERS: [PacketCounter; 4] = [
+    ("RX errors", |p| p.receive_errors),
+    ("RX drops", |p| p.receive_drops),
+    ("TX errors", |p| p.transmit_errors),
+    ("TX drops", |p| p.transmit_drops),
+];
 
 pub(super) fn view(
     loaded: &Loaded,

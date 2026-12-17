@@ -18,7 +18,8 @@ struct Interface {
     problems: Option<PacketProblems>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PacketProblems {
     pub receive_errors: u64,
     pub receive_drops: u64,

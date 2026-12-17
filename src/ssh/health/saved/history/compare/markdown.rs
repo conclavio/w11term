@@ -70,6 +70,7 @@ impl Comparison {
         }
 
         let mut group = None;
+        let mut explained_packets = false;
         for row in self
             .measurements()
             .into_iter()
@@ -81,6 +82,13 @@ impl Comparison {
                 group = Some(index);
             }
             let unit = row.metric.unit();
+            if matches!(unit, Unit::Count) && !explained_packets {
+                writeln!(
+                    output,
+                    "\nEach error and drop peak is the largest increase between consecutive samples for that counter.\n"
+                )?;
+                explained_packets = true;
+            }
             let [before, after] = order.map(|index| row.peaks[index].as_ref());
             let delta = before.zip(after).map_or_else(
                 || "Unavailable".into(),

@@ -3,7 +3,7 @@ use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
     BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, OomIncrease,
-    PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
+    PacketProblems, PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
@@ -11,6 +11,7 @@ const LONG_INTERVAL: Duration = Duration::from_secs(12);
 
 mod export;
 mod import;
+mod packet_problems;
 mod process_peaks;
 pub(in crate::app::health) mod saved_view;
 
@@ -36,6 +37,7 @@ struct Slot {
     oom_kills_since_boot: Option<u64>,
     oom_increase: Option<OomIncrease>,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
+    packet_problem_peaks: BTreeMap<network::InterfaceId, PacketProblems>,
     block: BTreeMap<disk::Device, BlockIoUsage>,
     pressure: [Option<u16>; pressure::METRICS.len()],
 }
@@ -231,6 +233,7 @@ impl History {
                 oom_kills_since_boot: None,
                 oom_increase: None,
                 network: BTreeMap::new(),
+                packet_problem_peaks: BTreeMap::new(),
                 block: BTreeMap::new(),
                 pressure: [None; pressure::METRICS.len()],
             }));
@@ -269,7 +272,7 @@ impl History {
         observation: Observation<'_>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
-        network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+        network: impl Iterator<Item = (&'a network::InterfaceId, network::Interval)> + Clone,
         block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
     ) -> Sample {
         if self.boot_id != snapshot.boot_id {
@@ -311,7 +314,7 @@ impl History {
             }
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
-                slot.add_network(network);
+                slot.add_traffic(network);
                 slot.add_block(block);
             }
         }
@@ -343,13 +346,16 @@ pub(super) fn from_recording(
             .into_iter()
             .flat_map(|(now, before)| {
                 now.identities().filter_map(move |(name, index)| {
-                    let rates = now.rates(before, name)?;
+                    let interval = network::Interval {
+                        rates: now.rates(before, name)?,
+                        problems: now.packet_problems(Some(before), name),
+                    };
                     Some((
                         network::InterfaceId {
                             name: name.into(),
                             index,
                         },
-                        rates,
+                        interval,
                     ))
                 })
             })
@@ -381,7 +387,7 @@ pub(super) fn from_recording(
             },
             snapshot,
             previous,
-            network.iter().map(|(id, rates)| (id, *rates)),
+            network.iter().map(|(id, interval)| (id, *interval)),
             block.iter().map(|(id, usage)| (id, *usage)),
         );
         latest = Some((ready.window, sample.timestamp));
@@ -525,6 +531,7 @@ impl Window {
             caption("Last 2 minutes · Shared RX/TX scale"),
             receive,
             transmit,
+            self.packet_charts(id, name),
         ))
     }
 

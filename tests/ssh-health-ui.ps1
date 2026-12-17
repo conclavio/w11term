@@ -38,7 +38,7 @@ function Test-RankedRow([string]$ProcessId, [string]$Name, [string]$Metric, [str
     return $true
 }
 
-function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk, [switch]$QuietNetwork) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
@@ -97,6 +97,12 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
             "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
             "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
             "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
+            "network-end${tick}${sampleTime}${tick}complete"
+        )
+    } elseif ($QuietNetwork) {
+        # Keep eth0's counters unchanged at a later uptime for a real zero delta.
+        $lines += @(
+            "network${tick}eth0${tick}2${tick}11776${tick}2048${tick}82${tick}14${tick}20${tick}33",
             "network-end${tick}${sampleTime}${tick}complete"
         )
     }
@@ -264,13 +270,15 @@ try {
             (Find-Element "veth0${dot}$measuringProblems")
     }
     $rxHistory = "eth0 RX history${dot}Peak 2.0 KiB/s"
+    $packetPeak = "eth0${dot}Peak packet increases${dot}RX errors 2, drops 7${dot}TX errors 0, drops 3"
     $null = Wait-Until 'the open network histories distinguish traffic from known zero' {
-        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s")
+        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s") -and
+            (Find-Element $packetPeak)
     }
     Click-Health 'Show history for veth0'
     $null = Wait-Until 'the replacement interface opens without inheriting history' {
         (Find-Element $waitingForTraffic) -and (Find-Element 'Hide history for veth0' $button) -and
-            !(Find-Element $rxHistory)
+            !(Find-Element $rxHistory) -and !(Find-Element $packetPeak)
     }
     Set-NativeExpansion 'Network' $false
     Set-NativeExpansion 'Disk I/O' $true
@@ -332,7 +340,7 @@ try {
         Find-Element ('Waiting for a second process sample' + [char]0x2026)
     }
     Write-ProcessSnapshot -Second
-    Write-Snapshot -Cooled
+    Write-Snapshot -Cooled -QuietNetwork
     $null = Wait-Until 'the current CPU cools off while history retains the spike' {
         (Find-Element '0%') -and !(Find-Element '25%') -and
             (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
@@ -343,6 +351,18 @@ try {
             (Test-ChartEdges @("Total CPU history$($dot)Peak 25%","CPU 0 history$($dot)Peak 100%","CPU 7 history$($dot)Peak 0%")) -and
             (Find-Element 'Partial process sample')
     }
+    # A second read of the same fixture uptime would be incomparable.
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
+    Set-NativeExpansion 'Network' $true
+    Click-Health 'Show history for eth0'
+    $null = Wait-Until 'a quiet eth0 interval keeps the earlier packet and throughput peaks' {
+        (Find-Element "eth0${dot}No errors or drops") -and
+            (Find-Element $packetPeak) -and (Find-Element $rxHistory)
+    }
+    Set-NativeExpansion 'Network' $false
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText($release, '')
     Click-Health "Inspect CPU process checker busy${dot}PID 42"
     $null = Wait-Until 'CPU ranking opens the selected live process' {
         (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and

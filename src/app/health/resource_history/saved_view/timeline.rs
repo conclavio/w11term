@@ -57,7 +57,9 @@ impl Sources {
 }
 
 const STALL_BAND: usize = 3;
-const CORE_BAND: usize = STALL_BAND + 1;
+const ERROR_BAND: usize = STALL_BAND + 1;
+const DROP_BAND: usize = ERROR_BAND + 1;
+const CORE_BAND: usize = DROP_BAND + 1;
 const BANDS: usize = CORE_BAND + 1;
 const LABEL: &str = "CPU and RAM interval history";
 const LEFT: f32 = 36.0;
@@ -66,6 +68,7 @@ const ROW: f32 = 24.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Measure {
     Percent,
+    Count,
     BytesPerSecond,
     Pressure,
 }
@@ -96,7 +99,16 @@ impl Plot {
         colors: [[u8; 3]; 2],
         rates: [Option<(u64, u64)>; SLOTS],
     ) -> Self {
-        let values = rates.map(|point| point.map(|(a, b)| [Some(a), Some(b)]).unwrap_or_default());
+        Self::pair(labels, colors, rates, Measure::BytesPerSecond)
+    }
+
+    fn pair(
+        labels: &'static [&'static str; 2],
+        colors: [[u8; 3]; 2],
+        points: [Option<(u64, u64)>; SLOTS],
+        measure: Measure,
+    ) -> Self {
+        let values = points.map(|point| point.map(|(a, b)| [Some(a), Some(b)]).unwrap_or_default());
         let peak = values
             .iter()
             .flatten()
@@ -109,7 +121,7 @@ impl Plot {
             colors,
             values,
             peak,
-            measure: Measure::BytesPerSecond,
+            measure,
         }
     }
 
@@ -122,6 +134,7 @@ impl Plot {
                     None => "–".into(),
                     Some(n) => match self.measure {
                         Measure::Percent => format!("{n}%"),
+                        Measure::Count => n.to_string(),
                         Measure::BytesPerSecond => format!("{}/s", bytes(n)),
                         Measure::Pressure => pressure_percent(n),
                     },
@@ -248,6 +261,7 @@ impl Component for Timeline {
                 )
             })
             .collect();
+        let [errors, drops] = throughput::packet_plots(input);
         let scene = Rc::new(RefCell::new(Scene {
             sampled: input.window.series(|_| Some(())).map(|slot| slot.is_some()),
             drag: None,
@@ -257,6 +271,8 @@ impl Component for Timeline {
                 throughput::network_plot(input),
                 throughput::disk_plot(input),
                 stalls::plot(input),
+                errors,
+                drops,
             ],
             widths: [0.; BANDS],
             cores: cores::Page::new(input),
@@ -272,6 +288,7 @@ impl Component for Timeline {
             let empty = match band {
                 CORE_BAND => input.cores.is_empty(),
                 STALL_BAND => stalls.is_empty(),
+                ERROR_BAND | DROP_BAND => input.links.is_empty(),
                 _ => scene.borrow().plots[band].is_none(),
             };
             if empty {
@@ -329,6 +346,9 @@ impl Component for Timeline {
             }
             if self.sources.link != input.sources.link {
                 state.plots[1] = throughput::network_plot(input);
+                let [errors, drops] = throughput::packet_plots(input);
+                state.plots[ERROR_BAND] = errors;
+                state.plots[DROP_BAND] = drops;
             }
             if self.sources.disk != input.sources.disk {
                 state.plots[2] = throughput::disk_plot(input);
@@ -358,6 +378,18 @@ impl Component for Timeline {
                 self.chart(input, band, &label),
             ))
         };
+        let packets = |band: usize, name: &str| {
+            let state = self.scene.borrow();
+            let Some(plot) = &state.plots[band] else {
+                return View::empty();
+            };
+            let readings = plot.readings(input.selected, " · ");
+            let label = format!("{name} interval history · {readings}");
+            StackPanel::new().spacing(3.).children((
+                caption(&format!("{name} · Peak increase per sample")),
+                self.chart(input, band, &label),
+            ))
+        };
         StackPanel::new().spacing(5.).children((
             self.chart(input, 0, LABEL),
             self.core_view(input),
@@ -372,6 +404,8 @@ impl Component for Timeline {
                     ChartSource::Network,
                 )
             }),
+            packets(ERROR_BAND, "Packet errors"),
+            packets(DROP_BAND, "Packet drops"),
             input.sources.disk.map_or_else(View::empty, |i| {
                 rates(
                     2,
@@ -613,6 +647,18 @@ mod tests {
                     peak: 975,
                     measure: Measure::Pressure,
                 }),
+                Some(Plot::pair(
+                    &["RX", "TX"],
+                    throughput::LINK_COLORS,
+                    rates,
+                    Measure::Count,
+                )),
+                Some(Plot::pair(
+                    &["RX", "TX"],
+                    throughput::LINK_COLORS,
+                    rates,
+                    Measure::Count,
+                )),
             ],
             selected: SLOTS - 1,
             baseline: Some(0),

@@ -27,6 +27,12 @@ pub(super) fn summary(reading: &Reading) -> String {
 
 pub use w11term::ssh::health::saved::history::InterfaceId;
 
+#[derive(Clone, Copy)]
+pub(super) struct Interval {
+    pub(super) rates: (u64, u64),
+    pub(super) problems: PacketProblemReading,
+}
+
 struct Row {
     id: InterfaceId,
     name: String,
@@ -90,10 +96,16 @@ impl Rows {
         self.data.binary_search_by(|row| row.id.cmp(id)).is_ok()
     }
 
-    pub(super) fn measurements(&self) -> impl Iterator<Item = (&InterfaceId, (u64, u64))> + Clone {
-        self.data
-            .iter()
-            .filter_map(|row| row.rates.map(|rates| (&row.id, rates)))
+    pub(super) fn measurements(&self) -> impl Iterator<Item = (&InterfaceId, Interval)> + Clone {
+        self.data.iter().filter_map(|row| {
+            Some((
+                &row.id,
+                Interval {
+                    rates: row.rates?,
+                    problems: row.problems,
+                },
+            ))
+        })
     }
 
     fn source(
