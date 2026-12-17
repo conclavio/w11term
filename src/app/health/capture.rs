@@ -84,7 +84,7 @@ impl TerminalApp {
         self.active_health_capture() == Some(Capture::Forward(id))
     }
 
-    fn active_health_capture(&self) -> Option<Capture> {
+    pub(super) fn active_health_capture(&self) -> Option<Capture> {
         let tool = self.health.capture_return?;
         let open = match tool {
             Capture::Cpu => self.flame_graph.open,

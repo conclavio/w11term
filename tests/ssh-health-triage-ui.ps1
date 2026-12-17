@@ -114,6 +114,15 @@ try {
     }
     Click $back
     Wait-Report
+    Click 'Inspect PID 42 in SSH Health'
+    $null = Wait-Until 'the live report opens the verified worker in SSH Health' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Back to Linux triage' $button)
+    }
+    Click $back
+    Wait-Report
+    $null = Wait-Until 'the original stopped report remains selected' {
+        (Find-Element 'Stopped by request') -and (Find-Element 'Inspect PID 42 in SSH Health' $button)
+    }
     Click "Profile worker${dot}PID 42${dot}80.0% peak CPU"
     $null = Wait-Until 'triage supplied worker to the CPU profile draft' {
         $target = Find-Element 'Linux process ID' $edit

@@ -408,7 +408,7 @@ pub(super) struct Browser {
     page: usize,
     inspection: Option<details::Inspection>,
     inspection_path: Vec<details::Inspection>,
-    triage_return: std::sync::Weak<w11term::ssh::TriageReport>,
+    triage_return: Option<details::TriageReturn>,
     tree: tree::Tree,
     storage: Option<StorageCoverage>,
 }

@@ -88,11 +88,17 @@ fn dispatch(action: Action) -> Message {
     message(super::Action::Details(action))
 }
 
+pub(super) struct TriageReturn {
+    report: std::sync::Weak<w11term::ssh::TriageReport>,
+    health: Option<Connection>,
+}
+
 impl Browser {
-    fn returns_to_triage(&self, panel: &triage::Panel) -> bool {
-        panel
-            .report_source()
-            .is_some_and(|report| self.triage_return.ptr_eq(&Arc::downgrade(report)))
+    fn triage_origin(&self, panel: &triage::Panel) -> Option<&TriageReturn> {
+        let report = panel.report_source()?;
+        self.triage_return
+            .as_ref()
+            .filter(|origin| origin.report.ptr_eq(&Arc::downgrade(report)))
     }
 }
 
@@ -158,7 +164,10 @@ impl Inspection {
         let browser = app.health.processes.as_ref();
         let back = match browser.and_then(|list| list.inspection_path.last()) {
             Some(child) => format!("Back to PID {}", child.target.pid),
-            None if browser.is_some_and(|list| list.returns_to_triage(&app.triage)) => {
+            None if browser
+                .and_then(|list| list.triage_origin(&app.triage))
+                .is_some() =>
+            {
                 "Back to Linux triage".into()
             }
             None if self.from_overview => "Back to Health".into(),
@@ -385,8 +394,15 @@ impl TerminalApp {
             pane: source.pane,
             generation: source.generation,
         };
-        self.start_live_health(ctx);
-        self.select_health_connection(connection, ctx);
+        // A report opened from Health already owns the live overview. Borrow
+        // it for the inspection and put it back behind the same report on Back.
+        let from_health = self.active_health_capture() == Some(Capture::Triage);
+        if from_health {
+            self.resume_after_capture(ctx);
+        } else {
+            self.start_live_health(ctx);
+            self.select_health_connection(connection, ctx);
+        }
         if self.health.connection != Some(connection) {
             self.close_health();
             self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
@@ -405,7 +421,10 @@ impl TerminalApp {
         // Keep the link with this process path, never with a later list or
         // an unrelated report loaded into the same diagnostics drawer.
         if let Some(browser) = &mut self.health.processes {
-            browser.triage_return = owner;
+            browser.triage_return = Some(TriageReturn {
+                report: owner,
+                health: from_health.then_some(connection),
+            });
         }
     }
 
@@ -472,8 +491,16 @@ impl TerminalApp {
                         child.visit = Arc::new(());
                         browser.inspection = Some(child);
                         return;
-                    } else if browser.returns_to_triage(&self.triage) {
-                        self.close_health();
+                    } else if let Some(origin) = browser.triage_origin(&self.triage) {
+                        if origin
+                            .health
+                            .is_some_and(|source| Some(source) == self.health.connection)
+                        {
+                            self.health.processes = None;
+                            self.preserve_health_for_capture(Capture::Triage);
+                        } else {
+                            self.close_health();
+                        }
                         self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
                         return;
                     } else if current.from_overview {
@@ -575,7 +602,7 @@ impl TerminalApp {
             }
             Open::List | Open::Overview => {
                 browser.inspection_path.clear();
-                browser.triage_return = Default::default();
+                browser.triage_return = None;
                 matches!(open, Open::Overview)
             }
             Open::Refresh(from_overview) => from_overview,

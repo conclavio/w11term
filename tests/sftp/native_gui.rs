@@ -2468,6 +2468,7 @@ async fn native_ssh_health_reviews_linux_triage() {
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(root.join("keyboard-input.bin"), []).unwrap();
     fs::write(root.join("triage-response"), TRIAGE_RESPONSE).unwrap();
+    fs::write(root.join("process-details-mode"), "same-directory").unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-triage-ui.ps1", &ssh, state.path());
@@ -2484,8 +2485,17 @@ async fn native_ssh_health_reviews_linux_triage() {
         .lines()
         .filter(|line| line.starts_with("probe "))
         .count();
-    // One PTY and one explicit triage run, regardless of automatic Health refreshes.
-    assert_eq!(channels.load(Ordering::Relaxed), probes + 2, "{trace}");
+    let details = trace
+        .lines()
+        .filter(|line| line.starts_with("process-details "))
+        .count();
+    assert_eq!(details, 1, "{trace}");
+    // One PTY and one explicit triage run in addition to the live lookups.
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        probes + details + 2,
+        "{trace}"
+    );
     server.abort();
 }
 
