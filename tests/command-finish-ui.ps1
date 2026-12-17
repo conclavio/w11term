@@ -215,13 +215,24 @@ try {
     }
     (Wait-CheckBox $fuzzy On).Toggle()
     $null = Wait-Until 'returning to literal matching hides the abbreviation result' { Find-Element 'No matching running commands' }
-    $query.SetValue('build')
+    $query.SetValue('duration:>=0ms is:unwatched build')
     $armSelected = 'Notify when selected command finishes'
     $cancelSelected = 'Cancel selected command notification'
     Invoke-Button (Wait-Until 'arm the selected SSH command' { Find-Element $armSelected })
+    $null = Wait-Until 'armed command leaves the unwatched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:watched duration:>=0ms build')
+    $null = Wait-Until 'watched status beside elapsed time' {
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowType) |
+            Where-Object { $_.Current.Name.StartsWith("$runningRow    Watched $dot ", [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
     Invoke-Button (Wait-Until 'cancel the selected SSH command notification' { Find-Element $cancelSelected })
+    $null = Wait-Until 'disarmed command leaves the watched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:unwatched build')
     $null = Wait-Until 'can rearm the same SSH command' { Find-Element $armSelected }
     Press-Key 0x77 # F8 arms the highlighted command
+    $null = Wait-Until 'F8 also updates the unwatched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:watched build')
     $null = Wait-Until 'the SSH notification is armed again' { Find-Element $cancelSelected }
     Press-Key 0x1b
     $null = Wait-Until 'close the notification picker' { !(Find-Element 'Search running commands') }

@@ -1230,10 +1230,29 @@ impl Events {
 
     /// The pane can watch this capture if its semantic start is unambiguous.
     pub fn running_command_watch(&self, generation: u64) -> Option<bool> {
+        self.command_watch_for(generation, None)
+    }
+
+    /// A watch for a different capture must not carry over while the worker
+    /// catches up with a new terminal snapshot.
+    pub fn running_capture_watch(&self, target: RunningCommandTarget) -> Option<bool> {
+        self.command_watch_for(target.generation, Some(target))
+    }
+
+    fn command_watch_for(
+        &self,
+        generation: u64,
+        target: Option<RunningCommandTarget>,
+    ) -> Option<bool> {
         let state = self.state.lock().unwrap();
         let watch = state.command_watch.as_ref().filter(|watch| {
             watch.generation == generation && watch.running.as_ref().is_some_and(|run| run.linkable)
         })?;
+        if let Some(ManualCommandWatch::Running(armed)) = &watch.armed
+            && target.is_some_and(|target| target != *armed)
+        {
+            return None;
+        }
         Some(watch.armed.is_some())
     }
 
@@ -2778,6 +2797,21 @@ mod tests {
         events.semantic_prompt_at(&start, None, now);
         events.set_running_command_watch(target, true);
         assert_eq!(events.running_command_watch(1), Some(true));
+        assert_eq!(events.running_capture_watch(target), Some(true));
+        assert_eq!(
+            events.running_capture_watch(RunningCommandTarget {
+                start_token: 2,
+                ..target
+            }),
+            None
+        );
+        assert_eq!(
+            events.running_capture_watch(RunningCommandTarget {
+                generation: 2,
+                ..target
+            }),
+            None
+        );
         events.semantic_prompt_at(&end, Some(3), now);
         events.semantic_prompt_at(&start, None, now);
         events.semantic_prompt_at(&end, Some(4), now);

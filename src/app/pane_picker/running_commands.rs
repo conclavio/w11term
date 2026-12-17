@@ -154,7 +154,7 @@ impl Picker {
     ) -> Option<(u64, RunningCommandTarget, bool)> {
         let (pane, target) = self.selected_running_command()?;
         let (_, session) = app.running_command_session(pane, target)?;
-        let watching = session.events.running_command_watch(target.generation)?;
+        let watching = session.events.running_capture_watch(target)?;
         Some((pane, target, !watching))
     }
 
@@ -274,7 +274,7 @@ impl TerminalApp {
 
     pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
         let (scope, query) = Here::command_query(query, fuzzy);
-        let (duration, query) = Filters::running(query, fuzzy);
+        let (filters, query) = Filters::running(query, fuzzy);
         let Some(filter) = scope.filter(self) else {
             return Vec::new();
         };
@@ -290,7 +290,9 @@ impl TerminalApp {
             };
             let pane = live.session.pane_id;
             let elapsed = running.elapsed_ms();
-            if !duration.matches_elapsed(elapsed)
+            let target = RunningCommandTarget::new(generation, &running);
+            let watched = live.session.events.running_capture_watch(target);
+            if !filters.matches_running(elapsed, || watched)
                 || !filter.includes_command(
                     pane,
                     &live.source,
@@ -354,12 +356,13 @@ impl TerminalApp {
             rows.push((
                 (rank, started, pane),
                 Row {
-                    id: CommandId::FocusRunningCommand(
-                        pane,
-                        RunningCommandTarget::new(generation, &running),
-                    ),
+                    id: CommandId::FocusRunningCommand(pane, target),
                     label: format!("{origin} · {command}"),
-                    chord: format!("{} s", elapsed / 1000),
+                    chord: if watched == Some(true) {
+                        format!("Watched · {} s", elapsed / 1000)
+                    } else {
+                        format!("{} s", elapsed / 1000)
+                    },
                     enabled: true,
                 },
             ));
@@ -387,7 +390,10 @@ impl TerminalApp {
             return None;
         };
         let (generation, running) = live.session.running_command_snapshot()?;
-        // A duration ceiling or new folder report can invalidate a selection
+        if RunningCommandTarget::new(generation, &running) != target {
+            return None;
+        }
+        // A watch change, duration ceiling or folder report can invalidate a selection
         // between ticks, even with an interrupt confirmation open.
         if let Some(picker) = self
             .picker
@@ -395,22 +401,18 @@ impl TerminalApp {
             .filter(|picker| picker.mode == Mode::Commands(Search::RunningCommands))
         {
             let (scope, query) = Here::command_query(&picker.query, picker.fuzzy_search);
-            let (duration, _) = Filters::running(query, picker.fuzzy_search);
-            if !duration.matches_elapsed(running.elapsed_ms())
-                || !scope.filter(self)?.includes_command(
-                    pane,
-                    &live.source,
-                    running.reported_directory.as_deref(),
-                )
-            {
+            let (filters, _) = Filters::running(query, picker.fuzzy_search);
+            if !filters.matches_running(running.elapsed_ms(), || {
+                live.session.events.running_capture_watch(target)
+            }) || !scope.filter(self)?.includes_command(
+                pane,
+                &live.source,
+                running.reported_directory.as_deref(),
+            ) {
                 return None;
             }
         }
-        (RunningCommandTarget::new(generation, &running) == target).then_some((
-            id,
-            &live.session,
-            running,
-        ))
+        Some((id, &live.session, running))
     }
 
     fn selected_running_snapshot(

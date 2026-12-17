@@ -5,6 +5,7 @@ use super::CompletedCommand;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) struct Filters {
     exit: Option<i32>,
+    watched: Option<bool>,
     min_ms: Option<u64>,
     max_ms: Option<u64>,
 }
@@ -41,6 +42,14 @@ impl Filters {
         let (value, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         if completed && key.eq_ignore_ascii_case("exit") && self.exit.is_none() {
             self.exit = Some(value.parse().ok()?);
+        } else if !completed && key.eq_ignore_ascii_case("is") && self.watched.is_none() {
+            self.watched = Some(if value.eq_ignore_ascii_case("watched") {
+                true
+            } else if value.eq_ignore_ascii_case("unwatched") {
+                false
+            } else {
+                return None;
+            });
         } else if key.eq_ignore_ascii_case("duration") {
             let (op, amount) = value.split_at(value.find(|c: char| c.is_ascii_digit())?);
             let ms = milliseconds(amount)?;
@@ -72,7 +81,18 @@ impl Filters {
             }
     }
 
-    pub(in crate::app) fn matches_elapsed(self, ms: u64) -> bool {
+    pub(in crate::app) fn matches_running(
+        self,
+        ms: u64,
+        watch: impl FnOnce() -> Option<bool>,
+    ) -> bool {
+        self.matches_elapsed(ms)
+            && self
+                .watched
+                .is_none_or(|expected| watch() == Some(expected))
+    }
+
+    fn matches_elapsed(self, ms: u64) -> bool {
         self.min_ms.is_none_or(|min| ms >= min) && self.max_ms.is_none_or(|max| ms <= max)
     }
 }
@@ -117,12 +137,46 @@ mod tests {
     }
 
     #[test]
+    fn running_watch_filters_distinguish_unavailable_and_preserve_shell_text() {
+        let (watched, query) = Filters::running("IS:WATCHED duration:>=2s bld ^ops@", true);
+        assert_eq!(query, "bld ^ops@");
+        assert!(watched.matches_running(2000, || Some(true)));
+        assert!(!watched.matches_running(1999, || Some(true)));
+        assert!(!watched.matches_running(2000, || Some(false)));
+        assert!(!watched.matches_running(2000, || None));
+        let (unwatched, query) = Filters::running("duration:<5m is:unwatched build", false);
+        assert_eq!(query, "build");
+        assert!(unwatched.matches_running(0, || Some(false)));
+        assert!(!unwatched.matches_running(300_000, || Some(false)));
+        assert!(!unwatched.matches_running(0, || Some(true)));
+        assert!(!unwatched.matches_running(0, || None));
+        assert!(Filters::default().matches_running(0, || None));
+        for text in ["is:watch", "build is:watched"] {
+            assert_eq!(Filters::running(text, false), (Filters::default(), text));
+        }
+        assert_eq!(
+            Filters::running("is:watched is:unwatched", false).1,
+            "is:unwatched"
+        );
+        assert_eq!(Filters::running("'is:watched", true).1, "'is:watched");
+        assert_eq!(
+            Filters::running("'is:watched", false),
+            (Filters::default(), "is:watched")
+        );
+        assert_eq!(
+            Filters::parse("is:watched"),
+            (Filters::default(), "is:watched")
+        );
+    }
+
+    #[test]
     fn bounds_are_checked_in_milliseconds_and_stop_at_shell_text() {
         let (filters, rest) = Filters::parse("duration:>2s EXIT:-1 Duration:<1M out:exit:2");
         assert_eq!(
             filters,
             Filters {
                 exit: Some(-1),
+                watched: None,
                 min_ms: Some(2001),
                 max_ms: Some(59999)
             }

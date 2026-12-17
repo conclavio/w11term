@@ -166,6 +166,8 @@ Keep the picker open to see the interrupted command's exit status when the shell
 
 Highlight a result and choose **Notify when selected command finishes** to watch it while keeping your current pane. The Attention inbox opens the capture from that notification. Choose **Cancel selected command notification** to disarm it. **F8** toggles the watch for the highlighted result. The watch ends if the selected capture is replaced or its session disconnects.
 
+**Watched** beside the elapsed time means you have set a manual completion alert. Use `is:watched` to find those jobs or `is:unwatched` to find jobs where you can set one. For example, `ssh:here duration:>=5m is:unwatched build` finds builds on this login that have run for at least five minutes without a manual alert. Press **F8** to arm one and it leaves the filtered list. Automatic notification rules do not affect these filters. Both filters skip commands whose start the shell could not identify reliably.
+
 ## SSH connection details
 
 For an SSH pane, the inspector shows the connection state and the current step and endpoint during login or reconnection. If the connection ends during a failed step, the inspector keeps the step and error visible. Once connected, expand **Verified SSH route** to see the destination and each jump host with its verified SHA256 host-key fingerprint and any configured host-key alias. Each peer shows the initial key exchange, host-key algorithm, cipher, and whether strict key exchange was negotiated. The route disappears when the authenticated connection ends.

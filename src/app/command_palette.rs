@@ -2828,7 +2828,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             [
                 "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
-                "Use duration:>=30s after scope filters to find long-running commands.",
+                "After scope filters, use duration:>=30s, is:watched or is:unwatched to narrow results.",
                 "^git matches a command prefix. :2290$ matches the end of an SSH address.",
                 r"!debug excludes a term. build | test matches either term. Escape spaces with \ as in ^pane\ 2$.",
             ],
