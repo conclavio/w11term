@@ -61,6 +61,10 @@ pub struct Step {
 }
 
 impl Selection {
+    pub(super) fn for_report(report: &TriageReport, sample: usize, focus: Focus) -> Option<Self> {
+        Self::new(focus.data(report, sample)?, focus)
+    }
+
     fn new(text: &str, focus: Focus) -> Option<Self> {
         let mut offset = 0;
         let starts: Arc<[usize]> = text
@@ -143,7 +147,7 @@ impl Selection {
         }
     }
 
-    fn apply(&mut self, step: &Step) -> bool {
+    pub(super) fn apply(&mut self, step: &Step) -> bool {
         if self.focus != step.from || !step.owner.ptr_eq(&Arc::downgrade(&self.starts)) {
             return false;
         }
@@ -195,7 +199,7 @@ impl Panel {
             let Content::Report { report, .. } = self.content.as_ref()? else {
                 return None;
             };
-            let source = Selection::new(focus.data(report, self.sample)?, focus)?;
+            let source = Selection::for_report(report, self.sample, focus)?;
             source.reveal(&mut self.output_pages);
             Some(source)
         });
@@ -244,6 +248,7 @@ pub(super) fn view(
     report: &TriageReport,
     index: usize,
     selection: &Selection,
+    comparison_side: Option<&str>,
     attach: View,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -266,12 +271,17 @@ pub(super) fn view(
     };
     let back = ctx.callback(|_| message(Action::BackToSample));
     let mut title = format!("{} · {}", sample.id, focus.label());
+    if let Some(side) = comparison_side {
+        title = format!("{side} · {title}");
+    }
     if !matches!(focus, Focus::Stderr(_))
         && let Some(source) = sample.fallback_source()
     {
         title.push_str(&format!(" · {source} fallback"));
     }
-    let back_label = if selection.search.is_some() {
+    let back_label = if comparison_side.is_some() {
+        "Back to triage comparison"
+    } else if selection.search.is_some() {
         "Back to triage search"
     } else {
         "Back to triage report"

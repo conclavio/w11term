@@ -33,6 +33,30 @@ try {
     $null = Wait-Until 'the selected pair remains after swapping reports' {
         (Find-Element "Before${dot}after.json") -and (Find-Element "Reading 2${dot}iostat output line 4")
     }
+    Click 'Inspect Before iostat stdout line 4'
+    $null = Wait-Until 'line 4 belongs to the swapped Before report' {
+        (Find-Element "Before${dot}iostat${dot}stdout line 4${dot}/proc/diskstats fallback") -and
+            (Find-Element '4: 8 0 sda 2 0 90 0 1 0 2 0 0 0 0') -and
+            !(Find-Element 'Next source line' $button).Current.IsEnabled -and
+            !(Find-Element 'Filter triage comparisons' $edit)
+    }
+    Click 'Previous source line'
+    $null = Wait-Until 'an adjacent line is available locally' {
+        (Find-Element "Before${dot}iostat${dot}stdout line 3${dot}/proc/diskstats fallback") -and
+            (Find-Element '3: 8 16 quiet 1 0 2 0 1 0 2 0 0 0 0')
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'toolbar Back restores the selected disk, filter and report order' {
+        $query = Find-Element $filter $edit
+        $query -and $query.GetCurrentPattern($value).Current.Value -ceq '/proc/diskstats' -and
+            (Find-Element "Before${dot}after.json") -and (Find-Element 'Inspect After iostat stdout line 4' $button)
+    }
+    Click 'Inspect After iostat stdout line 4'
+    $null = Wait-Until 'After opens the other file at the same source line' {
+        (Find-Element "After${dot}iostat${dot}stdout line 4${dot}/proc/diskstats fallback") -and
+            (Find-Element '4: 8 0 sda 2 0 40 0 1 0 2 0 0 0 0')
+    }
+    Click 'Back to triage comparison'
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'the draft follows report order without unrelated counters' {
         $field = Find-Element 'OpenRouter request preview' $edit

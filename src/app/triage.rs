@@ -54,6 +54,7 @@ pub enum Action {
     ExportComparison,
     SaveComparisonBundle,
     ComparisonChange(Arc<[usize]>, usize),
+    InspectComparison(compare::Inspect),
     ComparisonPage(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
@@ -286,6 +287,9 @@ impl Panel {
         self.open = open;
         if !open {
             self.search = None;
+            if let Some(view) = &mut self.comparison {
+                view.inspection = None;
+            }
             if let Some(source) = &mut self.source {
                 source.search = None;
             }
@@ -300,6 +304,9 @@ impl Panel {
 
     pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
+            if self.inspecting_comparison() {
+                return message(Action::BackToSample);
+            }
             if let Some(search) = &self.search
                 && self.report_selection().is_some()
             {
@@ -355,7 +362,16 @@ impl Panel {
             .then_some(report)
     }
 
+    fn inspecting_comparison(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|c| c.inspection.is_some())
+    }
+
     pub(super) fn keyboard_search(&self) -> Option<SearchField> {
+        if self.inspecting_comparison() {
+            return None;
+        }
         if self.open && self.comparison.is_some() {
             Some(SearchField::TriageComparison)
         } else if let Some(search) = &self.search
@@ -444,11 +460,23 @@ impl Panel {
     ) -> View {
         let active = app.profile_connection();
         let idle = self.pending.is_none();
+        if let Some(view) = &self.comparison
+            && let Some(inspection) = &view.inspection
+        {
+            return source::view(
+                &view.model.reports()[inspection.side],
+                inspection.probe,
+                &inspection.selection,
+                Some(w11term::triage_comparison::SIDES[inspection.side]),
+                View::empty(),
+                ctx,
+            );
+        }
         if let Some((report, index, _)) = self.report_selection()
             && let Some(source) = &self.source
             && !matches!(source.focus, Focus::Finding(_))
         {
-            return source::view(report, index, source, attachments.0, ctx);
+            return source::view(report, index, source, None, attachments.0, ctx);
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -1287,6 +1315,32 @@ impl TerminalApp {
         if self.triage.trace.draft.is_some() && !matches!(action, Action::Close) {
             return;
         }
+        // Keep comparison inspection independent of any underlying live
+        // report, its source selection and its SSH or analysis actions.
+        if let Some(view) = &mut self.triage.comparison
+            && let Some(inspection) = &mut view.inspection
+        {
+            match &action {
+                Action::StepSource(step) => {
+                    inspection.selection.apply(step);
+                    return;
+                }
+                Action::BackToSample => {
+                    view.inspection = None;
+                    return;
+                }
+                Action::ComparisonChange(..)
+                | Action::ComparisonPage(..)
+                | Action::ComparisonScope(..)
+                | Action::ComparisonFilter(..)
+                | Action::ComparisonIntervalsExpanded(..)
+                | Action::ComparisonIntervalSelected(..)
+                | Action::SwapComparison(_)
+                | Action::BackFromComparison
+                | Action::OpenRouterComparison => return,
+                _ => {}
+            }
+        }
         if let Action::Find(event) = action {
             self.triage.find_event(event, ctx);
             return;
@@ -1515,7 +1569,12 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::StepSource(step) => panel.step_source(&step),
-            Action::BackToSample => panel.back_to_sample(),
+            Action::BackToSample if panel.comparison.is_none() => panel.back_to_sample(),
+            Action::InspectComparison(request) if panel.open && panel.pending.is_none() => {
+                if let Some(view) = &mut panel.comparison {
+                    view.inspect(request);
+                }
+            }
             Action::Close => {
                 if !matches!(panel.evidence_line(), Some(Focus::Finding(_))) {
                     panel.source = None;

@@ -30,6 +30,21 @@ pub struct Comparison {
     swapped: bool,
     intervals_expanded: bool,
     selected_interval: Option<usize>,
+    pub(super) inspection: Option<Inspection>,
+}
+
+#[derive(Clone)]
+pub struct Inspect {
+    page: Weak<[usize]>,
+    change: usize,
+    side: usize,
+    focus: Focus,
+}
+
+pub(super) struct Inspection {
+    pub side: usize,
+    pub probe: usize,
+    pub selection: source::Selection,
 }
 
 impl Panel {
@@ -38,6 +53,9 @@ impl Panel {
             return None;
         }
         let view = self.comparison.as_ref()?;
+        if view.inspection.is_some() {
+            return None;
+        }
         let scope = view.model.scope();
         Some(Selection {
             scope,
@@ -88,6 +106,7 @@ impl Panel {
         let Some(view) = &mut self.comparison else {
             return;
         };
+        view.inspection = None;
         if view.model.scope() != scope {
             view.model = Arc::new(view.model.with_scope(scope));
         }
@@ -122,6 +141,25 @@ impl Comparison {
             swapped: false,
             intervals_expanded: false,
             selected_interval: None,
+            inspection: None,
+        }
+    }
+
+    pub(super) fn inspect(&mut self, target: Inspect) {
+        if !target.page.ptr_eq(&Arc::downgrade(&self.page.rows))
+            || self.selected != Some(target.change)
+            || self.inspection.is_some()
+        {
+            return;
+        }
+        let probe = self.model.changes()[target.change].probe;
+        let report = &self.model.reports()[target.side];
+        if let Some(selection) = source::Selection::for_report(report, probe, target.focus) {
+            self.inspection = Some(Inspection {
+                side: target.side,
+                probe,
+                selection,
+            });
         }
     }
 
@@ -229,10 +267,46 @@ impl Comparison {
         StackPanel::new().spacing(4.0).keyed_children(fields)
     }
 
-    fn evidence(&self, change: &Change, side: usize, local_timestamps: bool) -> View {
+    fn evidence(
+        &self,
+        index: usize,
+        side: usize,
+        local_timestamps: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let change = &self.model.changes()[index];
         let report = &self.model.reports()[side];
         let probe = &report.target.probes[change.probe];
         let sample = &report.collection.samples[change.probe];
+        let heading = |key: String, label: String, focus: Focus| {
+            let action = format!("Inspect {} {} {}", SIDES[side], probe.id, focus.label());
+            let target = Inspect {
+                page: Arc::downgrade(&self.page.rows),
+                change: index,
+                side,
+                focus,
+            };
+            KeyedView::new(
+                key,
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(label)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        title_tools::button(&action)
+                            .grid_column(1)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::InspectComparison(target.clone()))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8a5}"))
+                            .tooltip_with(title_tools::below(
+                                "Inspect this reading with nearby lines",
+                            )),
+                    )),
+            )
+        };
         let mut fields = vec![
             detail(
                 "value",
@@ -254,17 +328,19 @@ impl Comparison {
             for pair in pairs {
                 for (reading, row) in [(1, pair.first), (2, pair.second)] {
                     let line = row.stdout_line;
-                    fields.push(detail(
+                    fields.push(heading(
                         format!("reading-label-{line}"),
                         format!("Reading {reading} · {} output line {line}", probe.id),
+                        Focus::Stdout(line),
                     ));
                     fields.push(selectable(&format!("reading-{line}"), row.text));
                 }
             }
         } else if let Some((line, evidence)) = self.model.observation_line(change, side) {
-            fields.push(detail(
-                "evidence-label",
+            fields.push(heading(
+                "evidence-label".into(),
                 format!("{} output line {line}", probe.id),
+                Focus::Stdout(line),
             ));
             let evidence = if local_timestamps {
                 local_sample_output(report, change.probe, evidence)
@@ -282,7 +358,12 @@ impl Comparison {
                 ("stderr", "Standard error excerpt", &sample.stderr.text),
             ] {
                 if !output.is_empty() {
-                    fields.push(detail(format!("{key}-label"), label));
+                    let focus = if key == "stdout" {
+                        Focus::Stdout(1)
+                    } else {
+                        Focus::Stderr(1)
+                    };
+                    fields.push(heading(format!("{key}-label"), label.into(), focus));
                     let output = if key == "stdout" && local_timestamps {
                         local_sample_output(report, change.probe, output)
                     } else {
@@ -592,15 +673,14 @@ impl Comparison {
                     }),
                 ),
         ));
-        if let Some(change) = self
-            .selected
-            .and_then(|index| self.model.changes().get(index))
+        if let Some(index) = self.selected
+            && let Some(change) = self.model.changes().get(index)
         {
             fields.push(KeyedView::new(
                 "compare-evidence",
                 columns(
-                    self.evidence(change, 0, local_timestamps),
-                    self.evidence(change, 1, local_timestamps),
+                    self.evidence(index, 0, local_timestamps, ctx),
+                    self.evidence(index, 1, local_timestamps, ctx),
                 ),
             ));
             if self.model.scope() == Scope::Processes {
