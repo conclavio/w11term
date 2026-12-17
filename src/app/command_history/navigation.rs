@@ -1,6 +1,6 @@
 use super::*;
 
-fn single_line_hit(output: &str, hit: &Range<usize>) -> bool {
+pub(in crate::app) fn single_line_hit(output: &str, hit: &Range<usize>) -> bool {
     output
         .get(hit.clone())
         .is_some_and(|matched| !matched.is_empty() && !matched.contains(['\r', '\n']))

@@ -115,6 +115,7 @@ impl TerminalApp {
             return;
         }
         let picker = self.picker.as_mut().unwrap();
+        picker.window_history.copy_notice = None;
         let row = &mut picker.commands.rows[picker.selected];
         row.label = command_history::result_label(&origin, command, Some(&hit));
         row.id = command_palette::CommandId::OpenWindowCommand(target, Some(Box::new(hit)));

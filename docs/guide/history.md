@@ -96,6 +96,8 @@ Press **Enter** to preview the selected capture here. **Back to search results**
 
 To copy a command, highlight a result and press **Ctrl+Shift+C** or choose **Copy selected command** beside the search box. You get the original command, including spacing and line breaks, even when you found it by searching its output. The search stays open. **Ctrl+C** still copies selected text in the search box.
 
+The arrow beside the copy icon opens **Copy output options**. Choose **Copy command output** for the whole retained capture, including its line breaks. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. Both actions keep the search open and work with results from other windows.
+
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
 
 The receiving shell must be writable and idle, with broadcast typing off. Insertion accepts a single line up to 4,096 UTF-8 bytes without control characters or hidden formatting. If the receiving shell reconnects, reopen the search.
