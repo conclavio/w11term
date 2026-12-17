@@ -2217,6 +2217,10 @@ impl Browser {
         self.can_refresh() || self.reading_docker_usage()
     }
 
+    pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
+        self.inspection.as_ref()?.main_process_visit()
+    }
+
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         self.inspection.as_ref()?.handle_identity(owner)
     }

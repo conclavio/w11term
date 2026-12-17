@@ -40,8 +40,7 @@ enum State {
 
 pub(in crate::app::health) struct SharedProcess {
     list: Browser,
-    inspector: Option<process_inspection::Browser>,
-    handles: Option<process_handles::Browser>,
+    tool: Option<SharedProcessTool>,
 }
 
 impl Panel {
@@ -58,20 +57,10 @@ impl Panel {
         }
         // Leave a list in place while a new shell's transport is unknown.
         // Only carry children of this exact PID, start time and detail visit.
-        let inspector = self
-            .process_inspection
-            .take()
-            .filter(|view| view.matches_live(self))
-            .and_then(process_inspection::Browser::prepare_for_sibling);
-        let handles = self
-            .handles
-            .take()
-            .filter(|view| view.matches_live(self))
-            .and_then(process_handles::Browser::prepare_for_sibling);
+        let tool = self.take_shared_process_tool();
         Some(Box::new(SharedProcess {
             list: std::mem::take(self.processes.as_mut()?),
-            inspector,
-            handles,
+            tool,
         }))
     }
 
@@ -89,15 +78,9 @@ impl Panel {
         }
         current.target.source = source;
         current.visit = Arc::new(());
-        if let Some(view) = &mut process.inspector {
-            view.rebind(source, current.visit.clone());
-        }
-        if let Some(view) = &mut process.handles {
-            view.rebind(source, current.visit.clone());
-        }
+        let owner = current.visit.clone();
         self.processes = Some(process.list);
-        self.process_inspection = process.inspector;
-        self.handles = process.handles;
+        self.restore_shared_process_tool(process.tool, source, owner);
     }
 }
 

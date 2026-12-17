@@ -718,17 +718,12 @@ async fn native_ssh_health_keeps_shared_timers() {
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "keeps inspected units and their filtered dependency path across shared SSH shells"]
-async fn native_ssh_health_keeps_shared_service_dependencies() {
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let (Source::Ssh(ssh), remote, _, server) =
-        fixture_counting_accepts(false, 2, accepted.clone()).await
-    else {
-        unreachable!()
-    };
-    let root = remote.path();
+fn prepare_shared_service_fixture(root: &Path, process: &str) {
     capture_process_fixture(root);
+    let details = format!(
+        "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n\
+         LoadState=loaded\nDescription=Background worker\nActiveState=active\n{process}"
+    );
     for (name, value) in [
         ("services-mode", "ok"),
         ("services-trace", ""),
@@ -742,13 +737,7 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
                 "worker@demo.service enabled enabled\nend\n",
             ),
         ),
-        (
-            "service-details-output",
-            concat!(
-                "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
-                "LoadState=loaded\nDescription=Background worker\nActiveState=active\n",
-            ),
-        ),
+        ("service-details-output", details.as_str()),
         (
             "service-dependencies-output",
             concat!(
@@ -763,6 +752,74 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps systemd main process views and watches across sibling SSH shells"]
+async fn native_ssh_health_keeps_shared_service_process() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_shared_service_fixture(
+        root,
+        "MainPID=42\nInvocationID=0123456789abcdef0123456789abcdef\n",
+    );
+    fixture_process_handles(root);
+    fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("service-main-process-mode"), "ok").unwrap();
+    fs::write(root.join("process-memory-mode"), "full").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui(
+        "ssh-health-shared-service-process-ui.ps1",
+        &ssh,
+        state.path(),
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let trace = fs::read_to_string(root.join("services-trace")).unwrap();
+    let kinds: Vec<_> = trace
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "services",
+            "details",
+            "main-process",
+            "services",
+            "details",
+            "main-process",
+            "services",
+            "details",
+            "main-process",
+            "services",
+        ],
+        "{trace}"
+    );
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 3);
+    for shell in pty.lines().take(2) {
+        assert_handle_channels(root, shell, 1);
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps inspected units and their filtered dependency path across shared SSH shells"]
+async fn native_ssh_health_keeps_shared_service_dependencies() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_shared_service_fixture(root, "");
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);

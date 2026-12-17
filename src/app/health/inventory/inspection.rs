@@ -129,8 +129,8 @@ impl Inspection {
         matches!(self.view, Section::Details)
     }
 
-    // Plain service details and the chain of dependency lists are read-only
-    // snapshots. Process handles, run comparisons and edits have pane owners.
+    // Only completed read-only views can move. The panel checks a process
+    // tool against both the previous owner and the new visit.
     pub(super) fn prepare_service_for_sibling(&mut self) -> bool {
         let (InventoryTarget::Service(_), Some(Details::Service(details))) =
             (&self.target, &self.details)
@@ -142,6 +142,13 @@ impl Inspection {
         }
         match &mut self.view {
             Section::Details => {}
+            Section::Process(process)
+                if !process.requested
+                    && matches!(process.result, Some(Ok(_)))
+                    && details.main_process().as_ref() == Some(&process.target) =>
+            {
+                process.visit = Arc::new(());
+            }
             Section::Dependencies(picker) => {
                 if !picker.prepare_for_sibling(&details.unit) {
                     return false;
@@ -602,6 +609,13 @@ impl Inspection {
             return None;
         }
         process.result.as_ref()?.as_ref().ok()?.files_directory()
+    }
+
+    pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
+        let Section::Process(process) = &self.view else {
+            return None;
+        };
+        Some(process.visit.clone())
     }
 
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {

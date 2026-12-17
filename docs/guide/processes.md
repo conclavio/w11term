@@ -18,7 +18,7 @@ Process details and systemd main-process details group their tools in one row be
 
 From **Processes** or a CPU or memory ranking, choose the link under **Parent PID** to inspect the process that started a worker or currently supervises it. The parent can be outside your filter. The link appears when the loaded details and the latest SSH sample agree on the parent, and the parent is in that sample. w11term checks its start time again on SSH. You can follow up to 32 levels. **Back to PID** restores each earlier snapshot without fetching it again. Use **Refresh process details** to check the current state.
 
-When you open a process from **Processes** or a CPU or memory ranking, you can switch between shells sharing that SSH connection and keep the same process on screen. Completed memory, thread, I/O and open-file readings stay in place, including filters and pinned handle comparisons. Running watches continue on their usual schedule and paused charts stay paused. An interrupted sample can leave a gap. A separate login starts with its own process list, even on the same host.
+When you open a process from **Processes**, a CPU or memory ranking, or a [systemd service](services.md), you can switch between shells sharing that SSH connection and keep the same process on screen. Completed memory, thread, I/O and open-file readings stay in place, including filters and pinned handle comparisons. Running watches continue on their usual schedule and paused charts stay paused. An interrupted sample can leave a gap. A separate login starts with its own list, even on the same host.
 
 ## Memory and cgroup limits
 

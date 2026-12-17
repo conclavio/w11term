@@ -21,6 +21,8 @@ Choose **Open unit file in Files** to preview the reported main unit file over S
 
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 
+Once the main process loads, you can switch shells on that SSH connection while inspecting [memory, threads, storage I/O or open handles](processes.md). The inspector keeps its last reading, filters and watch state. **Back to process details** returns to the same PID, then **Back to service details** returns to the unit. A pending or failed main process lookup does not transfer.
+
 Choose **Journal for this invocation** to see entries from the selected service run. Follow, refresh, and time-range queries keep the displayed invocation ID, even if the service starts again. Saved snapshots include the unit and invocation ID. **Back to service details** restores the inspection you opened it from.
 
 Use `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover recent invocation IDs without opening SSH Health. Pass a returned ID and connection generation to `ssh-health-log` to capture that run. [Service run discovery](../control/services.md#list-systemd-service-runs)

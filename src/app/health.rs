@@ -242,9 +242,16 @@ struct Rankings {
 }
 
 enum SharedView {
-    Inventory(inventory::SharedView),
+    Inventory(inventory::SharedView, Option<SharedProcessTool>),
     Process(Box<process_list::details::SharedProcess>),
     Disk(Box<disk::SharedDisk>),
+}
+
+// Both the process list and a systemd service can own the same inspectors.
+// Only transfer a completed child bound to the current visit and process.
+enum SharedProcessTool {
+    Inspector(Box<process_inspection::Browser>),
+    Handles(Box<process_handles::Browser>),
 }
 
 #[derive(Default)]
@@ -414,14 +421,59 @@ impl Panel {
         self.baseline_error = None;
     }
 
+    fn take_shared_process_tool(&mut self) -> Option<SharedProcessTool> {
+        if let Some(view) = self
+            .process_inspection
+            .take()
+            .filter(|view| view.matches_live(self))
+        {
+            return view
+                .prepare_for_sibling()
+                .map(Box::new)
+                .map(SharedProcessTool::Inspector);
+        }
+        self.handles
+            .take()
+            .filter(|view| view.matches_live(self))
+            .and_then(process_handles::Browser::prepare_for_sibling)
+            .map(Box::new)
+            .map(SharedProcessTool::Handles)
+    }
+
+    fn restore_shared_process_tool(
+        &mut self,
+        tool: Option<SharedProcessTool>,
+        source: Connection,
+        owner: Arc<()>,
+    ) {
+        match tool {
+            Some(SharedProcessTool::Inspector(mut view)) => {
+                view.rebind(source, owner);
+                if view.matches_live(self) {
+                    self.process_inspection = Some(*view);
+                }
+            }
+            Some(SharedProcessTool::Handles(mut view)) => {
+                view.rebind(source, owner);
+                if view.matches_live(self) {
+                    self.handles = Some(*view);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn take_shared_view(&mut self) -> Option<SharedView> {
-        if let Some(inventory) = &mut self.inventory {
+        if self.inventory.is_some() {
             // A change finishes on its original pane. Let a sibling load
             // fresh inventory instead of keeping the pre-change details.
             if self.inventory_control.busy() {
                 return None;
             }
-            return inventory.take_shared_view().map(SharedView::Inventory);
+            // Verify the old owner before the inventory renews its visit.
+            let child = self.take_shared_process_tool();
+            let view = self.inventory.as_mut()?.take_shared_view()?;
+            return Some(SharedView::Inventory(view, child));
         }
         if self.processes.is_some() {
             return self.take_shared_process().map(SharedView::Process);
@@ -440,8 +492,13 @@ impl Panel {
             }
             self.reset_pane(Some(connection), Some(endpoint));
             match view {
-                Some(SharedView::Inventory(view)) if let Some(browser) = &mut self.inventory => {
+                Some(SharedView::Inventory(view, child))
+                    if let Some(browser) = &mut self.inventory =>
+                {
                     browser.restore_shared_view(view);
+                    if let Some(owner) = browser.main_process_visit() {
+                        self.restore_shared_process_tool(child, connection, owner);
+                    }
                 }
                 Some(SharedView::Process(process))
                     if self.inventory.is_none() && self.processes.is_some() =>
