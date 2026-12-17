@@ -129,6 +129,30 @@ impl Inspection {
         matches!(self.view, Section::Details)
     }
 
+    // Plain service details and the chain of dependency lists are read-only
+    // snapshots. Process handles, run comparisons and edits have pane owners.
+    pub(super) fn prepare_service_for_sibling(&mut self) -> bool {
+        let (InventoryTarget::Service(_), Some(Details::Service(details))) =
+            (&self.target, &self.details)
+        else {
+            return false;
+        };
+        if self.requested || self.error.is_some() {
+            return false;
+        }
+        match &mut self.view {
+            Section::Details => {}
+            Section::Dependencies(picker) => {
+                if !picker.prepare_for_sibling(&details.unit) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
     pub(super) fn prepare_for_sibling(&mut self, pending: Option<&Request>) -> bool {
         let (InventoryTarget::Container(id), Some(Details::Container(_))) =
             (&self.target, &self.details)

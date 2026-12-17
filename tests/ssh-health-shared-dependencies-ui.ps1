@@ -1,0 +1,60 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$canonical = "Canonical unit $([char]0xb7) worker@canonical.service"
+
+function Wait-Dependency {
+    $null = Wait-Until 'the original dependency filter and the related service' {
+        $field = Find-Element 'Filter service dependencies' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'requires' -and
+            (Find-Element '1 of 2 related units') -and
+            (Find-Element 'Inspect related service cache.service' $button)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $first = (Control @('list')).sessions[0].id
+    $generation = (Control @('wait-ssh-connected','--pane',"$first",'--timeout','15')).connection_generation
+    Run-Palette 'SSH Health'
+    Click 'Systemd services'
+    $null = Wait-Until 'both units loaded' { Find-Element '2 of 2 services' }
+    Set-Field 'Filter systemd services' 'worker'
+    Click 'Inspect service worker@demo.service'
+    $null = Wait-Until 'the inspected alias resolves to the expected service' { Find-Element $canonical }
+    Click 'Dependencies'
+    $null = Wait-Until 'both dependencies loaded' { Find-Element '2 of 2 related units' }
+    Set-Field 'Filter service dependencies' 'requires'
+    Wait-Dependency
+
+    $peer = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    Wait-Focus $peer
+    Wait-Dependency
+    Click 'Inspect related service cache.service'
+    $null = Wait-Until 'the related service is visible' { Find-Element 'Fixture cache service' }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    $null = Wait-Until 'the related service stays selected' { Find-Element 'Fixture cache service' }
+    Click 'Back to dependencies'
+    Wait-Dependency
+    Click 'Back to service details'
+    $null = Wait-Until 'the parent unit is still selected' { Find-Element $canonical }
+    Click 'Back to services'
+    $null = Wait-Until 'back refreshes the list with the original search' { Find-Element '1 of 2 services' }
+    Click 'Inspect service worker@demo.service'
+    $null = Wait-Until 'the parent service is loaded again' { Find-Element $canonical }
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    Wait-Focus $other
+    $null = Wait-Until 'a separate login starts in its own service list' {
+        (Find-Element '2 of 2 services') -and !(Find-Element $canonical)
+    }
+} finally {
+    Close-FixtureApp $app
+}

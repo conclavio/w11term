@@ -11,7 +11,10 @@ pub(in crate::app::health) struct SharedView {
 enum Content {
     Log(Box<SharedLog>),
     Activity(Box<docker_activity::History>),
-    Container(Box<inspection::Inspection>),
+    Inspection {
+        current: Box<inspection::Inspection>,
+        path: Vec<inspection::Inspection>,
+    },
 }
 
 struct SharedLog {
@@ -68,22 +71,35 @@ impl Browser {
             return None;
         }
         let content = if self.inspection.is_some() {
-            // Only an inspector opened directly from a container list can
-            // return to that list without carrying a pane-specific parent.
-            if self.kind != Kind::Docker
-                || !self.listing()
-                || !self.inspection_path.is_empty()
-                || self.shows_compose_index()
-                || self.shows_compose_services()
-                || !self
-                    .inspection
-                    .as_mut()?
-                    .prepare_for_sibling(self.pending.as_ref().map(|pending| &pending.request))
-            {
+            if !self.listing() || self.timers.is_some() {
+                return None;
+            }
+            let ready = match self.kind {
+                Kind::Docker => {
+                    self.inspection_path.is_empty()
+                        && !self.shows_compose_index()
+                        && !self.shows_compose_services()
+                        && self.inspection.as_mut()?.prepare_for_sibling(
+                            self.pending.as_ref().map(|pending| &pending.request),
+                        )
+                }
+                Kind::Systemd => {
+                    !self.pending()
+                        && self.inspection.as_mut()?.prepare_service_for_sibling()
+                        && self
+                            .inspection_path
+                            .iter_mut()
+                            .all(inspection::Inspection::prepare_service_for_sibling)
+                }
+            };
+            if !ready {
                 return None;
             }
             self.pending = None;
-            Content::Container(Box::new(self.inspection.take()?))
+            Content::Inspection {
+                current: Box::new(self.inspection.take()?),
+                path: std::mem::take(&mut self.inspection_path),
+            }
         } else if self.pending() {
             return None;
         } else if let Some(activity) = &self.docker_activity {
@@ -139,8 +155,9 @@ impl Browser {
             self.page = location.page;
         }
         match view.content {
-            Content::Container(inspection) => {
-                self.inspection = Some(*inspection);
+            Content::Inspection { current, path } => {
+                self.inspection = Some(*current);
+                self.inspection_path = path;
             }
             Content::Log(log) => {
                 self.loaded_filter = log.selected.0.journal_filter().cloned().unwrap_or_default();

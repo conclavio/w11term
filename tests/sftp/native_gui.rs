@@ -638,6 +638,77 @@ const SERVICE_FILTER_FIXTURE: &str = concat!(
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps inspected units and their filtered dependency path across shared SSH shells"]
+async fn native_ssh_health_keeps_shared_service_dependencies() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    for (name, value) in [
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        ("service-details-mode", "ok"),
+        (
+            "services-output",
+            concat!(
+                "w11term-systemd-services-v1\nloaded\n",
+                "worker@demo.service loaded active running Demo worker\n",
+                "cache.service loaded active running Local cache\ninstalled\n",
+                "worker@demo.service enabled enabled\nend\n",
+            ),
+        ),
+        (
+            "service-details-output",
+            concat!(
+                "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+                "LoadState=loaded\nDescription=Background worker\nActiveState=active\n",
+            ),
+        ),
+        (
+            "service-dependencies-output",
+            concat!(
+                "Id=worker@canonical.service\nLoadState=loaded\n",
+                "Requires=cache.service\nAfter=network.target cache.service\n",
+            ),
+        ),
+        (
+            "related-service-details-output",
+            "Id=cache.service\nLoadState=loaded\nActiveState=active\nDescription=Fixture cache service\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let requests = fs::read_to_string(root.join("services-trace")).unwrap();
+    let kinds: Vec<_> = requests
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    // No implicit reads while moving from shell to shell. Back refreshes
+    // the list, and a separate login needs its own inventory.
+    assert_eq!(
+        kinds,
+        [
+            "services",
+            "details",
+            "dependencies",
+            "related-details",
+            "services",
+            "details",
+            "services"
+        ],
+        "{requests}"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks live Health history and inventory filters on shared and independent SSH shells"]
 async fn native_ssh_health_follows_shared_shells_only() {
     let accepted = Arc::new(AtomicUsize::new(0));
