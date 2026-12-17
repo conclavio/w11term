@@ -141,7 +141,9 @@ function Wait-LaunchedDraft {
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
+    $local = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $returnLink = "Return to CPU profile source pane $remote"
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'CPU flame graph'
@@ -195,6 +197,23 @@ try {
     $null = Wait-Until 'raw perf recording transfer acknowledged' {
         Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.'
     }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'PowerShell cannot record but offers the reviewed command source' {
+        $record = Find-Element 'Record CPU profile' $button
+        $link = Find-Element $returnLink
+        if ($record -and !$record.Current.IsEnabled -and $link -and $link.Current.IsEnabled) { $link }
+    })
+    Wait-Focus $remote
+    $null = Wait-Until 'return keeps approval for the exact executable and arguments' {
+        $record = Find-Element 'Record CPU profile' $button
+        $record -and $record.Current.IsEnabled -and !(Find-Element $returnLink) -and
+            (Find-Element 'Executable "/tmp/work space/cpu worker"') -and
+            (Find-Element 'Arguments ["one arg","it''s $literal","","--child"]')
+    }
+    $null = Wait-CheckBox 'Keep raw perf recording' On
+    $null = Wait-CheckBox $autoReport On
+    if ([IO.File]::Exists($marker)) { throw 'Returning to the command source started the workload' }
     Save-CpuSettings $draftSettings
     Click-LaunchButton ('Load settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open CPU capture settings'
@@ -205,6 +224,14 @@ try {
     $null = Wait-Until 'load the saved command settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'command settings loaded' { Find-Element 'Loaded CPU capture settings' }
     Wait-LaunchedDraft
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'portable command settings have no previous source pane' {
+        $review = Find-Element 'Review CPU profile' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element $returnLink)
+    }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
     Click-LaunchButton 'Review CPU profile'
     $null = Wait-Until 'fresh review restores recording approval and keeps the raw choice' {
         (Find-Element 'Record CPU profile' $button) -and

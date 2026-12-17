@@ -12,8 +12,10 @@ pub(super) use capture_clock::progress as capture_progress;
 mod files;
 pub(super) mod install;
 mod search;
+mod source;
 mod tools;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
+pub(super) use source::SourceLink;
 
 pub(super) const LABEL: &str = "Diagnostics overview";
 

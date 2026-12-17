@@ -51,7 +51,7 @@ pub enum Action {
     Open,
     Close,
     NewCapture,
-    ReturnToSource(flame_graph::Connection, u64),
+    ReturnToSource(diagnostics::SourceLink),
     EditReview,
     Edit(Field, String),
     ListInterfaces,
@@ -671,11 +671,11 @@ impl Panel {
         if self.comparison.is_some() || self.pending.is_some() || self.discovery.is_some() {
             return None;
         }
-        let source = self.review.as_ref().map(Review::source).or_else(|| {
-            self.health_source
-                .filter(|_| self.status.is_none())
-                .map(|s| s.connection)
-        })?;
+        let source = self
+            .review
+            .as_ref()
+            .map(Review::source)
+            .or_else(|| self.health_source.map(|s| s.connection))?;
         (active != Some(source)).then_some(source)
     }
 
@@ -1348,19 +1348,12 @@ impl Panel {
         } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
         } else if let Some(source) = self.source_away_from(active) {
-            if app.capture_source_tab(source).is_some() {
-                let epoch = app.selection_epoch;
-                let pane = source.pane;
-                bar.push(KeyedView::new(
-                    "capture-source",
-                    HyperlinkButton::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .automation_name(format!("Return to packet capture source pane {pane}"))
-                        .on_click(
-                            ctx.callback(move |_| message(Action::ReturnToSource(source, epoch))),
-                        )
-                        .content(format!("Return to source pane {pane}")),
-                ));
+            if let Some(link) =
+                diagnostics::SourceLink::view(app, source, "packet capture", ctx, |link| {
+                    message(Action::ReturnToSource(link))
+                })
+            {
+                bar.push(link);
             } else {
                 let hint = if self.is_socket_capture() {
                     "The original SSH session ended. Select the socket again in Health or start a new capture."
@@ -1806,32 +1799,13 @@ impl TerminalApp {
             .filter(|offer| offer.source == active)
     }
 
-    fn capture_source_tab(&self, source: flame_graph::Connection) -> Option<TabId> {
-        let tab = self.tab_for_pane(source.pane)?;
-        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
-            return None;
-        };
-        (live.session.health_connection_generation()? == source.generation).then_some(tab)
-    }
-
     fn packet_capture_input(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
         match action {
-            Action::ReturnToSource(source, epoch) => {
-                // A delayed click must still refer to this draft and live SSH session.
-                if epoch == self.selection_epoch
-                    && panel.source_away_from(active) == Some(source)
-                    && self.picker.is_none()
-                    && self.switcher.is_none()
-                    && self.can_open_window_dialog()
-                    && let Some(tab) = self.capture_source_tab(source)
-                    && self.tabs.active_id() != Some(tab)
-                    && self.tabs.select(tab)
-                {
-                    self.sync_selection(ctx);
-                    self.activate(ctx);
-                }
+            Action::ReturnToSource(link) => {
+                let current = panel.source_away_from(active);
+                link.follow(self, current, ctx);
             }
             Action::EditReview => {
                 panel.review = None;
@@ -2802,6 +2776,26 @@ fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packet_status_message_keeps_the_route_to_the_source() {
+        let connection = flame_graph::Connection {
+            pane: 2,
+            generation: 3,
+        };
+        let mut panel = Panel {
+            health_source: Some(HealthSource {
+                connection,
+                scope: None,
+            }),
+            status: Some("Saved packet capture settings".into()),
+            ..Panel::default()
+        };
+        assert!(panel.source_away_from(None) == Some(connection));
+        assert!(panel.source_away_from(Some(connection)).is_none());
+        panel.begin("Reviewing");
+        assert!(panel.source_away_from(None).is_none());
+    }
 
     #[test]
     fn wireshark_search_rechecks_standard_locations_after_installation() {

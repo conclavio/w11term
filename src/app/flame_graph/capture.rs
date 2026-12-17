@@ -24,6 +24,7 @@ pub struct Connection {
 
 pub enum Action {
     Open,
+    ReturnToSource(diagnostics::SourceLink),
     Repeat,
     RepeatReport,
     Settings(settings::Choice),
@@ -319,12 +320,25 @@ impl Form {
         }
     }
 
-    fn available(&self, active: Option<Connection>) -> bool {
-        let source = self
-            .source
+    fn process_source(&self) -> Option<Connection> {
+        self.source
             .map(|(connection, _)| connection)
-            .or(self.expected_process.map(|(connection, _)| connection));
-        active.is_some() && (source.is_none() || source == active)
+            .or(self.expected_process.map(|(connection, _)| connection))
+    }
+
+    fn available(&self, active: Option<Connection>) -> bool {
+        active.is_some()
+            && self
+                .process_source()
+                .is_none_or(|source| Some(source) == active)
+    }
+
+    fn return_source(&self, active: Option<Connection>) -> Option<Connection> {
+        self.review
+            .as_ref()
+            .map(|review| review.connection)
+            .or_else(|| self.process_source())
+            .filter(|source| Some(*source) != active)
     }
 
     pub fn fields(
@@ -501,18 +515,27 @@ impl Form {
                 ));
             }
         }
-        if idle && !available {
+        if idle && let Some(source) = self.return_source(active) {
+            if let Some(link) =
+                diagnostics::SourceLink::view(app, source, "CPU profile", ctx, |link| {
+                    send(Action::ReturnToSource(link))
+                })
+            {
+                bar.push(link);
+            } else {
+                let hint = if self.source.is_some() {
+                    "The original SSH session ended. Select a process from a new Health sample or triage report."
+                } else if self.expected_process.is_some() {
+                    "The original SSH session ended. Clear the PID to choose another process, or enter a new PID."
+                } else {
+                    "The original SSH session ended. Review the target on a connected SSH pane."
+                };
+                bar.push(text("source-ended", hint));
+            }
+        } else if idle && !available {
             bar.push(text(
                 "connection-needed",
-                if self.health_start_ticks().is_some() {
-                    "Return to the SSH connection where you selected the process."
-                } else if self.source.is_some() {
-                    "Return to the SSH connection that collected this triage report."
-                } else if self.expected_process.is_some() {
-                    "Return to the original SSH connection or enter a PID for the selected pane."
-                } else {
-                    "Select a connected Linux SSH pane."
-                },
+                "Select a connected Linux SSH pane.",
             ));
         }
         if idle
@@ -557,12 +580,6 @@ impl Form {
                     "Saves a .perf.data file next to the folded profile. The transfer can take up to {} additional seconds.",
                     w11term::ssh::PERF_DATA_TRANSFER_SECONDS,
                 )));
-            }
-            if idle && available && !ready {
-                bar.push(text(
-                    "review-stale",
-                    "Return to the reviewed SSH connection or review the target again.",
-                ));
             }
         }
         fields.append(&mut controls);
@@ -744,6 +761,14 @@ impl TerminalApp {
             return;
         }
         match action {
+            Action::ReturnToSource(link) => {
+                if self.flame_graph.open
+                    && let Some(form) = &self.flame_graph.capture
+                {
+                    let current = form.return_source(self.profile_connection());
+                    link.follow(self, current, ctx);
+                }
+            }
             Action::Open => {
                 self.flame_graph.status = None;
                 self.flame_graph.capture = Some(Form::new());
@@ -1170,6 +1195,33 @@ mod tests {
             }),
         );
         (form, review)
+    }
+
+    #[test]
+    fn cpu_return_tracks_process_and_review_without_pinning_manual_input() {
+        let (mut form, review) = process_draft();
+        let source = review.connection;
+        let other = Some(Connection {
+            pane: source.pane + 1,
+            ..source
+        });
+        assert!(form.return_source(None) == Some(source));
+        assert!(form.return_source(Some(source)).is_none());
+        assert!(!form.available(other));
+        form.source = None;
+        assert!(form.return_source(other) == Some(source));
+        assert!(!form.available(other));
+        form.expected_process = None;
+        assert!(form.return_source(other).is_none());
+        form.reviewed(review);
+        assert!(form.return_source(other) == Some(source));
+        assert!(form.available(other));
+        let reconnected = Some(Connection {
+            generation: source.generation + 1,
+            ..source
+        });
+        assert!(form.return_source(reconnected) == Some(source));
+        assert!(form.return_source(Some(source)).is_none());
     }
 
     #[test]
