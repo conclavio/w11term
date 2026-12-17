@@ -118,6 +118,36 @@ def dead(pid):
         return True
 
 
+def changing_state_leader():
+    # Exercise the supervisor's exact leader check without starting a tracer
+    # per sample. Switching between sleep and running changes the byte offset
+    # of Tgid in /proc/PID/status while the identity stays the same.
+    check = re.search(r"^is_process_leader\(\) \{.*?^\}", SCRIPT, re.M | re.S)[0]
+    workload = """
+import time
+end = time.monotonic() + 30
+print('ready', flush=True)
+while time.monotonic() < end:
+    wake = time.monotonic() + .00015
+    while time.monotonic() < wake:
+        pass
+    time.sleep(.00025)
+"""
+    with subprocess.Popen([sys.executable, "-c", workload], stdout=subprocess.PIPE) as target:
+        try:
+            assert read_line(target) == "ready"
+            subprocess.run([
+                "/bin/bash", "-c",
+                "set -euo pipefail\n" + check +
+                '\nfor ((i=0; i<2500; ++i)); do is_process_leader "$1" || exit 1; done',
+                "leader-check", str(target.pid),
+            ], check=True, timeout=20)
+            assert target.poll() is None
+        finally:
+            target.terminate()
+            target.wait(timeout=5)
+
+
 def thread_smoke():
     # Give the worker and its leader unmistakably different syscall streams.
     workload = """
@@ -172,6 +202,24 @@ loop("/proc/self/cmdline")
                                                    job=uuid.uuid4().hex, plan=(*plan[:2], changed)),
                                            capture_output=True, timeout=5)
                     assert stale.returncode == 2 and detached()
+                if task == tid:
+                    # Simulate losing access or observing a different identity
+                    # only at the last check, after the plan already matched.
+                    checkpoint = "if ! observed=$(process_identity); then"
+                    assert SCRIPT.count(checkpoint) == 1
+                    for change, expected in (
+                        ("task=/proc/0", b"Could not recheck"),
+                        ("identity=stale", b"changed before attach"),
+                    ):
+                        job = uuid.uuid4().hex
+                        cmd = command("capture-thread", "", pid, args, job=job, plan=plan, seconds=1)
+                        cmd[2] = SCRIPT.replace(checkpoint, change + "\n" + checkpoint)
+                        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE) as rejected:
+                            assert rejected.wait(timeout=6) == 2
+                            out, err = rejected.communicate()
+                            assert not out and expected in err, err
+                        assert detached() and not Path(f"/tmp/w11term-strace-{job}").exists()
                 job = uuid.uuid4().hex
                 work = Path(f"/tmp/w11term-strace-{job}")
                 cmd = command("capture" + suffix, "", pid, args, job=job, plan=plan, seconds=1)
@@ -342,6 +390,7 @@ else:
 
 if __name__ == "__main__":
     missing_strace()
+    changing_state_leader()
     smoke()
     attach_smoke()
     thread_smoke()

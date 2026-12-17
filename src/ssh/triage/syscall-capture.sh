@@ -30,16 +30,27 @@ start_ticks() {
     [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
     printf '%s' "${fields[19]}"
 }
+is_process_leader() {
+    local status field value
+    # A line-by-line read directly from procfs can seek back into a newly
+    # generated status. The preceding State line changes length as the task
+    # runs or sleeps, moving Tgid across that offset. Parse one snapshot.
+    status=$(<"/proc/$1/status") || return 1
+    while read -r field value; do
+        if [[ $field == Tgid: ]]; then
+            [[ $value == "$1" ]]
+            return
+        fi
+    done <<< "$status"
+    return 1
+}
 process_identity() {
-    local process thread field value
+    local process thread
     process=$(start_ticks "/proc/$pid") || return 1
     if [[ -n $tid ]]; then
         # Linux also exposes /proc/<non-leader-tid>/task. Require the
         # selected process to be the thread-group leader.
-        while read -r field value; do
-            [[ $field == Tgid: ]] && break
-        done < "/proc/$pid/status" || return 1
-        [[ $field == Tgid: && $value == "$pid" ]] || return 1
+        is_process_leader "$pid" || return 1
         thread=$(start_ticks "$task") || return 1
         printf '%s:thread:%s:%s:' "$process" "$tid" "$thread"
     else
@@ -154,9 +165,14 @@ exec 5>&-
     exec 6<&- 7>&- 8<&- 9<&-
     umask "$workload_umask"
     ulimit -c 0
-    if [[ -n $pid && $(process_identity) != "$identity" ]]; then
-        : > "$work/changed"
-        exit 2
+    if [[ -n $pid ]]; then
+        if ! observed=$(process_identity); then
+            : > "$work/unavailable"
+            exit 2
+        elif [[ $observed != "$identity" ]]; then
+            : > "$work/changed"
+            exit 2
+        fi
     fi
     exec timeout -k 2s "${seconds}s" /bin/bash -c '
         work=$1; shift
@@ -211,7 +227,9 @@ wait "$sink"
 sink=
 [[ ! -e $work/disconnected ]] || exit 1
 exit_code=-
-if [[ -e $work/changed ]]; then
+if [[ -e $work/unavailable ]]; then
+    fail 'Could not recheck the reviewed process or thread before attach.'
+elif [[ -e $work/changed ]]; then
     [[ -z $tid ]] || fail 'The reviewed process or thread changed before attach.'
     fail 'The reviewed process changed before attach.'
 elif [[ -s $work/excess ]]; then
