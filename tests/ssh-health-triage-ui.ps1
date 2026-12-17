@@ -91,6 +91,23 @@ try {
 
     # A fresh review must neither retarget itself nor displace the last completed report.
     Open-HealthTriage
+    $reviewLink = "Return to triage review source pane $remote"
+    [IO.File]::WriteAllText($command, 'waiting for triage approval')
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'the Health preview can return to its original SSH pane' {
+        $run = Find-Element 'Run triage' $button
+        if ($run -and !$run.Current.IsEnabled) { Find-Element $reviewLink }
+    })
+    Wait-Focus $remote
+    $null = Wait-Until 'the original Health review is ready without starting a new collection' {
+        $run = Find-Element 'Run triage' $button
+        $run -and $run.Current.IsEnabled -and (Find-Element $endpoint) -and
+            !(Find-Element $reviewLink) -and !(Find-Element 'Triage samples')
+    }
+    Click $back
+    Wait-HealthHistory
+    Open-HealthTriage
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Wait-Until 'the SSH review cannot run from PowerShell' {
@@ -102,6 +119,9 @@ try {
     Click 'Open Linux performance triage activity'
     Wait-Report
     Wait-Focus $local
+    if ([IO.File]::ReadAllText($command) -cne 'waiting for triage approval') {
+        throw 'Returning to the Health review or restoring its previous report started triage'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

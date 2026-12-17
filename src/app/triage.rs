@@ -73,6 +73,7 @@ pub enum Action {
     LookupReady(Arc<()>, NonZeroU32, trace::Destination, Result<u64, String>),
     ReturnFromTrace(TabId),
     ReturnToSource(Weak<TriageReport>, u64),
+    ReturnToReview(Weak<TriagePlan>, diagnostics::SourceLink),
     OpenRouter,
     OpenRouterComparison,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -256,6 +257,13 @@ impl Panel {
         self.begin_health_review(Review::new(pane, target));
     }
 
+    pub(super) fn health_review_source(&self) -> Option<Connection> {
+        let Content::Review(review) = self.content.as_ref()? else {
+            return None;
+        };
+        (self.open && self.before_health_review.is_some()).then_some(review.connection)
+    }
+
     fn begin_health_review(&mut self, review: Review) {
         let previous = std::mem::take(self);
         self.original_timestamps = previous.original_timestamps;
@@ -403,6 +411,11 @@ impl Panel {
         source: Connection,
         plan: &Arc<TriagePlan>,
     ) -> Option<&mut Review> {
+        self.review_owner(plan)
+            .filter(|review| source == review.connection)
+    }
+
+    fn review_owner(&mut self, plan: &Arc<TriagePlan>) -> Option<&mut Review> {
         if !self.open || self.pending.is_some() || self.comparison.is_some() {
             return None;
         }
@@ -411,18 +424,18 @@ impl Panel {
             | (None, Some(Content::Review(review))) => review,
             _ => return None,
         };
-        (source == review.connection && Arc::ptr_eq(&review.plan, plan)).then_some(review)
+        Arc::ptr_eq(&review.plan, plan).then_some(review)
     }
 
     fn view(
         &self,
-        active: Option<Connection>,
+        app: &TerminalApp,
         export_idle: bool,
         attachments: (View, Option<View>),
         tool_help: Option<KeyedView>,
-        source_link: Option<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let active = app.profile_connection();
         let idle = self.pending.is_none();
         if let Some((report, index, _)) = self.report_selection()
             && let Some(source) = &self.source
@@ -517,6 +530,26 @@ impl Panel {
                 let ready = active == Some(review.connection);
                 let plan = &review.plan;
                 let repeating = self.repeat.is_some();
+                if idle && !ready {
+                    let owner = Arc::downgrade(plan);
+                    if let Some(link) = diagnostics::SourceLink::view(
+                        app,
+                        review.connection,
+                        "triage review",
+                        ctx,
+                        move |link| message(Action::ReturnToReview(owner.clone(), link)),
+                    ) {
+                        fields.push(link);
+                    } else {
+                        fields.push(detail("source-ended", if repeating {
+                            "The reviewed SSH session ended. Cancel the repeat and review a connected pane."
+                        } else if self.before_health_review.is_some() {
+                            "The reviewed SSH session ended. Go back and open a new review from SSH Health."
+                        } else {
+                            "The reviewed SSH session ended. Review a connected SSH pane."
+                        }));
+                    }
+                }
                 if repeating && let Some(Content::Report { report, path }) = &self.content {
                     let name = path.as_ref().and_then(|path| path.file_name()).map_or_else(
                         || "Current collection".into(),
@@ -623,19 +656,9 @@ impl Panel {
                             .join("\n"),
                     ),
                 ]);
-                if !ready {
-                    fields.push(detail(
-                        "stale",
-                        if repeating {
-                            "Return to the reviewed SSH connection or cancel and review again."
-                        } else {
-                            "Return to the reviewed SSH connection or review the selected pane."
-                        },
-                    ));
-                }
             }
             (None, Some(Content::Report { report, .. }), None) => {
-                fields.extend(source_link);
+                fields.extend(app.triage_source_link(ctx));
                 fields.push(KeyedView::new(
                     "compare-report",
                     StackPanel::new()
@@ -1127,7 +1150,6 @@ impl TerminalApp {
     }
 
     pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let active = self.profile_connection();
         let width = if self.triage.comparison.is_some() {
             (self.workspace_width() * 0.67).clamp(265.0, 1000.0)
         } else {
@@ -1137,11 +1159,10 @@ impl TerminalApp {
             draft.view(self, ctx)
         } else {
             self.triage.view(
-                active,
+                self,
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
                 self.triage_tool_help(ctx),
-                self.triage_source_link(ctx),
                 ctx,
             )
         };
@@ -1158,6 +1179,16 @@ impl TerminalApp {
     }
 
     pub(super) fn triage_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReturnToReview(owner, link) = action {
+            if let Some(plan) = owner.upgrade() {
+                let current = self
+                    .triage
+                    .review_owner(&plan)
+                    .map(|review| review.connection);
+                link.follow(self, current, ctx);
+            }
+            return;
+        }
         if let Action::ReturnToSource(owner, epoch) = action {
             // Revalidate at click time. A queued link must not redirect the user
             // after a pane switch, a reconnect, or a different report opening.
@@ -1931,8 +1962,10 @@ mod tests {
         panel.begin_health_review(review());
         panel.set_open(true);
         assert!(panel.status.is_none() && panel.original_timestamps);
+        assert!(panel.health_review_source() == Some(source));
         assert!(!panel.can_review_from_health());
         panel.set_open(false);
+        assert!(panel.health_review_source().is_none());
         assert_eq!(panel.status.as_deref(), Some("previous report"));
         panel.begin_health_review(review());
         panel.set_open(true);
@@ -1969,7 +2002,9 @@ mod tests {
             assert!(panel.current_review(other, &original).is_none());
         }
         let larger = preview(256 * 1024);
+        assert!(panel.review_owner(&original).unwrap().connection == source);
         panel.current_review(source, &original).unwrap().plan = larger.clone();
+        assert!(panel.review_owner(&original).is_none());
         assert!(panel.current_review(source, &original).is_none());
         let fresh = preview(16 * 1024);
         panel.current_review(source, &larger).unwrap().plan = fresh.clone();
@@ -1981,5 +2016,6 @@ mod tests {
         panel.open = true;
         panel.pending = Some(Arc::new(()));
         assert!(panel.current_review(source, &fresh).is_none());
+        assert!(panel.review_owner(&fresh).is_none());
     }
 }
