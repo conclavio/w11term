@@ -257,11 +257,17 @@ impl Panel {
         self.begin_health_review(Review::new(pane, target));
     }
 
-    pub(super) fn health_review_source(&self) -> Option<Connection> {
-        let Content::Review(review) = self.content.as_ref()? else {
+    pub(super) fn health_return_source(&self) -> Option<Connection> {
+        if !self.open || self.comparison.is_some() {
             return None;
-        };
-        (self.open && self.before_health_review.is_some()).then_some(review.connection)
+        }
+        // Only the Health panel decides whether it owns this session. Starting
+        // collection drops the previous visit but keeps the running plan.
+        match self.content.as_ref()? {
+            Content::Review(review) => Some(review.connection),
+            Content::Report { .. } => self.profile_source.map(|source| source.connection),
+            _ => None,
+        }
     }
 
     fn begin_health_review(&mut self, review: Review) {
@@ -1962,15 +1968,18 @@ mod tests {
         panel.begin_health_review(review());
         panel.set_open(true);
         assert!(panel.status.is_none() && panel.original_timestamps);
-        assert!(panel.health_review_source() == Some(source));
+        assert!(panel.health_return_source() == Some(source));
         assert!(!panel.can_review_from_health());
         panel.set_open(false);
-        assert!(panel.health_review_source().is_none());
+        assert!(panel.health_return_source().is_none());
         assert_eq!(panel.status.as_deref(), Some("previous report"));
         panel.begin_health_review(review());
         panel.set_open(true);
         let ticket = panel.begin("Collecting");
+        assert!(panel.before_health_review.is_none());
+        assert!(panel.health_return_source() == Some(source));
         panel.set_open(false);
+        assert!(panel.health_return_source().is_none());
         assert_eq!(panel.status.as_deref(), Some("Collecting"));
         assert!(Arc::ptr_eq(panel.pending.as_ref().unwrap(), &ticket));
         assert!(!panel.can_review_from_health());

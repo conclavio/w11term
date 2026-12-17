@@ -26,7 +26,7 @@ In **Services**, combine search with **Running** to exclude stopped units and co
 
 If a graph shows a spike, open **SSH Health options** and choose **Review Linux performance triage…** on the live Overview. Check the endpoint and [sampling commands](../control/triage.md) before choosing **Run triage**. Leaving the preview without running keeps your previous report.
 
-Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. During review you can switch panes and use **Return to source pane** before pressing **Back** to restore Health. **Back** on another pane opens Diagnostics. Reconnecting or switching panes after collection starts ends the return path to Health.
+Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. You can switch panes during review or collection and read the resulting report from another pane. Keep triage open and choose **Return to source pane** in the review or report, then **Back** to restore Health. **Back** on another pane opens Diagnostics. Reconnecting ends the return path.
 
 ## Resize SSH Health
 

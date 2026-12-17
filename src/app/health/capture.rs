@@ -101,10 +101,10 @@ impl TerminalApp {
         let Some(tool) = self.health.capture_return else {
             return;
         };
-        // Switching panes during review leaves Health paused. Back still
+        // Switching panes during a diagnostic leaves Health paused. Back still
         // resumes it only on the original live shell (active_health_capture).
         let review = match tool {
-            Capture::Triage => self.triage.health_review_source(),
+            Capture::Triage => self.triage.health_return_source(),
             Capture::Cpu => self.flame_graph.health_review_source(),
             Capture::Packets => self.packet_capture.health_review_source(),
             Capture::Trace(viewer) => {

@@ -69,8 +69,32 @@ try {
     Wait-HealthHistory
     Open-HealthTriage
     if ([IO.File]::Exists($command)) { throw 'Health started triage before confirmation' }
+    # The fixture releases the supplied report unchanged when Stop arrives.
+    $response = Join-Path $fixture 'triage-response'
+    $stopped = [IO.File]::ReadAllText($response).Replace("`t124`n", "`t143`tstopped`n")
+    [IO.File]::WriteAllText($response, $stopped)
+    [IO.File]::WriteAllText((Join-Path $fixture 'triage-wait-for-stop'), '')
     Click 'Run triage'
+    $null = Wait-Until 'the SSH collection reports progress before switching panes' {
+        (Find-Element '3 of 10 checks finished') -and (Find-Element 'Stop and keep report' $button)
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'the original collection is still running beside PowerShell' {
+        (Find-Element '3 of 10 checks finished') -and (Find-Element 'Stop and keep report' $button).Current.IsEnabled
+    }
+    Click 'Stop and keep report'
     Wait-Report
+    Wait-Focus $local
+    $reportLink = "Return to triage source pane $remote"
+    Invoke-Button (Wait-Until 'a stopped report links to the SSH shell that collected it' {
+        if (Find-Element 'Stopped by request') { Find-Element $reportLink }
+    })
+    Wait-Focus $remote
+    Wait-Report
+    $null = Wait-Until 'the same stopped report is back at its source' {
+        (Find-Element 'Stopped by request') -and !(Find-Element $reportLink)
+    }
 
     Click 'Find in triage report'
     Set-Field 'Search triage output' '40 12 46'
