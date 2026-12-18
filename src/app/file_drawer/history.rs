@@ -9,6 +9,7 @@ const HISTORY_LIMIT: usize = 32;
 pub enum HistoryDirection {
     Back,
     Forward,
+    Jump(usize),
 }
 
 struct Visit {
@@ -62,7 +63,7 @@ impl FileDrawer {
             _ => None,
         };
         let old = self.directory.as_deref()?;
-        if old == path {
+        if old == path && !matches!(direction, Some(HistoryDirection::Jump(_))) {
             // Only the explicit Refresh command should reselect an entry.
             // An edit or deletion can be followed by an unrelated namesake.
             return matches!(navigation, Some(FolderNavigation::Refresh))
@@ -204,6 +205,9 @@ impl FolderHistory {
 
     fn neighbor(&self, direction: HistoryDirection) -> Option<usize> {
         match direction {
+            HistoryDirection::Jump(index) => {
+                (index != self.current && index < self.directories.len()).then_some(index)
+            }
             HistoryDirection::Back => self.current.checked_sub(1),
             HistoryDirection::Forward => {
                 (self.current + 1 < self.directories.len()).then_some(self.current + 1)
@@ -214,6 +218,35 @@ impl FolderHistory {
     pub(super) fn target(&self, direction: HistoryDirection) -> Option<&str> {
         self.neighbor(direction)
             .map(|index| self.directories[index].path.as_str())
+    }
+
+    /// Each history slot is a visit, even when several visits share a path.
+    /// Menu positions are meaningful only on the listing revision that drew them.
+    pub(super) fn destinations(&self, forward: bool) -> Vec<(String, HistoryDirection)> {
+        let verb = if forward { "Forward" } else { "Back" };
+        (1..=self.directories.len())
+            .map_while(|distance| {
+                let index = if forward {
+                    self.current + distance
+                } else {
+                    self.current.checked_sub(distance)?
+                };
+                let visit = self.directories.get(index)?;
+                let path = super::ancestors::display_tail(&visit.path, 46);
+                let mut label = format!("{verb} {distance} · {path}");
+                if let Some(saved) = &visit.position {
+                    if !saved.filter.is_empty() {
+                        let kind = if saved.fuzzy { "Fuzzy" } else { "Filter" };
+                        let filter = super::ancestors::display_tail(&saved.filter, 22);
+                        label.push_str(&format!(" · {kind} {filter}"));
+                    }
+                    if saved.page != 0 {
+                        label.push_str(&format!(" · Page {}", saved.page + 1));
+                    }
+                }
+                Some((label, HistoryDirection::Jump(index)))
+            })
+            .collect()
     }
 
     // Eviction and adjacent redirects both shift the return points. A

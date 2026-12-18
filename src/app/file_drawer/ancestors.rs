@@ -23,14 +23,19 @@ pub(super) fn target(path: &str, levels: usize) -> Option<(&str, &str)> {
         .map(|(_, folder, child)| (folder, child))
 }
 
+pub(super) fn display_tail(value: &str, keep: usize) -> String {
+    let value = w11term::diagnostic_text::approval_text(value);
+    match value.char_indices().rev().nth(keep) {
+        Some((offset, ch)) => format!("…{}", &value[offset + ch.len_utf8()..]),
+        None => value,
+    }
+}
+
 fn choices(path: &str) -> Vec<(usize, String)> {
     parents(path)
         .filter(|(up, folder, _)| *up <= NEAREST || *folder == "/")
         .map(|(up, folder, _)| {
-            let label = match folder.char_indices().rev().nth(58) {
-                Some((offset, _)) => format!("…{}", &folder[offset..]),
-                None => folder.to_owned(),
-            };
+            let label = display_tail(folder, 58);
             (up, format!("Up {up} · {label}"))
         })
         .collect()
@@ -44,13 +49,43 @@ impl FileDrawer {
             .text(folder)
             .text_trimming(TextTrimming::CharacterEllipsis);
         let choices = choices(folder);
-        if choices.is_empty() {
-            return text.tooltip_with(title_tools::below(folder));
-        }
-        let items = choices
+        let mut items = choices
             .iter()
             .map(|(up, label)| MenuItem::item(format!("ancestor-{up}"), label.clone()))
             .collect::<Vec<_>>();
+        let mut history = Vec::new();
+        for forward in [false, true] {
+            let visits = self.history.destinations(forward);
+            if visits.is_empty() {
+                continue;
+            }
+            if history.is_empty() && !items.is_empty() {
+                if items.len() > 7 {
+                    items = vec![MenuItem::submenu("parents", "Parent folders", items)];
+                }
+                items.push(MenuItem::separator("visits"));
+            }
+            const GROUP: usize = 8;
+            let verb = if forward { "Forward" } else { "Back" };
+            for (page, group) in visits.chunks(GROUP).enumerate() {
+                let key = format!("history-{verb}-{page}");
+                let first = page * GROUP + 1;
+                let title = if visits.len() > GROUP {
+                    format!("{verb} {first}–{}", first + group.len() - 1)
+                } else {
+                    format!("{verb} history")
+                };
+                let entries = group
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, _))| MenuItem::item(format!("{key}-{i}"), label.clone()));
+                items.push(MenuItem::submenu(key.clone(), title, entries));
+            }
+            history.extend(visits);
+        }
+        if items.is_empty() {
+            return text.tooltip_with(title_tools::below(folder));
+        }
         let generation = self.generation;
         let revision = self.listing_revision;
         // Keep the complete path as a text element for assistive technology.
@@ -58,7 +93,7 @@ impl FileDrawer {
         Grid::new().children((
             text.margin(Thickness::new(4.0, 0.0, 26.0, 0.0)),
             Button::new()
-                .automation_name("Parent folders")
+                .automation_name("Folder navigation")
                 .style(ButtonStyle::Subtle)
                 .min_width(0.0)
                 .height(30.0)
@@ -67,11 +102,20 @@ impl FileDrawer {
                 .horizontal_content_alignment(HorizontalAlignment::Right)
                 .is_enabled(!self.busy() && generation != 0)
                 .content(TextBlock::new().text("▾").font_size(15.0).tooltip_with(
-                    title_tools::below(format!("{folder}\nJump to a parent folder")),
+                    title_tools::below(format!(
+                        "{folder}\nJump to a parent folder or a previous visit"
+                    )),
                 ))
                 .menu(Menu::new(
                     items,
                     context.callback(move |name: String| {
+                        if let Some((_, direction)) =
+                            history.iter().find(|(label, _)| *label == name)
+                        {
+                            return Message::Files(FileAction::History(
+                                pane, generation, revision, *direction,
+                            ));
+                        }
                         let Some((levels, _)) = choices.iter().find(|(_, label)| *label == name)
                         else {
                             return Message::ControlIdle;

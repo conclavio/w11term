@@ -9044,11 +9044,13 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
             child,
             "/Pilot's $Logs [2026]/year 1 雪/missing",
             parent,
-            child, // Forward while the destination is missing.
-            child, // Retry after the server restores it.
-            child, // Refresh after an independent change on the server.
-            "/",   // One direct jump over the intermediate parent.
-            child, // Back to the exact filtered listing.
+            child,  // Forward while the destination is missing.
+            child,  // Retry after the server restores it.
+            child,  // Refresh after an independent change on the server.
+            "/",    // One direct jump over the intermediate parent.
+            parent, // Jump directly to the original filtered visit.
+            "/",    // Jump forward past the child without dropping it.
+            child,  // Back to the exact filtered listing.
             parent,
             "/",
             parent,

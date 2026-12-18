@@ -6990,6 +6990,46 @@ mod tests {
     }
 
     #[test]
+    fn jumping_to_a_repeated_folder_uses_its_exact_visit_and_keeps_intermediate_stops() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 5,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/srv".into(), listing());
+        files.set_filter_fuzzy(true);
+        files.set_filter("pln".into());
+        files.set_page(1);
+        files.selected = Some("75 plain".into());
+        files.accept_listing(None, "/other".into(), listing());
+        files.accept_listing(None, "/srv".into(), listing());
+        files.set_filter("01 plain".into());
+        files.selected = Some("01 plain".into());
+        let old = files.listing_revision;
+        let destinations = files.history.destinations(false);
+        assert_eq!(destinations[1].0, "Back 2 · /srv · Fuzzy pln · Page 2");
+        let jump = destinations[1].1;
+        assert_eq!(files.history_target(5, old, jump), Some("/srv"));
+        assert_eq!(files.history_target(6, old, jump), None);
+        assert_eq!(files.history_target(5, old, Jump(2)), None);
+        assert_eq!(files.history_target(5, old, Jump(usize::MAX)), None);
+        files.accept_listing(Some(jump), "/srv".into(), listing());
+        assert_eq!(files.selected.as_deref(), Some("75 plain"));
+        assert_eq!(files.page, 1);
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.history_target(5, old, jump), None);
+        assert_eq!(files.history.target(Forward), Some("/other"));
+        let destinations = files.history.destinations(true);
+        assert_eq!(destinations[1].0, "Forward 2 · /srv · Filter 01 plain");
+        files.accept_listing(Some(destinations[1].1), "/srv".into(), listing());
+        assert_eq!(files.selected.as_deref(), Some("01 plain"));
+        assert_eq!(files.filter, "01 plain");
+        assert!(!files.filter_fuzzy);
+        assert_eq!(files.history.target(Back), Some("/other"));
+    }
+
+    #[test]
     fn history_does_not_select_changed_kinds_or_carry_state_across_redirects() {
         use HistoryDirection::*;
         let mut files = FileDrawer {

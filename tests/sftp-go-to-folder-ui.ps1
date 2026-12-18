@@ -109,11 +109,20 @@ try {
     if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Refresh dropped the selected file' }
     if ((Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Refresh selected the new directory' }
 
-    Invoke-NativeMenuAction 'Parent folders' ('Up 2 ' + [char]0xb7 + ' /')
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction 'Folder navigation' ("Up 2" + $dot + '/')
     Listing '/' 'moved/'
     $null = Wait-Until 'jump to root selects the ancestor on the path to the old folder' {
-        (Find-Element 'Open folder' $button).Current.IsEnabled -and !(Find-Element 'Parent folders' $button)
+        (Find-Element 'Open folder' $button).Current.IsEnabled -and (Find-Element 'Folder navigation' $button)
     }
+    Invoke-NativeMenuAction 'Folder navigation' ("Back 2" + $dot + $parent + $dot + 'Filter year') -Submenu 'Back history'
+    Listing $parent "$child/"
+    History-Buttons $false $true
+    Folder-Filter 'year'
+    if (!(Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'History jump lost the selected folder' }
+    Invoke-NativeMenuAction 'Folder navigation' ('Forward 2' + $dot + '/') -Submenu 'Forward history'
+    Listing '/' 'moved/'
+    History-Buttons $true $false
     Send-NavigationButton Back
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $true

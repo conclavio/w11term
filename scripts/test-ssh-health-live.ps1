@@ -158,10 +158,11 @@ function Test-LiveFolderHistory {
     $null = Wait-Until 'filtered binary' { Find-Element 'true' $button }
     Invoke-HealthButton 'Done'
     Invoke-HealthButton 'true'
-    Invoke-NativeMenuAction 'Parent folders' ('Up 2 ' + [char]0xb7 + ' /')
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction 'Folder navigation' ('Up 2' + $dot + '/')
     $null = Wait-Until 'jump from /usr/bin directly to root and select usr' {
         (Find-Element '/') -and (Find-Element 'usr/' $button) -and
-            (Find-Element 'Open folder' $button).Current.IsEnabled -and !(Find-Element 'Parent folders' $button)
+            (Find-Element 'Open folder' $button).Current.IsEnabled -and (Find-Element 'Folder navigation' $button)
     } 25
     Send-NavigationButton Back
     $null = Wait-Until 'one Back from root restores the filtered selection under /usr/bin' {
@@ -191,6 +192,17 @@ function Test-LiveFolderHistory {
     } 25
     Invoke-HealthButton 'Open folder'
     $null = Wait-Until 'the restored selection opens the original directory' { Find-Element '/usr/bin' } 25
+    Invoke-NativeMenuAction 'Folder navigation' ('Back 2' + $dot + '/usr/bin' + $dot + 'Filter true') -Submenu 'Back history'
+    $null = Wait-Until 'earlier visit to the same folder with its own filter and selection' {
+        (Find-Element 'Forward' $button).Current.IsEnabled -and (Find-Element 'true' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    } 25
+    Invoke-NativeMenuAction 'Folder navigation' ('Forward 2' + $dot + '/usr/bin') -Submenu 'Forward history'
+    $null = Wait-Until 'return to the new unfiltered visit without a selection' {
+        (Find-Element '/usr/bin') -and !(Find-Element 'Forward' $button).Current.IsEnabled -and
+            !(Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    } 25
+    Write-Output 'Verified distinct folder history visits to the same remote path.'
     if ($LogPath) {
         Invoke-HealthButton 'Close files'
         $null = Wait-Until 'Files closes before opening a log by path' { !(Find-Element 'Close files' $button) }
