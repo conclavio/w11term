@@ -90,11 +90,16 @@ impl Draft {
         }
     }
 
-    pub(super) fn load(&mut self, preset: Option<Preset>) -> Option<LogRange> {
+    pub(super) fn load(
+        &mut self,
+        preset: Option<Preset>,
+    ) -> Option<(LogRange, Option<DateTime<Utc>>)> {
+        let mut event = None;
         let result = match preset {
             Some(preset) => preset.range(Utc::now(), &Local),
             None if self.around => (|| {
                 let at = parse_time(&self.at, &Local).context("Event time")?;
+                event = Some(at);
                 let width = LogRange::parse_duration(self.width.trim())
                     .context("Use a positive duration such as 30s, 5m, 1h or 1d.")?;
                 LogRange::centered_on(at, u64::try_from(width.num_seconds())?)
@@ -107,7 +112,7 @@ impl Draft {
             })(),
         };
         match result {
-            Ok(range) => Some(range),
+            Ok(range) => Some((range, event)),
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
                 None
@@ -210,6 +215,7 @@ impl Draft {
 pub(super) struct History {
     draft: Option<Rc<RefCell<Draft>>>,
     pub(super) requested: Option<LogRange>,
+    pub(super) event: Option<DateTime<Utc>>,
     pub(super) loaded: Option<LogRange>,
 }
 
@@ -227,7 +233,7 @@ impl History {
             Action::Open(event) if self.draft.is_none() => {
                 let mut draft = Draft::new(self.requested.or(self.loaded));
                 if let Some(event) = event {
-                    draft.at = local_label(event);
+                    draft.at = event_label(event);
                 }
                 self.draft = Some(Rc::new(RefCell::new(draft)));
             }
@@ -244,16 +250,18 @@ impl History {
                 if self.draft.is_some() && self.loaded == Some(origin) =>
             {
                 self.requested = Some(target);
+                self.event = None;
                 self.draft = None;
                 return true;
             }
             Action::Load(preset) => {
-                if let Some(range) = self
+                if let Some((range, event)) = self
                     .draft
                     .as_ref()
                     .and_then(|draft| draft.borrow_mut().load(preset))
                 {
                     self.requested = Some(range);
+                    self.event = event;
                     self.draft = None;
                     return true;
                 }
@@ -261,6 +269,7 @@ impl History {
             Action::Recent if self.loaded.is_some() || self.requested.is_some() => {
                 self.draft = None;
                 self.requested = None;
+                self.event = None;
                 return true;
             }
             _ => {}
@@ -332,6 +341,17 @@ fn button(
         .is_enabled(enabled)
         .on_click(ctx.callback(move |_| send(&visit, action)))
         .content(label)
+}
+
+fn event_label(instant: DateTime<Utc>) -> String {
+    if instant.timestamp_subsec_nanos() == 0 {
+        return local_label(instant);
+    }
+    // The query is bounded in seconds but the local lookup can distinguish
+    // entries in the same second. Keep those digits in the editable value.
+    instant
+        .with_timezone(&Local)
+        .to_rfc3339_opts(SecondsFormat::AutoSi, false)
 }
 
 fn local_label(instant: DateTime<Utc>) -> String {
@@ -406,10 +426,15 @@ mod tests {
             assert!(!history.update(Action::Open(Some(at))));
             let draft = history.draft.clone().unwrap();
             assert!(!draft.borrow().around);
-            assert_eq!(draft.borrow().at, local_label(at));
+            assert_eq!(parse_time(&draft.borrow().at, &Local).unwrap(), at);
             assert!(!history.update(Action::EditAround(true)));
             assert!(history.update(Action::Load(None)));
             assert_eq!(history.requested, LogRange::around_sample(at));
+            assert_eq!(history.event, Some(at));
+            history.loaded = history.requested;
+            assert!(!history.update(Action::Open(None)));
+            assert!(history.update(Action::options(history.loaded)[0].0));
+            assert!(history.event.is_none());
         }
         assert!(!history.update(Action::Open(None)));
         let draft = history.draft.clone().unwrap();

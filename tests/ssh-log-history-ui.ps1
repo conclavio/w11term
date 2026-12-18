@@ -133,8 +133,9 @@ try {
     }
     Click-History $rangeButton
     Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
-    $expectedEvent = [DateTimeOffset]::Parse('2026-01-01T00:09:59Z', $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
-    $null = Wait-Until 'the highlighted Docker match supplies the local second and offset' {
+    $second = [DateTimeOffset]::Parse('2026-01-01T00:09:59Z', $invariant).ToLocalTime()
+    $expectedEvent = $second.ToString("yyyy-MM-dd'T'HH:mm:ss", $invariant) + '.999999999' + $second.ToString('zzz', $invariant)
+    $null = Wait-Until 'the highlighted Docker match preserves nanoseconds and the local offset' {
         $eventField = Find-Element 'Log event time'
         $eventField -and $eventField.GetCurrentPattern($valuePattern).Current.Value -ceq $expectedEvent
     }
@@ -255,19 +256,26 @@ try {
     }
     if (@(Read-LiveLogTrace $trace).Count -ne 6) { throw 'Editing the range queried SSH' }
     Set-Field 'Log window duration' '7s'
+    $unitWindow = "--since=@1793525397 --until=@1793525403.999999 --unit='worker@demo.service'"
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $unitWindow)
+    $rows = ("2026-11-01T09:29:59+0000 earlier`n" * 45) + "2026-11-01T09:30:00+0000 event marker`n" + ("2026-11-01T09:30:02+0000 later`n" * 80)
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), $rows)
+    [IO.File]::WriteAllText($mode, 'journal-windows')
     Click-History 'Load range'
     $startLabel = [DateTimeOffset]::FromUnixTimeSeconds(1793525397).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     $endLabel = [DateTimeOffset]::FromUnixTimeSeconds(1793525404).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
-    $null = Wait-Until 'the event window shows its resolved local boundaries' {
+    $null = Wait-Until 'the event window opens at the selected time several pages before the end' {
         (Find-Element "From $startLabel${dot}Before $endLabel") -and
-            (Read-DisplayedHealthLog $window) -like '*preset journal result*'
+            (Find-Element 'Showing line 46') -and (Read-DisplayedHealthLog $window) -like '*event marker*'
     }
+    [IO.File]::WriteAllText($mode, 'presets')
     $earlier = [DateTimeOffset]::FromUnixTimeSeconds(1793525390).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Click-History $rangeButton
     Set-Field 'Log range from' 'invalid unsent edit'
     Select-NativeComboItem 'Log range preset' 'Previous time window'
     $null = Wait-Until 'one window earlier ends at the old start' {
-        (Find-Element "From $earlier${dot}Before $startLabel") -and @(Read-LiveLogTrace $trace).Count -eq 8
+        (Find-Element "From $earlier${dot}Before $startLabel") -and @(Read-LiveLogTrace $trace).Count -eq 8 -and
+            !(Find-Element 'Showing line 46')
     }
     Click-History $rangeButton
     Select-NativeComboItem 'Log range preset' 'Next time window'

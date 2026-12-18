@@ -45,15 +45,27 @@ pub(super) struct ResolvedEntry {
 }
 
 impl Snapshot {
-    pub(super) fn build(file: File, cancel: &mut oneshot::Receiver<()>) -> Result<Self> {
+    pub(super) fn build(
+        file: File,
+        cancel: &mut oneshot::Receiver<()>,
+        event: Option<DateTime<Utc>>,
+    ) -> Result<(Self, Option<usize>)> {
         let mut check = || match cancel.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => Ok(()),
             _ => bail!("SSH log range was canceled"),
         };
-        let index = Index::build_log_range(Arc::new(file), 0, &mut check)?;
-        let snapshot = Self::prepare(index, None, &TransferCancel::default())?;
+        let mut nearest = event.map(time_lookup::NearestEntry::new);
+        let index = Index::build_log_range(Arc::new(file), 0, |bytes| {
+            check()?;
+            if let Some(nearest) = &mut nearest {
+                nearest.push(bytes);
+            }
+            Ok(())
+        })?;
+        let entry = nearest.and_then(time_lookup::NearestEntry::finish);
+        let snapshot = Self::prepare(index, entry, &TransferCancel::default())?;
         check()?;
-        Ok(snapshot)
+        Ok((snapshot, entry))
     }
 
     pub(super) fn reopen(
@@ -480,7 +492,8 @@ mod tests {
         }
         assert!(expected.len() > 1024 * 1024);
         let (_complete, mut canceled) = oneshot::channel();
-        let snapshot = Snapshot::build(file, &mut canceled)?;
+        let (snapshot, entry) = Snapshot::build(file, &mut canceled, None)?;
+        assert_eq!(entry, None);
         assert_eq!(snapshot.len, LINES);
         assert_eq!(snapshot.initial.first, LINES - PAGE_LINES);
         assert_eq!(snapshot.initial.lines.last().unwrap(), "WARNING keep 雪");

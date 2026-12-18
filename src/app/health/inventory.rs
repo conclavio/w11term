@@ -549,7 +549,7 @@ mod tests {
         let (new_log, _canceled) = start_request(&mut browser);
         assert!(matches!(
             browser.pending.as_ref().unwrap().request,
-            Request::Log(LogSource::Host(HostJournal::Kernel, _), _)
+            Request::Log(LogSource::Host(HostJournal::Kernel, _), ..)
         ));
         assert!(browser.finish_request(&outdated, true).is_none());
         assert!(browser.finish_request(&new_log, true).is_some());
@@ -844,12 +844,13 @@ impl LogSource {
         self,
         target: Target,
         range: Option<LogRange>,
+        event: Option<chrono::DateTime<chrono::Utc>>,
         mut cancel: oneshot::Receiver<()>,
-    ) -> anyhow::Result<(log::Snapshot, Vec<ComposeLogFailure>)> {
+    ) -> anyhow::Result<(log::Capture, Vec<ComposeLogFailure>)> {
         if let Self::Compose(sources) = self {
             let batch = target.compose_logs_blocking(&sources, range, cancel)?;
             return Ok((
-                log::Snapshot::from_compose(&batch.text, batch.shortened),
+                log::Capture::compose(&batch.text, batch.shortened, event),
                 batch.failures,
             ));
         }
@@ -875,7 +876,10 @@ impl LogSource {
                 }
                 Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok((log::Snapshot::from_file(file, &mut cancel)?, Vec::new()))
+            Ok((
+                log::Capture::from_file(file, &mut cancel, event)?,
+                Vec::new(),
+            ))
         } else {
             let snapshot = match self {
                 Self::Host(scope, filter) => target
@@ -895,7 +899,7 @@ impl LogSource {
                     .map(log::Snapshot::from_recent),
                 Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok((snapshot, Vec::new()))
+            Ok((log::Capture::recent(snapshot), Vec::new()))
         }
     }
 }
@@ -1000,7 +1004,7 @@ pub enum Data {
     List(Vec<Row>),
     JournalServices(JournalServices),
     Log(
-        log::Snapshot,
+        log::Capture,
         Option<LogRange>,
         JournalFilter,
         Vec<ComposeLogFailure>,
@@ -1187,9 +1191,15 @@ enum Request {
     ComposeDependencies(String),
     ComposeResources(String),
     JournalServices(LogRange, Option<JournalBootId>),
-    Log(LogSource, Option<LogRange>),
+    Log(
+        LogSource,
+        Option<LogRange>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ),
     JournalBoots,
-    Timers { include_installed: bool },
+    Timers {
+        include_installed: bool,
+    },
     InspectTimer(String),
     CalendarOccurrences(String),
     ProcessService(NonZeroU32, u64),
@@ -1218,10 +1228,10 @@ impl Request {
 
     fn run(self, target: Target, canceled: oneshot::Receiver<()>) -> anyhow::Result<Data> {
         match self {
-            Self::Log(source, range) => {
+            Self::Log(source, range, event) => {
                 let filter = source.journal_filter().cloned().unwrap_or_default();
-                let (snapshot, failures) = source.log_snapshot(target, range, canceled)?;
-                Ok(Data::Log(snapshot, range, filter, failures))
+                let (capture, failures) = source.log_snapshot(target, range, event, canceled)?;
+                Ok(Data::Log(capture, range, filter, failures))
             }
             Self::Inventory(Kind::Systemd) | Self::PeerServices(_) => target
                 .services_blocking(canceled)
@@ -1687,6 +1697,7 @@ impl Browser {
         self.selected = Some((source, name));
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
+        self.history.event = None;
         self.started = false;
         self.error = None;
     }
@@ -1818,7 +1829,7 @@ impl Browser {
             let request = if !self.started
                 && let Some((source, _)) = &self.selected
             {
-                Request::Log(source.clone(), self.history.requested)
+                Request::Log(source.clone(), self.history.requested, self.history.event)
             } else if let Some(source) = self.process {
                 Request::ProcessService(source.pid, source.started)
             } else if self.lists_journal_services()
@@ -4562,15 +4573,11 @@ impl TerminalApp {
                                 capped: services.capped,
                             })));
                     }
-                    Ok(Data::Log(snapshot, range, filter, failures)) => {
+                    Ok(Data::Log(capture, range, filter, failures)) => {
                         browser.history.loaded = range;
                         browser.loaded_filter = filter;
                         browser.compose_log_failures = failures;
-                        if let Some(log) = &mut browser.log {
-                            log.replace(snapshot);
-                        } else {
-                            browser.log = Some(log::Document::new(snapshot));
-                        }
+                        capture.install(&mut browser.log);
                         if resume_follow && let Some(log) = &browser.log {
                             // Resume only when reconcile_inventory can run with the live view visible.
                             browser.deferred_follow = Some(log.visit());

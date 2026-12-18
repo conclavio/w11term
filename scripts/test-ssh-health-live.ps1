@@ -25,7 +25,7 @@ The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip
 .PARAMETER SharedJournal
 Check a completed five-minute system journal across two shells on one
 connection and a separate login to the same account. Check the local event
-time for a highlighted line. Requires recent timestamped system journal
+time and open the surrounding seven seconds. Requires recent timestamped system journal
 entries and a second shell channel.
 .PARAMETER ServiceUnit
 Inspect a specific systemd service and check its journal or directory.
@@ -387,6 +387,23 @@ function Test-SharedJournal {
         (Find-Element $label) -and (Find-Element "Showing line $number")
     }
     Write-Output 'Verified selected journal time in Windows local time and cancellation.'
+    Invoke-HealthButton $rangeButton
+    Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
+    $duration = Wait-Until 'event window width' { Find-Element 'Log window duration' }
+    $duration.GetCurrentPattern($pattern).SetValue('7s')
+    Invoke-HealthButton 'Load range'
+    $at = [DateTimeOffset]::ParseExact($eventTime, $format, $culture)
+    $start = $at.AddSeconds(-3).ToLocalTime().ToString($format, $culture)
+    $end = $at.AddSeconds(4).ToLocalTime().ToString($format, $culture)
+    $null = Wait-Until 'the closest entry is highlighted in the new journal window' {
+        if (!(Find-Element "From $start $([char]0xb7) Before $end")) { return $false }
+        $shown = Read-DisplayedHealthLog $window
+        foreach ($match in [regex]::Matches($shown, '(?m)^\s*(\d+)  ' + [regex]::Escape($row.Groups[2].Value) + '\s')) {
+            if (Find-Element "Showing line $($match.Groups[1].Value)") { return $true }
+        }
+        $false
+    } 40
+    Write-Output 'Verified the selected instant is highlighted in a new seven-second journal window.'
     $other = (Control @('open','--profile','measurement','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','25')
     Wait-Focus $other

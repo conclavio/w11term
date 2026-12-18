@@ -26,6 +26,7 @@ struct SharedLog {
     selected: (LogSource, String),
     document: log::Document,
     range: Option<LogRange>,
+    event: Option<chrono::DateTime<chrono::Utc>>,
     failures: Vec<ComposeLogFailure>,
 }
 
@@ -186,6 +187,7 @@ impl Browser {
                 selected: self.selected.take()?,
                 document: self.log.take()?,
                 range: self.history.loaded,
+                event: self.history.event,
                 failures: std::mem::take(&mut self.compose_log_failures),
             }))
         };
@@ -227,6 +229,7 @@ impl Browser {
             Content::Log(log) => {
                 self.loaded_filter = log.selected.0.journal_filter().cloned().unwrap_or_default();
                 self.history.requested = log.range;
+                self.history.event = log.event;
                 self.history.loaded = log.range;
                 self.selected = Some(log.selected);
                 self.log = Some(log.document);

@@ -68,13 +68,6 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn from_compose(output: &str, shortened: bool) -> Self {
-        Self {
-            shortened,
-            ..Self::new(output)
-        }
-    }
-
     pub(super) fn from_recent(snapshot: RecentLogSnapshot) -> Self {
         Self {
             first: snapshot.dropped,
@@ -83,16 +76,9 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn from_file(
-        file: std::fs::File,
-        cancel: &mut oneshot::Receiver<()>,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
-            lines: Lines::Indexed(Arc::new(disk::Snapshot::build(file, cancel)?)),
-            first: 0,
-            shortened: false,
-            from_follow: false,
-        })
+    #[cfg(test)]
+    fn from_file(file: std::fs::File, cancel: &mut oneshot::Receiver<()>) -> anyhow::Result<Self> {
+        Ok(Capture::from_file(file, cancel, None)?.snapshot)
     }
 
     fn len(&self) -> usize {
@@ -106,6 +92,65 @@ impl Snapshot {
         match &self.lines {
             Lines::Indexed(snapshot) => Some(snapshot),
             Lines::InMemory(_) => None,
+        }
+    }
+}
+
+/// Resolve the initial position on the capture worker so the viewer can
+/// present the right page immediately, without a synthetic navigation step.
+pub struct Capture {
+    snapshot: Snapshot,
+    selected: Option<usize>,
+}
+
+impl Capture {
+    pub(super) fn recent(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot,
+            selected: None,
+        }
+    }
+
+    pub(super) fn compose(output: &str, shortened: bool, event: Option<DateTime<Utc>>) -> Self {
+        let snapshot = Snapshot {
+            shortened,
+            ..Snapshot::new(output)
+        };
+        let selected = event.and_then(|time| {
+            let mut nearest =
+                w11term::ssh::health::log_snapshot::time_lookup::NearestEntry::new(time);
+            nearest.push(output.as_bytes());
+            nearest.finish()
+        });
+        Self { snapshot, selected }
+    }
+
+    pub(super) fn from_file(
+        file: std::fs::File,
+        cancel: &mut oneshot::Receiver<()>,
+        event: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<Self> {
+        let (index, selected) = disk::Snapshot::build(file, cancel, event)?;
+        let snapshot = Snapshot {
+            lines: Lines::Indexed(Arc::new(index)),
+            first: 0,
+            shortened: false,
+            from_follow: false,
+        };
+        Ok(Self { snapshot, selected })
+    }
+
+    pub(super) fn install(self, slot: &mut Option<Document>) {
+        let log = match slot {
+            Some(log) => {
+                log.replace(self.snapshot);
+                log
+            }
+            None => slot.insert(Document::new(self.snapshot)),
+        };
+        if let Some(line) = self.selected {
+            log.first = line.saturating_sub(MATCH_CONTEXT);
+            log.selected_line = Some(line);
         }
     }
 }
@@ -1876,6 +1921,42 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_ranges_open_at_the_closest_line_on_disk_and_in_compose_logs() -> anyhow::Result<()> {
+        use std::io::Write;
+        let event = "2026-11-01T09:00:00.800Z".parse().unwrap();
+        let rows = format!(
+            "{}2026-11-01T09:00:00.100Z first\n2026-11-01T09:00:00.810Z closest\n{}",
+            "before\n".repeat(80),
+            "2026-11-01T09:00:01Z after\n".repeat(100)
+        );
+        let mut file = tempfile::tempfile()?;
+        file.write_all(rows.as_bytes())?;
+        let (_tx, mut cancel) = oneshot::channel();
+        let mut slot = None;
+        for capture in [
+            Capture::from_file(file, &mut cancel, Some(event))?,
+            Capture::compose(&rows, false, Some(event)),
+        ] {
+            capture.install(&mut slot);
+            let log = slot.as_ref().unwrap();
+            assert_eq!(log.first, 81 - MATCH_CONTEXT);
+            assert_eq!(log.copyable_line(), Some(81));
+            assert!(log.line(81).unwrap().ends_with("closest"));
+            assert!(!log.history.can_back());
+        }
+        for capture in [
+            Capture::compose(&rows, false, None),
+            Capture::compose(&"no timestamp\n".repeat(80), false, Some(event)),
+        ] {
+            capture.install(&mut slot);
+            let log = slot.as_ref().unwrap();
+            assert_eq!(log.first, log.snapshot.len() - PAGE_LINES);
+            assert_eq!(log.selected_line, None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn range_anchor_uses_only_a_visible_highlight_with_a_leading_timestamp() {
