@@ -155,8 +155,23 @@ function Test-LiveMemory {
     Wait-ProcessLabel 'the continuing parent since the pin' "^Process change for PID $worker .*Continuing$"
     Invoke-HealthButton 'Clear process baseline'
     $null = Wait-Until 'the process pin to clear' { Find-Element 'Pin current process baseline' $button }
+    Invoke-HealthButton 'Pin current process baseline'
+    $null = Wait-Until 'the second baseline to include the child' { Find-Element 'Clear process baseline' $button }
     $child.StandardInput.WriteLine('retire')
     if ((Read-WorkerLine) -ne '0') { throw 'The child worker did not exit cleanly.' }
+    Invoke-HealthButton 'Refresh processes'
+    Set-NativeExpansion 'No longer listed' $true
+    $null = Wait-Until 'filtering previous rows to the retired child' {
+        $field = Find-Element 'Filter earlier processes' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $edit = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($edit.Current.Value -cne $helper) { $edit.SetValue($helper); return }
+        $true
+    } 25
+    Wait-ProcessLabel 'the retired Python process in the baseline only' "^Earlier PID $helper .*python"
+    if (Find-Element "Inspect PID $helper" $button) { throw 'The retired PID exposed a live action' }
+    Set-NativeExpansion 'No longer listed' $false
+    Invoke-HealthButton 'Clear process baseline'
     Set-WorkerFilter $worker $true
     Invoke-HealthButton 'Resume SSH Health sampling'
     $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }

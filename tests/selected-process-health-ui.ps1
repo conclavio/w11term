@@ -208,6 +208,27 @@ try {
         $new -and $old -and ($new.Current.BoundingRectangle.Top -lt $old.Current.BoundingRectangle.Top) -and
             (Find-Element 'Clear process baseline' $button)
     }
+    Set-NativeExpansion 'No longer listed' $true
+    $null = Wait-Until 'the earlier worker remains visible apart from the reused PID' {
+        (Find-Element "Earlier PID 222${dot}helper") -and (Find-Element 'replacement') -and
+            !(Find-Element "Earlier PID 222${dot}replacement")
+    }
+    Set-Field 'Filter earlier processes' 'absent'
+    $null = Wait-Until 'filtering the baseline leaves the current process list alone' {
+        (Find-Element 'No earlier processes match') -and (Find-Element 'Inspect PID 222' $button)
+    }
+    Set-Field 'Filter earlier processes' '222'
+    Click 'Copy earlier processes'
+    $null = Wait-Until 'the earlier copy uses the old name and memory value' {
+        if (!(Find-Element 'Copied 1 earlier process')) { return }
+        $table = Read-ClipboardFixture
+        if (!$table) { return }
+        $rows = @($table | ConvertFrom-Csv -Delimiter ([char]9))
+        $rows.Count -eq 1 -and $rows[0].'Earlier PID' -ceq '222' -and
+            $rows[0].'Earlier name' -ceq 'helper' -and $rows[0].'Earlier RSS bytes' -ceq '1228800' -and
+            $rows[0].Change -ceq 'PID reused'
+    }
+    Set-NativeExpansion 'No longer listed' $false
     Select-ProcessCondition 'New or replaced since baseline'
     $null = Wait-Until 'new identities include a reused PID' {
         (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and !(Find-Element 'PID 42')

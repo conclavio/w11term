@@ -3,6 +3,7 @@ use std::{cmp::Reverse, num::NonZeroU32};
 use w11term::ssh::health::{ProcessBaseline, StorageRates, memory_activity::Metric};
 
 mod copy;
+mod departed;
 pub(super) mod details;
 mod filter;
 mod match_watch;
@@ -55,6 +56,7 @@ pub enum Action {
     QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
+    Earlier(Arc<()>, departed::Edit),
     ReviewPage(Arc<()>, Arc<()>, usize, Option<(TabId, u64)>),
     Order(Arc<()>, Order),
     MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
@@ -575,6 +577,12 @@ impl Browser {
                 self.order(order);
                 prefs.order = order;
             }
+            Action::Earlier(visit, edit)
+                if self.metrics.identities && Arc::ptr_eq(&visit, &self.visit) =>
+            {
+                self.memory.departed.edit(edit);
+                return;
+            }
             Action::MemoryBaseline(visit, anchor)
                 if self.metrics.uses_baseline() && Arc::ptr_eq(&visit, &self.visit) =>
             {
@@ -760,8 +768,7 @@ impl Browser {
             age: matches!(self.order, Order::Newest | Order::Oldest)
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
         };
-        self.memory
-            .measure(&self.rows, self.metrics.uses_baseline());
+        self.memory.measure(&self.rows, self.metrics);
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
             Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
@@ -921,6 +928,9 @@ impl Browser {
                 "rss-baseline",
                 self.memory.view(&self.visit, self.metrics.identities, ctx),
             ));
+        }
+        if self.metrics.identities {
+            body.extend(self.memory.departed.view(&self.visit, ctx));
         }
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));

@@ -9,6 +9,7 @@ pub(super) struct Memory {
     pinned: Option<Arc<Snapshot>>,
     interval: Option<Duration>,
     before: Vec<ProcessBaseline>,
+    pub(super) departed: departed::List,
     partial: bool,
 }
 
@@ -19,6 +20,7 @@ impl Memory {
 
     fn invalidate(&mut self) {
         self.before.clear();
+        self.departed.clear_sample();
         self.interval = None;
     }
 
@@ -46,14 +48,14 @@ impl Memory {
         self.pinned = anchor;
     }
 
-    pub(super) fn measure(&mut self, rows: &[Row], enabled: bool) {
-        if !enabled {
+    pub(super) fn measure(&mut self, rows: &[Row], metrics: Metrics) {
+        if !metrics.uses_baseline() {
             self.invalidate();
             self.pinned = None;
             return;
         }
         // Edits and tree changes share the same sample and baseline.
-        if self.interval.is_some() {
+        if self.interval.is_some() && (!metrics.identities || self.departed.ready()) {
             return;
         }
         let (Some(now), Some(base)) = (
@@ -75,6 +77,10 @@ impl Memory {
         };
         self.interval = Some(elapsed);
         self.partial = previous.partial;
+        if metrics.identities {
+            self.departed.compare(previous, current);
+        }
+        self.before.clear();
         self.before.extend(
             rows.iter()
                 .map(|row| previous.baseline_for(row.pid, row.started)),

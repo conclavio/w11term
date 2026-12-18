@@ -6,7 +6,7 @@ fn field(value: Option<impl ToString>) -> String {
     value.map(|v| v.to_string()).unwrap_or_default()
 }
 
-fn name_cell(name: &str) -> String {
+pub(super) fn name_cell(name: &str) -> String {
     let mut name = approval_text(name);
     // Keep remote names in a single text cell when pasted into a spreadsheet.
     if name
