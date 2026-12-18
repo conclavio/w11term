@@ -604,7 +604,14 @@ impl EntryPreview {
                 let markdown = self.markdown.as_ref().filter(|_| self.editable());
                 let formatted = markdown.filter(|markdown| markdown.shown);
                 let body = match &self.content {
-                    Contents::Ready(_) if let Some(markdown) = formatted => markdown.view(),
+                    Contents::Ready(_) if let Some(markdown) = formatted => {
+                        let line = self.selected_line().filter(|_| !self.full_text);
+                        markdown.view(line, |action| {
+                            context.sender().send(Message::Files(FileAction::Markdown(
+                                pane, generation, self.serial, action,
+                            )));
+                        })
+                    }
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
                             PreviewKind::Text(_) => "Loading preview…",
@@ -1812,6 +1819,10 @@ impl FileDrawer {
             return;
         };
         match action {
+            markdown::Action::RevealMatch(ticket) if preview.comparison.is_none() => {
+                markdown.reveal_match(&ticket);
+                return;
+            }
             markdown::Action::Jump(ticket, index) if preview.comparison.is_none() => {
                 markdown.jump(&ticket, index);
             }
@@ -1829,9 +1840,14 @@ impl FileDrawer {
                 return;
             }
             markdown::Action::Show(shown) if preview.comparison.is_none() => {
+                let returning = markdown.shown;
                 markdown.set_shown(shown);
                 if !shown {
-                    preview.full_text = true;
+                    // Return to the selected match. A second Source click still
+                    // switches to the full text without losing that match.
+                    if !returning {
+                        preview.full_text = true;
+                    }
                 } else if markdown.result.is_none() && !markdown.parsing {
                     markdown.parsing = true;
                     let source = text.clone();

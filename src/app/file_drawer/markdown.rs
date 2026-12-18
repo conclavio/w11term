@@ -26,6 +26,7 @@ pub enum Action {
     Show(bool),
     Parsed(Result<Arc<Document>, String>),
     Jump(Arc<()>, usize),
+    RevealMatch(Arc<()>),
     SourceLine(Arc<()>, usize),
 }
 
@@ -45,6 +46,7 @@ pub(super) struct Preview {
 struct Rendered {
     ticket: Arc<()>,
     top: ElementRef<Grid>,
+    matched: Option<ElementRef<Grid>>,
     sections: Sections,
     view: View,
 }
@@ -118,9 +120,30 @@ impl Preview {
         }
     }
 
-    pub(super) fn view(&self) -> View {
+    pub(super) fn reveal_match(&self, ticket: &Arc<()>) {
+        if self.selection.is_none()
+            && let Some(rendered) = self.rendered.get()
+            && Arc::ptr_eq(ticket, &rendered.ticket)
+            && let Some(anchor) = &rendered.matched
+        {
+            let _ = anchor.request_bring_into_view();
+        }
+    }
+
+    pub(super) fn view(&self, line: Option<NonZeroUsize>, reveal: impl FnOnce(Action)) -> View {
         match &self.result {
-            Some(Ok(document)) => self.rendered.get_or_init(|| document.render()).view.clone(),
+            Some(Ok(document)) => self
+                .rendered
+                .get_or_init(|| {
+                    let rendered = document.render(line);
+                    // Scroll once, after Reactor binds the new preview's references.
+                    if rendered.matched.is_some() {
+                        reveal(Action::RevealMatch(rendered.ticket.clone()));
+                    }
+                    rendered
+                })
+                .view
+                .clone(),
             Some(Err(error)) => TextBlock::new()
                 .text(error)
                 .text_wrapping(TextWrapping::Wrap)
@@ -133,7 +156,7 @@ impl Preview {
 
 pub struct Document {
     blocks: Vec<Node>,
-    heading_lines: Vec<usize>,
+    block_lines: Vec<usize>,
 }
 
 type CodeTool<'a> = dyn FnMut(&str, Option<&str>) -> Option<View> + 'a;
@@ -182,7 +205,14 @@ impl Document {
             }
         }
         disable_links(&mut doc.blocks);
-        Some(block_stack(top_level_blocks(&doc.blocks, tool, heading)))
+        Some(block_stack(top_level_blocks(
+            &doc.blocks,
+            tool,
+            |_, title, block| match title {
+                Some(title) => heading(title, block),
+                None => block,
+            },
+        )))
     }
 
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
@@ -195,24 +225,24 @@ impl Document {
         let parser = Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
         let mut root = Vec::new();
         let mut groups: Vec<(Tag<'static>, Vec<Node>)> = Vec::new();
-        let mut heading_lines = Vec::new();
+        let mut block_lines = Vec::new();
         let (mut last, mut line) = (0, 1);
         for (count, (event, range)) in parser.into_offset_iter().enumerate() {
             ensure!(!cancel.is_cancelled(), "Markdown preview cancelled");
             ensure!(count < MAX_EVENTS, COMPLEX);
+            if index_lines && groups.is_empty() {
+                // Each top-level group or leaf becomes one entry in root.
+                // Match Find in preview's one-based LF lines in a single pass.
+                line += source.as_bytes()[last..range.start]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count();
+                last = range.start;
+                block_lines.push(line);
+            }
             let node = match event {
                 Event::Start(tag) => {
                     ensure!(groups.len() < MAX_DEPTH, COMPLEX);
-                    if index_lines && groups.is_empty() && matches!(tag, Tag::Heading { .. }) {
-                        // Match Find in preview's one-based LF lines. Count each
-                        // byte at most once, even for many short headings.
-                        line += source.as_bytes()[last..range.start]
-                            .iter()
-                            .filter(|&&b| b == b'\n')
-                            .count();
-                        last = range.start;
-                        heading_lines.push(line);
-                    }
                     if let Tag::Table(columns) = &tag {
                         ensure!(columns.len() <= MAX_COLUMNS, COMPLEX);
                     }
@@ -232,18 +262,42 @@ impl Document {
         }
         Ok(Self {
             blocks: root,
-            heading_lines,
+            block_lines,
         })
     }
 
-    fn render(&self) -> Rendered {
+    fn block_at(&self, line: NonZeroUsize) -> Option<usize> {
+        self.block_lines
+            .partition_point(|&start| start <= line.get())
+            .checked_sub(1)
+    }
+
+    fn render(&self, line: Option<NonZeroUsize>) -> Rendered {
         let mut sections = Sections::default();
-        let mut lines = self.heading_lines.iter().copied();
+        let target = line.and_then(|line| self.block_at(line));
+        let mut matched = None;
         let blocks = if self.blocks.is_empty() {
             vec![TextBlock::new().text("Empty file").into()]
         } else {
-            top_level_blocks(&self.blocks, &mut |_, _| None, &mut |title, block| {
-                sections.mark_at(title, block, lines.next())
+            top_level_blocks(&self.blocks, &mut |_, _| None, |range, title, block| {
+                let block = match title {
+                    Some(title) => {
+                        sections.mark_at(title, block, self.block_lines.get(range.start).copied())
+                    }
+                    None => block,
+                };
+                if target.is_some_and(|index| range.contains(&index)) {
+                    let anchor = ElementRef::default();
+                    let view = Grid::new().element_ref(&anchor).children((Border::new()
+                        .border_brush(Color::rgb(80, 176, 224))
+                        .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
+                        .padding(Thickness::new(8.0, 0.0, 0.0, 0.0))
+                        .content(block),));
+                    matched = Some(anchor);
+                    view
+                } else {
+                    block
+                }
             })
         };
         let top = ElementRef::default();
@@ -259,6 +313,7 @@ impl Document {
         Rendered {
             ticket: Arc::new(()),
             top,
+            matched,
             sections,
             view,
         }
@@ -266,39 +321,43 @@ impl Document {
 }
 
 fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
-    top_level_blocks(nodes, tool, &mut |_, block| block)
+    top_level_blocks(nodes, tool, |_, _, block| block)
 }
 
 fn top_level_blocks(
     nodes: &[Node],
     tool: &mut CodeTool<'_>,
-    heading: &mut dyn FnMut(&str, View) -> View,
+    mut finish: impl FnMut(std::ops::Range<usize>, Option<&str>, View) -> View,
 ) -> Vec<View> {
     let mut blocks = Vec::new();
     let mut start = 0;
     for (position, node) in nodes.iter().enumerate() {
         if let Some(block) = render_block(node, tool) {
             if start < position {
-                blocks.push(paragraph(
-                    &nodes[start..position],
-                    14.0,
-                    false,
-                    "sftp-markdown-paragraph",
+                blocks.push(finish(
+                    start..position,
+                    None,
+                    paragraph(
+                        &nodes[start..position],
+                        14.0,
+                        false,
+                        "sftp-markdown-paragraph",
+                    ),
                 ));
             }
-            blocks.push(match node {
-                Node::Group(Tag::Heading { .. }, children) => heading(&plain(children), block),
-                _ => block,
-            });
+            let title = match node {
+                Node::Group(Tag::Heading { .. }, children) => Some(plain(children)),
+                _ => None,
+            };
+            blocks.push(finish(position..position + 1, title.as_deref(), block));
             start = position + 1;
         }
     }
     if start < nodes.len() {
-        blocks.push(paragraph(
-            &nodes[start..],
-            14.0,
-            false,
-            "sftp-markdown-paragraph",
+        blocks.push(finish(
+            start..nodes.len(),
+            None,
+            paragraph(&nodes[start..], 14.0, false, "sftp-markdown-paragraph"),
         ));
     }
     blocks
@@ -589,6 +648,32 @@ fn web_link(target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_matches_map_to_top_level_blocks_including_whole_fences_and_lists() {
+        let source = concat!(
+            "\r\n# Heading\r\n\r\nRésumé\r\nsecond line\r\n\r\n",
+            "~~~sh\r\n# comment\r\nuname\r\n~~~\r\n\r\n",
+            "- one\r\n- two\r\n\r\n---\r\n\r\n",
+            "Host | Load\r\n---|---\r\nedge | 1\r\n\r\nLast",
+        );
+        let doc = Document::parse(source, &TransferCancel::default()).unwrap();
+        assert_eq!(doc.block_lines, [2, 4, 7, 12, 15, 17, 21]);
+        assert_eq!(doc.block_lines.len(), doc.blocks.len());
+        assert_eq!(doc.block_at(NonZeroUsize::MIN), None);
+        for (line, expected) in [(5, 1), (8, 2), (10, 2), (13, 3), (15, 4), (19, 5), (21, 6)] {
+            let line = NonZeroUsize::new(line).unwrap();
+            assert_eq!(doc.block_at(line), Some(expected));
+            assert!(doc.render(Some(line)).matched.is_some());
+        }
+        assert!(doc.render(None).matched.is_none());
+        assert!(
+            Document::parse_blocks(source, &TransferCancel::default(), false)
+                .unwrap()
+                .block_lines
+                .is_empty()
+        );
+    }
 
     #[test]
     fn large_ssh_advice_keeps_exactly_one_action_for_each_complete_code_block() {

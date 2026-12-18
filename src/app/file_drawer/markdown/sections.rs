@@ -120,7 +120,7 @@ mod tests {
             "## **Ångström**\r\n\r\nÅngström\r\n---\r\n\r\n# Last",
         );
         let doc = Document::parse(text, &TransferCancel::default()).unwrap();
-        let sections = doc.render().sections;
+        let sections = doc.render(None).sections;
         assert_eq!(
             sections.labels().collect::<Vec<_>>(),
             ["1 · Ångström", "2 · Ångström", "3 · Last"]

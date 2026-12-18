@@ -37,7 +37,9 @@ Markdown files add **Source** and **Preview**. Both use the same captured file, 
 
 In **Preview**, use **Jump to heading** to move to a section or return to **Top of file**. The list shows the first 100 document headings in order. It skips headings inside quotes, lists and code blocks. Jumping uses the open preview without reading the file again.
 
-After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code. The **Source** button still opens the full text.
+After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code.
+
+When you have a search match or source line selected, **Preview** scrolls to the corresponding block and marks it with a blue bar. A line inside a list, table or fenced code block selects the whole block. **Source** returns to your selection, including any column number. Choose **Show full file** to read from the beginning.
 
 ## Preview images
 

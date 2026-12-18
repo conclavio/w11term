@@ -49,6 +49,31 @@ try {
     Expect-Text 'sftp-preview-text' $original
 
     [IO.File]::WriteAllText($disk, "# Server file changed`n", [Text.UTF8Encoding]::new($false))
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $scrollPattern = [System.Windows.Automation.ScrollPattern]::Pattern
+    $lastLine = $original.Split([char]10).Length
+    foreach ($query in @('Review health', (':' + $lastLine + ':4'))) {
+        (Find-Element 'Find in preview').GetCurrentPattern($value).SetValue($query)
+        $null = Wait-Until 'target source paragraph selected' {
+            (Find-Element 'Review health.').Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+        Click 'Markdown Preview'
+        $null = Wait-Until 'preview reveals the last paragraph on first parse and cached render' {
+            foreach ($viewer in (Find-ById 'sftp-rendered-markdown')) {
+                $scroll = $null
+                if ($viewer.TryGetCurrentPattern($scrollPattern, [ref]$scroll) -and
+                    $scroll.Current.VerticalScrollPercent -gt 95) { return $true }
+            }
+        }
+        Click 'Markdown Source'
+        $null = Wait-Until 'original source selection and query restored' {
+            $find = Find-Element 'Find in preview'
+            $find -and $find.GetCurrentPattern($value).Current.Value -ceq $query -and
+                (Find-Element 'Review health.').Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+    }
+    (Find-Element 'Find in preview').GetCurrentPattern($value).SetValue('')
+    Expect-Text 'sftp-preview-text' $original
     Click 'Markdown Preview'
     Expect-Text 'sftp-markdown-heading' 'Operations guide'
     Expect-Text 'sftp-markdown-paragraph' 'Verify the build'
