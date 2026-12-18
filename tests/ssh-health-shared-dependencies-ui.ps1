@@ -98,6 +98,22 @@ try {
     $null = Wait-Until 'the new shell retains the stopped service' { Find-Element 'Fixture cache service' }
     $null = Control @('close-pane','--pane',"$($child.id)")
     Wait-Focus $first
+    $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    $path = Join-Path $fixture 'related-service-details-output'
+    $identity = "Id=cache.service`nLoadState=loaded`nDescription=Fixture cache service`nMainPID=0`n"
+    [IO.File]::WriteAllText($path, $identity + "ActiveState=failed`nResult=start-limit-hit`n")
+    Click 'Refresh service details'
+    $null = Wait-Until 'the unit start limit explains the next check even without a main exit' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $runtime -and $runtime.Contains('start-limit-hit') -and $runtime.Contains('earlier journal entries') -and
+            $runtime.Contains('StartLimitBurst') -and !$runtime.Contains('200/CHDIR')
+    }
+    [IO.File]::WriteAllText($path, $identity + "ActiveState=inactive`nResult=success`n")
+    Click 'Refresh service details'
+    $null = Wait-Until 'a clean exit clears the previous hint' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $runtime -and $runtime.Contains('success') -and !$runtime.Contains('StartLimitBurst')
+    }
     Click 'Back to dependencies'
     Wait-Dependency
     Click 'Back to service details'

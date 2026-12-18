@@ -25,6 +25,8 @@ Check **Peak memory** for spikes and **Memory high** for the threshold where the
 
 Close Files to return to the service or timer you were inspecting. Health keeps your list filter and the details you already loaded. Opening the main process’s working directory also returns you to that process when you close Files.
 
+For several [systemd service results](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24SERVICE_RESULT), **Runtime** suggests a next check even when there is no main PID or exit status. For example, `start-limit-hit` means the unit reached its start limit. Look for the earlier failure in the journal. For `oom-kill`, check the kernel journal to identify the affected process before attributing the kill to the unit’s memory limit. Refreshing the details replaces the hint along with the result.
+
 When **Last result** is `exit-code`, **Runtime** keeps the original exit number and suggests what to check for common [systemd startup failures](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Process%20Exit%20Codes). For example, `200/CHDIR` points to the working directory and `203/EXEC` to the executable or its interpreter. Programs can also return these numbers themselves. Confirm the cause in the service journal.
 
 **Configured working directory** shows the unit’s explicit [WorkingDirectory setting](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#WorkingDirectory=) even when there is no main PID. Choose the folder icon to list that path in SSH Files. **Back** brings the directory back into view in service details. A second **Back** returns to the list or dependency view you came from.

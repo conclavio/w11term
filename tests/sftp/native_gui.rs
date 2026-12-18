@@ -843,6 +843,7 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     let transfers = root.join("transfer-trace");
     fs::write(&transfers, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     let expected =
@@ -876,6 +877,8 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
             "dependencies",
             "related-details",
             "timer-journal",
+            "related-details",
+            "related-details",
             "services",
             "details",
             "services"

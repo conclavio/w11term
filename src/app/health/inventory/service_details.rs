@@ -127,6 +127,41 @@ impl Component for DropInMenu {
     }
 }
 
+// Result applies to the whole unit. There may be no main process, or a
+// different process in the unit may have triggered the result.
+fn result_hint(result: Option<&str>) -> Option<&'static str> {
+    Some(match result? {
+        "start-limit-hit" => {
+            "Too many starts. Check earlier journal entries for the cause, then StartLimitBurst and StartLimitIntervalSec."
+        }
+        "oom-kill" => {
+            "The OOM killer terminated a service process. Check the kernel journal and compare peak memory with the effective limit."
+        }
+        "watchdog" => {
+            "Check WatchdogSec and the last application messages before the watchdog deadline."
+        }
+        "timeout" => {
+            "A service operation timed out. Check the journal for the affected step and its timeout."
+        }
+        "protocol" => {
+            "The service did not follow its configured protocol. Check the service Type and how the program signals readiness."
+        }
+        "resources" => {
+            "A system operation failed. Check the journal for the specific error and the resource involved."
+        }
+        "exec-condition" => {
+            "Startup was skipped. Check the ExecCondition command and its exit status."
+        }
+        "signal" => {
+            "A signal terminated a service process. Check the journal for the signal and affected process."
+        }
+        "core-dump" => {
+            "A service process dumped core. Check the journal for the executable and crash time."
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
     let mut runtime = Vec::new();
     for (label, value) in [
@@ -138,6 +173,9 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
         if let Some(value) = value {
             runtime.push(format!("{label} · {value}"));
         }
+    }
+    if let Some(hint) = result_hint(details.result.as_deref()) {
+        runtime.push(hint.to_owned());
     }
     if let Some(pid) = details.main_pid {
         runtime.push(format!("Main PID · {pid}"));
@@ -196,4 +234,42 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
             "No configuration reported",
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_hint;
+
+    #[test]
+    fn service_result_points_to_the_next_check_without_a_main_exit() {
+        for (result, check) in [
+            ("oom-kill", "kernel journal"),
+            ("start-limit-hit", "earlier journal entries"),
+            ("watchdog", "WatchdogSec"),
+            ("timeout", "affected step"),
+            ("protocol", "Type"),
+            ("resources", "specific error"),
+            ("exec-condition", "skipped"),
+            ("signal", "affected process"),
+            ("core-dump", "executable"),
+        ] {
+            assert!(
+                result_hint(Some(result)).unwrap().contains(check),
+                "{result}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_extra_hint_for_success_exit_codes_or_unknown_results() {
+        for result in [
+            None,
+            Some("success"),
+            Some("exit-code"),
+            Some("other"),
+            Some("oom-kill-extra"),
+        ] {
+            assert_eq!(result_hint(result), None);
+        }
+    }
 }
