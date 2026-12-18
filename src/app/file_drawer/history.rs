@@ -1,4 +1,4 @@
-use super::PreviewKind;
+use super::{FileDrawer, ListedKind, PAGE_SIZE, PreviewKind};
 use std::collections::VecDeque;
 
 const HISTORY_LIMIT: usize = 32;
@@ -9,9 +9,87 @@ pub enum HistoryDirection {
     Forward,
 }
 
+struct Visit {
+    path: String,
+    position: Option<Position>,
+}
+
+impl Visit {
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            position: None,
+        }
+    }
+}
+
+pub(super) struct Position {
+    filter: String,
+    fuzzy: bool,
+    page: usize,
+    selected: Option<(String, ListedKind)>,
+}
+
+impl FileDrawer {
+    // Commit the old view only once the new listing has succeeded. A failed
+    // REALPATH or READDIR leaves both the visible state and history untouched.
+    pub(super) fn leave_folder(
+        &mut self,
+        path: &str,
+        direction: Option<HistoryDirection>,
+    ) -> Option<Position> {
+        let old = self.directory.as_deref()?;
+        if old == path {
+            return None;
+        }
+        let selected = self.selected.as_ref().and_then(|name| {
+            self.page_entries()
+                .find(|entry| entry.name == *name)
+                .map(|entry| (name.clone(), entry.kind))
+        });
+        if let Some(visit) = self.history.directories.get_mut(self.history.current)
+            && visit.path == old
+        {
+            visit.position = Some(Position {
+                filter: std::mem::take(&mut self.filter),
+                fuzzy: self.filter_fuzzy,
+                page: self.page,
+                selected,
+            });
+        }
+        let index = self.history.neighbor(direction?)?;
+        let destination = self.history.directories.get_mut(index)?;
+        // A symlink redirect must never carry the old view to another path.
+        if destination.path != path {
+            return None;
+        }
+        destination.position.take()
+    }
+}
+
+impl Position {
+    pub(super) fn restore(self, drawer: &mut FileDrawer) {
+        drawer.filter = self.filter;
+        drawer.filter_fuzzy = self.fuzzy;
+        drawer.update_matches();
+        drawer.set_page(self.page);
+        // Match the freshly listed name and kind, never a previous row number
+        // or action. Reordering and insertions may have changed its page.
+        if let Some((name, kind)) = self.selected {
+            let index = drawer
+                .matching_entries()
+                .position(|entry| entry.name == name && entry.kind == kind);
+            if let Some(index) = index {
+                drawer.page = index / PAGE_SIZE;
+                drawer.selected = Some(name);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FolderHistory {
-    directories: VecDeque<String>,
+    directories: VecDeque<Visit>,
     current: usize,
     visit_start: Option<usize>,
     search_start: Option<usize>,
@@ -100,7 +178,7 @@ impl FolderHistory {
 
     pub(super) fn target(&self, direction: HistoryDirection) -> Option<&str> {
         self.neighbor(direction)
-            .map(|index| self.directories[index].as_str())
+            .map(|index| self.directories[index].path.as_str())
     }
 
     // Eviction and adjacent redirects both shift the return points. A
@@ -124,10 +202,10 @@ impl FolderHistory {
         }
         if let Some(index) = direction.and_then(|d| self.neighbor(d)) {
             self.current = index;
-            if self.directories[index] != path {
+            if self.directories[index].path != path {
                 // A saved directory can have become a symlink. Keep its newly
                 // resolved path in this slot and fold any adjacent duplicate.
-                self.directories[index] = path.to_owned();
+                self.directories[index] = Visit::new(path);
                 if self.target(HistoryDirection::Back) == Some(path) {
                     self.remove_entry(self.current);
                     self.current -= 1;
@@ -136,7 +214,12 @@ impl FolderHistory {
                     self.remove_entry(self.current + 1);
                 }
             }
-        } else if self.directories.get(self.current).map(String::as_str) != Some(path) {
+        } else if self
+            .directories
+            .get(self.current)
+            .map(|visit| visit.path.as_str())
+            != Some(path)
+        {
             // If a new branch discards a return point, stop at the folder
             // the user branched from. Browsing older entries or refreshing
             // one must leave the original stop in place.
@@ -146,7 +229,7 @@ impl FolderHistory {
             if self.directories.len() == HISTORY_LIMIT {
                 self.remove_entry(0);
             }
-            self.directories.push_back(path.into());
+            self.directories.push_back(Visit::new(path));
             self.current = self.directories.len() - 1;
         }
         self.visit_start.get_or_insert(self.current);

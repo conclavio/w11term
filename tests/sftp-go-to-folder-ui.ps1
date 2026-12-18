@@ -34,6 +34,17 @@ function History-Buttons([bool]$CanGoBack, [bool]$CanGoForward) {
         $back -and $forward -and ($back.Current.IsEnabled -eq $CanGoBack) -and ($forward.Current.IsEnabled -eq $CanGoForward)
     }
 }
+function Folder-Filter([string]$Expected, [string]$NewValue = '') {
+    Click ('Filter filenames' + [char]0x2026)
+    $field = Wait-Until 'filename filter editor' { Find-Element 'Filter filenames' $edit }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -cne $Expected) { throw "Expected folder filter '$Expected', saw '$($value.Current.Value)'" }
+    if ($NewValue) {
+        $value.SetValue($NewValue)
+        $null = Wait-Until 'one filtered entry' { Find-Element '1 match' }
+    }
+    Click 'Done'
+}
 function Wait-FolderError([string]$Path) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $text = [System.Windows.Automation.PropertyCondition]::new(
@@ -58,9 +69,12 @@ try {
     Enter-Path $parent
     Listing $parent "$child/"
     History-Buttons $false $false
+    Folder-Filter '' 'year'
+    Click "$child/"
     Enter-Path $child
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter '' 'witness'
     Click 'witness.txt'
     Enter-Path 'never-requested' 'Cancel'
     Enter-Path 'missing'
@@ -70,6 +84,8 @@ try {
     Click 'Back'
     Listing $parent "$child/"
     History-Buttons $false $true
+    Folder-Filter 'year'
+    if (!(Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Back lost the selected child' }
 
     # A previously visited destination can disappear. Restore it and retry the same history entry.
     $null = Control @('sftp','--pane',"$pane",'rename',"$parent/$child",'/held-child')
@@ -81,6 +97,8 @@ try {
     Click 'Forward'
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Forward lost the selected file' }
 
     Click 'Back'
     Listing $parent "$child/"
@@ -108,6 +126,8 @@ try {
     Press-Key 13
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter ''
+    if ((Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'A fresh visit reused state from the old branch' }
     Click 'Back'
     Listing '/' 'moved/'
     Run-Palette 'SFTP files'

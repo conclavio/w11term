@@ -14,6 +14,8 @@ On an SSH pane, open **SFTP files** from the title bar or **More → Panes**. Th
 
 Select a row and open **Selected entry actions** beside Download for commands such as Properties, Preview, Rename, and Delete. File type and the current selection determine which commands are available. The Open folder button sits beside the path.
 
+**Back** and **Forward** reload the remote folder and restore that visit’s filename filter, fuzzy mode and page. Files follows the selected name to its new page if the entry still has the same type. If it disappeared or changed type, nothing is selected. A fresh visit to another folder starts unfiltered. Bulk transfer marks stay with the original listing. Reconnecting clears this history.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)

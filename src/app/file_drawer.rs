@@ -1918,6 +1918,7 @@ impl FileDrawer {
             None
         };
         self.cancel_preview();
+        let position = self.leave_folder(&path, direction);
         self.history.listed(&path, direction);
         self.opening_target = None;
         self.end_filter_edit();
@@ -1934,6 +1935,10 @@ impl FileDrawer {
         if let Some(refresh) = move_refresh {
             self.set_page(self.page);
             self.status = refresh.note;
+        } else if let Some(position) = position
+            && self.reveal.is_none()
+        {
+            position.restore(self);
         } else {
             self.page = 0;
         }
@@ -6827,6 +6832,72 @@ mod tests {
             PickerOpen::Preview(LogStart::Follow).request(PreviewKind::Log),
             Some(DocumentRequest::Preview(PreviewKind::Log(LogStart::Follow)))
         ));
+    }
+
+    #[test]
+    fn folder_history_restores_independent_views_against_current_entries() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 7,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter_fuzzy(true);
+        files.set_filter("pln".into());
+        files.set_page(1);
+        files.selected = Some("75 plain".into());
+        files.accept_listing(None, "/logs/old".into(), listing());
+        assert!(files.filter.is_empty() && !files.filter_fuzzy && files.selected.is_none());
+        files.set_filter("雪".into());
+        files.set_page(1);
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter("01 plain".into());
+        files.accept_listing(Some(Back), "/logs/old".into(), listing());
+        assert_eq!(files.filter, "雪");
+        assert_eq!(files.page, 1);
+        assert!(!files.filter_fuzzy && files.selected.is_none());
+        let mut shifted = listing();
+        shifted.drain(..22);
+        files.accept_listing(Some(Back), "/logs".into(), shifted);
+        assert_eq!(files.filter, "pln");
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.page, 0);
+        assert_eq!(files.selected.as_deref(), Some("75 plain"));
+        files.accept_listing(Some(Forward), "/logs/old".into(), Vec::new());
+        assert_eq!(files.page, 0);
+        assert_eq!(files.filter, "雪");
+        files.accept_listing(Some(Forward), "/logs".into(), listing());
+        assert_eq!(files.filter, "01 plain");
+        assert!(files.selected.is_none());
+    }
+
+    #[test]
+    fn history_does_not_select_changed_kinds_or_carry_state_across_redirects() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 7,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/first".into(), listing());
+        files.set_filter("plain".into());
+        files.selected = Some("01 plain".into());
+        files.accept_listing(None, "/second".into(), listing());
+        files.set_filter("雪".into());
+        files.selected = Some("00 [Ångström] 雪".into());
+        let mut changed = listing();
+        changed[1].kind = ListedKind::Known(EntryKind::Directory);
+        files.accept_listing(Some(Back), "/first".into(), changed);
+        assert!(files.selected.is_none());
+        assert_eq!(files.filter, "plain");
+        files.accept_listing(Some(Forward), "/redirect".into(), listing());
+        assert!(files.filter.is_empty() && files.selected.is_none());
+        files.accept_listing(Some(Back), "/first".into(), listing());
+        assert_eq!(files.filter, "plain");
+        assert!(files.selected.is_none());
+        files.observe_connection(8);
+        assert!(files.filter.is_empty() && files.history.target(Forward).is_none());
     }
 
     #[test]

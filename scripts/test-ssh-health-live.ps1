@@ -6,6 +6,8 @@ Checks the Windows SSH Health UI against a disposable process on a real Linux ho
 Use Windows PowerShell on an unlocked desktop. A second SSH login runs a bounded
 Python worker. No commands are typed into the interactive terminal. The host
 must already be trusted, and the identity must work without prompting.
+.PARAMETER FilesOnly
+Check folder navigation using just SFTP, with no worker or separate SSH login.
 #>
 [CmdletBinding()]
 param(
@@ -13,7 +15,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')][string]$Server,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$')][string]$User,
     [Parameter(Mandatory)][string]$Identity,
-    [ValidateRange(1,65535)][int]$Port = 22
+    [ValidateRange(1,65535)][int]$Port = 22,
+    [switch]$FilesOnly
 )
 $ErrorActionPreference = 'Stop'
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -106,6 +109,46 @@ function Set-WorkerFilter([string]$Query, [bool]$Expected) {
         }
         [bool](Find-Element "Inspect PID $worker" $button) -eq $Expected
     } 25
+}
+
+function Test-LiveFolderHistory {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'measurement').id
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $filterButton = 'Filter filenames' + [char]0x2026
+    Run-Palette 'SFTP files'
+    Invoke-HealthButton ('Go to folder' + [char]0x2026)
+    $field = Wait-Until 'remote folder prompt' { Find-Element 'Remote folder path' $edit }
+    $field.GetCurrentPattern($value).SetValue('/usr/bin')
+    Invoke-HealthButton 'Open'
+    $null = Wait-Until 'Linux binary folder' { Find-Element '/usr/bin' } 25
+    Invoke-HealthButton $filterButton
+    $field = Wait-Until 'filename filter' { Find-Element 'Filter filenames' $edit }
+    $field.GetCurrentPattern($value).SetValue('true')
+    $null = Wait-Until 'filtered binary' { Find-Element 'true' $button }
+    Invoke-HealthButton 'Done'
+    Invoke-HealthButton 'true'
+    Invoke-HealthButton 'Up'
+    $null = Wait-Until 'unfiltered parent folder' { (Find-Element '/usr') -and (Find-Element 'bin/' $button) } 25
+    Invoke-HealthButton 'bin/'
+    Invoke-HealthButton 'Back'
+    $null = Wait-Until 'Back restores the filtered binary and selection' {
+        (Find-Element '/usr/bin') -and (Find-Element 'true' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    } 25
+    Invoke-HealthButton $filterButton
+    $field = Wait-Until 'restored filename filter' { Find-Element 'Filter filenames' $edit }
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'true') { throw 'Lost filename filter' }
+    Invoke-HealthButton 'Done'
+    Invoke-HealthButton 'Forward'
+    $null = Wait-Until 'Forward restores the selected folder' {
+        (Find-Element '/usr') -and (Find-Element 'bin/' $button) -and
+            (Find-Element 'Open folder' $button).Current.IsEnabled
+    } 25
+    Write-Output 'Verified SFTP navigation, independent filename filters and selected entries on Back and Forward.'
 }
 
 function Test-LiveMemory {
@@ -326,6 +369,13 @@ try {
     $profileData = @{ host = $Server; user = $User; port = $Port; auth = 'identity'; identity = $key }
     $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($profiles, $json)
+    $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
+    if ($FilesOnly) {
+        $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
+        try { Test-LiveFolderHistory }
+        finally { Close-FixtureApp $app }
+        return
+    }
     $child = Start-MemoryWorker
     try {
         $worker = Read-WorkerLine
@@ -337,7 +387,6 @@ try {
             !$workerBinary -or $workerBinary.Contains('/')) {
             throw 'Expected Python in a bin directory under a readable prefix.'
         }
-        $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try { Test-LiveMemory }
         finally { Close-FixtureApp $app }
