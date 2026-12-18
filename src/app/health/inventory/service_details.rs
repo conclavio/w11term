@@ -1,6 +1,47 @@
 use super::{inspection, *};
 use w11term::ssh::health::MainExit;
 
+pub(super) fn working_directory(
+    app: &TerminalApp,
+    visit: &Arc<()>,
+    value: &str,
+    path: Option<&str>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> KeyedView {
+    let open = path.map_or_else(View::empty, |path| {
+        let owner = visit.clone();
+        let expected = path.to_owned();
+        Border::new().grid_column(1).content(process_tools::button(
+            "Open configured working directory in Files",
+            "\u{e838}",
+            enabled,
+            ctx.callback(move |_| {
+                message(Action::OpenServiceDirectory(
+                    owner.clone(),
+                    expected.clone(),
+                ))
+            }),
+        ))
+    });
+    let location = app
+        .health
+        .process_grid(visit, process_tools::Row::ServiceDirectory, ctx)
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(4.)
+        .children((
+            StackPanel::new().spacing(1.).children((
+                caption("Configured working directory"),
+                TextBlock::new()
+                    .text(w11term::diagnostic_text::approval_text(value))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+            )),
+            open,
+        ));
+    KeyedView::new("configured-directory", location)
+}
+
 pub(super) fn drop_in_menu(
     visit: Arc<()>,
     choices: Vec<(String, Option<String>)>,

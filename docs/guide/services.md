@@ -21,6 +21,10 @@ Choose **Open unit file in Files** to preview the reported main unit file over S
 
 Close Files to return to the service or timer you were inspecting. Health keeps your list filter and the details you already loaded. Opening the main process’s working directory also returns you to that process when you close Files.
 
+**Configured working directory** shows the unit’s explicit [WorkingDirectory setting](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#WorkingDirectory=) even when there is no main PID. Choose the folder icon to list that path in SSH Files. **Back** brings the directory back into view in service details. A second **Back** returns to the list or dependency view you came from.
+
+The folder icon opens the path as seen by your SSH account. Services can have a different view of the filesystem. A home-directory shortcut, a separate service root or image, or missing root information leaves the value visible as text only. For a running process that has changed directories, use **Inspect main process** to see its current location.
+
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 
 Use **Show executable in Files** beside the executable path to locate the inspected process’s binary over SFTP. The [process identity and path checks](processes.md#descriptors-and-sockets) run again when you click. Back returns to the main process.

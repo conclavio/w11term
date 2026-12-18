@@ -731,6 +731,10 @@ impl Inspection {
         ))
     }
 
+    pub fn configured_directory(&self) -> Option<&str> {
+        self.current_service()?.configured_directory()
+    }
+
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         self.current_service()?.configuration_location(path)
     }
@@ -1083,6 +1087,16 @@ impl Inspection {
                                 message(Action::OpenServiceTimers(visit.clone()))
                             }))
                             .content("Activating timers"),
+                    ));
+                }
+                if let Some(value) = &details.working_directory {
+                    fields.push(service_details::working_directory(
+                        app,
+                        &self.visit,
+                        value,
+                        self.configured_directory(),
+                        can_open_files,
+                        ctx,
                     ));
                 }
                 fields.extend(configuration_actions(

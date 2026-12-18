@@ -41,6 +41,21 @@ try {
     $null = Control @('focus-pane','--pane',"$first")
     Wait-Focus $first
     $null = Wait-Until 'the related service stays selected' { Find-Element 'Fixture cache service' }
+    $directory = 'Open configured working directory in Files'
+    $null = Wait-Until 'a stopped service has a configured path and no live PID' {
+        (Find-Element '/opt/cache service') -and (Find-Element $directory $button) -and
+            !(Find-Element 'Inspect main process' $button)
+    }
+    Click $directory
+    $null = Wait-Until 'list the configured directory without opening its files' {
+        (Find-Element '/opt/cache service') -and (Find-Element 'cache.conf' $button) -and
+            (Find-Element 'Close files' $button) -and !(Find-Element 'Close preview' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back reveals the same stopped service and origin' {
+        (Find-Element 'Fixture cache service') -and (Find-Element $directory $button -Visible) -and
+            !(Find-Element 'Close files' $button)
+    }
     Click 'Back to dependencies'
     Wait-Dependency
     Click 'Back to service details'

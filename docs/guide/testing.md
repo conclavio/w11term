@@ -107,6 +107,8 @@ Add `-InspectOnly` to test command arguments and **Back** with a temporary Pytho
 
 The test opens a split at the folder containing the `/etc/services` argument and a tab at the worker’s working directory. It prints `$PWD` in each new shell to verify the directory, then checks that the argument filter follows the shared SSH connection. It opens the working directory in Files and returns to the filtered process list. The SSH server must allow exec and multiple session channels. Use a host where the working directory and a services file with at least eleven lines are visible over SFTP.
 
+Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service whose configured working directory is accessible to your SSH login. This checks the service filter, the directory listing and both Back steps. It skips the Python worker and leaves the service unchanged.
+
 Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
 Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.

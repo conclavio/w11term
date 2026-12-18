@@ -31,6 +31,8 @@ pub struct ServiceDetails {
     pub restart_policy: Option<String>,
     pub unit_state: Option<String>,
     pub unit_file: Option<String>,
+    pub working_directory: Option<String>,
+    system_root: bool,
     pub drop_in_paths: Option<Vec<String>>,
     pub control_group: Option<String>,
     pub memory: Option<u64>,
@@ -39,6 +41,21 @@ pub struct ServiceDetails {
 }
 
 impl ServiceDetails {
+    /// This is the unit setting, independent of the live PID and its cwd.
+    /// Never expand ~ as the SSH account or interpret a guest root as the host.
+    pub fn configured_directory(&self) -> Option<&str> {
+        if !self.system_root || self.load.as_deref() != Some("loaded") {
+            return None;
+        }
+        let raw = self.working_directory.as_deref()?;
+        let path = raw.strip_prefix('-').unwrap_or(raw);
+        (path.len() <= 4096
+            && !path.contains('\\')
+            && crate::diagnostic_text::approval_text(path) == path
+            && crate::profiles::bookmark_directory(path) == Some(path))
+        .then_some(path)
+    }
+
     pub fn enablement(&self, requested: &ServiceUnit) -> Option<ServiceEnablement> {
         let action = UnitFileAction::for_state(self.load.as_deref(), self.unit_state.as_deref())?;
         let file = self.unit_file.as_deref()?;
@@ -177,6 +194,13 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         restart_policy: string("Restart"),
         unit_state: string("UnitFileState"),
         unit_file: string("FragmentPath"),
+        working_directory: string("WorkingDirectory"),
+        // Require the two standard root properties to be present. Older
+        // managers can omit properties they do not implement.
+        system_root: matches!(properties.get("RootDirectory").copied(), Some("" | "/"))
+            && properties.get("RootImage").copied() == Some("")
+            && property("RootDirectoryFileDescriptor").is_none()
+            && property("RootMStack").is_none(),
         drop_in_paths: parse_drop_ins(property("DropInPaths").unwrap_or_default()),
         control_group: string("ControlGroup"),
         memory: number("MemoryCurrent"),
@@ -207,10 +231,59 @@ mod tests {
             command.ends_with(r" w11term-health-service-details 'worker@host\x2dgroup.service'")
         );
         assert!(PROBE.contains("TZ=UTC0"));
+        assert!(PROBE.contains("WorkingDirectory,RootDirectory,RootImage"));
         assert!(PROBE.contains(r#"show -- "$1""#));
         assert!(!PROBE.contains("Environment"));
         assert!(!PROBE.contains("ExecStart"));
         assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn configured_directory_is_independent_of_pid_and_must_be_a_literal_host_path() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let probe = |value: &str, root: &str| {
+            parse(&unit, format!("Id=worker.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nWorkingDirectory={value}\n{root}").as_bytes())
+        };
+        let host = "RootDirectory=\nRootImage=\n";
+        for (setting, expected) in [
+            ("/srv/demo app", "/srv/demo app"),
+            ("-/opt/work", "/opt/work"),
+            ("/", "/"),
+        ] {
+            let details = probe(setting, host)?;
+            assert!(details.main_pid.is_none());
+            assert_eq!(details.configured_directory(), Some(expected));
+        }
+        for value in [
+            "~",
+            "-~",
+            "",
+            "srv/app",
+            "/a/../b",
+            "/dir//file",
+            "/dir\tname",
+            r"/dir\x20name",
+        ] {
+            assert!(
+                probe(value, host)?.configured_directory().is_none(),
+                "{value}"
+            );
+        }
+        for root in [
+            "",
+            "RootDirectory=/image\nRootImage=\n",
+            "RootDirectory=\nRootImage=/image.raw\n",
+            "RootDirectory=\nRootImage=\nRootDirectoryFileDescriptor=3\n",
+            "RootDirectory=\nRootImage=\nRootMStack=test\n",
+        ] {
+            let details = probe("/srv/app", root)?;
+            assert_eq!(details.working_directory.as_deref(), Some("/srv/app"));
+            assert!(details.configured_directory().is_none());
+        }
+        let mut masked = probe("/srv/app", host)?;
+        masked.load = Some("masked".into());
+        assert!(masked.configured_directory().is_none());
         Ok(())
     }
 

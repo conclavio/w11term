@@ -861,6 +861,7 @@ pub enum Action {
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
+    OpenServiceDirectory(Arc<()>, String),
     OpenInvocation(Arc<()>, InvocationId),
     OpenServiceRuns(Arc<()>),
     EditServiceRunComparison(Arc<()>, service_runs::Change),
@@ -2219,6 +2220,17 @@ impl Browser {
 
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
         self.inspection.as_ref()?.main_process_visit()
+    }
+
+    pub(super) fn configured_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        let inspection = self
+            .inspection
+            .as_ref()
+            .filter(|i| Arc::ptr_eq(&i.visit, visit))?;
+        inspection.configured_directory()
     }
 
     pub(super) fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
@@ -3640,6 +3652,28 @@ impl TerminalApp {
         }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
+        }
+        if let Action::OpenServiceDirectory(visit, expected) = &action {
+            if let Some(source) = self.health.connection
+                && self.can_reveal_health_path(source)
+                && self
+                    .health
+                    .inventory
+                    .as_ref()
+                    .and_then(|b| b.configured_directory(visit))
+                    == Some(expected.as_str())
+            {
+                let request =
+                    FileAction::Reveal(source.pane, source.generation, expected.clone(), None);
+                self.show_process_files(
+                    source,
+                    visit,
+                    process_tools::Row::ServiceDirectory,
+                    request,
+                    ctx,
+                );
+            }
+            return;
         }
         if let Action::OpenInvocation(visit, id) = action {
             return self.open_invocation_journal(&visit, id);

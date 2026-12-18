@@ -820,9 +820,31 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     };
     let root = remote.path();
     prepare_shared_service_fixture(root, "");
+    fs::write(
+        root.join("related-service-details-output"),
+        "Id=cache.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nDescription=Fixture cache service\nWorkingDirectory=/opt/cache service\nRootDirectory=\nRootImage=\n",
+    ).unwrap();
+    let working = root.join("opt/cache service");
+    fs::create_dir_all(&working).unwrap();
+    fs::write(working.join("cache.conf"), "cache configuration").unwrap();
+    let listings = root.join("listing-trace");
+    fs::write(&listings, []).unwrap();
+    let transfers = root.join("transfer-trace");
+    fs::write(&transfers, []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert!(
+        fs::read_to_string(listings)
+            .unwrap()
+            .lines()
+            .any(|row| row == "OPENDIR /opt/cache service")
+    );
+    let files = fs::read_to_string(transfers).unwrap();
+    assert!(
+        !files.contains("OPEN ") && !files.contains("WRITE"),
+        "{files}"
+    );
     let requests = fs::read_to_string(root.join("services-trace")).unwrap();
     let kinds: Vec<_> = requests
         .lines()

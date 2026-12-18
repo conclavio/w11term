@@ -19,6 +19,11 @@ Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
 file path to check shell copies without using the Windows clipboard.
 The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
+.PARAMETER ServiceUnit
+Inspect a specific systemd service and open its configured folder over SFTP.
+This mode does not launch a worker or change the service.
+.PARAMETER ServiceDirectory
+The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
 .PARAMETER LogPath
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
@@ -41,13 +46,18 @@ param(
     [switch]$FilesOnly,
     [switch]$InspectOnly,
     [switch]$RankingOnly,
+    [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
+    [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
 )
 $ErrorActionPreference = 'Stop'
-if (($FilesOnly -and $InspectOnly) -or ($RankingOnly -and ($FilesOnly -or $InspectOnly))) {
-    throw 'Choose only one of FilesOnly, InspectOnly and RankingOnly.'
+if ([bool]$ServiceUnit -ne [bool]$ServiceDirectory) {
+    throw 'Specify both ServiceUnit and ServiceDirectory.'
+}
+if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
+    throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
 }
 if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
     throw 'LogRequestId requires FilesOnly and LogPath.'
@@ -166,6 +176,40 @@ function Set-WorkerFilter([string]$Query, [bool]$Expected) {
         }
         [bool](Find-Element "Inspect PID $worker" $button) -eq $Expected
     } 25
+}
+
+function Test-LiveServiceDirectory {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'measurement').id
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Invoke-HealthButton 'Systemd services'
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $box = Wait-Until 'service filter' { Find-Element 'Filter systemd services' $edit } 25
+    $box.GetCurrentPattern($value).SetValue($ServiceUnit)
+    Invoke-HealthButton "Inspect service $ServiceUnit"
+    $action = 'Open configured working directory in Files'
+    $null = Wait-Until 'service reports the expected working directory' {
+        (Find-Element $ServiceDirectory) -and (Find-Element $action $button)
+    } 25
+    Invoke-HealthButton $action
+    $null = Wait-Until 'SFTP shows the configured service folder' {
+        (Find-Element 'Close files' $button) -and (Find-Element $ServiceDirectory) -and !(Find-Element $action $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back restores the configured directory in service details' {
+        (Find-Element $action $button -Visible) -and (Find-Element $ServiceDirectory) -and
+            !(Find-Element 'Close files' $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back restores the service list filter' {
+        $box = Find-Element 'Filter systemd services' $edit
+        $box -and $box.GetCurrentPattern($value).Current.Value -ceq $ServiceUnit -and
+            (Find-Element "Inspect service $ServiceUnit" $button)
+    } 25
+    Write-Output 'Verified configured service working directory, SFTP listing and both Back steps.'
 }
 
 function Test-LiveFolderHistory {
@@ -817,9 +861,11 @@ try {
     [IO.File]::WriteAllText($profiles, $json)
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
     if ($InspectOnly -or $RankingOnly) { $arguments += @('--rows', '24') }
-    if ($FilesOnly) {
+    if ($FilesOnly -or $ServiceUnit) {
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
-        try { Test-LiveFolderHistory }
+        try {
+            if ($ServiceUnit) { Test-LiveServiceDirectory } else { Test-LiveFolderHistory }
+        }
         finally { Close-FixtureApp $app }
         return
     }

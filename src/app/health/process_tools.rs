@@ -5,6 +5,7 @@ use windows_reactor::Callback;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
     Directory,
+    ServiceDirectory,
     Executable,
     Argument(usize),
     Process(u32, u64),
@@ -136,6 +137,16 @@ impl TerminalApp {
                             .processes
                             .as_ref()
                             .is_some_and(|browser| owner.ptr_eq(&Arc::downgrade(&browser.visit)))
+                }
+                Origin::Visit(owner, Row::ServiceDirectory) => {
+                    self.health.open
+                        && owner.upgrade().is_some_and(|visit| {
+                            self.health
+                                .inventory
+                                .as_ref()
+                                .and_then(|b| b.configured_directory(&visit))
+                                .is_some()
+                        })
                 }
                 Origin::Visit(owner, _) => owner
                     .upgrade()
