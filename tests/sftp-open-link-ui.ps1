@@ -69,9 +69,16 @@ try {
     Click "Properties $parent/directory-link"
     Click 'Open link target'
     $null = Wait-Until 'directory target shows its contents and a route back to search' {
-        (Find-Element 'marker.txt' $button) -and (Find-Element 'Back to search results' $button)
+        (Find-Element 'subfolder/' $button) -and (Find-Element 'Back to search results' $button)
     }
-    Click 'Back to search results'
+    Click 'subfolder/'
+    Click 'Open folder'
+    $null = Wait-Until 'browse into the revealed target' { Find-Element 'marker.txt' $button }
+    Click 'Go back in active view'
+    $null = Wait-Until 'toolbar Back first restores the revealed folder' {
+        (Find-Element 'subfolder/' $button) -and (Find-Element 'Back to search results' $button)
+    }
+    Click 'Go back in active view'
     $null = Wait-Until 'search query and link result restored' {
         $field = Find-Element 'Filename contains' $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'directory-link' -and

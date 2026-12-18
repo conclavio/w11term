@@ -225,6 +225,9 @@ impl Search {
             Self::Tabs if pane_picker::Here::tabs(query).login => {
                 "No matching tabs on the current SSH connection"
             }
+            Self::Tabs if pane_picker::Here::tabs(query).address => {
+                "No matching tabs at this SSH address"
+            }
             Self::Tabs => "No matching tabs",
             Self::Windows => "No matching windows",
             Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
@@ -250,6 +253,9 @@ impl Search {
             Self::CommandHistory if pane_picker::Here::command_query(query, false).0.login => {
                 "No matching commands on the current SSH connection"
             }
+            Self::CommandHistory if pane_picker::Here::command_query(query, false).0.address => {
+                "No matching commands at this SSH address"
+            }
             Self::CommandHistory => "No matching commands in this window",
             Self::RunningCommands if query.trim().is_empty() => {
                 "No running shell commands in this window"
@@ -259,6 +265,9 @@ impl Search {
             }
             Self::RunningCommands if pane_picker::Here::command_query(query, false).0.login => {
                 "No matching running commands on the current SSH connection"
+            }
+            Self::RunningCommands if pane_picker::Here::command_query(query, false).0.address => {
+                "No matching running commands at this SSH address"
             }
             Self::RunningCommands => "No matching running commands",
             Self::Profiles(_) => "No matching profiles",
@@ -413,7 +422,11 @@ pub enum CommandId {
     RetrySshNow(PendingPaneRetry),
     DisconnectSsh(disconnect_ssh::Target),
     Clipboard(Option<clipboard_paste::Origin>, bool),
-    LongCommands(Option<clipboard_paste::Origin>, bool),
+    CommandNotification(
+        Option<clipboard_paste::Origin>,
+        attention::CommandNotification,
+        bool,
+    ),
     SshDisconnects(Option<u64>, bool),
     WatchOutput(Option<attention::output::Offer>, attention::output::Choice),
     SavedCommand(
@@ -431,8 +444,7 @@ pub enum CommandId {
     FocusWindow(u64),
     FocusRunningCommand(u64, w11term::events::RunningCommandTarget),
     OpenWindowCommand(
-        u64,
-        w11term::events::CommandLink,
+        command_history::WindowTarget,
         Option<Box<command_history::OutputHit>>,
     ),
     OpenSavedHostGroup(String, Vec<String>),
@@ -1343,10 +1355,9 @@ impl TerminalApp {
                 row.id = CommandId::PaneImage(pane, destination);
             }
             if let CommandId::Menu(label) = &row.id
-                && let Some(enabled) =
-                    attention::notification_toggle(label, attention::LONG_COMMANDS)
+                && let Some((rule, enabled)) = attention::command_toggle(label)
             {
-                row.id = CommandId::LongCommands(origin, enabled);
+                row.id = CommandId::CommandNotification(origin, rule, enabled);
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(enabled) =
@@ -1798,6 +1809,7 @@ impl TerminalApp {
                         | Shortcut::FindPaneActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
+                        | Shortcut::FindRecentPanes
                         | Shortcut::FindSshConnections
                         | Shortcut::FindOfflineSsh
                         | Shortcut::FindSshPrompts
@@ -2178,14 +2190,15 @@ impl TerminalApp {
             return self.reveal_bookmark(origin, screen, key, ctx);
         }
         let history_search = match &id {
-            CommandId::OpenWindowCommand(pane, link, hit) => {
-                self.window_history_return((*pane, *link), hit.as_deref())
+            CommandId::OpenWindowCommand(target, hit) => {
+                self.window_history_return(*target, hit.as_deref())
             }
             _ => None,
         };
         if !matches!(
             id,
             CommandId::SwitchWorkspace(_)
+                | CommandId::FocusRunningCommand(..)
                 | CommandId::UsePaneLayout(_)
                 | CommandId::ChooseDiagnosticBaseline(_)
         ) {
@@ -2373,8 +2386,14 @@ impl TerminalApp {
                 self.focus_running_command(pane, target, ctx);
                 return;
             }
-            CommandId::OpenWindowCommand(pane, link, hit) => {
-                if !self.open_command_history_preview(pane, Some(link), hit, history_search, ctx) {
+            CommandId::OpenWindowCommand(target, hit) => {
+                if !self.open_command_history_preview(
+                    target.pane,
+                    Some(target.link),
+                    hit,
+                    history_search,
+                    ctx,
+                ) {
                     self.window_error =
                         Some("That command is no longer retained in its source pane.".into());
                 }
@@ -2472,6 +2491,9 @@ impl TerminalApp {
             CommandId::OpenSftpFolder(origin, source, path)
                 if self.sftp_folder_origin(source.scope()) == Some(origin) =>
             {
+                let resume = (action == pane_picker::CommandAction::ResumeFile)
+                    .then(|| self.sftp_resume_position(origin, &source, &path))
+                    .flatten();
                 Message::Files(FileAction::OpenSftpFolder(
                     origin.pane,
                     origin.connection,
@@ -2482,7 +2504,10 @@ impl TerminalApp {
                         pane_picker::CommandAction::FollowLog => {
                             file_drawer::PickerOpen::Preview(file_drawer::LogStart::Follow)
                         }
-                        _ => file_drawer::PickerOpen::Preview(file_drawer::LogStart::Page(None)),
+                        _ => resume.map_or(
+                            file_drawer::PickerOpen::Preview(file_drawer::LogStart::Page(None)),
+                            file_drawer::PickerOpen::Resume,
+                        ),
                     },
                 ))
             }
@@ -2558,8 +2583,8 @@ impl TerminalApp {
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
             CommandId::CopySelection(origin) => Message::CopySelection(origin),
-            CommandId::LongCommands(origin, enabled) => {
-                attention::set_long_commands(origin, enabled)
+            CommandId::CommandNotification(origin, rule, enabled) => {
+                attention::set_command_notification(origin, rule, enabled)
             }
             CommandId::SshDisconnects(pane, enabled) => {
                 attention::set_ssh_disconnects(pane, enabled)
@@ -2714,7 +2739,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
-                "Use cwd:here for this folder, ssh:here for this login or Window 2. F4 previews panes. Ctrl+Enter focuses the match.",
+                "Use cwd:here for this folder, ssh:here for this login or addr:here for this SSH address. F4 previews panes. Ctrl+Enter focuses the match.",
             ],
         ),
         Search::Windows => (
@@ -2751,9 +2776,9 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Alert search syntax",
             [
                 "Search open sources by message or name. Newest first.",
-                "Try is:unread type:ssh or type:command !staging.",
+                "Try is:unread type:ssh. For commands use exit:failed, exit:17 or exit:unknown.",
                 "Filter by pane:17, run:3 or local date with on:2026-12-13, before: or after:.",
-                "F6 marks read or unread. Ctrl+Shift+C copies the message.",
+                "F9 previews output. Ctrl+Enter opens command history. F6 marks read or unread. Ctrl+Shift+C copies.",
                 "Enter focuses the source without marking it read. Esc goes back.",
             ],
         ),
@@ -2800,21 +2825,21 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::CommandHistory => (
             "Command history search syntax",
             [
-                "Start with cwd:here for this folder or ssh:here for this login. Combine them in either order.",
+                "F5 includes other windows. Ctrl+Shift+C copies the command. Shift+Enter inserts it without running it.",
+                "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
-                "^git matches the start of a command. :2290$ matches the end of an SSH address.",
-                "!debug excludes a term. build | test matches either term.",
-                "With Fuzzy search off, use out:error to search only command output.",
+                "^git matches a prefix. :2290$ matches a suffix. !debug excludes a term. build | test matches either term.",
+                "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
             ],
         ),
         Search::RunningCommands => (
             "Running command search syntax",
             [
-                "Start with cwd:here for this folder or ssh:here for this login. Combine them in either order.",
+                "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
+                "After scope filters, use duration:>=30s, is:watched or is:unwatched to narrow results.",
                 "^git matches a command prefix. :2290$ matches the end of an SSH address.",
-                "!debug excludes a term. build | test matches either term.",
-                r"Use \ to escape a space or operator, as in ^pane\ 2$.",
+                r"!debug excludes a term. build | test matches either term. Escape spaces with \ as in ^pane\ 2$.",
             ],
         ),
         Search::GroupRecent(_) => (
@@ -2864,7 +2889,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "mnrs matches main.rs by letters in the filename.",
                 "^/srv/ limits the folder. .png$ matches a filename ending in .png.",
                 "!archive excludes a term. conf | cfg matches either term.",
-                "Enter reads the file. F4 shows it in Files. Ctrl+Enter toggles a pin on a saved profile.",
+                "Enter opens the pin. Shift+Enter resumes the last position. F4 shows the file. Ctrl+Enter toggles a pin.",
             ],
         ),
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
@@ -3013,7 +3038,12 @@ pub(super) fn copy_address_button(
     )
 }
 
-fn copy_selection_button(label: &str, hint: String, enabled: bool, click: Callback<()>) -> View {
+pub(super) fn copy_selection_button(
+    label: &str,
+    hint: String,
+    enabled: bool,
+    click: Callback<()>,
+) -> View {
     title_tools::button(label)
         .grid_column(2)
         .height(32.0)
@@ -3073,7 +3103,7 @@ pub(super) struct PageLayout<'a> {
     details: Option<&'a pane_picker::ProfileDetails>,
     pinned_count: usize,
     recent_count: usize,
-    pin_status: Option<&'a str>,
+    action_status: Option<&'a str>,
     workspace_status: Option<&'a str>,
 }
 
@@ -3105,7 +3135,17 @@ pub(super) fn page_layout<'a>(
         0.0
     };
     let search_height = if mode == Search::CommandHistory {
-        let base = if narrow_history { 304.0 } else { 268.0 };
+        let base = if !narrow_history {
+            268.0
+        } else if app
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.window_history_scope_visible(app))
+        {
+            340.0
+        } else {
+            304.0
+        };
         base + if app.history_reference.is_some() {
             40.0
         } else {
@@ -3113,6 +3153,8 @@ pub(super) fn page_layout<'a>(
         }
     } else if mode == Search::RunningCommands {
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
+    } else if mode == Search::Alerts && app.picker.as_ref().is_some_and(|p| p.alert_output) {
+        288.0
     } else if mode.stacks_profile_destination(app.width) {
         194.0
     } else if mode.fuzzy_search_label().is_some() {
@@ -3133,8 +3175,16 @@ pub(super) fn page_layout<'a>(
         recent_count,
         ..
     } = *results;
-    let pin_status = match mode {
+    let action_status = match mode {
         Search::Window => app.pinned_palette_actions.error.as_deref(),
+        Search::CommandHistory => app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::history_copy_notice),
+        Search::RunningCommands => app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::running_copy_notice),
         Search::Profiles(_) => app
             .picker
             .as_ref()
@@ -3150,7 +3200,7 @@ pub(super) fn page_layout<'a>(
         (true, true) => 66.0,
         (true, false) | (false, true) => 44.0,
         (false, false) => 0.0,
-    } + if pin_status.is_some() { 28.0 } else { 0.0 }
+    } + if action_status.is_some() { 28.0 } else { 0.0 }
         + if workspace_status.is_some() {
             28.0
         } else {
@@ -3174,7 +3224,7 @@ pub(super) fn page_layout<'a>(
         details,
         pinned_count,
         recent_count,
-        pin_status,
+        action_status,
         workspace_status,
     }
 }
@@ -3194,7 +3244,7 @@ pub(super) fn view(
         details,
         pinned_count,
         recent_count,
-        pin_status,
+        action_status,
         workspace_status,
     } = page_layout(commands, mode, app);
     let rows = &commands.rows;
@@ -3313,6 +3363,14 @@ pub(super) fn view(
             .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
             .content(FontIcon::new().glyph("\u{e72c}"))
             .tooltip_with(title_tools::below("Refresh bookmark search · F5"))
+    } else if mode == Search::CommandHistory {
+        app.picker
+            .as_ref()
+            .map_or_else(View::empty, |picker| picker.history_copy_button(app, ctx))
+    } else if mode == Search::RunningCommands {
+        app.picker
+            .as_ref()
+            .map_or_else(View::empty, |picker| picker.running_copy_button(app, ctx))
     } else if mode == Search::Alerts {
         let offered = rows
             .get(selected)
@@ -3382,8 +3440,33 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let alert_entry = rows
+        .get(selected)
+        .filter(|_| mode == Search::Alerts)
+        .and_then(|row| app.alert_command(&row.id));
+    let show_alert_output =
+        mode == Search::Alerts && app.picker.as_ref().is_some_and(|p| p.alert_output);
     let selection_info =
-        if mode.is_profiles() {
+        if let Some(picker) = running {
+            picker.running_directory_button(app, ctx)
+        } else if show_alert_output || alert_entry.is_some() {
+            let label = if show_alert_output {
+                "Hide alert command output"
+            } else {
+                "Preview alert command output"
+            };
+            title_tools::button(label)
+                .grid_column(3)
+                .height(32.0)
+                .width(32.0)
+                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerAlertOutput)))
+                .content(FontIcon::new().glyph(if show_alert_output {
+                    "\u{ed1a}"
+                } else {
+                    "\u{e7b3}"
+                }))
+                .tooltip_with(title_tools::below(format!("{label} · F9")))
+        } else if mode.is_profiles() {
             let label = if details.is_some() {
                 "Hide profile details"
             } else {
@@ -3585,9 +3668,9 @@ pub(super) fn view(
                 .text_wrapping(TextWrapping::Wrap),
         ));
     }
-    if let Some(status) = pin_status {
+    if let Some(status) = action_status {
         results.push(KeyedView::new(
-            "pin-status",
+            "action-status",
             TextBlock::new()
                 .text(status)
                 .text_wrapping(TextWrapping::Wrap),
@@ -3963,7 +4046,11 @@ pub(super) fn view(
         .as_ref()
         .filter(|_| mode == Search::CommandHistory);
     let history_controls = history.map_or_else(View::empty, |picker| {
-        picker.window_history_controls(narrow_history, ctx)
+        picker.window_history_controls(
+            narrow_history,
+            picker.window_history_scope_visible(app),
+            ctx,
+        )
     });
     let history_actions = history.map_or_else(View::empty, |picker| {
         picker.window_history_actions(app, ctx)
@@ -4037,7 +4124,7 @@ pub(super) fn view(
         })
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)
-        && let CommandId::OpenSftpFolder(_, source, _) = &row.id
+        && let CommandId::OpenSftpFolder(origin, source, path) = &row.id
     {
         let pin = source.pin_action().map_or_else(View::empty, |label| {
             let callback = picker.sftp_pin_callback(ctx, row.id.clone());
@@ -4102,7 +4189,7 @@ pub(super) fn view(
                 }))
                 .content(FontIcon::new().glyph("\u{e8b7}"))
                 .tooltip_with(title_tools::below("Show in Files (F4)"));
-            let follow = if source.scope() == SftpFolderScope::RecentLogs {
+            let alternate = if source.scope() == SftpFolderScope::RecentLogs {
                 let id = row.id.clone();
                 Button::new()
                     .automation_name("Open and follow log")
@@ -4110,13 +4197,22 @@ pub(super) fn view(
                         Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FollowLog)
                     }))
                     .content("Follow  Shift+Enter")
+            } else if let Some(last) = app.sftp_resume_position(*origin, source, path) {
+                let id = row.id.clone();
+                Button::new()
+                    .automation_name("Resume last position")
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::ResumeFile)
+                    }))
+                    .content(format!("Resume {last}"))
+                    .tooltip_with(title_tools::below("Resume last position (Shift+Enter)"))
             } else {
                 View::empty()
             };
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children((reveal, follow, pin))
+                .children((reveal, alternate, pin))
         } else {
             pin
         }
@@ -4141,6 +4237,15 @@ pub(super) fn view(
             pin,
             history_actions,
             running_controls,
+            if show_alert_output {
+                app.alert_output_view(
+                    rows.get(selected).map(|row| &row.id),
+                    alert_entry.as_deref(),
+                    ctx,
+                )
+            } else {
+                View::empty()
+            },
         )),
         (app.width - 32.0).clamp(1.0, 660.0),
     )

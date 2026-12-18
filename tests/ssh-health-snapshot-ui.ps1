@@ -72,7 +72,7 @@ function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-h
     $path = Join-Path $State $Name
     $null = Wait-Until "enter the destination for $Name" {
         [FixtureDialog]::SetCommonDialogFilename($Dialog, $path) -or
-            [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName)
+            [FixtureDialog]::SetTimestampedFilename($Dialog, $path, $DefaultName)
     }
     $null = Wait-Until "accept the destination for $Name" { [FixtureDialog]::ClickButton($Dialog, 1) }
     $null = Wait-Until "$Name was saved" { [IO.File]::Exists($path) }
@@ -339,7 +339,7 @@ try {
         $recordingPair.after.name -cne 'Timed recording' -or $ramDelta.delta -cne '-18') {
         throw 'The archive could not reproduce the baseline and the unsaved recording without the source file'
     }
-    Click-HealthSnapshot 'Return to SSH Health recording'
+    Click-HealthSnapshot 'Go back in active view'
     $null = Wait-Until 'return restores the chosen interval and its baseline' {
         (Find-Element 'SSH Health recording') -and (Find-Element 'No readings were recorded in this interval.') -and
             (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
@@ -383,7 +383,7 @@ try {
     $null = Wait-Until 'the comparison identifies the rolling source' {
         (Find-Element 'SSH Health history comparison') -and (Find-Element "After${dot}Frozen live history")
     }
-    Click-HealthSnapshot 'Return to recent SSH Health history'
+    Click-HealthSnapshot 'Go back in active view'
     $null = Wait-Until 'the interval pin survives the comparison' {
         (Find-Element $recent) -and (Find-Element 'Clear interval baseline')
     }
@@ -498,7 +498,7 @@ try {
     Click-HealthSnapshot ('Export comparison as Markdown' + [char]0x2026)
     $liveExport = Wait-OwnedDialog 'Export SSH Health comparison as Markdown'
     $liveMarkdown = Join-Path $State 'live-comparison.md'
-    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
+    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetTimestampedFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
     $null = Wait-Until 'accept the live comparison export' { [FixtureDialog]::ClickButton($liveExport, 1) }
     $null = Wait-Until 'the exported report identifies the frozen live After reading' {
         [IO.File]::Exists($liveMarkdown) -and
@@ -658,6 +658,7 @@ try {
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
     }, [pscustomobject]@{
         name = 'eth1'; ifindex = 24; receive_bytes_per_second = 0; transmit_bytes_per_second = 2048
+        packet_problem_peaks = @{ receive_errors = 0; receive_drops = 7; transmit_errors = 0; transmit_drops = 0 }
     })
     $older.peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
@@ -666,6 +667,9 @@ try {
     })
     $inspection.buckets[-1].peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 8192; transmit_bytes_per_second = 0
+    }, [pscustomobject]@{
+        # The replacement reuses the name but has no packet measurements.
+        name = 'eth1'; ifindex = 25; receive_bytes_per_second = 0; transmit_bytes_per_second = 1024
     })
     $inspection.buckets[-1].peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 22
@@ -793,7 +797,7 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
-    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s${dot}Interface index 24" -VisibleItem)
     $null = Wait-Until 'the transmit peak switches the network chart without changing the disk or baseline' {
         (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
             (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
@@ -809,6 +813,28 @@ try {
     Click-HealthSnapshot 'Hide CPU cores'
     Click-HealthSnapshot 'Hide pressure stalls'
     $null = Wait-Until 'the pressure chart closes' { Find-Element 'Show pressure stalls' $button }
+    Select-NativeComboItem 'Timeline network interface' "eth1${dot}Interface index 25" -Close
+    $drops = "Packet drops interval history${dot}RX 7${dot}TX 0"
+    $null = Wait-Until 'the replacement link has no packet history from its namesake' {
+        (Find-Element "Network interval history${dot}eth1${dot}Interface index 25${dot}RX 0 B/s${dot}TX 1.0 KiB/s") -and
+            !(Find-Element $drops)
+    }
+    $jump = Get-ScrollableMenuAction 'Jump to peak' "RX drops eth1${dot}7${dot}Interface index 24" -VisibleItem
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    foreach ($metric in 'RX errors', 'TX errors', 'TX drops') {
+        if ((Find-Element "$metric eth1${dot}0${dot}Interface index 24" $menuItem) -or
+            (Find-Element "$metric eth1${dot}0${dot}Interface index 25" $menuItem) -or
+            (Find-Element "$metric eth0${dot}0" $menuItem)) {
+            throw "Jump to peak offered a zero or unavailable $metric reading"
+        }
+    }
+    Invoke-Button $jump
+    $null = Wait-Until 'the drop peak restores the earlier link, interval and packet counters' {
+        (Find-Element $drops) -and (Find-Element "Last sample in interval${dot}$olderStamp") -and
+            (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
     Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "I/O some${dot}9.75%" -VisibleItem)
     $null = Wait-Until 'the pressure peak opens its resource and preserves the pinned baseline' {
         (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%")) -and (Find-Element "Baseline${dot}$olderStamp")
@@ -850,7 +876,7 @@ try {
     try {
         [IO.File]::WriteAllText($inspectionPath, '{"kind":"changed after opening"}')
         $null = Wait-Until 'choose the interval report path' {
-            [FixtureDialog]::SetFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
         }
         $null = Wait-Until 'save the interval report' { [FixtureDialog]::ClickButton($intervalDialog, 1) }
         $null = Wait-Until 'the interval report was saved' { [IO.File]::Exists($intervalMarkdown) }
@@ -951,7 +977,7 @@ try {
         $markdownDialog = Wait-OwnedDialog 'Export SSH Health history comparison as Markdown'
         $historyMarkdownPath = Join-Path $State 'history-peak-review.md'
         $null = Wait-Until 'choose the history Markdown path' {
-            [FixtureDialog]::SetFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
         }
         $null = Wait-Until 'save the history Markdown' { [FixtureDialog]::ClickButton($markdownDialog, 1) }
         $null = Wait-Until 'history Markdown is saved' { [IO.File]::Exists($historyMarkdownPath) }
@@ -1132,12 +1158,13 @@ try {
     $markdownPath = Join-Path $State 'reviewed-health.md'
     Click-HealthSnapshot $exportButton
     $exportDialog = Wait-OwnedDialog $exportTitle
+    $suggested = Get-ExportSuggestion $exportDialog 'ssh-health-comparison.md'
     $null = Wait-Until 'cancel Markdown export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
-    if ([IO.File]::Exists((Join-Path $State 'ssh-health-comparison.md'))) { throw 'Cancelled Markdown export left a report' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancelled Markdown export left a report' }
     Click-HealthSnapshot $exportButton
     $exportDialog = Wait-OwnedDialog $exportTitle
     $null = Wait-Until 'choose the Markdown export path' {
-        [FixtureDialog]::SetFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
+        [FixtureDialog]::SetTimestampedFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
     }
     $original = [IO.File]::ReadAllBytes($winterFile)
     try {

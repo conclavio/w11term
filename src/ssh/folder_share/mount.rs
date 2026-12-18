@@ -3,9 +3,8 @@ use super::{
     filesystem::Root,
     protocol::{Export, valid_request_encoding},
 };
-use crate::{
-    diagnostic_text::approval_requires_escape,
-    ssh::{ConnectionShare, NETWORK, durability::bounded_command, quote, sharing::ShellChannel},
+use crate::ssh::{
+    ConnectionShare, NETWORK, durability::bounded_command, quote, sharing::ShellChannel,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -56,22 +55,7 @@ pub struct MountedFolder {
 impl MountedFolder {
     /// Format the verified path as one argument for a POSIX shell.
     pub fn posix_shell_path(&self) -> Result<Cow<'_, str>> {
-        ensure!(
-            self.path.starts_with('/'),
-            "The Linux mount path must be absolute"
-        );
-        ensure!(
-            !self.path.chars().any(approval_requires_escape),
-            "The Linux path contains invisible or control characters. Open it in the SFTP drawer."
-        );
-        if self
-            .path
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
-        {
-            return Ok(Cow::Borrowed(&self.path));
-        }
-        Ok(Cow::Owned(quote(&self.path)))
+        crate::ssh::posix_shell_path(&self.path)
     }
 }
 

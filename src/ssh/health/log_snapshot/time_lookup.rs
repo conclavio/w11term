@@ -31,9 +31,59 @@ pub fn find_nearest_entry(
     requested: DateTime<Utc>,
     cancel: &TransferCancel,
 ) -> Result<(usize, DateTime<Utc>)> {
-    let mut lookup = Lookup::new(requested);
-    lookup.nearest = true;
+    let lookup = Lookup::nearest(requested);
     scan(reader, lookup, cancel, TIMESTAMP_PREFIX_BYTES, |_, _| {}).and_then(Lookup::finish)
+}
+
+/// Track the entry closest to a requested instant while the caller indexes
+/// chunks of a log. Only the timestamp prefix crosses a chunk boundary.
+pub struct NearestEntry {
+    lookup: Lookup,
+    line: usize,
+    prefix: Vec<u8>,
+}
+
+impl NearestEntry {
+    pub fn new(requested: DateTime<Utc>) -> Self {
+        Self {
+            lookup: Lookup::nearest(requested),
+            line: 0,
+            prefix: Vec::with_capacity(TIMESTAMP_PREFIX_BYTES),
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if self
+                .lookup
+                .best
+                .is_some_and(|(_, time)| time == self.lookup.requested)
+            {
+                return;
+            }
+            let remaining = TIMESTAMP_PREFIX_BYTES - self.prefix.len();
+            let content = part.strip_suffix(b"\n").unwrap_or(part);
+            self.prefix
+                .extend_from_slice(&content[..content.len().min(remaining)]);
+            if part.ends_with(b"\n") {
+                self.record();
+                self.prefix.clear();
+                self.line += 1;
+            }
+        }
+    }
+
+    fn record(&mut self) {
+        let line = self.prefix.strip_suffix(b"\r").unwrap_or(&self.prefix);
+        self.lookup.record(self.line, line);
+    }
+
+    pub fn finish(mut self) -> Option<usize> {
+        if !self.prefix.is_empty() {
+            self.record();
+        }
+        self.lookup.best.map(|(line, _)| line)
+    }
 }
 
 pub(super) enum ExcerptLookup {
@@ -123,6 +173,13 @@ struct Lookup {
 }
 
 impl Lookup {
+    fn nearest(requested: DateTime<Utc>) -> Self {
+        Self {
+            nearest: true,
+            ..Self::new(requested)
+        }
+    }
+
     fn new(requested: DateTime<Utc>) -> Self {
         Self {
             requested,
@@ -171,6 +228,35 @@ impl Lookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexing_matches_nearest_lookup_across_split_timestamps_and_unterminated_lines() {
+        let at = "2026-11-01T09:00:00Z".parse().unwrap();
+        let mut rows = format!(
+            "{}\r\n\n2026-11-01T01:00:00.250-08:00 after\r\n2026-11-01T01:59:59.750-07:00 before",
+            "x".repeat(701)
+        );
+        for line in [3, 4] {
+            assert_eq!(
+                find_nearest_entry(&mut rows.as_bytes(), at, &TransferCancel::default())
+                    .unwrap()
+                    .0,
+                line
+            );
+            for size in [1, 7, 64, 257, 4096] {
+                let mut nearest = NearestEntry::new(at);
+                for chunk in rows.as_bytes().chunks(size) {
+                    nearest.push(chunk);
+                    assert!(nearest.prefix.len() <= TIMESTAMP_PREFIX_BYTES);
+                }
+                assert_eq!(nearest.finish(), Some(line));
+            }
+            rows.push_str("\n2026-11-01T09:00:00Z\r\n2026-11-01T09:00:00Z repeat\n");
+        }
+        let mut untimed = NearestEntry::new(at);
+        untimed.push(b"unknown\r\nmore");
+        assert_eq!(untimed.finish(), None);
+    }
 
     #[test]
     fn nearest_entry_checks_both_sides_across_offsets_and_keeps_first_tie() -> Result<()> {

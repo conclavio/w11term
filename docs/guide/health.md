@@ -1,0 +1,127 @@
+# Monitor a Linux host
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Read SSH Health](#read-ssh-health)
+- [Resize SSH Health](#resize-ssh-health)
+- [Check recent CPU usage](#check-recent-cpu-usage)
+- [Check memory and swap](#check-memory-and-swap)
+- [Inspect Linux pressure stalls](#inspect-linux-pressure-stalls)
+- [Inspect Linux network traffic](#inspect-linux-network-traffic)
+- [Inspect Linux disk activity](#inspect-linux-disk-activity)
+
+## Read SSH Health
+
+Choose **Pause SSH Health sampling** beside the sample time to hold the current graphs and process list still. You can search, sort, expand a tree or pin a memory baseline. **Refresh** collects one reading and leaves the panel paused. Choose **Resume SSH Health sampling** to take a fresh reading and restart polling. If you just enabled storage I/O, collect two readings within 30 seconds to see rates.
+
+A manual pause follows shells sharing this SSH connection. Changing to another connection normally restores automatic sampling. A [process match or a paused page opened for review](processes.md#find-linux-processes) stays paused on its original connection when you switch tabs and return with **Processes** selected. Closing Health clears the pause. Separate recordings, process watches and log streams keep their own controls.
+
+When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A [process opened from a list or ranking](processes.md) keeps its loaded details and charts. A separate login starts with fresh history and default filters, even on the same host.
+
+If you open a CPU profile for a process or a packet capture for an interface or socket from Health, you can switch panes while you review it. Choose **Return to source pane** to resume on the original shell. Use **Back** to leave the review, then **Back** from the draft to restore the Health view you came from. A new login to the same host cannot take over the draft.
+
+You can switch to PowerShell or check another server and come back. While the sidebar is open, Health remembers graphs and list filters for the three most recently visited inactive connections. Only the selected connection is polled. Missed intervals show as gaps. Closing Health clears this history, and disconnecting the last shell on a connection discards its readings.
+
+**Processes**, **Services** and **Containers** each remember their own search and page on that connection. Processes also keeps its sort order and tree setting. Services keeps its status filter and sort order. Switching panes with Services or Containers open fetches fresh rows. If the results shrink, the list moves to the last available page.
+
+Open **SSH Health** on a connected Linux pane. Use the tabs above the readings to switch between Overview, [Processes](processes.md), [Services](services.md) and [Containers](docker.md). CPU and Memory align their histories on a common time axis. Dots mark missing intervals. Expand CPU to see up to 16 logical CPUs per page. The ranked tables show PID, name and either CPU percentage or resident memory (RSS). Select a row under **Top CPU processes** or **Top memory processes** to inspect that process. **Back to Health** returns to your expanded charts.
+
+In **Services**, combine search with **Running** to exclude stopped units and completed one-shot services. **Active** includes running and exited active units. **Recent starts** sorts by the most recent main process start in the current boot, including restarts. It falls back to the time the unit became active. Units without timestamps sort last by name.
+
+In process details or a service’s **Main PID**, choose **Open shell in working directory** beside the folder icon for a right-hand split. Use the arrow beside it to choose **New tab**, **Split right of source pane** or **Split below source pane**. The inspector stays open. All three choices use your SSH account on the same connection. The original shell keeps its directory and input.
+
+The shell starts in the directory shown in the snapshot. The process may move or exit after sampling. Refresh its details if you need the latest path. These actions require a usable absolute path and a direct SSH shell, and the server must allow SSH exec.
+
+If a graph shows a spike, open **SSH Health options** and choose **Review Linux performance triage…** on the live Overview. Check the endpoint and [sampling commands](../control/triage.md) before choosing **Run triage**. Leaving the preview without running keeps your previous report.
+
+Use the toolbar **Back** arrow to step out of a detail or search, then return to the expanded graphs. Health pauses sampling during triage and marks missed intervals as gaps. You can switch panes during review or collection and read the resulting report from another pane. Keep triage open and choose **Return to source pane** in the review or report, then **Back** to restore Health. **Back** on another pane opens Diagnostics. Reconnecting ends the return path.
+
+To investigate a CPU spike, choose **Inspect PID** for a process in the live report. After checking the process details, use **Back** to revisit the report and **Back** again to restore the expanded Health graphs and earlier peaks.
+
+If you select a process in the report to prepare a CPU profile, you can switch panes while reviewing it. Choose **Return to source pane** in the CPU profile, then use **Back** to step through the report to the same Health graphs.
+
+In a live report, choose **Network** under **Findings by resource**. Beside **Peak interface traffic**, choose **Review packet capture on eth0** (the name follows the measured device). w11term checks the interface list on the original SSH connection. If that name is missing, refresh the list or explicitly choose a different interface. A saved report only shows the evidence.
+
+If the host lacks `sar`, look for **/proc/net/dev fallback**. The shortcut uses the non-loopback interface with the largest increase in received and transmitted bytes across two readings. Choose **Show evidence** to see both rows for that interface, even if its position changed. Idle, incomplete or invalid readings leave the shortcut hidden.
+
+Triage also shows the before and after lines for the busiest CPU and overall CPU counters, the busiest disk, memory counters and TCP statistics when it uses paired kernel readings. Line numbers refer to the original check output. You can select and copy each reading separately.
+
+If `tcpdump` is missing, you can copy the suggested install command. After installing it on the host, refresh the interface list to continue.
+
+Review the filter, duration and size limit before choosing **Capture and save…**. Opening the draft does not start recording. Use **Back** to return to the report and again to return to Health.
+
+## Resize SSH Health
+
+Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health options** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
+
+**Last sampled** shows the date, time, and offset in the Windows time zone. The date and offset also appear when a sample goes stale.
+
+## Check recent CPU usage
+
+Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and follows the verified SSH connection.
+
+## Check memory and swap
+
+Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
+
+**Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
+
+Collapsed **Memory** flags [Linux OOM kills](https://github.com/torvalds/linux/blob/master/mm/oom_kill.c) observed in the rolling history. The first sample establishes a baseline. The warning clears as incidents leave history or the host reboots.
+
+Expand **Memory** for the total since boot and the change since the previous comparable sample. **Kernel journal for last OOM increase** opens the recorded boot and time window on the same SSH connection. If several refreshes detect increases in one five-second history interval, the journal and evidence bundle cover them together. A quiet refresh keeps the link available.
+
+## Inspect Linux pressure stalls
+
+Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
+
+The charts beneath the table show two minutes of 10-second averages on a shared scale. Each position shows the highest reading in its five-second interval. Dots mark missing readings and underscores mark measured zero pressure. Recent peaks stay visible when a later sample omits pressure readings.
+
+## Inspect Linux network traffic
+
+Open **Network** to see average receive and transmit rates and the number of interface errors and drops since the previous Health sample. The collapsed header shows how many interfaces reported an increase in errors or drops. New interfaces and reset counters need two comparable readings. The probe reports up to 512 interfaces and flags a partial sample. Linux includes receive packets missed by the device in the receive drop counter. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
+
+Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
+
+An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
+
+When a recent error or drop is still in history, expand **Network** and select **Peak at** to inspect the largest increase across all interfaces. The shortcut shows the Windows local time, interface and count. It pauses live sampling and selects the original interface and interval, even if Linux has since reused the name. **Return to SSH Health** resumes sampling.
+
+In recent or saved history, use **Jump to peak** to find the highest RX or TX error or drop count. The menu only lists counters with increases. Ties open the most recent interval. You can compare the spike with CPU, memory and traffic, pin a baseline or drag across a range. Older files without packet counters still show throughput.
+
+Choose **Capture packets on** beside an interface to open a fresh capture draft. This shortcut requires a literal device name and a known Linux interface index. **Review packet capture** shows the index and checks it on the original SSH connection. **Capture and save…** checks again before starting. If a device disappears or its name now belongs to a different index, return to **SSH Health → Network** and select the current device.
+
+Editing the filter, duration or size limits keeps the same device selected. Changing the interface or loading saved settings starts a fresh selection. Saved settings omit the host-specific index so you can reuse them elsewhere.
+
+Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI limits on packet counts and original bytes across saved captures. [Packet comparison limits](../control/packets.md#check-packet-comparison-limits)
+
+## Inspect Linux disk activity
+
+Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
+
+The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
+
+Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Switching between shells on the same SSH connection keeps the selected device, directory and scan. A running scan continues on its original channel while that shell stays connected. A stopped scan stays stopped. Choose **Rescan** for fresh results.
+
+**Back** or **Up** scans the parent directory. At the root, **Back** returns to the mount list. **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
+
+**Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](../control/health.md#collect-an-ssh-health-snapshot)
+
+Open a device's two-minute history to see how its waits and queue depth changed. In a saved history or recording, **Jump to peak** opens the bucket with the highest measured wait or queue depth. History comparisons track coverage separately for each measurement and keep replacement devices separate. [Compare saved SSH Health histories](../control/health.md#compare-saved-ssh-health-histories)
+
+Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
+
+Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
+
+[Storage filters](processes.md#find-linux-processes) such as `write:>=4MiB/s` enable those counters under any sort order. Collection stops when neither the sort nor the filter needs them.
+
+Choose **Rank processes by major faults** in Memory, or select **Major page faults** in the Processes sort menu. The list ranks PIDs by major page faults per second over the last comparable sample interval. The rate comes from the same process scan as CPU and resident memory and is available in saved snapshots. [Linux process statistics](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+
+Use **Browse mountpoints** beside a device to see filesystems with that device number, including bind mounts. Choose a mountpoint to run the usual bounded directory scan. The scan checks the mount ID and device number on the SSH host before reading the directory. [Linux mount information](https://docs.kernel.org/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts)
+
+In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files** to check the regular files directly inside it. Results are ranked by allocated space. A sparse file can have a large logical size while occupying very little disk space. A partial scan ranks only the files it could read within the limits.
+
+**Rescan** refreshes the current list. **Directories** or the toolbar **Back** arrow returns to the previous directory results without scanning again. You can switch to another shell sharing the SSH connection while a scan runs.
+
+Choose the folder icon beside a file to select its name in a fresh SSH Files listing. Close Files to return to your ranked results. If the name has disappeared, Files tells you. The icon is available only for paths that Files can represent exactly. Opening the listing does not download the file.
+
+See also [Open SSH Health and saved diagnostics](../control/diagnostics.md).

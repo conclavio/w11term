@@ -1,6 +1,6 @@
 use super::*;
 
-fn single_line_hit(output: &str, hit: &Range<usize>) -> bool {
+pub(in crate::app) fn single_line_hit(output: &str, hit: &Range<usize>) -> bool {
     output
         .get(hit.clone())
         .is_some_and(|matched| !matched.is_empty() && !matched.contains(['\r', '\n']))
@@ -239,7 +239,7 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(frame) = self.history_frame(page.pane) else {
+        let Some(frame) = self.review_history_frame(page.pane) else {
             return;
         };
         let Some(entry) = frame.command_for_link(link).cloned() else {
@@ -323,7 +323,7 @@ impl TerminalApp {
         };
         let from_window = step.from_window;
         let retained = self
-            .history_frame(pane)
+            .review_history_frame(pane)
             .is_some_and(|frame| frame.has_command(link));
         let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
             return;

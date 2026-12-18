@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-path.txt'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -34,6 +35,17 @@ function History-Buttons([bool]$CanGoBack, [bool]$CanGoForward) {
         $back -and $forward -and ($back.Current.IsEnabled -eq $CanGoBack) -and ($forward.Current.IsEnabled -eq $CanGoForward)
     }
 }
+function Folder-Filter([string]$Expected, [string]$NewValue = '') {
+    Click ('Filter filenames' + [char]0x2026)
+    $field = Wait-Until 'filename filter editor' { Find-Element 'Filter filenames' $edit }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -cne $Expected) { throw "Expected folder filter '$Expected', saw '$($value.Current.Value)'" }
+    if ($NewValue) {
+        $value.SetValue($NewValue)
+        $null = Wait-Until 'one filtered entry' { Find-Element '1 match' }
+    }
+    Click 'Done'
+}
 function Wait-FolderError([string]$Path) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $text = [System.Windows.Automation.PropertyCondition]::new(
@@ -58,10 +70,22 @@ try {
     Enter-Path $parent
     Listing $parent "$child/"
     History-Buttons $false $false
+    Folder-Filter '' 'year'
+    Click "$child/"
     Enter-Path $child
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter '' 'witness'
     Click 'witness.txt'
+    $quoted = "'/Pilot'\''s " + '$Logs [2026]/' + $child
+    Invoke-NativeMenuAction 'Folder navigation' 'Current folder' -Submenu 'Copy for shell'
+    $null = Wait-Until 'quoted folder is one argument' { (Read-ClipboardFixture) -ceq ($quoted + "'") }
+    Invoke-NativeMenuAction 'Folder navigation' 'Selected entry' -Submenu 'Copy for shell'
+    $null = Wait-Until 'quoted file is one argument' { (Read-ClipboardFixture) -ceq ($quoted + "/witness.txt'") }
+    Invoke-SftpEntryAction 'Copy selected path'
+    $null = Wait-Until 'plain copy still preserves the literal file path' {
+        (Read-ClipboardFixture) -ceq "$parent/$child/witness.txt"
+    }
     Enter-Path 'never-requested' 'Cancel'
     Enter-Path 'missing'
     Wait-FolderError 'missing'
@@ -70,6 +94,8 @@ try {
     Click 'Back'
     Listing $parent "$child/"
     History-Buttons $false $true
+    Folder-Filter 'year'
+    if (!(Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Back lost the selected child' }
 
     # A previously visited destination can disappear. Restore it and retry the same history entry.
     $null = Control @('sftp','--pane',"$pane",'rename',"$parent/$child",'/held-child')
@@ -78,11 +104,42 @@ try {
     Listing $parent "$child/"
     History-Buttons $false $true
     $null = Control @('sftp','--pane',"$pane",'rename','/held-child',"$parent/$child")
-    Click 'Forward'
+    Send-NavigationButton Forward
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Forward lost the selected file' }
 
-    Click 'Back'
+    # Observe a new server row so this cannot pass by reading the old listing.
+    $null = Control @('sftp','--pane',"$pane",'mkdir',"$parent/$child/witness-new")
+    Click 'Refresh'
+    Listing "$parent/$child" 'witness-new/'
+    History-Buttons $true $false
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Refresh dropped the selected file' }
+    if ((Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Refresh selected the new directory' }
+
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction 'Folder navigation' ("Up 2" + $dot + '/')
+    Listing '/' 'moved/'
+    $null = Wait-Until 'jump to root selects the ancestor on the path to the old folder' {
+        (Find-Element 'Open folder' $button).Current.IsEnabled -and (Find-Element 'Folder navigation' $button)
+    }
+    Invoke-NativeMenuAction 'Folder navigation' ("Back 2" + $dot + $parent + $dot + 'Filter year') -Submenu 'Back history'
+    Listing $parent "$child/"
+    History-Buttons $false $true
+    Folder-Filter 'year'
+    if (!(Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'History jump lost the selected folder' }
+    Invoke-NativeMenuAction 'Folder navigation' ('Forward 2' + $dot + '/') -Submenu 'Forward history'
+    Listing '/' 'moved/'
+    History-Buttons $true $false
+    Send-NavigationButton Back
+    Listing "$parent/$child" 'witness.txt'
+    History-Buttons $true $true
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Back from the ancestor lost the selection' }
+
+    Send-NavigationButton Back
     Listing $parent "$child/"
     Enter-Path '/'
     Listing '/' 'moved/'
@@ -108,6 +165,13 @@ try {
     Press-Key 13
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
+    Folder-Filter ''
+    if ((Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'A fresh visit reused state from the old branch' }
+    Click 'Up'
+    Listing $parent "$child/"
+    $null = Wait-Until 'Up selects the directory just exited' { (Find-Element 'Open folder' $button).Current.IsEnabled }
+    Click 'Back'
+    Listing "$parent/$child" 'witness.txt'
     Click 'Back'
     Listing '/' 'moved/'
     Run-Palette 'SFTP files'

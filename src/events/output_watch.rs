@@ -12,12 +12,27 @@ pub enum OutputTrigger {
     ProgramFinish,
 }
 
-/// Snapshot for the pane picker. Automatic policies and query text stay out.
+/// Recurring alerts are distinct from watches that fire once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutomaticAlerts {
+    pub failed_commands: bool,
+    pub long_commands: Option<crate::options::LongCommandSeconds>,
+    pub ssh_disconnects: bool,
+}
+
+/// Snapshot for the pane picker. Contains no command lines or search text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaneWatches {
     pub output: Option<OutputTrigger>,
     pub matching_line: bool,
     pub command: bool,
+    pub automatic: AutomaticAlerts,
+}
+
+impl PaneWatches {
+    pub fn has_one_shot(self) -> bool {
+        self.output.is_some() || self.matching_line || self.command
+    }
 }
 
 /// A menu can stay open across an automatic reconnect or another watch.
@@ -88,18 +103,26 @@ impl MatchWatch {
     }
 }
 
+impl super::State {
+    pub(super) fn pane_watches(&self) -> PaneWatches {
+        let shell = self.command_watch.as_ref();
+        PaneWatches {
+            output: shell.and_then(|s| s.output.trigger()),
+            matching_line: shell.is_some_and(|s| s.find.armed()),
+            command: shell.is_some_and(|s| s.armed.is_some()),
+            automatic: AutomaticAlerts {
+                failed_commands: shell.is_some() && self.notify_failed_commands,
+                long_commands: (shell.is_some() && self.notify_long_commands)
+                    .then_some(self.long_command_seconds),
+                ssh_disconnects: self.ssh_disconnect_watch != super::SshDisconnectWatch::Off,
+            },
+        }
+    }
+}
+
 impl Events {
     pub fn pane_watches(&self) -> PaneWatches {
-        self.state
-            .lock()
-            .unwrap()
-            .command_watch
-            .as_ref()
-            .map_or_else(PaneWatches::default, |shell| PaneWatches {
-                output: shell.output.trigger(),
-                matching_line: shell.find.armed(),
-                command: shell.armed.is_some(),
-            })
+        self.state.lock().unwrap().pane_watches()
     }
 
     pub fn match_watch(&self) -> Option<MatchWatch> {
@@ -234,6 +257,47 @@ mod tests {
         (events, inbox)
     }
 
+    #[test]
+    fn automatic_alerts_refresh_live_searches_and_stay_separate_from_one_shot_watches() {
+        use crate::events::CommandNotification;
+        let (events, inbox) = make();
+        inbox.acknowledge_wake();
+        events.set_command_notification(1, CommandNotification::Failed, true);
+        assert!(inbox.acknowledge_wake().watches_changed);
+        events.set_command_notification(1, CommandNotification::Failed, true);
+        assert!(!inbox.acknowledge_wake().watches_changed);
+        events.set_long_command_notifications(1, true);
+        assert!(inbox.acknowledge_wake().watches_changed);
+        events.set_ssh_disconnect_notifications(true);
+        assert!(inbox.acknowledge_wake().watches_changed);
+        let watches = events.pane_watches();
+        assert!(!watches.has_one_shot());
+        assert_eq!(
+            watches.automatic,
+            AutomaticAlerts {
+                failed_commands: true,
+                long_commands: Some(Default::default()),
+                ssh_disconnects: true,
+            }
+        );
+        events.command_stream(None);
+        assert!(inbox.acknowledge_wake().watches_changed);
+        assert_eq!(
+            events.pane_watches().automatic,
+            AutomaticAlerts {
+                ssh_disconnects: true,
+                ..Default::default()
+            }
+        );
+        events.command_stream(Some(2));
+        events.set_long_command_notifications(1, false);
+        assert_eq!(events.pane_watches(), watches);
+        events.set_command_watch(true);
+        assert!(events.pane_watches().has_one_shot());
+        assert_eq!(events.pane_watches().automatic, watches.automatic);
+        assert_eq!(inbox.unread_count(), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn picker_snapshots_combine_watches_and_signal_changes_without_polling() {
         let (events, inbox) = make();
@@ -249,6 +313,7 @@ mod tests {
                 output: Some(NextOutput),
                 command: true,
                 matching_line: true,
+                automatic: AutomaticAlerts::default(),
             }
         );
         events.check_output_watch(true);

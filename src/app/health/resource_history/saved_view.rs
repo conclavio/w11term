@@ -501,6 +501,7 @@ pub(in crate::app::health) enum State {
 }
 
 pub(in crate::app::health) struct Pending {
+    network_peak: Option<Arc<NetworkPeak>>,
     visit: Arc<()>,
     kind: SourceKind,
     cancel: TransferCancel,
@@ -675,15 +676,16 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
-        self.load_health_history(Source::File(path), ctx);
+        self.load_health_history(Source::File(path), None, ctx);
     }
 
     pub(in crate::app::health) fn open_recorded_health_history(
         &mut self,
         report: Arc<RecordedHistory>,
+        peak: Option<Arc<NetworkPeak>>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.load_health_history(Source::Recording(report), ctx);
+        self.load_health_history(Source::Recording(report), peak, ctx);
     }
 
     pub(in crate::app) fn open_oom_evidence(
@@ -694,14 +696,20 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
-        self.load_health_history(Source::Bundle(path), ctx);
+        self.load_health_history(Source::Bundle(path), None, ctx);
     }
 
-    fn load_health_history(&mut self, source: Source, ctx: &ComponentContext<Self>) {
+    fn load_health_history(
+        &mut self,
+        source: Source,
+        network_peak: Option<Arc<NetworkPeak>>,
+        ctx: &ComponentContext<Self>,
+    ) {
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::History(State::Loading(Pending {
+            network_peak,
             visit: ticket.clone(),
             kind: source.kind(),
             cancel: cancel.clone(),
@@ -739,8 +747,9 @@ impl TerminalApp {
             return;
         }
         let kind = pending.kind;
+        let network_peak = pending.network_peak.clone();
         let state = match result {
-            Ok(Some(loaded)) => {
+            Ok(Some(mut loaded)) => {
                 match &loaded.source {
                     Source::File(path) => {
                         self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx)
@@ -752,7 +761,7 @@ impl TerminalApp {
                 }
                 let mut expanded = [false; SECTIONS.len()];
                 expanded[0] = kind == SourceKind::Recent;
-                let selected = loaded
+                let mut selected = loaded
                     .bundled_journal
                     .as_ref()
                     .map_or(SLOTS - 1, |journal| {
@@ -762,6 +771,12 @@ impl TerminalApp {
                             - (journal.file.seconds_before_latest_interval / POLL.as_secs())
                                 as usize
                     });
+                if let Some(peak) = network_peak
+                    && let Ok(index) = loaded.links.binary_search(&peak.link)
+                {
+                    loaded.choose_source(ChartSource::Network(index));
+                    selected = peak.interval;
+                }
                 State::Ready {
                     visit: ticket,
                     loaded,

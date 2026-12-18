@@ -26,7 +26,8 @@ try {
     $worker = "worker-142${dot}PID 4142${dot}98.0% peak CPU"
     $null = Wait-Until 'saved CPU ranking offers local inspection only' {
         (Find-Element "Inspect $worker" $button) -and !(Find-Element "Profile $worker" $button) -and
-            !(Find-Element 'Trace syscalls for PID 4142' $button)
+            !(Find-Element 'Trace syscalls for PID 4142' $button) -and
+            !(Find-Element 'Inspect PID 4142 in SSH Health' $button)
     }
     Click "Inspect $worker"
     $null = Wait-Until 'the saved process opens at its exact original peak' {

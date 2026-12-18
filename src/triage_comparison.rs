@@ -85,6 +85,19 @@ pub struct Change {
     pub delta: Option<TriageDelta>,
 }
 
+#[derive(Serialize)]
+pub struct Observation<'a> {
+    pub stdout_line: usize,
+    pub text: &'a str,
+}
+
+/// Two readings of the same counter within one side of the comparison.
+#[derive(Serialize)]
+pub struct EvidencePair<'a> {
+    pub first: Observation<'a>,
+    pub second: Observation<'a>,
+}
+
 impl Change {
     /// Match the same check or observations after reversing their report roles.
     pub fn matches_swapped(&self, original: &Self) -> bool {
@@ -394,6 +407,33 @@ impl Comparison {
         };
         Some((line, self.stdout_line(change.probe, side, line)?))
     }
+
+    /// Keep the single-line API and JSON field stable. The kernel parsers
+    /// match counters by identity, even when the second table changes order.
+    pub fn observation_pairs(&self, change: &Change, side: usize) -> Vec<EvidencePair<'_>> {
+        let Kind::Finding(indices) = &change.kind else {
+            return Vec::new();
+        };
+        let Some(index) = indices[side] else {
+            return Vec::new();
+        };
+        let row = |stdout_line| {
+            Some(Observation {
+                stdout_line,
+                text: self.stdout_line(change.probe, side, stdout_line)?,
+            })
+        };
+        self.reports[side].findings[index]
+            .evidence_pairs()
+            .iter()
+            .filter_map(|&[first, second]| {
+                Some(EvidencePair {
+                    first: row(first)?,
+                    second: row(second)?,
+                })
+            })
+            .collect()
+    }
 }
 
 fn probe_for(report: &TriageReport, finding: &TriageFinding) -> Option<usize> {
@@ -440,6 +480,15 @@ pub fn coverage_summary(report: &TriageReport) -> String {
     let count = report.collection.samples.len();
     let complete = complete_checks(report);
     let mut summary = format!("{complete} of {count} checks complete");
+    let fallbacks = report
+        .collection
+        .samples
+        .iter()
+        .filter(|sample| sample.fallback_source().is_some())
+        .count();
+    if fallbacks != 0 {
+        summary.push_str(&format!(" · {fallbacks} with /proc data"));
+    }
     if report.collection.stopped_by_user {
         summary.push_str(" · Stopped by request");
     } else if report.collection.supervisor_status != 0 {
@@ -454,6 +503,9 @@ pub fn coverage_summary(report: &TriageReport) -> String {
 pub fn check_status(report: &TriageReport, probe: usize) -> String {
     let sample = &report.collection.samples[probe];
     let mut status = status_label(sample.status).to_owned();
+    if let Some(source) = sample.fallback_source() {
+        status.push_str(&format!(" · {source} fallback"));
+    }
     if let Some(exit) = sample.exit_status {
         status.push_str(&format!(" · Exit {exit}"));
     }

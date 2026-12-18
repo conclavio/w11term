@@ -1,14 +1,20 @@
-//! Detached, immutable Health log reader. Keep the data alive without retaining
-//! a terminal, SSH connection or follow stream.
+//! Detached Health log reader. Follow an existing sidebar feed on request
+//! without retaining a terminal, SSH connection or cancellation handle.
 use super::*;
 use filtered::Filtered;
 use history::Location;
 
+mod copy;
+mod entry;
 mod filtered;
+mod gaps;
 mod history;
 mod keys;
+mod live;
+mod sftp;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod view;
 
 const PAGE: usize = PAGE_LINES;
@@ -17,6 +23,7 @@ type Rows = Vec<Row>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     line: usize,
+    time: Option<timing::Stamp>,
     text: String,
     highlight: Option<std::ops::Range<usize>>,
 }
@@ -27,12 +34,14 @@ impl Row {
         text: std::borrow::Cow<'_, str>,
         hit: Option<std::ops::Range<usize>>,
     ) -> Self {
+        let time = timing::stamp(&text);
         let (text, highlight) = match hit {
             Some(hit) => log_text::preview_match(text, hit),
             None => (log_text::preview(text, None).into_owned(), None),
         };
         Self {
             line,
+            time,
             text,
             highlight,
         }
@@ -40,21 +49,30 @@ impl Row {
 }
 
 #[derive(Clone)]
-struct Input(Arc<Source>);
+struct Input {
+    opening: Arc<Opening>,
+    feed: Option<live::Feed>,
+    sftp_query: Option<Query>,
+}
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.opening, &other.opening)
     }
 }
 
+#[derive(Clone)]
 struct Source {
     title: String,
     snapshot: Snapshot,
     timestamps: TimestampFormat,
-    first: usize,
+}
+
+struct Opening {
+    source: Source,
+    position: usize,
     focus: Option<usize>,
-    rows: Rows,
+    page: Page,
 }
 
 fn displayed(
@@ -80,44 +98,86 @@ impl Document {
         let Some(source) = self.popout_source(title) else {
             return;
         };
-        let _ = ctx.open_window(View::component::<Reader>(Input(source)));
+        let feed = self
+            .follow
+            .as_ref()
+            .map(|follow| follow.readers.subscribe());
+        let _ = ctx.open_window(View::component::<Reader>(Input {
+            opening: source,
+            feed,
+            sftp_query: None,
+        }));
     }
 
-    fn popout_source(&self, title: String) -> Option<Arc<Source>> {
+    fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
         // Preserve the exact range in the drawer, including tail pages that
         // don't start on a multiple of PAGE. Never seek on the UI thread.
-        let (first, rows) = match &self.snapshot.lines {
-            Lines::InMemory(lines) => (
-                self.first,
-                displayed(
-                    self.first,
-                    lines.iter().skip(self.first),
-                    self.timestamps,
-                    None,
-                ),
-            ),
+        let page = match &self.snapshot.lines {
+            Lines::InMemory(lines) => {
+                self.opening(title, self.first, lines.iter().skip(self.first))
+            }
             Lines::Indexed(_) => {
                 let page = self.disk_page.as_ref()?;
-                (
-                    page.first,
-                    displayed(page.first, page.lines.iter(), self.timestamps, None),
-                )
+                self.opening(title, page.first, page.lines.iter())
             }
         };
+        Some(Arc::new(page))
+    }
+
+    fn opening(
+        &self,
+        title: String,
+        first: usize,
+        lines: impl ExactSizeIterator<Item = impl AsRef<str>>,
+    ) -> Opening {
         let focus = self
             .highlighted_line()
-            .filter(|line| (first..first + rows.len()).contains(line));
-        Some(Arc::new(Source {
-            title,
-            snapshot: self.snapshot.clone(),
-            timestamps: self.timestamps,
-            first,
+            .filter(|line| (first..first + lines.len().min(PAGE)).contains(line));
+        // A line jump, bookmark or manual page change can leave a search
+        // cursor behind. Carry only an active match on the displayed page.
+        let mut rank = first;
+        let mut filter = None;
+        let mut context = None;
+        if self.selected_line.is_none()
+            && self.page_request.is_none()
+            && self.search.is_none()
+            && let Some(matches) = &self.matches
+            && let Some(cursor) = matches.selected
+            && focus == Some(cursor.line)
+        {
+            rank = cursor.index;
+            filter = Some(Arc::new(Filtered::new(
+                self.query.clone(),
+                matches.hits.clone(),
+                self.timestamps,
+            )));
+            context = Some(MatchContext {
+                line: cursor.line,
+                return_to: rank / PAGE * PAGE,
+                leading: cursor.line - first,
+            });
+        }
+        let rows = displayed(first, lines, self.timestamps, focus.zip(filter.as_deref()));
+        Opening {
+            source: Source {
+                title,
+                snapshot: self.snapshot.clone(),
+                timestamps: self.timestamps,
+            },
+            position: first,
             focus,
-            rows,
-        }))
+            page: Page {
+                first: rank,
+                rows,
+                filter,
+                context,
+                destination: None,
+            },
+        }
     }
 }
 
+#[derive(Clone)]
 struct Page {
     // In context mode this is the match rank, not the first neighboring line.
     // Otherwise it is the offset among results or retained lines.
@@ -130,8 +190,11 @@ struct Page {
     destination: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct MatchContext {
     line: usize,
+    // The drawer and reader can show a different number of lines above a hit.
+    leading: usize,
     // Remember the exact result page, including a non-aligned tail page.
     return_to: usize,
 }
@@ -144,6 +207,7 @@ enum Read {
         filter: Arc<Filtered>,
         rank: usize,
         return_to: usize,
+        leading: usize,
     },
     Lines(usize),
     Jump(Jump),
@@ -209,11 +273,20 @@ impl Read {
                 filter,
                 rank,
                 return_to,
+                leading,
             } => {
                 let line = filter
                     .line_at(rank)
                     .ok_or_else(|| anyhow::anyhow!("No such log match"))?;
-                (rank, Some(filter), Some(MatchContext { line, return_to }))
+                (
+                    rank,
+                    Some(filter),
+                    Some(MatchContext {
+                        line,
+                        return_to,
+                        leading,
+                    }),
+                )
             }
             Self::Lines(first) => (first, None, None),
         };
@@ -224,9 +297,7 @@ impl Read {
                 .as_ref()
                 .zip(filter.as_deref())
                 .map(|(ctx, hits)| (ctx.line, hits));
-            let start = selected.map_or(first, |(line, _)| {
-                line.saturating_sub(log_text::LINE_CONTEXT)
-            });
+            let start = context.map_or(first, |ctx| ctx.line.saturating_sub(ctx.leading));
             match lines {
                 Lines::InMemory(lines) => {
                     displayed(start, lines.iter().skip(start), timestamps, selected)
@@ -251,7 +322,10 @@ impl Read {
 
 struct Reader {
     keys: keys::Bindings,
-    source: Arc<Source>,
+    source: Source,
+    live: live::Live,
+    detail: Option<Box<entry::Entry>>,
+    reference: Option<timing::Reference>,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
     position: usize,
@@ -269,6 +343,9 @@ struct Reader {
 }
 
 enum Edit {
+    BindNavigation,
+    SetFollow(bool),
+    Poll,
     Shortcut(keys::Action),
     Filter(String),
     Regex(bool),
@@ -279,26 +356,61 @@ enum Edit {
     Destination(String),
     Jump,
     Restore(Travel),
-    Copy,
+    Copy(copy::Choice, u64),
+    MatchesReady(Arc<()>, u32, Result<String, String>),
+    Inspect(u64),
+    OpenLine(usize),
+    ReferenceLine,
+    ClearReference,
+    Gap(Option<usize>, u64),
+    FindInLog,
+    RelatedId(usize),
+    Detail(entry::Action),
+    EntryReady(
+        Arc<()>,
+        usize,
+        entry::Request,
+        Result<Box<entry::Entry>, String>,
+    ),
+    SftpSearch(Arc<()>, Result<Page, String>),
     Search(Arc<()>),
-    Loaded(Arc<()>, Result<Page, String>),
+    Loaded(Arc<()>, Result<Arrival, String>),
+}
+
+type Arrival = (Page, Option<Box<entry::Entry>>);
+
+impl Source {
+    fn read_location(
+        &self,
+        read: Read,
+        marker: Option<entry::Marker>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Arrival> {
+        let page = read.run(&self.snapshot.lines, self.timestamps, cancel)?;
+        let entry = marker
+            .map(|mark| mark.restore(self, &page, cancel))
+            .transpose()?;
+        Ok((page, entry))
+    }
 }
 
 impl Reader {
-    fn new(source: Arc<Source>) -> Self {
+    fn new(source: Arc<Opening>) -> Self {
         Self {
             keys: keys::Bindings::default(),
-            page: Page {
-                first: source.first,
-                rows: source.rows.clone(),
-                filter: None,
-                context: None,
-                destination: None,
-            },
-            position: source.first,
+            page: source.page.clone(),
+            position: source.position,
             focus: source.focus,
-            source,
-            query: Query::default(),
+            source: source.source.clone(),
+            live: live::Live::default(),
+            detail: None,
+            reference: None,
+            query: source
+                .page
+                .filter
+                .as_ref()
+                .map(|filter| filter.query.clone())
+                .unwrap_or_default(),
             wrap: true,
             jump: String::new(),
             history: History::default(),
@@ -333,6 +445,7 @@ impl Reader {
                 filter: filter.clone(),
                 rank: self.page.first,
                 return_to: self.page.first,
+                leading: log_text::LINE_CONTEXT,
             },
         })
     }
@@ -346,6 +459,7 @@ impl Reader {
                 filter: filter.clone(),
                 rank: first,
                 return_to: context.return_to,
+                leading: log_text::LINE_CONTEXT,
             },
             (Some(filter), None) => Read::Matches(filter.clone(), first),
             (None, _) => Read::Lines(first),
@@ -363,6 +477,7 @@ impl Reader {
     }
 
     fn begin(&mut self, travel: Option<Travel>) -> Arc<()> {
+        self.live.pause();
         self.travel = travel;
         self.delay = None;
         let ticket = Arc::new(());
@@ -400,8 +515,11 @@ impl Reader {
         let Some(job) = &self.pending else { return };
         let ticket = job.ticket.clone();
         let cancel = job.cancel.clone();
-        let timestamps = self.source.timestamps;
-        let lines = self.source.snapshot.lines.clone();
+        let source = self.source.clone();
+        let marker = self
+            .travel
+            .and_then(|way| self.history.target(way))
+            .and_then(|loc| loc.entry);
         let rejected = Edit::Loaded(
             ticket.clone(),
             Err("Log reader unavailable. Try again.".into()),
@@ -410,7 +528,8 @@ impl Reader {
             move |_| {
                 Edit::Loaded(
                     ticket,
-                    read.run(&lines, timestamps, &cancel)
+                    source
+                        .read_location(read, marker, &cancel)
                         .map_err(|e| format!("{e:#}")),
                 )
             },
@@ -419,16 +538,28 @@ impl Reader {
     }
 
     fn loaded(&mut self, ticket: Arc<()>, result: Result<Page, String>) {
+        self.arrival(ticket, result.map(|page| (page, None)));
+    }
+
+    fn arrival(&mut self, ticket: Arc<()>, result: Result<Arrival, String>) {
         if !self.current(&ticket) {
             return;
         }
         self.pending = None;
         let travel = self.travel.take();
         match result {
-            Ok(page) => {
+            Ok((page, restored)) => {
+                if let Some(entry) = &mut self.detail
+                    && matches!(travel, Some(Travel::Visit))
+                    && page.rows.is_empty()
+                {
+                    entry.status("No matching lines in the searchable snapshot. Check spacing in the original text.".into());
+                    return;
+                }
                 self.error = None;
                 if let Some(travel) = travel {
                     self.arrive(travel, page);
+                    self.detail = restored;
                 } else {
                     if page.filter.is_none() {
                         self.position = page.first;
@@ -437,6 +568,7 @@ impl Reader {
                 }
                 self.revision = self.revision.wrapping_add(1);
             }
+            Err(error) if let Some(entry) = &mut self.detail => entry.status(error),
             Err(error) if travel.is_some() => self.notice = Some(error),
             Err(error) => self.error = Some(error),
         }
@@ -446,6 +578,7 @@ impl Reader {
         if self.jump == value {
             return;
         }
+        self.live.pause();
         if self.travel.is_some() {
             // Drop the cancel guard and reject a late reply for an edited time.
             self.pending = None;
@@ -455,15 +588,54 @@ impl Reader {
         self.jump = value;
     }
 
-    fn time_input(&self) -> bool {
-        self.jump.trim().contains(['-', ':', '['])
+    fn match_input(&self) -> Option<&str> {
+        self.jump.trim().strip_prefix('#')
     }
 
-    fn destination(&self) -> Result<Jump, String> {
-        if self.time_input() {
-            log_text::parse_time(&self.jump).map(Jump::Time)
+    fn time_input(&self) -> bool {
+        self.match_input().is_none() && self.jump.contains(['-', ':', '['])
+    }
+
+    fn match_destination(&self, filter: &Arc<Filtered>, rank: usize) -> Read {
+        // Keep the precise results page for a jump within it, including
+        // a non-aligned last page. Otherwise Esc reveals the new match.
+        let first = self.page.context.map_or(self.page.first, |c| c.return_to);
+        let return_to = if (first..first + PAGE).contains(&rank) {
+            first
         } else {
-            self.jump_line().map(Jump::Line)
+            rank / PAGE * PAGE
+        };
+        Read::Context {
+            filter: filter.clone(),
+            rank,
+            return_to,
+            leading: log_text::LINE_CONTEXT,
+        }
+    }
+
+    fn destination(&self) -> Result<Read, String> {
+        if let Some(number) = self.match_input() {
+            let filter = self
+                .page
+                .filter
+                .as_ref()
+                .filter(|f| self.ready() && f.query == self.query)
+                .ok_or("Filter the log before jumping to a match.")?;
+            let count = filter.len();
+            if count == 0 {
+                return Err("No matching lines. Try another filter.".into());
+            }
+            let rank = number
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=count).contains(n) && number.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| format!("Enter a match from #1 to #{count}."))?
+                - 1;
+            Ok(self.match_destination(filter, rank))
+        } else if self.time_input() {
+            log_text::parse_time(&self.jump).map(|time| Read::Jump(Jump::Time(time)))
+        } else {
+            self.jump_line().map(|line| Read::Jump(Jump::Line(line)))
         }
     }
 
@@ -476,11 +648,54 @@ impl Reader {
 impl Component for Reader {
     type Input = Input;
     type Message = Edit;
-    fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        Self::new(input.0.clone())
+    fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
+        let mut reader = Self::new(input.opening.clone());
+        reader.keys.bootstrap = Some(format!("w11term-reader-{:032x}", rand::random::<u128>()));
+        if let Some(query) = &input.sftp_query
+            && let Some(line) = reader.focus
+        {
+            reader.resume_sftp_search(query.clone(), line, ctx);
+        }
+        if let Some(feed) = input.feed.clone() {
+            match live::Live::attach(feed, ctx.sender()) {
+                Ok(live) => reader.live = live,
+                Err(_) => {
+                    reader.notice =
+                        Some("Could not watch the sidebar. This snapshot stays fixed.".into())
+                }
+            }
+        }
+        reader
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if let Some(entry) = &mut self.detail {
+            match edit {
+                Edit::Poll | Edit::BindNavigation | Edit::Loaded(..) => (),
+                Edit::FindInLog | Edit::RelatedId(_) if self.pending.is_none() => {
+                    let query = if let Edit::RelatedId(offset) = edit {
+                        entry.related_id(offset)
+                    } else {
+                        entry.find_in_log()
+                    };
+                    if let Some(query) = query {
+                        entry.status("Searching the captured log… Esc cancels.".into());
+                        self.begin(Some(Travel::Visit));
+                        self.load(Read::Search(query), ctx);
+                    }
+                    return;
+                }
+                Edit::Restore(Travel::Forward)
+                    if self.pending.is_none() && self.history.can_forward() =>
+                {
+                    entry.status("Restoring log location…".into());
+                }
+                _ => {
+                    self.update_detail(edit);
+                    return;
+                }
+            }
+        }
         let edit = if let Edit::Shortcut(action) = edit {
             let Some(command) = self.shortcut(action) else {
                 return;
@@ -490,6 +705,30 @@ impl Component for Reader {
             edit
         };
         match edit {
+            Edit::BindNavigation => self.keys.bind_navigation(ctx),
+            Edit::SftpSearch(ticket, result) if self.current(&ticket) => match result {
+                Ok(page) => self.loaded(ticket, Ok(page)),
+                Err(error) => {
+                    self.pending = None;
+                    self.query = Query::default();
+                    self.notice = Some(format!(
+                        "Kept the original line. Could not restore the SFTP search. {error}"
+                    ));
+                }
+            },
+            Edit::SetFollow(true) => self.resume_tail(),
+            Edit::SetFollow(false) => self.live.pause(),
+            Edit::ClearReference => self.reference = None,
+            Edit::ReferenceLine
+                if self.pending.is_none()
+                    && let Some(read) = self
+                        .reference
+                        .and_then(|origin| origin.jump(&self.source.snapshot)) =>
+            {
+                self.begin(Some(Travel::Visit));
+                self.load(read, ctx);
+            }
+            Edit::Poll => self.poll_tail(),
             Edit::Filter(text) if self.query.text != text => {
                 self.query.text = text;
                 self.refresh(ctx);
@@ -509,7 +748,7 @@ impl Component for Reader {
             Edit::Search(ticket) if self.delay.is_some() && self.current(&ticket) => {
                 self.load(Read::Search(self.query.clone()), ctx)
             }
-            Edit::Loaded(ticket, result) => self.loaded(ticket, result),
+            Edit::Loaded(ticket, result) => self.arrival(ticket, result),
             Edit::Page(first) => {
                 if let Some(read) = self.navigate(first) {
                     self.prepare();
@@ -521,11 +760,17 @@ impl Component for Reader {
                 self.load(read, ctx);
             }
             Edit::Destination(value) => self.set_destination(value),
+            Edit::Gap(Some(rank), revision)
+                if let Some(read) = self.gap_destination(rank, revision) =>
+            {
+                self.begin(Some(Travel::Visit));
+                self.load(read, ctx);
+            }
             Edit::Jump if self.pending.is_none() => match self.destination() {
                 Err(error) => self.notice = Some(error),
                 Ok(target) => {
                     self.begin(Some(Travel::Visit));
-                    self.load(Read::Jump(target), ctx);
+                    self.load(target, ctx);
                 }
             },
             Edit::Restore(travel) => {
@@ -533,19 +778,25 @@ impl Component for Reader {
                     self.load(read, ctx);
                 }
             }
-            Edit::Copy if self.ready() && !self.page.rows.is_empty() => {
-                let text = self
-                    .page
-                    .rows
-                    .iter()
-                    .map(|row| row.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\r\n");
-                self.notice = Some(match w11term::clipboard::write(&text) {
-                    Ok(()) if self.page.rows.len() == 1 => "Copied the displayed line".into(),
-                    Ok(()) => format!("Copied {} displayed lines", self.page.rows.len()),
-                    Err(error) => format!("Could not copy this page. {error:#}"),
-                });
+            Edit::Copy(choice, revision) if self.revision == revision && self.ready() => {
+                self.copy(choice, ctx);
+            }
+            Edit::MatchesReady(ticket, sequence, result) if self.current(&ticket) => {
+                self.pending = None;
+                let status = match self.total() {
+                    1 => "Copied the matching line".into(),
+                    count => format!("Copied all {count} matching lines"),
+                };
+                self.finish_copy(status, sequence, result);
+            }
+            Edit::Inspect(revision) if self.revision == revision && self.ready() => {
+                self.request_entry(entry::Request::Inspect, ctx);
+            }
+            Edit::OpenLine(number) if self.ready() => {
+                self.request_entry(entry::Request::Line(number), ctx);
+            }
+            Edit::EntryReady(ticket, line, request, result) if self.current(&ticket) => {
+                self.finish_entry(line, request, result);
             }
             Edit::Wrap(value) => self.wrap = value,
             _ => (),

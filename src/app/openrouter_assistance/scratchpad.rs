@@ -166,7 +166,7 @@ pub enum Edit {
     ReviewRemoval(Arc<()>, results::Scope),
     FinishRemoval(Arc<()>, bool),
     Include(Arc<()>, bool),
-    IncludeIntervals(Arc<()>),
+    IncludeSummaries(Arc<()>),
 }
 
 fn event(id: TabId, edit: Edit) -> Message {
@@ -196,13 +196,18 @@ impl State {
         {
             return (summary.caption.clone(), summary.excerpt);
         }
-        let (caption, excerpt) = match self.results.combined(limit) {
+        let (mut caption, excerpt) = match self.results.combined(limit) {
             Ok(text) => (
                 format!("{} bytes selected · {} KiB limit", text.len(), limit / 1024),
                 Some(false),
             ),
             Err(reason) => (reason, self.results.excerpt(limit).ok().map(|_| true)),
         };
+        if let Some((ready, selected)) = self.results.mixed_summaries() {
+            caption.push_str(&format!(
+                " · {ready} of {selected} selected results have summaries. Uncheck the others to share just the summaries."
+            ));
+        }
         self.summary.replace(Some(Summary {
             revision: self.revision.clone(),
             limit,
@@ -931,13 +936,13 @@ impl PageState {
                 }
                 return;
             }
-            Edit::IncludeIntervals(version)
+            Edit::IncludeSummaries(version)
                 if Arc::ptr_eq(&version, &pad.revision) && can_attach =>
             {
-                if let Some(scratchpad) = pad.results.intervals(self.input_limit.bytes()) {
+                if let Some(scratchpad) = pad.results.summaries(self.input_limit.bytes()) {
                     pad.dismiss();
                     self.stage_excerpt(Attachment::Scratchpad { scratchpad });
-                    self.scratchpad.results.stage_intervals();
+                    self.scratchpad.results.stage_summaries();
                 }
                 return;
             }

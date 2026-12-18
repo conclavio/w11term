@@ -1,6 +1,7 @@
 use super::*;
 
 mod history;
+mod live_feed;
 
 fn document(dropped: usize) -> Document {
     let text = (0..100)
@@ -40,7 +41,7 @@ fn jump(reader: &mut Reader, input: &str) {
     reader.set_destination(input.into());
     let target = reader.destination().unwrap();
     let ticket = reader.begin(Some(Travel::Visit));
-    let result = run(reader, Read::Jump(target));
+    let result = run(reader, target);
     reader.loaded(ticket, result);
 }
 
@@ -105,7 +106,7 @@ fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
     reader.set_destination("2026-07-01T00:00:00Z".into());
     let ticket = reader.begin(Some(Travel::Visit));
     let cancel = reader.pending.as_ref().unwrap().cancel.clone();
-    let read = run(&reader, Read::Jump(reader.destination().unwrap()));
+    let read = run(&reader, reader.destination().unwrap());
     assert!(read.is_ok());
     reader.set_destination("1".into());
     assert!(cancel.is_cancelled());
@@ -303,6 +304,59 @@ fn a_superseded_read_cannot_commit_a_page_or_discard_its_successor() {
     let pending = reader.pending.as_ref().unwrap().cancel.clone();
     drop(reader);
     assert!(pending.is_cancelled());
+}
+
+#[test]
+fn gap_jumps_reuse_search_ranks_for_memory_and_indexed_logs_and_reject_stale_menus() {
+    use std::io::Write as _;
+    let text = format!(
+        "{}2026-07-01T00:00:02Z hit\nskip\n2026-07-01T00:00:09Z hit\nhit\n2026-07-01T00:00:15Z hit",
+        "2026-07-01T00:00:02Z hit\n".repeat(PAGE + 1)
+    );
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    let (_tx, mut rx) = tokio::sync::oneshot::channel();
+    for snapshot in [
+        Snapshot::from_recent(RecentLogSnapshot {
+            text,
+            dropped: 12,
+            shortened: true,
+        }),
+        Snapshot::from_file(file, &mut rx).unwrap(),
+    ] {
+        let mut reader = open(&Document::new(snapshot));
+        reader.query.text = "hit".into();
+        let search = Read::Search(reader.query.clone());
+        complete(&mut reader, search);
+        let revision = reader.revision;
+        let filter = reader.page.filter.as_ref().unwrap();
+        let mut intervals = filter.gaps().intervals();
+        let (duration, start, end) = intervals.next().unwrap();
+        assert_eq!(duration, "7 s");
+        assert_eq!((start.line, end.line), (PAGE + 1, PAGE + 3));
+        assert!(intervals.next().is_none());
+        drop(intervals);
+        assert!(reader.gap_destination(0, revision).is_none());
+        assert!(reader.gap_destination(start.index, revision).is_some());
+        let read = reader.gap_destination(end.index, revision).unwrap();
+        complete(&mut reader, read);
+        let context = reader.page.context.unwrap();
+        assert_eq!(context.line, end.line);
+        assert_eq!(context.return_to, PAGE);
+        assert_eq!(reader.page.first, PAGE + 2);
+        assert!(reader.gap_destination(start.index, revision).is_none());
+        assert!(
+            reader
+                .gap_destination(start.index, reader.revision)
+                .is_some()
+        );
+        reader.query.text = "different".into();
+        assert!(
+            reader
+                .gap_destination(start.index, reader.revision)
+                .is_none()
+        );
+    }
 }
 
 #[test]

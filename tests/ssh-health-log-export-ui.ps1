@@ -37,7 +37,7 @@ function Open-Save {
 
 function Save-To([IntPtr]$Dialog, [string]$Path, [string]$Default = $suggestion) {
     $null = Wait-Until 'choose the snapshot destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, $Default)
+        [FixtureDialog]::SetTimestampedFilename($Dialog, $Path, $Default)
     }
     $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $notice = [System.Windows.Automation.PropertyCondition]::new(
@@ -79,9 +79,10 @@ try {
     }
 
     $dialog = Open-Save
+    $suggested = Get-ExportSuggestion $dialog $suggestion
     $null = Wait-Until 'cancel the first save' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the canceled dialog closes' { !(Find-OwnedDialog $title) }
-    if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a snapshot' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancel wrote a snapshot' }
 
     Set-RangeField 'Find in container logs' 'arrived'
     Click-Log 'Show only matching live lines'
@@ -142,9 +143,10 @@ try {
     $bookmarkName = 'Container incident'
     Click-Log $bookmarkButton
     $dialog = Wait-OwnedDialog $bookmarkTitle
+    $suggested = Get-ExportSuggestion $dialog $suggestion
     $null = Wait-Until 'cancel saving the live bookmark' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the bookmark dialog closes' { !(Find-OwnedDialog $bookmarkTitle) }
-    if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a bookmarked snapshot' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancel wrote a bookmarked snapshot' }
 
     Click-Log $bookmarkButton
     $dialog = Wait-OwnedDialog $bookmarkTitle

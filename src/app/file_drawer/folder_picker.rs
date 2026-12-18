@@ -53,11 +53,21 @@ pub enum FolderSource {
 }
 
 impl FolderSource {
+    fn resume_position(&self, recent: Option<PreviewKind>) -> Option<SourcePosition> {
+        let Self::PinnedFile(_, SftpFilePin::Text { line, column }) = self else {
+            return None;
+        };
+        let Some(PreviewKind::Text(Some(last))) = recent else {
+            return None;
+        };
+        (Some(last.line) != *line || last.column != *column).then_some(last)
+    }
+
     pub(in crate::app) fn scope(&self) -> Scope {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited { .. } => Scope::Visited,
-            Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log) => Scope::RecentLogs,
+            Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log {}) => Scope::RecentLogs,
             Self::RecentFile(_) | Self::PinnedFile(..) => Scope::RecentFiles,
         }
     }
@@ -77,7 +87,7 @@ impl FolderSource {
         match self {
             Self::RecentFile(Some(_)) => Some("Pin file to profile"),
             Self::RecentLog(Some(_)) => Some("Pin log to profile"),
-            Self::PinnedFile(_, SftpFilePin::Log) => Some("Unpin log"),
+            Self::PinnedFile(_, SftpFilePin::Log {}) => Some("Unpin log"),
             Self::PinnedFile(..) => Some("Unpin file"),
             _ => self.bookmark().map(|(_, saved)| {
                 if saved {
@@ -94,8 +104,18 @@ impl FolderSource {
             Self::Visited {
                 bookmarked: true, ..
             } => "Bookmarked".into(),
-            Self::PinnedFile(_, SftpFilePin::Text { line: Some(line) }) => {
-                format!("Pinned · Line {line}")
+            Self::PinnedFile(
+                _,
+                SftpFilePin::Text {
+                    line: Some(line),
+                    column,
+                },
+            ) => {
+                let position = SourcePosition {
+                    line: *line,
+                    column: *column,
+                };
+                format!("Pinned · Line {position}")
             }
             Self::PinnedFile(..) => "Pinned".into(),
             _ => String::new(),
@@ -189,6 +209,19 @@ impl Folders {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn sftp_resume_position(
+        &self,
+        origin: clipboard_paste::Origin,
+        source: &FolderSource,
+        path: &str,
+    ) -> Option<SourcePosition> {
+        let (tab, current) = self.sftp_folder_context()?;
+        if current != origin || tab.files.generation != origin.connection {
+            return None;
+        }
+        source.resume_position(tab.files.history.recent_preview(path))
+    }
+
     pub(super) fn sftp_folder_context(&self) -> Option<(&LiveTab, clipboard_paste::Origin)> {
         let active = self.tabs.active_id()?;
         let Page::Terminal(tab) = &self.tabs.get(active)?.page else {
@@ -390,8 +423,11 @@ impl TerminalApp {
                 if tab.files.generation == origin.connection =>
             {
                 let pin = match tab.files.history.recent_preview(path) {
-                    Some(PreviewKind::Image) => SftpFilePin::Image,
-                    Some(PreviewKind::Text(line)) => SftpFilePin::Text { line },
+                    Some(PreviewKind::Image) => SftpFilePin::Image {},
+                    Some(PreviewKind::Text(position)) => SftpFilePin::Text {
+                        line: position.map(|p| p.line),
+                        column: position.and_then(|p| p.column),
+                    },
                     _ => bail!("The file is no longer in this connection's history"),
                 };
                 (profile, pin, true)
@@ -401,7 +437,7 @@ impl TerminalApp {
                     tab.files.history.recent_logs().any(|recent| recent == path),
                     "The log is no longer in this connection's history"
                 );
-                (profile, SftpFilePin::Log, true)
+                (profile, SftpFilePin::Log {}, true)
             }
             FolderSource::PinnedFile(profile, pin) => (profile, *pin, false),
             _ => bail!("Choose a file from a saved SSH profile"),
@@ -463,6 +499,7 @@ mod tests {
         history.viewed_file("/app/image.png", PreviewKind::Image);
         let pin = SftpFilePin::Text {
             line: NonZeroUsize::new(12),
+            column: NonZeroUsize::new(5),
         };
         let pins = [("/app/log".into(), pin)].into();
         let list = Folders::recent(
@@ -481,7 +518,7 @@ mod tests {
                 "/app/log".into()
             )
         );
-        assert_eq!(rows[0].chord, "Pinned · Line 12");
+        assert_eq!(rows[0].chord, "Pinned · Line 12:5");
         assert_eq!(rows[1].label, "/app/image.png");
         assert_eq!(
             history.recent_preview("/app/log"),
@@ -489,6 +526,37 @@ mod tests {
         );
         assert_eq!(list.search_rows(origin, "img").len(), 1);
         assert_eq!(FolderSource::RecentFile(None).pin_action(), None);
+    }
+
+    #[test]
+    fn only_a_distinct_text_position_can_resume_beside_a_pin() {
+        let pin = FolderSource::PinnedFile(
+            "test".into(),
+            SftpFilePin::Text {
+                line: NonZeroUsize::new(8),
+                column: NonZeroUsize::new(2),
+            },
+        );
+        let same = document_position("8:2").unwrap();
+        assert_eq!(pin.resume_position(Some(PreviewKind::Text(same))), None);
+        for last in [
+            None,
+            Some(PreviewKind::Image),
+            Some(PreviewKind::Text(None)),
+        ] {
+            assert_eq!(pin.resume_position(last), None);
+        }
+        for location in ["8:4", "9", "8"] {
+            let last = document_position(location).unwrap();
+            assert_eq!(pin.resume_position(Some(PreviewKind::Text(last))), last);
+        }
+        for source in [
+            FolderSource::RecentFile(Some("test".into())),
+            FolderSource::PinnedFile("test".into(), SftpFilePin::Image {}),
+            FolderSource::PinnedFile("test".into(), SftpFilePin::Log {}),
+        ] {
+            assert_eq!(source.resume_position(Some(PreviewKind::Text(same))), None);
+        }
     }
 
     #[test]

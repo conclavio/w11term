@@ -8,6 +8,11 @@ const PROBE: &str = concat!(
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-details.sh"),
 );
+const EXECUTABLE_PROBE: &str = concat!(
+    "# w11term-health-process-executable-v1\n",
+    include_str!("../health-process-identity.sh"),
+    include_str!("../health-process-executable.sh"),
+);
 const SERVICE_PROBE: &str = concat!(
     "# w11term-health-service-main-process-v1\n",
     include_str!("../health-process-identity.sh"),
@@ -60,6 +65,12 @@ impl ServiceMainProcess {
 }
 
 impl ProcessDetails {
+    pub fn files_executable(&self) -> Option<&str> {
+        let path = str::from_utf8(&self.executable).ok()?;
+        executable_parts(path)?;
+        Some(path)
+    }
+
     pub fn files_directory(&self) -> Option<&str> {
         let cwd = str::from_utf8(&self.cwd).ok()?;
         (self.cwd_reachable && cwd.starts_with('/') && !cwd.chars().any(char::is_control))
@@ -67,7 +78,56 @@ impl ProcessDetails {
     }
 }
 
+fn executable_parts(path: &str) -> Option<(&str, &str)> {
+    let suffix = path.strip_prefix('/')?;
+    if path.len() > PATH_LIMIT
+        || path
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape)
+        || suffix
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    let (directory, name) = path.rsplit_once('/')?;
+    Some((if directory.is_empty() { "/" } else { directory }, name))
+}
+
+fn checked_executable(expected: &str, observed: &[u8]) -> Result<(String, String)> {
+    ensure!(
+        observed == expected.as_bytes(),
+        "The executable changed. Refresh process details."
+    );
+    let (directory, name) =
+        executable_parts(expected).context("This path is unavailable in SSH Files")?;
+    Ok((directory.to_owned(), name.to_owned()))
+}
+
 impl Target {
+    pub fn process_executable_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        expected: &str,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<(String, String)> {
+        // Only the numeric identity goes to the shell. Compare the returned
+        // path locally with what the operator saw on that exact inspection.
+        let command = format!(
+            "/bin/sh -c {} w11term-health-process-executable {pid} {started}",
+            triage::quote(EXECUTABLE_PROBE),
+        );
+        let observed = self.read_blocking(
+            "SSH process executable",
+            command,
+            Duration::from_secs(7),
+            PATH_LIMIT,
+            cancel,
+        )?;
+        checked_executable(expected, &observed)
+    }
+
     pub fn service_main_process_blocking(
         self,
         process: ServiceMainProcess,
@@ -244,6 +304,40 @@ mod tests {
             assert_eq!(details.cwd, cwd);
             assert_eq!(details.files_directory(), None);
         }
+    }
+
+    #[test]
+    fn executable_navigation_requires_the_exact_displayed_absolute_file() {
+        for (path, dir, name) in [
+            ("/worker", "/", "worker"),
+            ("/opt/Å/bin/a'b $(x)", "/opt/Å/bin", "a'b $(x)"),
+        ] {
+            assert_eq!(
+                checked_executable(path, path.as_bytes()).unwrap(),
+                (dir.into(), name.into())
+            );
+            assert!(checked_executable(path, b"/other").is_err());
+            assert!(checked_executable(path, format!("{path}\n").as_bytes()).is_err());
+        }
+        for path in [
+            "/",
+            "/opt/",
+            "foo",
+            "/a//b",
+            "/./b",
+            "/opt/../b",
+            "/a\tb",
+            "/x\u{202e}y",
+        ] {
+            assert!(
+                checked_executable(path, path.as_bytes()).is_err(),
+                "{path:?}"
+            );
+        }
+        let mut details = parse(&reply(b"/", true, b"0", b"")).unwrap();
+        assert_eq!(details.files_executable(), Some("/usr/bin/worker"));
+        details.executable = b"/bin/\xff".to_vec();
+        assert!(details.files_executable().is_none());
     }
 
     #[test]

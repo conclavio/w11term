@@ -7,6 +7,9 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","find_tab":"F10","find_all_panes":"F16","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
+$catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+$catalog.profiles | Add-Member -NotePropertyName 'other-ssh' -NotePropertyValue $catalog.profiles.'palette-ssh'
+[IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 12))
 
 function Get-Pane([uint64]$Pane) { (Control @('list')).sessions | Where-Object id -eq $Pane }
 function Wait-TextHits([string]$Expected) {
@@ -58,9 +61,9 @@ try {
             (Find-Element "SSH transport   #$($shared.id)") -and (Find-Element "Other panes   $original")
     }
 
-    $other = (Control @('open','--profile','palette-ssh')).pane
+    $other = (Control @('open','--profile','other-ssh')).pane
     $independent = Wait-Transport $other "$other"
-    if ($independent.id -eq $shared.id) { throw 'Opening the same profile should use its own transport' }
+    if ($independent.id -eq $shared.id) { throw 'Opening another profile should use its own transport' }
     Wait-Focus $child
     Open-PickerQuery 'ssh:here ^test@127.0.0.1'
     $null = Wait-Until 'Find pane excludes the independent login at the same address' {
@@ -152,7 +155,22 @@ try {
     $button = [System.Windows.Automation.ControlType]::Button
     $dot = " $([char]0xb7) "
     $null = Control @('rename-pane','--pane',"$original",'--name','Restarted')
-    Open-TabQuery 'ssh:here ^Restarted$'
+    Open-TabQuery 'addr:here ^build$'
+    $null = Wait-Until 'all three tabs include the same SSH user, host and port' {
+        (Find-Element 'Build    Tab 1' $button) -and
+            (Find-Element 'Build    Tab 2' $button) -and
+            (Find-Element "Build    Tab 3$($dot)Current" $button)
+    }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find pane' 'F4 on a tab with independent logins'
+    $null = Wait-Until 'the address includes both the restarted pane and the original split' {
+        $rows = @(Get-PickerRows)
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Trim() -ceq 'addr:here' -and
+            $rows.Count -eq 2 -and $rows[0] -match 'Tab 1 / pane 1' -and $rows[1] -match 'Tab 1 / pane 2'
+    }
+    Press-Key 27
+    $editor = Wait-PickerEditor 'Search tabs' 'return from SSH address search'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ssh:here ^Restarted$')
     $null = Wait-Until 'a split on the restarted login cannot supply the pane name' {
         Find-Element 'No matching tabs on the current SSH connection'
     }
@@ -222,10 +240,32 @@ try {
     Press-Key 27
     Wait-Focus $current
 
-    # The active tab has two matching splits. Two independent logins at
-    # the same address and a shared shell in the first tab also have the text.
+    # Start with the same named profile on two logins and an unrelated
+    # PowerShell pane. Give the other SSH profile a hit after the first scan.
     $sibling = $before.id
-    $all = @($original,$child,$other,$sibling,$current)
+    $local = (Control @('open','--profile','Palette PowerShell')).pane
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Wait-Focus $current
+    Open-PickerQuery 'addr:here ^tab\ 2$'
+    $null = Wait-Until 'the address includes a separate profile on the second tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 2 / pane 1'
+    }
+    $field = Wait-PickerEditor 'Find pane' 'search by the SSH address'
+    $filter = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filter.SetValue('^tab\ 5$')
+    $null = Wait-Until 'the fifth tab contains a local shell' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'PowerShell'
+    }
+    $filter.SetValue('addr:here ^tab\ 5$')
+    $null = Wait-Until 'the address excludes the local shell' {
+        Find-Element 'No matching panes at this SSH address'
+    }
+    Press-Key 27
+    Wait-Focus $current
+    $named = @($original,$child,$sibling,$current)
+    $all = $named + $local
     foreach ($id in $all) {
         $null = Control @('send-text','--pane',"$id",'--no-paste','scope-marker/')
         $null = Control @('wait-for-text','--pane',"$id",'--timeout','15','scope-marker/')
@@ -241,8 +281,24 @@ try {
     Wait-Focus $current
     Press-Key 0x76 # This SSH login includes the sibling and the other shared tab.
     Wait-TextHits "$child,$sibling,$current"
-    Press-Key 0x76 # This profile also includes the two separate logins.
-    Wait-TextHits ($all -join ',')
+    Press-Key 0x76 # This SSH address also includes the restarted login.
+    Wait-TextHits ($named -join ',')
+    $null = Control @('send-text','--pane',"$other",'--no-paste','scope-marker/')
+    $null = Control @('wait-for-text','--pane',"$other",'--timeout','15','scope-marker/')
+    Press-Key 0x74 # F5 adds the other profile at this address and still excludes PowerShell.
+    Wait-TextHits "$original,$child,$other,$sibling,$current"
+    Press-Key 0x76 # This profile excludes the other profile at the same address.
+    Wait-TextHits ($named -join ',')
+    Select-NativeComboItem 'Pane search scope' 'This SSH address' -Close
+    Wait-TextHits "$original,$child,$other,$sibling,$current"
+    $generation = (Get-Pane $original).connection_generation
+    $null = Control @('disconnect-ssh-shell','--pane',"$original",'--connection-generation',"$generation")
+    $null = Wait-Until 'the address result loses its shell' { (Get-Pane $original).restart_token }
+    Press-Key 13
+    $null = Wait-Until 'a stale address result leaves the picker open' {
+        Find-Element 'The match changed or the pane is unavailable. Refresh to search again.'
+    }
+    Wait-Focus $current
     Select-NativeComboItem 'Pane search scope' 'This SSH login' -Close
     Wait-TextHits "$child,$sibling,$current"
     Wait-Focus $current

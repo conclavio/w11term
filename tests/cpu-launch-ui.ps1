@@ -7,6 +7,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $folded = Join-Path $State 'launched workload.folded'
 $raw = [IO.Path]::ChangeExtension($folded, 'perf.data')
 $reportPath = "$folded.json"
+$autoReport = 'Save JSON report alongside capture'
 $draftSettings = Join-Path $State 'CPU command settings.json'
 $repeated = Join-Path $State 'repeated workload.folded'
 $repeatedReport = "$repeated.json"
@@ -96,7 +97,7 @@ function Save-CpuSettings([string]$Path) {
     Click-LaunchButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
     $null = Wait-Until 'choose the CPU settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-capture-settings.json') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'cpu-capture-settings.json') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'confirm the CPU settings destination' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -112,8 +113,8 @@ function Find-SamplingComparison {
 }
 
 function Find-RememberedReport([string]$ProfilePath, [string]$ReportPath) {
-    if (![IO.File]::Exists($historyPath)) { return }
-    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $history = Read-AtomicFixtureJson $historyPath
+    if (!$history) { return }
     $history.entries | Where-Object {
         $_.kind -eq 'cpu-profile' -and $_.capture_report -and
             [FixtureDialog]::SameFile($ProfilePath, $_.paths[0]) -and
@@ -140,7 +141,9 @@ function Wait-LaunchedDraft {
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
+    $local = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $returnLink = "Return to CPU profile source pane $remote"
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'CPU flame graph'
@@ -185,6 +188,8 @@ try {
         throw "$_ Visible controls: $($names -join ' | '). Wire suffix: $wireSuffix"
     }
     if ([IO.File]::Exists($marker)) { throw 'Review started the workload' }
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     $rawOption = Wait-Until 'raw perf recording option' {
         Find-Element 'Keep raw perf recording' ([System.Windows.Automation.ControlType]::CheckBox)
     }
@@ -192,6 +197,23 @@ try {
     $null = Wait-Until 'raw perf recording transfer acknowledged' {
         Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.'
     }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'PowerShell cannot record but offers the reviewed command source' {
+        $record = Find-Element 'Record CPU profile' $button
+        $link = Find-Element $returnLink
+        if ($record -and !$record.Current.IsEnabled -and $link -and $link.Current.IsEnabled) { $link }
+    })
+    Wait-Focus $remote
+    $null = Wait-Until 'return keeps approval for the exact executable and arguments' {
+        $record = Find-Element 'Record CPU profile' $button
+        $record -and $record.Current.IsEnabled -and !(Find-Element $returnLink) -and
+            (Find-Element 'Executable "/tmp/work space/cpu worker"') -and
+            (Find-Element 'Arguments ["one arg","it''s $literal","","--child"]')
+    }
+    $null = Wait-CheckBox 'Keep raw perf recording' On
+    $null = Wait-CheckBox $autoReport On
+    if ([IO.File]::Exists($marker)) { throw 'Returning to the command source started the workload' }
     Save-CpuSettings $draftSettings
     Click-LaunchButton ('Load settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open CPU capture settings'
@@ -202,15 +224,24 @@ try {
     $null = Wait-Until 'load the saved command settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'command settings loaded' { Find-Element 'Loaded CPU capture settings' }
     Wait-LaunchedDraft
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'portable command settings have no previous source pane' {
+        $review = Find-Element 'Review CPU profile' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element $returnLink)
+    }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
     Click-LaunchButton 'Review CPU profile'
     $null = Wait-Until 'fresh review restores recording approval and keeps the raw choice' {
         (Find-Element 'Record CPU profile' $button) -and
             (Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.')
     }
+    $null = Wait-CheckBox $autoReport Off
     Click-LaunchButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile destination dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter a destination for folded samples' {
-        [FixtureDialog]::SetFilename($dialog, $folded, 'cpu-profile.folded') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $folded, 'cpu-profile.folded') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $folded)
     }
     if ([IO.File]::Exists($marker)) { throw 'The workload started before destination confirmation' }
@@ -250,6 +281,7 @@ try {
     $expected = [Text.Encoding]::ASCII.GetBytes('PERFILE2') +
         [byte[]]@(0,255,13,10) + [Text.Encoding]::ASCII.GetBytes('raw perf fixture') + [byte]0
     if (($actual -join ',') -cne ($expected -join ',')) { throw 'The raw perf recording was not preserved byte for byte' }
+    if ([IO.File]::Exists($reportPath)) { throw 'Loaded settings authorized a JSON report' }
     Save-LaunchedReport $reportPath
     $null = Wait-Until 'saving a CPU report associates it with the profile in history' {
         Find-RememberedReport $folded $reportPath
@@ -286,13 +318,15 @@ try {
         (Find-Element 'Executable "/tmp/work space/cpu worker"') -and
             (Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.')
     }
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     Click-LaunchButton 'Record CPU profile'
     $dialog = Wait-OwnedDialog 'Save CPU profile'
     if ([IO.File]::Exists($marker)) {
         throw 'The repeated workload started before destination approval'
     }
     $null = Wait-Until 'enter a new destination for the repeated profile' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'cpu-profile.folded') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $repeated, 'cpu-profile.folded') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $repeated)
     }
     $null = Wait-Until 'confirm the repeated profile destination' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -306,7 +340,13 @@ try {
         ([IO.File]::ReadAllBytes([IO.Path]::ChangeExtension($repeated, 'perf.data')) -join ',') -cne ($actual -join ',')) {
         throw 'The repeated profile did not preserve the folded stacks and raw recording'
     }
-    Save-LaunchedReport $repeatedReport
+    $null = Wait-Until 'automatic CPU report linked to repeated capture' {
+        [IO.File]::Exists($repeatedReport) -and (Find-RememberedReport $repeated $repeatedReport)
+    }
+    $check = & $Cli verify-cpu-profile-report $repeated $repeatedReport --perf-data ([IO.Path]::ChangeExtension($repeated, 'perf.data')) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$check.ok -or $check.result.report.reviewed.target.options.frequency -ne 79) {
+        throw 'The automatic report does not match the new folded and raw CPU capture'
+    }
     $moved = Join-Path $State 'original profile moved.folded'
     [IO.File]::Move($folded, $moved)
     try {
@@ -372,7 +412,7 @@ try {
     Click-LaunchButton ('Export comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
     $null = Wait-Until 'enter the comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $comparisonPath, 'cpu-profile-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $comparisonPath, 'cpu-profile-comparison.json')
     }
     $null = Wait-Until 'save the comparison with capture context' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'comparison JSON is published' { [IO.File]::Exists($comparisonPath) }

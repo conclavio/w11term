@@ -1,8 +1,9 @@
 use super::*;
 use crate::app::openrouter_assistance::packets::Origin as PacketOrigin;
 use chrono::{DateTime, Local, TimeZone};
+use diagnostics::install::{Location, Offer};
 use std::{
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
 };
@@ -13,8 +14,8 @@ use w11term::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
         PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPair,
         PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketCaptureInterfaces,
-        PacketCapturePlan, PacketConversationEndpoints, ip_protocol_label,
-        open_capture_comparison_in_wireshark, open_capture_in_wireshark,
+        PacketCapturePlan, PacketCaptureScope, PacketConversationEndpoints, ToolUnavailable,
+        ip_protocol_label, open_capture_comparison_in_wireshark, open_capture_in_wireshark,
         open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
         verify_packet_capture_report,
     },
@@ -29,6 +30,7 @@ pub(super) use report::CaptureInput;
 use report::OpenedCapture;
 
 pub(super) const LABEL: &str = "Packet capture";
+const WIRESHARK_DOWNLOAD: &str = "https://www.wireshark.org/download.html";
 const HEALTH_INTERFACE_PANE_HINT: &str =
     "Return to the SSH pane where you selected this interface, or choose an interface here.";
 const HEALTH_SOCKET_PANE_HINT: &str = "Return to the SSH pane where you selected this socket.";
@@ -49,13 +51,14 @@ pub enum Action {
     Open,
     Close,
     NewCapture,
+    ReturnToSource(diagnostics::SourceLink),
     EditReview,
     Edit(Field, String),
     ListInterfaces,
     Interfaces(
         Arc<()>,
         flame_graph::Connection,
-        Result<PacketCaptureInterfaces, String>,
+        anyhow::Result<PacketCaptureInterfaces>,
     ),
     SelectInterface(flame_graph::Connection, String),
     SelectSavedInterface(PathBuf, usize),
@@ -69,6 +72,7 @@ pub enum Action {
     LimitConversationInterval(PathBuf, bool),
     Tmpfs(bool),
     Review,
+    Companion(Arc<()>, bool),
     Save,
     SaveReport,
     VerifyReport,
@@ -83,6 +87,7 @@ pub enum Action {
     Comparison(Arc<()>, compare::Change),
     BackToCapture,
     ChooseWireshark,
+    WiresharkDownloadPage,
     OpenWireshark,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
@@ -114,9 +119,10 @@ pub enum ComparisonHistory {
 
 pub enum Outcome {
     Reviewed(u64, Box<PacketCapturePlan>),
+    TcpdumpMissing(flame_graph::Connection, ToolUnavailable),
     Destination(PathBuf),
-    Saved(PacketCapture),
-    ReportSaved(PathBuf, anyhow::Result<()>),
+    Saved(Box<Recording>, Option<Arc<report::Status>>),
+    ReportSaved(PathBuf, anyhow::Result<CaptureReportVerification>),
     ReportVerified(
         PathBuf,
         CaptureReportVerification,
@@ -137,6 +143,7 @@ pub enum Outcome {
     Swapped(Arc<()>, compare::SwappedComparison),
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
+    WiresharkMissing,
     Opened,
     OpenedBoth,
 }
@@ -162,15 +169,20 @@ struct ComparisonInputs {
     intervals: [Option<Range<i128>>; 2],
 }
 
+pub struct Recording {
+    receipt: PacketCapture,
+    analysis: Result<Arc<LocalPacketCapture>, String>,
+}
+
 enum LoadedCapture {
-    Captured(PacketCapture),
+    Captured(Box<Recording>),
     Local(Arc<LocalPacketCapture>),
 }
 
 impl LoadedCapture {
     fn path(&self) -> &Path {
         match self {
-            Self::Captured(capture) => &capture.path,
+            Self::Captured(saved) => &saved.receipt.path,
             Self::Local(capture) => &capture.path,
         }
     }
@@ -181,20 +193,21 @@ struct SavedCaptureFile {
     path: PathBuf,
     bytes: u64,
     sha256: String,
+    report: Option<Arc<report::Status>>,
 }
 
 impl SavedCaptureFile {
-    fn open(self) -> anyhow::Result<LocalPacketCapture> {
-        LocalPacketCapture::open_verified(self.path, self.bytes, &self.sha256)
+    fn open_verified(self) -> anyhow::Result<OpenedCapture> {
+        let capture = LocalPacketCapture::open_verified(self.path, self.bytes, &self.sha256)?;
+        Ok(OpenedCapture::with_report(Arc::new(capture), self.report))
     }
-}
 
-impl From<&PacketCapture> for SavedCaptureFile {
-    fn from(capture: &PacketCapture) -> Self {
+    fn from_capture(capture: &PacketCapture, report: Option<Arc<report::Status>>) -> Self {
         Self {
             path: capture.path.clone(),
             bytes: capture.bytes,
             sha256: capture.sha256.clone(),
+            report,
         }
     }
 }
@@ -303,15 +316,20 @@ impl From<PacketCaptureOptions> for Inputs {
 struct Review {
     pane: u64,
     plan: PacketCapturePlan,
+    ticket: Arc<()>,
+    companion: bool,
 }
 
 impl Review {
+    fn source(&self) -> flame_graph::Connection {
+        flame_graph::Connection {
+            pane: self.pane,
+            generation: self.plan.connection_generation,
+        }
+    }
+
     fn matches(&self, active: Option<flame_graph::Connection>) -> bool {
-        active
-            == Some(flame_graph::Connection {
-                pane: self.pane,
-                generation: self.plan.connection_generation,
-            })
+        active == Some(self.source())
     }
 }
 
@@ -320,11 +338,12 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     inputs: Inputs,
-    health_source: Option<HealthSource>,
+    bound_source: Option<CaptureSource>,
     interface_input: ElementRef<TextBox>,
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
     discovery: Option<Arc<()>>,
+    tcpdump_missing: Option<Offer>,
     scroll_revision: u64,
     review: Option<Review>,
     loaded: Option<LoadedCapture>,
@@ -342,19 +361,51 @@ pub(super) struct Panel {
     transport_conversations: conversations::List,
     limit_conversation_interval: bool,
     wireshark: Option<PathBuf>,
+    wireshark_missing: bool,
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
     status: Option<String>,
 }
 
 #[derive(Clone, Copy)]
-struct HealthSource {
+struct CaptureSource {
     connection: flame_graph::Connection,
-    network_namespace: Option<NonZeroU64>,
+    origin: InterfaceOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum InterfaceOrigin {
+    Suggested,
+    Health(PacketCaptureScope),
+    // sar provides a device name, but no interface index. Verify the
+    // literal name against fresh discovery on the report's own shell.
+    Triage,
 }
 
 fn message(action: Action) -> Message {
     Message::PacketCapture(action)
+}
+
+fn wireshark_help(ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    KeyedView::new(
+        "wireshark-help",
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new().text("Wireshark was not found."),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .automation_name("Choose Wireshark executable…")
+                        .on_click(ctx.callback(|_| message(Action::ChooseWireshark)))
+                        .content("Browse…"),
+                    HyperlinkButton::new()
+                        .automation_name("Open Wireshark download page")
+                        .on_click(ctx.callback(|_| message(Action::WiresharkDownloadPage)))
+                        .content("Download page"),
+                )),
+        )),
+    )
 }
 
 fn stop_reason(reason: &str) -> &'static str {
@@ -472,6 +523,13 @@ fn verified_report_view(path: &Path, details: &CaptureReportDetails) -> Vec<Keye
 }
 
 impl Panel {
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
+        if !open {
+            self.discovery = None;
+        }
+    }
+
     pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
             if self.comparison.is_some() {
@@ -487,18 +545,24 @@ impl Panel {
     fn begin(&mut self, status: &str) -> Arc<()> {
         let ticket = Arc::new(());
         self.discovery = None;
+        self.tcpdump_missing = None;
         self.pending = Some(ticket.clone());
         self.status = Some(status.into());
         ticket
     }
 
     fn install_local(&mut self, source: OpenedCapture) {
+        self.activity = None;
+        self.install_recording(LoadedCapture::Local(source.capture), source.report);
+        self.repeat_original = None;
+    }
+
+    fn install_recording(&mut self, capture: LoadedCapture, report: Option<Arc<report::Status>>) {
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
         self.review = None;
-        self.loaded = Some(LoadedCapture::Local(source.capture));
-        self.report = source.report;
+        self.loaded = Some(capture);
+        self.report = report;
         self.repeat_draft = None;
-        self.repeat_original = None;
         self.comparison = None;
         self.saved_interface = 0;
         self.timeline_expanded = false;
@@ -508,12 +572,12 @@ impl Panel {
         self.ip_conversations = conversations::List::default();
         self.transport_conversations = conversations::List::default();
         self.limit_conversation_interval = false;
-        self.activity = None;
     }
 
     fn reusable_settings(&self) -> Option<(&PacketCaptureOptions, u64, &str)> {
         match self.loaded.as_ref()? {
-            LoadedCapture::Captured(capture) => {
+            LoadedCapture::Captured(saved) => {
+                let capture = &saved.receipt;
                 Some((capture.options(), capture.bytes, &capture.sha256))
             }
             LoadedCapture::Local(_) => {
@@ -536,9 +600,10 @@ impl Panel {
                     path: loaded.path().to_owned(),
                     bytes,
                     sha256: sha256.to_owned(),
+                    report: self.report.clone(),
                 });
                 self.inputs = options.into();
-                self.health_source = None;
+                self.bound_source = None;
                 self.review = None;
                 self.status = Some(
                     "Capture settings restored. Review the selected SSH pane before capturing."
@@ -553,13 +618,33 @@ impl Panel {
         }
     }
 
+    fn missing_tcpdump(&mut self, source: flame_graph::Connection, help: ToolUnavailable) {
+        self.status = None;
+        self.wireshark_missing = false;
+        self.tcpdump_missing = Some(Offer::capture(source, help));
+        if self
+            .interfaces
+            .as_ref()
+            .is_some_and(|(bound, _)| *bound == source)
+        {
+            self.interfaces = None;
+        }
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.matches(Some(source)))
+        {
+            self.review = None;
+        }
+    }
+
     fn install_interfaces(
         &mut self,
         source: flame_graph::Connection,
         list: PacketCaptureInterfaces,
     ) {
         if self.inputs.interface.is_empty()
-            && self.health_source.is_none()
+            && self.bound_source.is_none()
             && self.review.is_none()
             && let Some(primary) = list
                 .interfaces
@@ -569,9 +654,9 @@ impl Panel {
             self.inputs.interface.clone_from(&primary.name);
             // Like a Health selection, never silently carry an inferred device
             // to a different pane or a later SSH generation.
-            self.health_source = Some(HealthSource {
+            self.bound_source = Some(CaptureSource {
                 connection: source,
-                network_namespace: None,
+                origin: InterfaceOrigin::Suggested,
             });
         }
         self.status = if list.interfaces.is_empty() {
@@ -585,19 +670,65 @@ impl Panel {
     }
 
     fn can_review_from(&self, active: Option<flame_graph::Connection>) -> bool {
-        active.is_some()
-            && self
-                .health_source
-                .is_none_or(|source| active == Some(source.connection))
+        let Some(active) = active else { return false };
+        let Some(source) = self.bound_source else {
+            return true;
+        };
+        if active != source.connection {
+            return false;
+        }
+        !matches!(source.origin, InterfaceOrigin::Triage)
+            || (self.discovery.is_none()
+                && self.interfaces.as_ref().is_some_and(|(bound, list)| {
+                    *bound == active
+                        && list
+                            .interfaces
+                            .iter()
+                            .any(|entry| entry.name == self.inputs.interface)
+                }))
     }
 
-    fn network_namespace(&self) -> Option<NonZeroU64> {
-        self.health_source
-            .and_then(|source| source.network_namespace)
+    fn capture_scope(&self) -> Option<PacketCaptureScope> {
+        match self.bound_source?.origin {
+            InterfaceOrigin::Health(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
+    pub(super) fn triage_review_source(&self) -> Option<flame_graph::Connection> {
+        let source = self.bound_source?;
+        matches!(source.origin, InterfaceOrigin::Triage).then_some(source.connection)
+    }
+
+    pub(super) fn health_review_source(&self) -> Option<flame_graph::Connection> {
+        // Discovery pins its suggested device to a shell too, but only a
+        // selection from Health has an interface index or socket identity.
+        let source = self.bound_source?;
+        (self.open && self.comparison.is_none() && self.capture_scope().is_some())
+            .then_some(source.connection)
+    }
+
+    fn source_away_from(
+        &self,
+        active: Option<flame_graph::Connection>,
+    ) -> Option<flame_graph::Connection> {
+        if self.comparison.is_some() || self.pending.is_some() || self.discovery.is_some() {
+            return None;
+        }
+        let source = self
+            .review
+            .as_ref()
+            .map(Review::source)
+            .or_else(|| self.bound_source.map(|s| s.connection))?;
+        (active != Some(source)).then_some(source)
+    }
+
+    fn is_socket_capture(&self) -> bool {
+        matches!(self.capture_scope(), Some(PacketCaptureScope::Socket(_)))
     }
 
     fn source_hint(&self) -> &'static str {
-        if self.network_namespace().is_some() {
+        if self.is_socket_capture() {
             HEALTH_SOCKET_PANE_HINT
         } else {
             HEALTH_INTERFACE_PANE_HINT
@@ -631,16 +762,13 @@ impl Panel {
         ))
     }
 
-    fn view(
-        &self,
-        active: Option<flame_graph::Connection>,
-        export_idle: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> View {
+    fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let active = app.profile_connection();
         let idle = self.pending.is_none();
         if let Some(comparison) = &self.comparison {
-            return comparison.view(self.status.as_deref(), idle, export_idle, ctx);
+            return comparison.view(self, export_idle, ctx);
         }
+        let show_help = idle && self.wireshark_missing;
         let button = |label: &str, enabled, action: fn() -> Action| {
             Button::new()
                 .is_enabled(enabled)
@@ -817,7 +945,7 @@ impl Panel {
             ),
         ]);
         let mut review_details = Vec::new();
-        if self.network_namespace().is_some() {
+        if self.is_socket_capture() {
             fields.push(KeyedView::new(
                 "new-capture",
                 button("Start a new capture", idle, || Action::NewCapture),
@@ -826,10 +954,20 @@ impl Panel {
         if let Some(review) = &self.review {
             let plan = &review.plan;
             let ready = review.matches(active);
+            let ticket = review.ticket.clone();
             let limit = plan.effective_packet_limit.map_or_else(
                 || "No packet limit".into(),
                 |count| format!("Packet ceiling {count}"),
             );
+            if let Some(PacketCaptureScope::Interface(index)) = self.capture_scope() {
+                review_details.push(text(
+                    "health-interface",
+                    format!(
+                        "SSH Health interface {} · Linux index {index}",
+                        plan.options.interface
+                    ),
+                ));
+            }
             review_details.extend([
                 text(
                     "endpoint",
@@ -837,6 +975,20 @@ impl Panel {
                         "{}@{}:{}\nHost key {}",
                         plan.user, plan.host, plan.port, plan.host_key_fingerprint
                     ),
+                ),
+                KeyedView::new(
+                    "companion",
+                    diagnostics::companion_checkbox(
+                        review.companion,
+                        idle && ready,
+                        ctx.callback(move |checked| {
+                            message(Action::Companion(ticket.clone(), checked))
+                        }),
+                    ),
+                ),
+                text(
+                    "companion-details",
+                    "Includes SSH endpoint, filter, packet counters and SHA-256.",
                 ),
                 text(
                     "reviewed-scratch",
@@ -860,12 +1012,6 @@ impl Panel {
                     rotation.files, rotation.bytes_per_file
                 )));
             }
-            if !ready && self.health_source.is_none() {
-                review_details.push(text(
-                    "stale",
-                    "Return to the reviewed SSH connection or review the selected pane.",
-                ));
-            }
         }
         let mut files = Vec::new();
         if self.reusable_settings().is_some() {
@@ -882,7 +1028,8 @@ impl Panel {
                 }),
             ));
         }
-        if let Some(LoadedCapture::Captured(saved)) = &self.loaded {
+        if let Some(LoadedCapture::Captured(recording)) = &self.loaded {
+            let saved = &recording.receipt;
             let reason = stop_reason(saved.stop_reason);
             let packets = if saved.rotation.is_some() {
                 "Packets retained"
@@ -921,26 +1068,40 @@ impl Panel {
                     ),
                 ));
             }
-        } else if let Some(LoadedCapture::Local(capture)) = &self.loaded {
+            if let Err(reason) = &recording.analysis {
+                files.push(text(
+                    "analysis-unavailable",
+                    format!("Packet details unavailable · {reason}"),
+                ));
+            }
+        }
+        if let Some(capture) = self.local_recording() {
             let summary = &capture.summary;
             let stats = &summary.stats;
-            files.extend([
-                text("local-capture-path", capture.path.display().to_string()),
-                text(
-                    "local-capture-details",
-                    format!("{} · {} bytes", capture.format_label(), capture.bytes),
-                ),
-                text(
-                    "local-packet-counts",
-                    format!(
-                        "Packets {} · {} captured bytes · {} truncated · {} original bytes",
-                        stats.packets,
-                        stats.captured_bytes,
-                        stats.truncated_packets,
-                        stats.original_bytes
+            if matches!(self.loaded, Some(LoadedCapture::Local(_))) {
+                files.extend([
+                    text("local-capture-path", capture.path.display().to_string()),
+                    text(
+                        "local-capture-details",
+                        format!("{} · {} bytes", capture.format_label(), capture.bytes),
                     ),
-                ),
-            ]);
+                    text(
+                        "local-packet-counts",
+                        format!(
+                            "Packets {} · {} captured bytes · {} truncated · {} original bytes",
+                            stats.packets,
+                            stats.captured_bytes,
+                            stats.truncated_packets,
+                            stats.original_bytes
+                        ),
+                    ),
+                ]);
+            } else if stats.truncated_packets != 0 {
+                files.push(text(
+                    "truncated-packets",
+                    format!("Truncated packets {}", stats.truncated_packets),
+                ));
+            }
             if let Some(span) = stats.span_ns() {
                 files.push(text(
                     "local-packet-span",
@@ -1179,13 +1340,15 @@ impl Panel {
                     "compare-captures",
                     button("Compare captures…", idle, || Action::CompareCapture),
                 ),
-                KeyedView::new(
+            ]);
+            if !show_help {
+                files.push(KeyedView::new(
                     "choose-wireshark",
                     button("Choose Wireshark executable…", idle, || {
                         Action::ChooseWireshark
                     }),
-                ),
-            ]);
+                ));
+            }
         }
         if let Some(report) = &self.report {
             files.extend(report.fields());
@@ -1201,7 +1364,7 @@ impl Panel {
         let mut bar = Vec::new();
         let mut body = review_details;
         let stage = format!("capture-body-{}", self.scroll_revision);
-        if self.review.is_some() {
+        if self.review.is_some() || self.triage_review_source().is_some() {
             body.append(&mut fields);
         }
         body.append(&mut files);
@@ -1216,13 +1379,47 @@ impl Panel {
                 ),
             ));
         }
-        if self.discovery.is_some() {
-            bar.push(text("discovery", "Finding the primary network interface…"));
+        if show_help {
+            bar.push(wireshark_help(ctx));
+        } else if idle
+            && let Some(offer) = &self.tcpdump_missing
+            && Some(offer.source) == active
+        {
+            bar.push(KeyedView::new(
+                "tcpdump-install",
+                offer.view(Location::Tcpdump, app, ctx),
+            ));
+        } else if self.discovery.is_some() {
+            bar.push(text(
+                "discovery",
+                if self.triage_review_source().is_some() {
+                    "Checking the interface from Linux triage…"
+                } else {
+                    "Finding the primary network interface…"
+                },
+            ));
+        } else if let Some(source) = self.source_away_from(active) {
+            if let Some(link) =
+                diagnostics::SourceLink::view(app, source, "packet capture", ctx, |link| {
+                    message(Action::ReturnToSource(link))
+                })
+            {
+                bar.push(link);
+            } else {
+                let hint = if self.is_socket_capture() {
+                    "The original SSH session ended. Select the socket again in Health or start a new capture."
+                } else if self.bound_source.is_some() {
+                    "The original SSH session ended. Choose an interface on the current connection."
+                } else {
+                    "The original SSH session ended. Review the settings on the current connection."
+                };
+                bar.push(text("source-ended", hint));
+            }
         } else if self.stop.is_none() && self.status.is_none() {
             if active.is_none() {
                 bar.push(text("choose-pane", "Select a connected Linux SSH pane."));
-            } else if !self.can_review_from(active) {
-                bar.push(text("choose-pane", self.source_hint()));
+            } else if self.triage_review_source().is_some() && !self.can_review_from(active) {
+                bar.push(text("missing-device", "The triage interface was not confirmed. Refresh the interface list or choose another device."));
             } else if inputs.interface.trim().is_empty() {
                 bar.push(text(
                     "choose-interface",
@@ -1367,18 +1564,18 @@ fn link_type(value: u16) -> String {
     .into()
 }
 
-fn default_wireshark() -> Option<PathBuf> {
-    ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+fn resolve_wireshark(
+    configured: Option<PathBuf>,
+    program_files: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    // Never silently substitute a different viewer for an explicit choice.
+    if let Some(path) = configured {
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    program_files
         .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|root| PathBuf::from(root).join("Wireshark").join("Wireshark.exe"))
+        .map(|root| root.join("Wireshark").join("Wireshark.exe"))
         .find(|path| path.is_absolute() && path.is_file())
-}
-
-fn resolve_wireshark(configured: Option<PathBuf>) -> anyhow::Result<PathBuf> {
-    configured
-        .or_else(default_wireshark)
-        .context("Wireshark was not found. Choose its executable to open the capture.")
 }
 
 impl TerminalApp {
@@ -1488,11 +1685,9 @@ impl TerminalApp {
         } else {
             (self.workspace_width() * 0.4).clamp(285.0, 520.0)
         };
-        let panel = self.packet_capture.view(
-            self.profile_connection(),
-            self.export.pending.is_none(),
-            ctx,
-        );
+        let panel = self
+            .packet_capture
+            .view(self, self.export.pending.is_none(), ctx);
         self.diagnostics_layout(content, "packet-capture", panel, width)
     }
 
@@ -1500,8 +1695,14 @@ impl TerminalApp {
         &mut self,
         source: flame_graph::Connection,
         name: String,
+        index: NonZeroU32,
     ) {
-        self.open_health_capture(source, name, String::new(), None);
+        self.open_health_capture(
+            source,
+            name,
+            String::new(),
+            PacketCaptureScope::Interface(index),
+        );
     }
 
     pub(super) fn open_health_socket_capture(
@@ -1510,7 +1711,12 @@ impl TerminalApp {
         filter: String,
         namespace: NonZeroU64,
     ) {
-        self.open_health_capture(source, "any".into(), filter, Some(namespace));
+        self.open_health_capture(
+            source,
+            "any".into(),
+            filter,
+            PacketCaptureScope::Socket(namespace),
+        );
     }
 
     fn open_health_capture(
@@ -1518,13 +1724,34 @@ impl TerminalApp {
         source: flame_graph::Connection,
         name: String,
         filter: String,
-        network_namespace: Option<NonZeroU64>,
+        scope: PacketCaptureScope,
     ) {
         if self.profile_connection() != Some(source) || self.packet_capture.pending.is_some() {
             return;
         }
         self.command_reference.close();
         self.preserve_health_for_capture(health::Capture::Packets);
+        self.prepare_bound_capture(source, name, filter, InterfaceOrigin::Health(scope));
+    }
+
+    pub(super) fn show_triage_packet_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.command_reference.close();
+        self.prepare_bound_capture(source, name, String::new(), InterfaceOrigin::Triage);
+        self.list_packet_interfaces(ctx);
+    }
+
+    fn prepare_bound_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+        filter: String,
+        origin: InterfaceOrigin,
+    ) {
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::PacketCapture));
         let panel = &mut self.packet_capture;
         panel.inputs = Inputs {
@@ -1532,12 +1759,15 @@ impl TerminalApp {
             filter,
             ..Inputs::default()
         };
-        panel.health_source = Some(HealthSource {
+        panel.bound_source = Some(CaptureSource {
             connection: source,
-            network_namespace,
+            origin,
         });
+        panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
+        panel.wireshark_missing = false;
         panel.discovery = None;
         panel.interfaces = None;
+        panel.tcpdump_missing = None;
         panel.review = None;
         panel.repeat_draft = None;
         panel.comparison = None;
@@ -1554,7 +1784,7 @@ impl TerminalApp {
                     && panel.discovery.is_none()
                     && panel.comparison.is_none()
                     && panel.review.is_none()
-                    && panel.health_source.is_none()
+                    && panel.bound_source.is_none()
                     && panel.inputs.interface.is_empty()
                     && self.profile_connection().is_some()
                 {
@@ -1573,17 +1803,19 @@ impl TerminalApp {
                 {
                     match result {
                         Ok(list) => panel.install_interfaces(source, list),
-                        Err(error) => {
-                            panel.status = Some(format!(
-                                "Interface discovery failed. Enter a name manually or retry. {error}"
-                            ))
-                        }
+                        Err(error) => match error.downcast::<ToolUnavailable>() {
+                            Ok(help) => panel.missing_tcpdump(source, help),
+                            Err(error) => {
+                                panel.status = Some(format!(
+                                    "Interface discovery failed. Enter a name manually or retry. {error:#}"
+                                ))
+                            }
+                        },
                     }
                 }
             }
             Action::Close => {
-                self.packet_capture.discovery = None;
-                self.packet_capture.open = false;
+                self.packet_capture.set_open(false);
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Stop(ticket) => {
@@ -1613,6 +1845,7 @@ impl TerminalApp {
                                 conversations::Change::Expanded(_)
                                     | conversations::Change::Select { .. }
                             ) | Action::ProtocolsExpanded(_)
+                                | Action::LocalTimeline(_, timeline::Change::Expanded(_))
                                 | Action::SettingsExpanded(_)
                                 | Action::Comparison(_, compare::Change::Pair { .. })
                                 | Action::Comparison(_, compare::Change::ProtocolsExpanded(_))
@@ -1625,18 +1858,38 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn tcpdump_install_offer(&mut self) -> Option<&mut Offer> {
+        let active = self.profile_connection()?;
+        let panel = &mut self.packet_capture;
+        if !panel.open
+            || panel.pending.is_some()
+            || panel.wireshark_missing
+            || panel.comparison.is_some()
+        {
+            return None;
+        }
+        panel
+            .tcpdump_missing
+            .as_mut()
+            .filter(|offer| offer.source == active)
+    }
+
     fn packet_capture_input(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
         match action {
+            Action::ReturnToSource(link) => {
+                let current = panel.source_away_from(active);
+                link.follow(self, current, ctx);
+            }
             Action::EditReview => {
                 panel.review = None;
                 panel.status = None;
                 let _ = panel.interface_input.request_bring_into_view();
             }
-            Action::NewCapture if panel.network_namespace().is_some() => {
+            Action::NewCapture if panel.is_socket_capture() => {
                 panel.inputs = Inputs::default();
-                panel.health_source = None;
+                panel.bound_source = None;
                 panel.review = None;
                 panel.status = None;
             }
@@ -1653,8 +1906,8 @@ impl TerminalApp {
                 };
                 if *current != value {
                     *current = value;
-                    if matches!(field, Field::Interface) && panel.network_namespace().is_none() {
-                        panel.health_source = None;
+                    if matches!(field, Field::Interface) && !panel.is_socket_capture() {
+                        panel.bound_source = None;
                         panel.discovery = None;
                     }
                     panel.review = None;
@@ -1675,15 +1928,15 @@ impl TerminalApp {
                 {
                     panel.discovery = None;
                     panel.inputs.interface = name;
-                    if panel.network_namespace().is_none() {
-                        panel.health_source = None;
+                    if !panel.is_socket_capture() {
+                        panel.bound_source = None;
                     }
                     panel.review = None;
                     panel.status = None;
                 }
             }
             Action::SelectSavedInterface(path, index) => {
-                if let Some(LoadedCapture::Local(capture)) = &panel.loaded
+                if let Some(capture) = panel.local_recording()
                     && capture.path == path
                     && index < capture.summary.interfaces.len()
                 {
@@ -1695,8 +1948,9 @@ impl TerminalApp {
             }
             Action::ProtocolsExpanded(expanded) => panel.protocols_expanded = expanded,
             Action::LocalConversations(capture, view, change) => {
-                if panel.comparison.is_some()
-                    || !matches!(&panel.loaded, Some(LoadedCapture::Local(current)) if Arc::ptr_eq(current, &capture))
+                if !panel
+                    .local_recording()
+                    .is_some_and(|current| Arc::ptr_eq(current, &capture))
                 {
                     return;
                 }
@@ -1708,7 +1962,7 @@ impl TerminalApp {
                 }
             }
             Action::LimitConversationInterval(path, limit) => {
-                if let Some(LoadedCapture::Local(capture)) = &panel.loaded
+                if let Some(capture) = panel.local_recording()
                     && capture.path == path
                     && capture.summary.timeline.is_some()
                 {
@@ -1716,6 +1970,14 @@ impl TerminalApp {
                 }
             }
             Action::Review => self.review_packet_capture(ctx),
+            Action::Companion(ticket, checked) => {
+                if let Some(review) = &mut panel.review
+                    && Arc::ptr_eq(&ticket, &review.ticket)
+                    && review.matches(active)
+                {
+                    review.companion = checked;
+                }
+            }
             Action::Save => self.choose_capture_file(FileChoice::Save, ctx),
             Action::SaveReport => self.save_packet_report(ctx),
             Action::VerifyReport => self.verify_packet_report(ctx),
@@ -1846,6 +2108,9 @@ impl TerminalApp {
                 }
             }
             Action::ChooseWireshark => self.choose_capture_file(FileChoice::Wireshark, ctx),
+            Action::WiresharkDownloadPage if panel.wireshark_missing => {
+                Self::open_link(WIRESHARK_DOWNLOAD);
+            }
             Action::OpenWireshark => {
                 let Some(capture) = &panel.loaded else { return };
                 let path = capture.path().to_owned();
@@ -1886,26 +2151,43 @@ impl TerminalApp {
         }
     }
 
+    fn with_wireshark(
+        &mut self,
+        status: &str,
+        ctx: &ComponentContext<Self>,
+        launch: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static,
+    ) {
+        let configured = self.packet_capture.wireshark.clone();
+        let ticket = self.packet_capture.begin(status);
+        work(ctx, ticket, move || {
+            let roots = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from);
+            let Some(executable) = resolve_wireshark(configured, roots) else {
+                return Ok(Some(Outcome::WiresharkMissing));
+            };
+            launch(&executable).map(Some)
+        });
+    }
+
     fn open_packet_viewer(
         &mut self,
         capture: PathBuf,
         filter: Option<WiresharkFilter>,
         ctx: &ComponentContext<Self>,
     ) {
-        let configured = self.packet_capture.wireshark.clone();
-        let ticket = self.packet_capture.begin("Opening Wireshark…");
-        work(ctx, ticket, move || {
-            let executable = resolve_wireshark(configured)?;
+        self.with_wireshark("Opening Wireshark…", ctx, move |executable| {
             match filter {
-                None => open_capture_in_wireshark(&capture, &executable),
+                None => open_capture_in_wireshark(&capture, executable),
                 Some(WiresharkFilter::Interval(interval)) => {
-                    open_capture_interval_in_wireshark(&capture, &executable, interval)
+                    open_capture_interval_in_wireshark(&capture, executable, interval)
                 }
                 Some(WiresharkFilter::Conversation(endpoints, interval)) => {
-                    open_capture_pair_in_wireshark(&capture, &executable, endpoints, interval)
+                    open_capture_pair_in_wireshark(&capture, executable, endpoints, interval)
                 }
             }?;
-            Ok(Some(Outcome::Opened))
+            Ok(Outcome::Opened)
         });
     }
 
@@ -1914,20 +2196,19 @@ impl TerminalApp {
         request: ComparisonInputs,
         ctx: &ComponentContext<Self>,
     ) {
-        let configured = self.packet_capture.wireshark.clone();
-        let ticket = self
-            .packet_capture
-            .begin("Opening both captures in Wireshark…");
-        work(ctx, ticket, move || {
-            let executable = resolve_wireshark(configured)?;
-            open_capture_comparison_in_wireshark(
-                request.captures.each_ref().map(PathBuf::as_path),
-                &executable,
-                request.endpoints,
-                request.intervals,
-            )?;
-            Ok(Some(Outcome::OpenedBoth))
-        });
+        self.with_wireshark(
+            "Opening both captures in Wireshark…",
+            ctx,
+            move |executable| {
+                open_capture_comparison_in_wireshark(
+                    request.captures.each_ref().map(PathBuf::as_path),
+                    executable,
+                    request.endpoints,
+                    request.intervals,
+                )?;
+                Ok(Outcome::OpenedBoth)
+            },
+        );
     }
 
     fn save_capture_excerpt(
@@ -1973,6 +2254,14 @@ impl TerminalApp {
     }
 
     fn list_packet_interfaces(&mut self, ctx: &ComponentContext<Self>) {
+        if self.packet_capture.triage_review_source().is_some() {
+            // A refresh invalidates both the old match and any plan made
+            // with it, including when discovery fails or the device is gone.
+            self.packet_capture.review = None;
+            self.packet_capture.interfaces = None;
+        }
+        self.packet_capture.tcpdump_missing = None;
+        self.packet_capture.status = None;
         let result = (|| -> anyhow::Result<_> {
             let session = self
                 .triage_session()
@@ -1997,13 +2286,11 @@ impl TerminalApp {
         let rejected = message(Action::Interfaces(
             ticket.clone(),
             source,
-            Err("Worker unavailable".into()),
+            Err(anyhow::anyhow!("Worker unavailable")),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = target
-                    .list_packet_interfaces_blocking()
-                    .map_err(|error| format!("{error:#}"));
+                let result = target.list_packet_interfaces_blocking();
                 message(Action::Interfaces(ticket, source, result))
             },
             rejected,
@@ -2016,20 +2303,21 @@ impl TerminalApp {
                 .triage_session()
                 .context("Select a connected Linux SSH pane")?;
             let target = session.triage_target()?;
+            let source = flame_graph::Connection {
+                pane: session.pane_id,
+                generation: target.connection_generation(),
+            };
             anyhow::ensure!(
-                self.packet_capture
-                    .can_review_from(Some(flame_graph::Connection {
-                        pane: session.pane_id,
-                        generation: target.connection_generation(),
-                    })),
+                self.packet_capture.can_review_from(Some(source)),
                 "{}",
                 self.packet_capture.source_hint()
             );
-            Ok((session.pane_id, target, options))
+            Ok((source, target, options))
         });
         let panel = &mut self.packet_capture;
         panel.review = None;
-        let (pane, target, options) = match result {
+        panel.tcpdump_missing = None;
+        let (source, target, options) = match result {
             Ok(review) => review,
             Err(error) => {
                 panel.status = Some(format!("{error:#}"));
@@ -2037,11 +2325,14 @@ impl TerminalApp {
             }
         };
         let ticket = panel.begin("Reviewing the packet capture…");
-        let namespace = panel.network_namespace();
+        let scope = panel.capture_scope();
         work(ctx, ticket, move || {
-            target
-                .preview_scoped_packet_capture_blocking(options, namespace)
-                .map(|plan| Some(Outcome::Reviewed(pane, Box::new(plan))))
+            match target.preview_bound_packet_capture_blocking(options, scope) {
+                Ok(plan) => Ok(Some(Outcome::Reviewed(source.pane, Box::new(plan)))),
+                Err(error) => error
+                    .downcast::<ToolUnavailable>()
+                    .map(|help| Some(Outcome::TcpdumpMissing(source, help))),
+            }
         });
     }
 
@@ -2102,9 +2393,10 @@ impl TerminalApp {
                     Arc::clone(capture),
                     panel.report.clone(),
                 )),
-                LoadedCapture::Captured(capture) => {
-                    Err((SavedCaptureFile::from(capture), panel.report.clone()))
-                }
+                LoadedCapture::Captured(saved) => Err(SavedCaptureFile::from_capture(
+                    &saved.receipt,
+                    panel.report.clone(),
+                )),
             })
         } else {
             None
@@ -2119,15 +2411,12 @@ impl TerminalApp {
                 FileChoice::Compare => {
                     let before = match before.context("Open a before capture first")? {
                         Ok(before) => before,
-                        Err((source, report)) => {
-                            let capture = if report.is_some() {
-                                source.open()
-                            } else {
-                                LocalPacketCapture::open(source.path)
-                            }
-                            .context("Opening the before capture")?;
-                            OpenedCapture::with_report(Arc::new(capture), report)
+                        Err(source) => if source.report.is_some() {
+                            source.open_verified()
+                        } else {
+                            LocalPacketCapture::open(source.path).map(OpenedCapture::plain)
                         }
+                        .context("Opening the before capture")?,
                     };
                     compare_captures(before, file.path.into(), ComparisonSource::CurrentBaseline)?
                 }
@@ -2155,7 +2444,7 @@ impl TerminalApp {
         let Some(LoadedCapture::Captured(capture)) = &panel.loaded else {
             return;
         };
-        let capture = capture.clone();
+        let capture = capture.receipt.clone();
         let ticket = panel.begin("Choosing a packet capture report file…");
         work(ctx, ticket, move || {
             let purpose = file_picker::Purpose::CaptureReport {
@@ -2167,7 +2456,7 @@ impl TerminalApp {
                 return Ok(None);
             };
             capture.save_report(&file.path)?;
-            let verification = verify_packet_capture_report(&capture.path, &file.path).map(|_| ());
+            let verification = report::verify_saved(&capture, &file.path);
             Ok(Some(Outcome::ReportSaved(file.path, verification)))
         });
     }
@@ -2180,13 +2469,15 @@ impl TerminalApp {
         let Some(LoadedCapture::Captured(repeated)) = &panel.loaded else {
             return;
         };
-        let repeated = SavedCaptureFile::from(repeated);
+        let repeated = SavedCaptureFile::from_capture(&repeated.receipt, panel.report.clone());
         let ticket = panel.begin("Comparing the original and repeated captures…");
         work(ctx, ticket, move || {
-            let before =
-                OpenedCapture::plain(original.open().context("Opening the original capture")?);
-            let after =
-                OpenedCapture::plain(repeated.open().context("Opening the repeated capture")?);
+            let before = original
+                .open_verified()
+                .context("Opening the original capture")?;
+            let after = repeated
+                .open_verified()
+                .context("Opening the repeated capture")?;
             Ok(Some(build_capture_comparison(
                 before,
                 after,
@@ -2202,7 +2493,7 @@ impl TerminalApp {
         let panel = &mut self.packet_capture;
         let Some(capture) = &panel.loaded else { return };
         let saved = match capture {
-            LoadedCapture::Captured(capture) => Some(capture.sha256.clone()),
+            LoadedCapture::Captured(saved) => Some(saved.receipt.sha256.clone()),
             LoadedCapture::Local(_) => None,
         };
         let capture = capture.path().to_owned();
@@ -2248,43 +2539,68 @@ impl TerminalApp {
         }
         panel.status = None;
         panel.stop = None;
+        if !matches!(result, Ok(None)) {
+            panel.wireshark_missing = matches!(result, Ok(Some(Outcome::WiresharkMissing)));
+        }
         self.diagnostic_control.finish(&ticket, &result);
         if let Some(activity) = &mut panel.activity {
             activity.finish(&ticket, &result, |outcome| match outcome {
-                Outcome::Saved(capture) => Some(format!(
-                    "Saved packet capture\n{}\n{}",
-                    stop_reason(capture.stop_reason),
-                    capture.path.display(),
+                Outcome::Saved(capture, report) => Some(format!(
+                    "Saved packet capture\n{}{}\n{}",
+                    stop_reason(capture.receipt.stop_reason),
+                    match report.as_deref() {
+                        Some(report::Status::Verified(path, _)) =>
+                            format!("\nVerified report · {}", path.display()),
+                        Some(report::Status::Unavailable(warning)) => format!("\n{warning}"),
+                        None => String::new(),
+                    },
+                    capture.receipt.path.display(),
                 )),
                 _ => None,
             });
         }
         match result {
+            Ok(Some(Outcome::TcpdumpMissing(source, help))) => panel.missing_tcpdump(source, help),
             Ok(Some(Outcome::Reviewed(pane, plan))) => {
                 panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
-                panel.review = Some(Review { pane, plan: *plan })
+                panel.review = Some(Review {
+                    pane,
+                    plan: *plan,
+                    ticket,
+                    companion: false,
+                })
             }
             Ok(Some(Outcome::Destination(path))) if panel.open => {
                 self.save_packet_capture(path, ctx)
             }
-            Ok(Some(Outcome::Saved(capture))) => {
-                let path = capture.path.clone();
-                panel.loaded = Some(LoadedCapture::Captured(capture));
-                panel.report = None;
+            Ok(Some(Outcome::Saved(capture, report))) => {
+                let path = capture.receipt.path.clone();
+                let verified = match report.as_deref() {
+                    Some(report::Status::Verified(path, _)) => Some(path.clone()),
+                    _ => None,
+                };
                 panel.repeat_original = panel.repeat_draft.take();
-                panel.comparison = None;
-                panel.review = None;
-                panel.scroll_revision = panel.scroll_revision.wrapping_add(1);
-                panel.status = Some("Saved packet capture".into());
-                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, ctx);
+                panel.install_recording(LoadedCapture::Captured(capture), report);
+                panel.status = Some(
+                    match panel.report.as_deref() {
+                        Some(report::Status::Unavailable(_)) => {
+                            "Saved packet capture · Check the report warning"
+                        }
+                        _ => "Saved packet capture",
+                    }
+                    .into(),
+                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, verified, ctx);
             }
             Ok(Some(Outcome::ReportSaved(path, verification))) => {
                 let saved = format!("Saved packet capture report · {}", path.display());
                 match verification {
-                    Ok(()) => {
+                    Ok(verified) => {
                         panel.status = Some(saved);
-                        if let Some(capture) = &panel.loaded {
-                            let capture = capture.path().to_owned();
+                        if let Some(LoadedCapture::Captured(capture)) = &panel.loaded {
+                            let capture = capture.receipt.path.clone();
+                            panel.report =
+                                Some(Arc::new(report::Status::Verified(path.clone(), verified)));
                             self.remember_diagnostic_file(
                                 ArtifactKind::PacketCapture,
                                 capture,
@@ -2319,7 +2635,7 @@ impl TerminalApp {
             }
             Ok(Some(Outcome::SettingsLoaded(path, settings))) => {
                 panel.inputs = settings.into();
-                panel.health_source = None;
+                panel.bound_source = None;
                 panel.review = None;
                 panel.repeat_draft = None;
                 panel.status = Some(format!(
@@ -2350,7 +2666,12 @@ impl TerminalApp {
                     excerpt.packets,
                     excerpt.path.display()
                 ));
-                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, excerpt.path, ctx);
+                self.remember_diagnostic_capture(
+                    ArtifactKind::PacketCapture,
+                    excerpt.path,
+                    None,
+                    ctx,
+                );
             }
             Ok(Some(Outcome::Compared {
                 comparison,
@@ -2437,10 +2758,10 @@ impl TerminalApp {
                 .triage_session()
                 .context("Select the reviewed SSH pane")?
                 .triage_target()?;
-            Ok((target, review.pane, review.plan.clone()))
+            Ok((target, review.pane, review.plan.clone(), review.companion))
         })();
         let panel = &mut self.packet_capture;
-        let (target, pane, plan) = match result {
+        let (target, pane, plan, companion) = match result {
             Ok(job) => job,
             Err(error) => {
                 panel.status = Some(format!("{error:#}"));
@@ -2461,9 +2782,9 @@ impl TerminalApp {
         let stop = CaptureStop::default();
         panel.stop = Some(stop.clone());
         work(ctx, ticket, move || {
-            target
-                .save_packet_capture_with_stop_blocking(pane, plan, path, stop)
-                .map(|capture| Some(Outcome::Saved(capture)))
+            let capture = target.save_packet_capture_with_stop_blocking(pane, plan, path, stop)?;
+            let (recording, report) = report::inspect_recording(capture, companion);
+            Ok(Some(Outcome::Saved(recording, report)))
         });
     }
 }
@@ -2531,4 +2852,113 @@ fn work(
         },
         rejected,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_triage_draft_requires_its_exact_device_on_the_original_connection() {
+        let connection = flame_graph::Connection {
+            pane: 8,
+            generation: 1,
+        };
+        let reconnected = flame_graph::Connection {
+            generation: 2,
+            ..connection
+        };
+        let mut panel = Panel {
+            open: true,
+            bound_source: Some(CaptureSource {
+                connection,
+                origin: InterfaceOrigin::Triage,
+            }),
+            inputs: Inputs {
+                interface: "eth1".into(),
+                ..Inputs::default()
+            },
+            ..Panel::default()
+        };
+        let list = |name: &str| PacketCaptureInterfaces {
+            interfaces: vec![w11term::ssh::PacketCaptureInterface {
+                name: name.into(),
+                detail: String::new(),
+                recommendation: Some("default route"),
+            }],
+            truncated: false,
+        };
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.install_interfaces(connection, list("eth10"));
+        assert_eq!(panel.inputs.interface, "eth1");
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.install_interfaces(reconnected, list("eth1"));
+        assert!(!panel.can_review_from(Some(connection)));
+        assert!(!panel.can_review_from(Some(reconnected)));
+        panel.install_interfaces(connection, list("eth1"));
+        assert!(panel.can_review_from(Some(connection)));
+        assert!(!panel.can_review_from(Some(reconnected)));
+        assert!(panel.health_review_source().is_none());
+        panel.discovery = Some(Arc::new(()));
+        assert!(!panel.can_review_from(Some(connection)));
+        panel.set_open(false);
+        assert!(panel.discovery.is_none());
+    }
+
+    #[test]
+    fn a_packet_status_message_keeps_the_route_to_the_source() {
+        let connection = flame_graph::Connection {
+            pane: 2,
+            generation: 3,
+        };
+        let mut panel = Panel {
+            bound_source: Some(CaptureSource {
+                connection,
+                origin: InterfaceOrigin::Suggested,
+            }),
+            status: Some("Saved packet capture settings".into()),
+            ..Panel::default()
+        };
+        assert!(panel.source_away_from(None) == Some(connection));
+        assert!(panel.source_away_from(Some(connection)).is_none());
+        panel.open = true;
+        assert!(panel.health_review_source().is_none());
+        panel.bound_source.as_mut().unwrap().origin =
+            InterfaceOrigin::Health(PacketCaptureScope::Interface(NonZeroU32::new(2).unwrap()));
+        panel.begin("Reviewing");
+        assert!(panel.source_away_from(None).is_none());
+        assert!(panel.health_review_source() == Some(connection));
+        panel.open = false;
+        assert!(panel.health_review_source().is_none());
+    }
+
+    #[test]
+    fn wireshark_search_rechecks_standard_locations_after_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("x86"), dir.path().join("x64")];
+        let viewer = roots[1].join("Wireshark").join("Wireshark.exe");
+        assert_eq!(resolve_wireshark(None, roots.clone()), None);
+        std::fs::create_dir_all(viewer.parent().unwrap()).unwrap();
+        std::fs::write(&viewer, []).unwrap();
+        assert_eq!(resolve_wireshark(None, roots), Some(viewer));
+    }
+
+    #[test]
+    fn missing_custom_viewer_never_falls_back_to_another_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let standard = root.join("Wireshark").join("Wireshark.exe");
+        std::fs::create_dir_all(standard.parent().unwrap()).unwrap();
+        std::fs::write(&standard, []).unwrap();
+        let selected = root.join("custom.exe");
+        assert_eq!(
+            resolve_wireshark(Some(selected.clone()), [root.clone()]),
+            None
+        );
+        std::fs::write(&selected, []).unwrap();
+        assert_eq!(
+            resolve_wireshark(Some(selected.clone()), [root]),
+            Some(selected)
+        );
+    }
 }

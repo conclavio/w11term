@@ -33,7 +33,8 @@ pub(super) fn parse(
         verb,
         "ssh-descriptor-record" | "ssh-process-storage-record" | "ssh-process-memory-record"
     );
-    let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
+    let process_report = process_recording || verb == "ssh-process-memory-snapshot";
+    let process_diagnostic = process_report || verb == "ssh-process-threads";
     let group_health = verb == "ssh-group-health-snapshot";
     let guarded_layout = matches!(
         verb,
@@ -73,6 +74,7 @@ pub(super) fn parse(
                 | "ssh-health-snapshot"
                 | "ssh-health-history"
                 | "ssh-health-record"
+                | "check-diagnostic-tools"
                 | "preview-linux-triage"
                 | "linux-triage"
                 | "interrupt-command"
@@ -199,7 +201,11 @@ pub(super) fn parse(
                 .with_context(|| format!("{arg} requires a value"))
         };
         match arg.as_str() {
-            "--pid" if (verb == "arrange-panes" || guarded_layout) && pid.is_some() => {
+            "--pid"
+                if (matches!(verb, "arrange-panes" | "check-diagnostic-tools")
+                    || guarded_layout)
+                    && pid.is_some() =>
+            {
                 bail!("specify --pid only once")
             }
             "--pid" => pid = Some(value(&mut args)?.parse()?),
@@ -743,7 +749,7 @@ pub(super) fn parse(
             }
             "--output-file"
                 if command_detail
-                    || process_diagnostic
+                    || process_report
                     || group_health
                     || matches!(
                         verb,
@@ -1461,6 +1467,7 @@ pub(super) fn parse(
         },
         "ssh-descriptor-record"
         | "ssh-process-storage-record"
+        | "ssh-process-threads"
         | "ssh-process-memory-snapshot"
         | "ssh-process-memory-record" => {
             let pane = pane
@@ -1477,6 +1484,12 @@ pub(super) fn parse(
             let output_file = output_file.map(|file| file.path);
             let seconds = || recording_seconds.context("--seconds is required");
             match verb {
+                "ssh-process-threads" => Request::SshProcessThreads {
+                    pane,
+                    connection_generation,
+                    process_pid,
+                    process_start_ticks,
+                },
                 "ssh-process-memory-snapshot" => Request::SshProcessMemorySnapshot {
                     pane,
                     connection_generation,
@@ -1510,6 +1523,11 @@ pub(super) fn parse(
                 },
             }
         }
+        "check-diagnostic-tools" => Request::CheckDiagnosticTools {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+        },
         "preview-linux-triage" => Request::LinuxTriage {
             stream_kib: triage_limit
                 .filter(|limit| *limit != Default::default())
@@ -2397,6 +2415,47 @@ mod tests {
                 invalid[index] = "0";
                 assert!(invoke(verb, &invalid).is_err(), "{invalid:?}");
             }
+        }
+    }
+
+    #[test]
+    fn process_threads_require_the_reviewed_connection_and_process() {
+        const VERB: &str = "ssh-process-threads";
+        let invoke = |args: &[&str]| {
+            parse(VERB, args.iter().map(|arg| arg.to_string()), None, None)
+                .map(|invocation| invocation.request)
+        };
+        let args = [
+            "--pane",
+            "7",
+            "--connection-generation",
+            "4",
+            "--process-pid",
+            "42",
+            "--process-start-ticks",
+            "9",
+        ];
+        let expected = serde_json::json!({
+            "verb": VERB, "pane": 7, "connection_generation": 4,
+            "process_pid": 42, "process_start_ticks": 9
+        });
+        assert_eq!(
+            serde_json::to_value(invoke(&args).unwrap()).unwrap(),
+            expected
+        );
+        let from_wire: Request = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(serde_json::to_value(from_wire).unwrap(), expected);
+        for index in [0, 2, 4, 6] {
+            let mut missing = args.to_vec();
+            missing.drain(index..index + 2);
+            assert!(invoke(&missing).is_err());
+            let mut invalid = args;
+            invalid[index + 1] = if index == 6 { "-1" } else { "0" };
+            assert!(invoke(&invalid).is_err());
+            assert!(invoke(&[&args[..], &args[index..index + 2]].concat()).is_err());
+        }
+        for flag in ["--output-file", "--seconds", "--attach-tid"] {
+            assert!(invoke(&[&args[..], &[flag, "1"]].concat()).is_err());
         }
     }
 

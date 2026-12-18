@@ -34,16 +34,19 @@ mod matches;
 mod memory;
 mod models;
 mod opinion;
+mod outline;
 mod output;
 pub(super) mod packets;
 mod passage;
 mod performance;
+mod processes;
 mod provider;
 mod recent;
 mod redaction;
 mod scratchpad;
 mod source;
 mod startup;
+mod streaming;
 mod suggestion;
 mod terminal_output;
 pub(crate) use suggestion::ExampleReview;
@@ -94,6 +97,7 @@ pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Citations,
+    ProcessKey,
     SyscallAliases,
     Input,
     Earlier,
@@ -102,6 +106,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    Jump(TabId, Arc<()>, String),
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
@@ -203,7 +208,9 @@ pub enum Action {
     Copy(TabId),
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
+    ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>, String),
+    ScrollPreview(TabId, Arc<()>, bool),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -238,16 +245,8 @@ pub enum Outcome {
 struct Pending {
     ticket: Arc<()>,
     cancel: Option<Arc<AtomicBool>>,
-    preview: Option<String>,
+    preview: Option<streaming::Preview>,
     preview_timer: Option<crate::ui_timer::RetryTimer>,
-}
-
-fn preview_tail(text: &str) -> &str {
-    let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
-    let tail = &text[start..];
-    tail.rmatch_indices('\n')
-        .nth(11)
-        .map_or(tail, |(i, _)| &tail[i + 1..])
 }
 
 struct ModelPicker {
@@ -341,6 +340,10 @@ enum Evidence {
     Watch(watch::Source, String),
     Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
+    ProcessPage {
+        text: String,
+        local_key: Option<Arc<health::ReviewedProcesses>>,
+    },
     Text(String),
     Command {
         pane: (u64, u64),
@@ -397,6 +400,7 @@ impl Evidence {
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
+            | Self::ProcessPage { text, .. }
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
             | Self::TriageComparison(_, text)
@@ -455,6 +459,7 @@ struct Turn {
 
 struct Formatted {
     view: View,
+    outline: outline::Outline,
     snippets: Vec<Arc<str>>,
     checks: Vec<Arc<str>>,
     commands: Vec<Arc<str>>,
@@ -518,7 +523,8 @@ impl Turn {
                 let mut checks = Vec::new();
                 let mut snippets = Vec::new();
                 let mut commands = Vec::new();
-                let view = file_drawer::markdown::Document::response(
+                let mut outline = outline::Outline::default();
+                let view = file_drawer::markdown::Document::response_with_headings(
                     &self.reply.text,
                     &mut |code, lang| {
                         let snippet = Arc::<str>::from(code);
@@ -571,10 +577,12 @@ impl Turn {
                                 )),
                         )
                     },
+                    &mut |text, block| outline.mark(text, block),
                 )
                 .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
                 Formatted {
                     view,
+                    outline,
                     snippets,
                     checks,
                     commands,
@@ -609,6 +617,7 @@ pub(super) struct PageState {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
+    process_key: Option<Arc<health::ReviewedProcesses>>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
@@ -666,6 +675,8 @@ pub(super) struct PageState {
     recent_panel: Option<Box<recent::Panel>>,
     show_settings: bool,
     pending: Option<Pending>,
+    paused_reply: Option<(Arc<()>, streaming::Preview)>,
+    anchors: outline::Anchors,
     status: Option<String>,
 }
 
@@ -1273,6 +1284,11 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
+            Evidence::ProcessPage { local_key, .. } => {
+                // Keep identities on the local page, outside the draft and saved chat.
+                page.process_key = local_key.take();
+                None
+            }
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
                 None
@@ -1830,6 +1846,10 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::ShowProcesses(id, sequence, row) => {
+                self.show_reviewed_processes(*id, *sequence, *row, ctx);
+                return;
+            }
             Action::BackToSource(id) => {
                 if self.tabs.active_id() == Some(*id)
                     && let Some(source) = self.openrouter_page(*id).and_then(|page| page.source_tab)
@@ -1845,8 +1865,10 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Jump(id, ..)
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
+            | Action::ScrollPreview(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -1894,6 +1916,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::Jump(..)
                 | Action::ReplyLimit(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
@@ -1924,6 +1947,7 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Jump(_, ticket, label) => page.jump(&ticket, &label),
             Action::ReplyLimit(_, sequence, opinion, index) => {
                 if sequence == page.sequence
                     && opinion == page.opinion.is_some()
@@ -1936,9 +1960,13 @@ impl TerminalApp {
             Action::Preview(_, ticket, text) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
+                    && let Some(preview) = &mut pending.preview
                 {
-                    pending.preview = Some(display_safe(&text));
+                    preview.append(&text);
                 }
+            }
+            Action::ScrollPreview(_, ticket, follow) => {
+                page.scroll_preview(&ticket, follow);
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
@@ -2155,6 +2183,7 @@ impl PageState {
     }
 
     fn dismiss_analysis_panels(&mut self) {
+        self.paused_reply = None;
         self.scratchpad.dismiss();
         // Saved analyses can open over an existing draft without switch_away.
         // Retire the importer's credentials and callbacks before a library read.
@@ -2172,6 +2201,7 @@ impl PageState {
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && self.paused_reply.is_none()
             && !self.scratchpad.busy()
             && self.terminal_output.is_none()
             && self.find.is_none()
@@ -2399,6 +2429,7 @@ impl PageState {
     }
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
+        self.paused_reply = None;
         let ticket = Arc::new(());
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
@@ -2412,13 +2443,12 @@ impl PageState {
     }
 
     fn finish(&mut self, ticket: Arc<()>, result: Result<Outcome, String>) {
-        if self
+        let Some(pending) = self
             .pending
             .take_if(|pending| Arc::ptr_eq(&ticket, &pending.ticket))
-            .is_none()
-        {
+        else {
             return;
-        }
+        };
         self.status = None;
         if result.is_err()
             && let Some(panel) = &mut self.terminal_output
@@ -2539,6 +2569,12 @@ impl PageState {
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                // Commit the actual reply immediately. Only the reader stays
+                // on the paused preview, without a worker or timer attached.
+                self.paused_reply = pending
+                    .preview
+                    .and_then(|preview| preview.finish(reply.truncated))
+                    .map(|preview| (ticket, preview));
                 if unrecorded {
                     self.status = Some(
                         "Reply received. Its usage could not be added to local totals.".into(),
@@ -2751,14 +2787,14 @@ impl PageState {
                 };
                 let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
-                // Replace a single pending update, even when the UI is busy. The
+                // Batch new text for a single UI update per timer tick. The
                 // final result travels independently through the normal worker.
-                let latest = Arc::new(std::sync::Mutex::new(None::<String>));
+                let latest = Arc::new(std::sync::Mutex::new(streaming::Updates::default()));
                 let reader = latest.clone();
                 let sender = ctx.sender();
                 let request = ticket.clone();
                 let pending = self.pending.as_mut().unwrap();
-                pending.preview = Some(String::new());
+                pending.preview = Some(streaming::Preview::default());
                 pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
                     let next = reader.lock().unwrap().take();
                     if let Some(text) = next {
@@ -2771,9 +2807,7 @@ impl PageState {
                     let reply = review
                         .submit_with_preview(
                             || stopped() || cancel.load(Ordering::Acquire),
-                            |text| {
-                                *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
-                            },
+                            |text| latest.lock().unwrap().receive(text),
                         )
                         .map_err(|error| billing::account_empty_answer(provider, error))?;
                     // Account once, after the full reply, even if this tab goes
@@ -2991,6 +3025,9 @@ impl PageState {
             Task::ProcessMemory => "Review process memory",
             Task::ProcessMemoryComparison => "Compare process memory",
             Task::ProcessMemoryHistory => "Review process memory recording",
+            Task::ProcessPage => "Review process page",
+            Task::ProcessStorage => "Review process storage I/O",
+            Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",
@@ -3436,6 +3473,7 @@ impl PageState {
                 "question",
                 TextBox::new()
                     .automation_name(label)
+                    .element_ref(&self.anchors.question)
                     .placeholder_text(if let Some(question) = suggested {
                         question.text
                     } else if self.turns.is_empty() {
@@ -3823,47 +3861,29 @@ impl PageState {
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
         let button = panel_button(id, ctx);
-        if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
-            let caption = if preview.is_empty() {
-                self.waiting_label()
-            } else {
-                "Receiving reply · latest text"
-            };
-            return ScrollViewer::new().content(
-                StackPanel::new()
-                    .margin(12.0)
-                    .max_width(900.0)
-                    .spacing(12.0)
-                    .children((
-                        TextBlock::new()
-                            .text(self.assistance_title())
-                            .font_size(22.0),
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(12.0)
-                            .children((
-                                button("Stop waiting", true, Action::Cancel),
-                                TextBlock::new()
-                                    .text(caption)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                        Border::new()
-                            .padding(Thickness::uniform(14.0))
-                            .background(Color::rgb(35, 37, 41))
-                            .content(
-                                TextBlock::new()
-                                    .automation_id("openrouter-preview")
-                                    .text(preview)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
-                    )),
-            );
+        if let Some(pending) = &self.pending
+            && let Some(preview) = &pending.preview
+        {
+            return preview.view(self, id, &pending.ticket, ctx);
+        }
+        if let Some((ticket, preview)) = &self.paused_reply {
+            return preview.view(self, id, ticket, ctx);
         }
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);
         }
         let mut fields = vec![
-            KeyedView::new("heading", self.heading(id, app, ctx)),
+            KeyedView::new(
+                "heading",
+                if self.turns.is_empty() {
+                    self.heading(id, app, ctx)
+                } else {
+                    Grid::new()
+                        .element_ref(&self.anchors.top)
+                        .height(1.0)
+                        .into()
+                },
+            ),
             KeyedView::new(
                 "controls",
                 StackPanel::new()
@@ -3902,6 +3922,7 @@ impl PageState {
             self.billing.fields(id, ctx, idle, &mut fields);
         }
         fields.push(line("purpose", task.purpose()));
+        fields.extend(self.process_key_field(id, app, ctx));
         self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
@@ -3981,6 +4002,7 @@ impl PageState {
                 .max_width(900.0)
                 .keyed_children(fields),
         );
+        let body = self.with_outline(id, app, ctx, body, idle);
         self.scratchpad.with_bar(id, ctx, body, self)
     }
 }
@@ -4117,15 +4139,6 @@ mod conversation_tests {
             assert_eq!(shown, format!("before{}after", c.escape_default()));
             assert_eq!(display_safe(&shown), shown);
         }
-    }
-
-    #[test]
-    fn preview_tracks_recent_lines_without_splitting_utf8() {
-        let text = format!("{}end", "雪".repeat(500));
-        assert!(preview_tail(&text).len() <= 1024);
-        assert!(preview_tail(&text).ends_with("雪end"));
-        let lines = format!("hidden\n{}end", "line\n".repeat(11));
-        assert_eq!(preview_tail(&lines), &lines[7..]);
     }
 
     #[test]

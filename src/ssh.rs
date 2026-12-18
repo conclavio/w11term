@@ -44,17 +44,19 @@ pub use triage::cpu_profile::{
     CpuProfileReportReview, CpuProfileReportTarget, CpuProfileSampling, CpuProfileSamplingField,
     CpuProfileSummary, PERF_DATA_TRANSFER_SECONDS, PerfDataArtifact, verify_cpu_profile_report,
 };
+pub use triage::intervals as triage_intervals;
 pub use triage::packet_capture::{
     BudgetTarget as PacketBudgetTarget, Capture as PacketCapture,
     CaptureComparison as PacketCaptureComparison, CaptureExcerpt as PacketCaptureExcerpt,
     CaptureExcerptPair as PacketCaptureExcerptPair,
     CaptureExcerptPairPlan as PacketCaptureExcerptPairPlan,
-    CaptureExcerptPlan as PacketCaptureExcerptPlan, CaptureInterfaces as PacketCaptureInterfaces,
-    CaptureReportDetails, CaptureReportReview, CaptureReportVerification,
-    ConversationChange as PacketConversationChange,
+    CaptureExcerptPlan as PacketCaptureExcerptPlan, CaptureInterface as PacketCaptureInterface,
+    CaptureInterfaces as PacketCaptureInterfaces, CaptureReportDetails, CaptureReportReview,
+    CaptureReportVerification, ConversationChange as PacketConversationChange,
     ConversationEndpoints as PacketConversationEndpoints,
     ConversationQuery as PacketConversationQuery, LocalCapture as LocalPacketCapture,
-    Plan as PacketCapturePlan, ServiceEndpoint as PacketServiceEndpoint, ip_protocol_label,
+    Plan as PacketCapturePlan, Scope as PacketCaptureScope,
+    ServiceEndpoint as PacketServiceEndpoint, ip_protocol_label,
     open_capture_comparison_in_wireshark, open_capture_conversation_in_wireshark,
     open_capture_conversation_interval_in_wireshark, open_capture_in_wireshark,
     open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
@@ -66,6 +68,7 @@ pub use triage::syscall_capture::{
     Capture as SyscallCapture, Plan as SyscallCapturePlan, SyscallCaptureReport,
     SyscallCaptureReportReview, verify_syscall_capture_report,
 };
+pub use triage::tool_help::{DiagnosticTools, ToolUnavailable, ToolUnavailable as PerfUnavailable};
 pub use triage::{
     Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
     Resource as TriageResource, SampleStatus as TriageSampleStatus,
@@ -73,6 +76,37 @@ pub use triage::{
     TriageBatchComparisonRow, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget,
     TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
+
+/// Quote one printable argument, including an empty one, for a POSIX shell.
+pub fn posix_shell_argument(value: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !value
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape),
+        "Cannot copy an argument containing invisible or control characters."
+    );
+    Ok(quote(value))
+}
+
+/// Format one absolute remote path for pasting as an argument in a POSIX shell.
+/// Refuse control and invisible characters even when the shell could quote them.
+pub fn posix_shell_path(path: &str) -> anyhow::Result<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    anyhow::ensure!(path.starts_with('/'), "The remote path must be absolute");
+    anyhow::ensure!(
+        !path
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape),
+        "The remote path contains invisible or control characters. Use it in the SFTP drawer."
+    );
+    if path
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+    {
+        return Ok(Cow::Borrowed(path));
+    }
+    Ok(Cow::Owned(quote(path)))
+}
 
 const SESSION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 

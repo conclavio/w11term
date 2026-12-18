@@ -589,10 +589,10 @@ mod tests {
         pane.set_ssh_connection_phase(Failed("pre-login failure".into()));
         pane.set_ssh_connection_phase(Disconnected);
         pane.terminal_connected(3, true);
-        assert!(pane.ssh_inspection().1.is_none());
+        assert!(pane.inspection().ssh_interruption.is_none());
 
         pane.set_ssh_connection_phase(Disconnected);
-        let first = pane.ssh_inspection().1.unwrap();
+        let first = pane.inspection().ssh_interruption.unwrap();
         assert!(first.in_progress());
         assert_eq!(first.count, 1);
         assert_eq!(first.connection_generation, 3);
@@ -603,24 +603,24 @@ mod tests {
         tokio::time::advance(Duration::from_millis(1500)).await;
         pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
         pane.pane_exited(1, Some(Stopped), true);
-        assert_eq!(pane.ssh_inspection().1, Some(first));
+        assert_eq!(pane.inspection().ssh_interruption, Some(first));
         assert_eq!(first.elapsed_ms(), 1500);
         tokio::time::advance(Duration::from_secs(2)).await;
         pane.terminal_connected(7, true);
         tokio::time::advance(Duration::from_secs(5)).await;
-        let recovered = pane.ssh_inspection().1.unwrap();
+        let recovered = pane.inspection().ssh_interruption.unwrap();
         assert!(!recovered.in_progress());
         assert_eq!(recovered.elapsed_ms(), 3500);
         assert_eq!(recovered.count, 1);
         pane.pane_exited(2, Some(Failed("post-login failure".into())), true);
-        let next = pane.ssh_inspection().1.unwrap();
+        let next = pane.inspection().ssh_interruption.unwrap();
         assert_eq!(next.count, 2);
         assert_eq!(next.connection_generation, 7);
         assert_eq!(next.elapsed_ms(), 0);
         assert!(next.in_progress());
         pane.terminal_connected(8, true);
         pane.close_restart();
-        assert_eq!(pane.ssh_inspection().1.unwrap().count, 2);
+        assert_eq!(pane.inspection().ssh_interruption.unwrap().count, 2);
     }
 
     #[tokio::test(start_paused = true)]

@@ -46,7 +46,7 @@ try {
     $palette.GetCurrentPattern($value).SetValue($find)
     Click $find
     $field = Wait-PickerEditor 'Search commands across panes' 'SSH command history'
-    $field.GetCurrentPattern($value).SetValue('cwd:here git')
+    $field.GetCurrentPattern($value).SetValue('addr:here cwd:here git')
     $null = Wait-Until 'only commands started in the current folder match' {
         (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
             !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
@@ -54,10 +54,14 @@ try {
     }
     (Picker-Search).GetCurrentPattern($value).SetValue('out:git')
     $null = Wait-Until 'git occurs only in commands, not in their output' {
+        $copyAction = Find-Element 'Copy selected command' $button -Visible
+        $copyOptions = Find-Element 'Command output options' $button -Visible
+        $copyAction -and !$copyAction.Current.IsEnabled -and
+        $copyOptions -and !$copyOptions.Current.IsEnabled -and
         (Find-Element 'No matching commands in this window') -and
             !(Find-Element 'Include retained command output').Current.IsEnabled
     }
-    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here out:trace-key')
+    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here exit:0 out:trace-key')
     $null = Wait-Until 'output navigation is available for the selected SSH capture' {
         Find-Element 'Next output match' $button -Visible
     }
@@ -73,6 +77,16 @@ try {
     }
     Click 'Previous output match'
     $null = Wait-Until 'previous wraps to the last match' { Find-Element $later $button }
+    Invoke-NativeMenuAction 'Command output options' 'Copy matching output line'
+    $null = Wait-Until 'the picker copies the current occurrence beyond the long middle line' {
+        (Read-ClipboardFixture) -ceq 'TRACE-KEY second' -and (Find-Element 'Copied matching line') -and
+            (Find-Element $later $button -Visible)
+    }
+    Invoke-NativeMenuAction 'Command output options' 'Copy command output'
+    $null = Wait-Until 'the complete output includes the original line breaks and unpreviewed bytes' {
+        (Read-ClipboardFixture) -ceq ('trace-key first' + "`r`n" + ('x' * 9000) + "`r`nTRACE-KEY second`r`n") -and
+            (Find-Element 'Copied output') -and (Find-Element $later $button -Visible)
+    }
     (Picker-Search).SetFocus()
     Press-Key 13
     $null = Wait-Until 'Enter previews the later occurrence beyond the first 8 KiB' {
@@ -97,6 +111,15 @@ try {
     Invoke-NativeMenuAction 'Matching output options' 'Copy all matching output lines'
     $null = Wait-Until 'copy both scoped matches across the 9000-character gap' {
         (Read-ClipboardFixture) -ceq ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second') -and
+            ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'matching lines are open over the scoped command preview' {
+        Find-Element ('Line 3' + $dot + 'TRACE-KEY second') $button
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'window Back preserves the second occurrence before returning to search' {
+        !(Find-Element 'Back to output' $button) -and !(Picker-Search) -and
             ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
     }
     Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
@@ -127,7 +150,7 @@ try {
     Click 'Back to search results'
     $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
     $null = Wait-Until 'return keeps the specific match and scoped search' {
-        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here out:trace-key' -and
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here exit:0 out:trace-key' -and
             !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
     }
     Click 'Previous output match'
@@ -174,6 +197,10 @@ try {
     $field.GetCurrentPattern($value).SetValue('ssh:here')
     $null = Wait-Until 'PowerShell cannot fall back to unrelated SSH commands' {
         Find-Element 'No matching commands on the current SSH connection'
+    }
+    $field.GetCurrentPattern($value).SetValue('addr:here')
+    $null = Wait-Until 'local shells cannot search unrelated SSH addresses' {
+        Find-Element 'No matching commands at this SSH address'
     }
     $field.GetCurrentPattern($value).SetValue('missing-retained-command')
     $null = Wait-Until 'no selection offers a manual with no matching history' {
@@ -263,6 +290,126 @@ try {
         $output -and $output.Current.IsEnabled -and
             $output.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On'
     }
+
+    Press-Key 27
+    $null = Wait-Until 'close history before recalling a command into PowerShell' { !(Picker-Search) }
+    Wait-Focus $local
+
+    $insert = 'Insert command into current pane'
+    Run-Palette 'Enable read-only pane input'
+    $null = Wait-Until 'PowerShell is read-only' { (Sessions | Where-Object id -eq $local).read_only }
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'history from a read-only pane'
+    $field.GetCurrentPattern($value).SetValue('git log -5')
+    $null = Wait-Until 'a writable SSH source cannot enable insertion into a read-only pane' {
+        $action = Find-Element $insert $button -Visible
+        (Find-Element $fuzzyResult $button -Visible) -and $action -and !$action.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'close history in the read-only pane' { !(Picker-Search) }
+    Run-Palette 'Disable read-only pane input'
+    $null = Wait-Until 'PowerShell accepts input again' { !(Sessions | Where-Object id -eq $local).read_only }
+
+    # Delimit the recalled text on the live input line. A submitted command
+    # would put the closing bracket at a new prompt. SSH must receive no bytes.
+    Type-Text '#recall['
+    Wait-Text $local '#recall['
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'recall from a different pane'
+    $field.GetCurrentPattern($value).SetValue('out:earlier')
+    $null = Wait-Until 'find the SSH command by its output' { Find-Element $older $button -Visible }
+    Click $insert
+    $null = Wait-Until 'insertion closes the picker' { !(Picker-Search) }
+    Wait-Focus $local
+    Wait-Text $local '#recall[git log -5'
+    Type-Text ']'
+    Wait-Text $local '#recall[git log -5]'
+    if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
+        throw 'Command recall changed the clipboard'
+    }
+
+    # Move the same SSH history to another window, leaving PowerShell active.
+    $origin = (Sessions | Where-Object id -eq $local).window_id
+    $move = Control @('move-tab','--pane',"$remote",'--new-window','--window-name','History source')
+    $null = Wait-Until 'the SSH tab has its own window' {
+        $moved = Sessions | Where-Object id -eq $remote
+        $moved -and $moved.window_id -eq $move.window_id -and $moved.window_id -ne $origin
+    }
+    Wait-Focus $local
+    $allWindows = 'Search command history in all windows'
+    $crossQuery = 'exit:5 out:earlier'
+    function Open-LocalHistory {
+        Run-Palette $find
+        $field = Wait-PickerEditor 'Search commands across panes' 'a fresh history search'
+        $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::Off)
+        $field.GetCurrentPattern($value).SetValue($crossQuery)
+        $null = Wait-Until 'history in the sibling window is excluded by default' {
+            (Find-Element 'No matching commands in this window') -and !(Get-PickerRows 'git log -5')
+        }
+    }
+
+    Type-Text ' cross['
+    Wait-Text $local ' cross['
+    Open-LocalHistory
+    (Picker-Search).SetFocus()
+    Press-Key 0x74 # F5 includes sibling windows.
+    $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::On)
+    $match = Wait-Until 'find the original SSH command in the named sibling window' {
+        $rows = @(Get-PickerRows 'git log -5')
+        if ($rows.Count -eq 1 -and $rows[0].Contains('History source')) { $rows[0] }
+    }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'the original PowerShell window previews the sibling capture' {
+        !(Picker-Search) -and (Find-Element $selected $button) -and
+            (Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $olderOutput })
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'return from the sibling capture'
+    $null = Wait-CheckBox $allWindows ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'Back restores the all-window query and selection' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
+            (Find-Element $match $button -Visible)
+    }
+    Click $insert
+    $null = Wait-Until 'cross-window insertion closes the picker' { !(Picker-Search) }
+    Wait-Focus $local
+    Wait-Text $local 'cross[git log -5'
+    Type-Text ']'
+    Wait-Text $local 'cross[git log -5]'
+    if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
+        throw 'Cross-window command recall changed the clipboard'
+    }
+    Open-LocalHistory
+    (Picker-Search).SetFocus()
+    Press-Key 0x74
+    $null = Wait-Until 'copy is available for the sibling SSH command' {
+        $copyAction = Find-Element 'Copy selected command' $button -Visible
+        (Find-Element $match $button -Visible) -and $copyAction -and $copyAction.Current.IsEnabled
+    }
+    Invoke-NativeMenuAction 'Command output options' 'Copy matching output line'
+    $null = Wait-Until 'cross-window line copy uses original text and omits the line ending' {
+        (Read-ClipboardFixture) -ceq $olderOutput -and
+            (Picker-Search).GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
+            (Find-Element $match $button -Visible)
+    }
+    Invoke-NativeMenuAction 'Command output options' 'Copy command output'
+    $null = Wait-Until 'cross-window output copy includes the line ending' {
+        (Read-ClipboardFixture) -ceq ($olderOutput + "`r`n") -and (Find-Element 'Copied output')
+    }
+    Click 'Copy selected command'
+    $null = Wait-Until 'copy keeps the output search open and copies the command alone' {
+        (Read-ClipboardFixture) -ceq 'git log -5' -and (Find-Element 'Copied command') -and
+            (Picker-Search).GetCurrentPattern($value).Current.Value -ceq $crossQuery -and
+            (Find-Element $match $button -Visible)
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('git diff')
+    $null = Wait-Until 'the copy notice clears for a new result' {
+        (Get-PickerRows 'git diff') -and !(Find-Element 'Copied command')
+    }
+    Press-Key 27
+    $null = Wait-Until 'close the new local search' { !(Picker-Search) }
+    Wait-Focus $local
 } finally {
     Close-FixtureApp $app
 }

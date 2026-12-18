@@ -3,12 +3,13 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Location {
+    pub(super) entry: Option<entry::Marker>,
     position: usize,
     focus: Option<usize>,
     destination: Option<usize>,
     query: Query,
     first: usize,
-    return_to: Option<usize>,
+    context: Option<MatchContext>,
 }
 
 impl Location {
@@ -24,21 +25,26 @@ impl Location {
             return Ok(page);
         }
         let filter = Arc::new(Filtered::search(lines, &self.query, timestamps, cancel)?);
-        let read = match self.return_to {
-            Some(return_to) => Read::Context {
+        self.filtered(filter).run(lines, timestamps, cancel)
+    }
+
+    fn filtered(&self, filter: Arc<Filtered>) -> Read {
+        match self.context {
+            Some(context) => Read::Context {
                 filter,
                 rank: self.first,
-                return_to,
+                return_to: context.return_to,
+                leading: context.leading,
             },
             None => Read::Matches(filter, self.first),
-        };
-        read.run(lines, timestamps, cancel)
+        }
     }
 }
 
 impl Reader {
     pub(super) fn location(&self) -> Location {
         Location {
+            entry: self.detail.as_ref().map(|entry| entry.marker()),
             position: self.position,
             focus: self.focus,
             destination: self.page.destination,
@@ -51,7 +57,7 @@ impl Reader {
                 },
             },
             first: self.page.first,
-            return_to: self.page.context.as_ref().map(|c| c.return_to),
+            context: self.page.context,
         }
     }
 
@@ -60,19 +66,28 @@ impl Reader {
             return None;
         }
         let target = self.history.target(travel)?;
-        Some((self.begin(Some(travel)), Read::Restore(target)))
+        // A match jump stays in the same immutable snapshot. Reuse the
+        // active index when possible without pinning indexes in history.
+        let read = match &self.page.filter {
+            Some(filter) if filter.query == target.query => target.filtered(filter.clone()),
+            _ => Read::Restore(target),
+        };
+        Some((self.begin(Some(travel)), read))
     }
 
     pub(super) fn arrive(&mut self, travel: Travel, page: Page) {
         let from = self.location();
+        self.detail = None;
         if let Some(target) = self.history.target(travel) {
             self.query = target.query;
             self.position = target.position;
             self.focus = target.focus;
-        } else {
+        } else if page.filter.is_none() {
             self.query.text.clear();
             self.position = page.first;
             self.focus = page.destination;
+        } else if let Some(filter) = &page.filter {
+            self.query = filter.query.clone();
         }
         self.jump.clear();
         self.page = page;

@@ -1,11 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, TryLockError},
+    fs::File,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
 };
 
 mod path_aliases;
@@ -255,8 +253,8 @@ impl SavedComparison {
 pub enum Edit {
     Load,
     Remember(Artifact, Option<PathBuf>),
-    /// Records newly saved capture bytes and discards receipts for the previous file.
-    RememberCapture(Kind, PathBuf),
+    /// Records newly saved capture bytes and their optional verified report, discarding old receipts.
+    RememberCapture(Kind, PathBuf, Option<PathBuf>),
     Pin(Artifact, bool),
     Forget(Artifact),
     RememberComparison(Kind, [Vec<PathBuf>; 2]),
@@ -407,7 +405,7 @@ impl Store {
                     Edit::Remember(artifact, report) => {
                         Self::remember_entry(entries, artifact, report.as_deref(), aliases)
                     }
-                    Edit::RememberCapture(kind, path) => {
+                    Edit::RememberCapture(kind, path, capture_report) => {
                         let artifact = Artifact {
                             kind: *kind,
                             paths: vec![path.clone()],
@@ -431,7 +429,7 @@ impl Store {
                                 }
                             }
                         }
-                        Self::remember_entry(entries, &artifact, None, aliases)
+                        Self::remember_entry(entries, &artifact, capture_report.as_deref(), aliases)
                     }
                     Edit::Pin(artifact, pin) => Self::pin_entry(entries, artifact, *pin, aliases),
                     Edit::Forget(artifact) => {
@@ -573,36 +571,22 @@ impl Store {
     fn update(
         &self,
         aliases: &mut PathAliases,
-        change: impl Fn(&mut Catalog, &mut PathAliases) -> Result<()>,
+        change: impl FnOnce(&mut Catalog, &mut PathAliases) -> Result<()>,
     ) -> Result<Catalog> {
-        // Two open windows can finish captures together. Retry contention
-        // briefly, and always read the catalog under the write lock.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let result = crate::stored_json::update(&self.path, LABEL, || {
-                let mut catalog = self.load(aliases)?;
-                change(&mut catalog, aliases)?;
-                Ok(catalog)
-            });
-            match result {
-                Err(error)
-                    if Instant::now() < deadline
-                        && matches!(
-                            error.downcast_ref::<TryLockError>(),
-                            Some(TryLockError::WouldBlock)
-                        ) =>
-                {
-                    thread::sleep(Duration::from_millis(25));
-                }
-                result => return result,
-            }
-        }
+        // The diagnostics worker consumes each edit once. A slow flush in
+        // another window must not discard the next edit in this queue.
+        crate::stored_json::update_waiting(&self.path, LABEL, || {
+            let mut catalog = self.load(aliases)?;
+            change(&mut catalog, aliases)?;
+            Ok(catalog)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{thread, time::Duration};
 
     fn diagnostic_file(directory: &Path, name: &str) -> (PathBuf, PathBuf) {
         let path = directory.join(name);
@@ -696,7 +680,9 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"new capture bytes").unwrap();
-        store.apply(Edit::RememberCapture(kind, alias)).unwrap();
+        store
+            .apply(Edit::RememberCapture(kind, alias, None))
+            .unwrap();
         store.remember(&before).unwrap();
 
         let catalog = store.apply(Edit::Load).unwrap();
@@ -720,6 +706,51 @@ mod tests {
             [None, Some(other_report)]
         );
         assert_eq!(std::fs::read(&old_report).unwrap(), b"previous receipt");
+    }
+
+    #[test]
+    fn recapture_with_report_replaces_aliased_receipt_and_clears_comparison_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let (path, alias) = diagnostic_file(dir.path(), "capture.pcap");
+        let kind = Kind::PacketCapture;
+        let capture = Artifact {
+            kind,
+            paths: vec![path],
+        };
+        let old_report = dir.path().join("old.json");
+        let new_report = dir.path().join("new.json");
+        store
+            .remember_with_report(&capture, Some(&old_report))
+            .unwrap();
+        let sides = [capture.paths.clone(), vec![dir.path().join("other.pcap")]];
+        let original = store.apply(Edit::RememberComparison(kind, sides)).unwrap();
+        assert_eq!(
+            original.comparisons[0].capture_reports,
+            [Some(old_report), None]
+        );
+
+        store
+            .apply(Edit::RememberCapture(kind, alias, Some(new_report.clone())))
+            .unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].artifact, capture);
+        assert_eq!(
+            catalog.entries[0].capture_report.as_ref(),
+            Some(&new_report)
+        );
+        assert_eq!(
+            catalog.comparisons[0].capture_reports,
+            [Some(new_report), None]
+        );
+
+        // Without the current receipt the saved comparison must not resurrect the old one.
+        store.forget(&capture).unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.comparisons[0].capture_reports, [None, None]);
     }
 
     #[test]
@@ -903,7 +934,7 @@ mod tests {
         assert_eq!(catalog.comparisons.len(), 1);
         assert_eq!(catalog.comparisons[0].capture_reports, [Some(report), None]);
         store
-            .apply(Edit::RememberCapture(kind, before.paths[0].clone()))
+            .apply(Edit::RememberCapture(kind, before.paths[0].clone(), None))
             .unwrap();
         let catalog = store.apply(Edit::Load).unwrap();
         assert_eq!(catalog.comparisons[0].capture_reports, [None, None]);
@@ -1054,31 +1085,46 @@ mod tests {
     }
 
     #[test]
-    fn history_waits_for_a_temporarily_busy_writer() {
+    fn history_keeps_an_edit_when_a_writer_exceeds_the_old_five_second_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.json");
+        let store = Store { path: path.clone() };
+        let first = Artifact {
+            kind: Kind::CpuProfile,
+            paths: vec![dir.path().join("before.folded")],
+        };
+        store.remember(&first).unwrap();
         let lock = File::create(path.with_extension("lock")).unwrap();
         lock.lock().unwrap();
-        let store = Store { path };
         let artifact = Artifact {
             kind: Kind::CpuProfile,
             paths: vec![dir.path().join("after.folded")],
         };
         thread::scope(|scope| {
             let (started, waiting) = std::sync::mpsc::channel();
+            let (finished, result) = std::sync::mpsc::channel();
             let (store, artifact) = (&store, &artifact);
             let writer = scope.spawn(move || {
                 started.send(()).unwrap();
-                store.remember(artifact)
+                finished.send(store.remember(artifact)).unwrap();
             });
             waiting.recv().unwrap();
-            // Model the interval that a slow sync or scheduler stall can
-            // keep a previous writer's lock held.
-            thread::sleep(Duration::from_secs(1));
+            let early = result.recv_timeout(Duration::from_millis(5500));
             lock.unlock().unwrap();
-            writer.join().unwrap().unwrap();
+            assert!(matches!(
+                early,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            result
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
+            writer.join().unwrap();
         });
-        assert_eq!(store.list().unwrap()[0].artifact, artifact);
+        let entries = store.list().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].artifact, artifact);
+        assert_eq!(entries[1].artifact, first);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A report link stays in this tab. Saved transcripts only contain reviewed text.
 use super::*;
-use crate::app::triage::Focus;
+use crate::app::triage::{Focus, excerpt_heading};
 use w11term::triage_comparison::status_label;
 use w11term::triage_search::Hit;
 
@@ -36,10 +36,10 @@ impl MatchTarget {
             &check.stdout
         };
         let mut text = format!(
-            "Linux performance sample · {} · {}\nSingle matching line · An ellipsis can indicate omitted text\n\n{} {stream} excerpt\n",
+            "Linux performance sample · {} · {}\nSingle matching line · An ellipsis can indicate omitted text\n{}",
             check.id,
             status_label(check.status),
-            check.id
+            excerpt_heading(&check.id, stream, check.fallback_source())
         );
         if output.at_byte_limit {
             text.push_str("[Capture byte limit reached]\n");
@@ -471,7 +471,7 @@ fn excerpt(
     let mut sections = Vec::with_capacity(2);
     for (name, output, focus) in streams {
         if !output.text.is_empty() || output.at_byte_limit {
-            let mut section = format!("\n{} {name} excerpt\n", sample.id);
+            let mut section = excerpt_heading(&sample.id, name, sample.fallback_source());
             if output.at_byte_limit {
                 section.push_str("[Capture byte limit reached]\n");
             }

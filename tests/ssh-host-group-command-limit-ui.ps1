@@ -240,6 +240,7 @@ try {
     Set-Command 'keep-first'
     Invoke-NativeMenuAction 'Send options' ('Send and record' + [char]0x2026)
     $dialog = Wait-Until 'output recording dialog' { Find-OwnedDialog 'Record SSH group output' }
+    Set-ExportFixtureName $dialog 'ssh-group-output-2.txt'
     $null = Wait-Until 'start the bounded recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Control @('wait-for-text','--pane',"$($panes.West)",'--timeout','10','West started keep-first')
     $stopped = (Queue-Action 2 'stop').run
@@ -346,6 +347,7 @@ try {
     }
     Invoke-NativeMenuAction 'Send options' ('Run canary and record' + [char]0x2026)
     $dialog = Wait-Until 'canary recording dialog' { Find-OwnedDialog 'Record SSH group output' }
+    Set-ExportFixtureName $dialog 'ssh-group-output-5.txt'
     $null = Wait-Until 'start the canary recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Control @('wait-for-text','--pane',"$($panes.East)",'--timeout','10','East started canary-ok')
     $blocked = & $Cli --pid $app.Id ssh-group-queue --window $groupWindow --tab $groupTab --run 5 resume | ConvertFrom-Json
@@ -526,6 +528,7 @@ try {
     Set-Command 'skip-middle'
     Invoke-NativeMenuAction 'Send options' ('Send and record' + [char]0x2026)
     $dialog = Wait-Until 'skip run recording dialog' { Find-OwnedDialog 'Record SSH group output' }
+    Set-ExportFixtureName $dialog 'ssh-group-output-10.txt'
     $null = Wait-Until 'start the skip run' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Control @('wait-for-text','--pane',"$($panes.West)",'--timeout','10','West started skip-middle')
     $null = Wait-Until 'only queued hosts can be skipped' {
@@ -586,6 +589,7 @@ try {
     $null = Wait-Until 'the queue deadline is visible in preview' { Find-Element 'Unsent commands expire after 5s' }
     Invoke-NativeMenuAction 'Send options' ('Send and record' + [char]0x2026)
     $dialog = Wait-Until 'deadline recording dialog' { Find-OwnedDialog 'Record SSH group output' }
+    Set-ExportFixtureName $dialog 'ssh-group-output-11.txt'
     $null = Wait-Until 'start the deadline run' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Control @('wait-for-text','--pane',"$($panes.West)",'--timeout','10','West started deadline')
     $elapsed = [Diagnostics.Stopwatch]::StartNew()

@@ -21,8 +21,9 @@ use w11term::{
         TabWidth, ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
     },
     options::{
-        AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
-        ScrollbackLines, Source, SshKeepalive, SshOptions, TabColor, TerminalType,
+        AgentPipe, Authentication, ColorScheme, CommandNotifications, LocalOptions,
+        LongCommandSeconds, ProfileTextSize, Profiles, ScrollbackLines, Source, SshKeepalive,
+        SshOptions, TabColor, TerminalType,
     },
     pane_layout::{Arrangement, Axis, Direction},
     profiles::{ProfileSnapshot, ProfileStore},
@@ -90,6 +91,7 @@ mod profile_tools;
 mod saved_commands;
 mod settings_search;
 mod shell_check;
+mod shell_insert;
 mod shell_setup;
 mod tool_download;
 mod tool_profile_audit;
@@ -128,6 +130,7 @@ mod pane_menu;
 mod pane_picker;
 mod pane_text;
 mod pane_view;
+mod pointer_links;
 mod previous_pane;
 mod profile_query;
 mod quick_connect;
@@ -211,9 +214,9 @@ struct LiveTab {
     last_size: Rc<Cell<Option<TerminalSize>>>,
     error: Option<String>,
     selection: Rc<RefCell<Option<Selection>>>,
-    hover: Rc<RefCell<Option<Link>>>,
+    hover: Rc<RefCell<Option<w11term::interaction::LinkSpans>>>,
     remote_mouse: RemoteMouse,
-    clicked_link: Option<String>,
+    clicked_link: Option<pointer_links::Click>,
     last_click: Option<(Instant, Point, u8)>,
     scroll_direction: isize,
     scroll_tick: bool,
@@ -709,6 +712,8 @@ struct ProfileDraft {
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
+    command_notifications: CommandNotifications,
+    long_command_seconds: String,
     scrollback_lines: String,
     terminal_preset: usize,
     custom_terminal: String,
@@ -761,6 +766,8 @@ impl Default for ProfileDraft {
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
+            command_notifications: Default::default(),
+            long_command_seconds: LongCommandSeconds::default().to_string(),
             scrollback_lines: ScrollbackLines::default().to_string(),
             terminal_preset: 0,
             custom_terminal: String::new(),
@@ -794,6 +801,7 @@ impl ProfileDraft {
             Field::KeepaliveMax => &mut self.keepalive_max,
             Field::ReconnectWindow => &mut self.reconnect_window,
             Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::LongCommandSeconds => &mut self.long_command_seconds,
             Field::FontSize => &mut self.font_size,
             Field::CustomTerminal => &mut self.custom_terminal,
             Field::Identity => &mut self.identity,
@@ -810,7 +818,10 @@ impl ProfileDraft {
         *target = text;
         if changed {
             match field {
-                Field::Name | Field::FontSize | Field::ScrollbackLines => {
+                Field::Name
+                | Field::FontSize
+                | Field::ScrollbackLines
+                | Field::LongCommandSeconds => {
                     self.presentation_changed();
                 }
                 _ => {
@@ -865,6 +876,13 @@ impl ProfileDraft {
             font_size: profile_font_size(&self.font_size)
                 .map_err(|e| Field::FontSize.invalid(e))?,
             tab_color: self.tab_color,
+            command_notifications: self.command_notifications,
+            long_command_seconds: profile_long_command_seconds(
+                &self.long_command_seconds,
+                self.command_notifications,
+                self.durable,
+            )
+            .map_err(|e| Field::LongCommandSeconds.invalid(e))?,
             scrollback_lines: self
                 .scrollback_lines
                 .parse()
@@ -951,6 +969,8 @@ impl ProfileDraft {
                 .map(|size| size.to_string())
                 .unwrap_or_default(),
             tab_color: options.tab_color,
+            command_notifications: options.command_notifications,
+            long_command_seconds: options.long_command_seconds.to_string(),
             scrollback_lines: options.scrollback_lines.to_string(),
             terminal_preset: match options.terminal_type.as_str() {
                 TerminalType::DEFAULT => 0,
@@ -1170,6 +1190,87 @@ fn color_scheme_editor(id: TabId, scheme: ColorScheme, context: &ViewContext<Ter
                     })
             })),
     ))
+}
+
+fn profile_long_command_seconds(
+    value: &str,
+    mode: CommandNotifications,
+    durable: bool,
+) -> anyhow::Result<LongCommandSeconds> {
+    let parsed = value.parse();
+    if mode.includes_long() && !durable {
+        parsed
+    } else {
+        // Preserve a valid cutoff for the live toggle. An unfinished edit in
+        // a hidden field must never block saving a profile.
+        Ok(parsed.unwrap_or_default())
+    }
+}
+
+fn long_command_editor(input: TextBox, value: &str, changed: Callback<String>) -> View {
+    let hint = TextBlock::new()
+        .font_size(12.0)
+        .text_wrapping(TextWrapping::Wrap);
+    let hint = match value.parse::<LongCommandSeconds>() {
+        Ok(_) => hint.text("Notify on completion if the command ran at least this long."),
+        Err(error) => hint
+            .text(error.to_string())
+            .foreground(Color::rgb(255, 160, 150)),
+    };
+    StackPanel::new().spacing(5.0).children((
+        TextBlock::new().text("Minimum duration (seconds)"),
+        input
+            .automation_name("Minimum duration (seconds)")
+            .text(value)
+            .on_text_changed(changed),
+        hint,
+    ))
+}
+
+fn command_notification_editor(
+    id: TabId,
+    current: CommandNotifications,
+    durable: bool,
+    context: &ViewContext<TerminalApp>,
+    threshold_editor: impl FnOnce() -> View,
+) -> View {
+    use CommandNotifications::*;
+    let choices = [
+        (Off, "Off"),
+        (Failed, "Failed commands"),
+        (Long, "Long commands"),
+        (FailedOrLong, "Failed or long commands"),
+    ];
+    let hint = if durable {
+        "Command alerts are unavailable in durable sessions."
+    } else {
+        "Requires shell integration."
+    };
+    let mode = StackPanel::new().spacing(5.0).children((
+        TextBlock::new().text("Command notifications"),
+        ComboBox::new()
+            .automation_name("Command notifications")
+            .items_source(choices.map(|(_, label)| label))
+            .selected_index(choices.iter().position(|(mode, _)| *mode == current))
+            .is_enabled(!durable)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_selection_changed(context.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|i| choices.get(i))
+                    .map_or(Message::ControlIdle, |&(mode, _)| {
+                        Message::ProfileCommandNotifications(id, mode)
+                    })
+            })),
+        TextBlock::new()
+            .text(hint)
+            .font_size(12.0)
+            .text_wrapping(TextWrapping::Wrap),
+    ));
+    let mut fields = vec![KeyedView::new("mode", mode)];
+    if current.includes_long() && !durable {
+        fields.push(KeyedView::new("threshold", threshold_editor()));
+    }
+    StackPanel::new().spacing(5.0).keyed_children(fields)
 }
 
 fn tab_color_editor(id: TabId, color: TabColor, context: &ViewContext<TerminalApp>) -> View {
@@ -1529,6 +1630,7 @@ pub enum Field {
     KeepaliveMax,
     ReconnectWindow,
     ScrollbackLines,
+    LongCommandSeconds,
     FontSize,
     CustomTerminal,
     Identity,
@@ -1906,6 +2008,8 @@ pub enum Message {
     PickerFuzzy(Arc<()>, bool),
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
+    CopyRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget),
+    RunningDirectory(pane_picker::RunningDirectoryAction),
     WindowHistory(pane_picker::WindowHistoryAction),
     PaneText(pane_picker::TextAction),
     StartRemoteText(Arc<pane_picker::RemoteReveal>),
@@ -2126,6 +2230,7 @@ pub enum Message {
     TerminalPreset(TabId, Option<usize>),
     ProfileColorScheme(TabId, ColorScheme),
     ProfileTabColor(TabId, TabColor),
+    ProfileCommandNotifications(TabId, CommandNotifications),
     SaveProfile(TabId),
     SaveProfileOnly(TabId),
     ConnectOnce(TabId),
@@ -3026,6 +3131,17 @@ impl TerminalApp {
         kind: MouseEventKind,
         context: &ComponentContext<Self>,
     ) {
+        self.pointer_with_modifiers(id, pointer, kind, crate::input::modifiers(), context);
+    }
+
+    fn pointer_with_modifiers(
+        &mut self,
+        id: TabId,
+        pointer: PointerEventInfo,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        context: &ComponentContext<Self>,
+    ) {
         if !self.tabs.visible(id) {
             return;
         }
@@ -3107,7 +3223,6 @@ impl TerminalApp {
         self.keyboard.hover_pane(id);
         let active = self.tabs.active_id() == Some(id);
         let preferences = self.appearance.read().unwrap().interaction.clone();
-        let modifiers = crate::input::modifiers();
         let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -3123,16 +3238,18 @@ impl TerminalApp {
         let hit = metrics.hit(pointer.x, pointer.y);
         let (x, y) = (hit.col, hit.row);
         let point = hit.point(&frame);
-        let link = link_at(&frame, point, preferences.detect_urls);
+        let target =
+            pointer_links::target(tab, &frame, &hit, point, preferences.detect_urls, modifiers);
         if let Some(inspector) = &mut self.inspection {
             if inspector.pane == tab.session.pane_id {
-                inspector.observe_pointer((pointer.x, pointer.y), &hit, &frame, link.as_ref());
+                inspector.observe_pointer((pointer.x, pointer.y), &hit, &frame, target.url());
             } else {
                 inspector.clear_pointer();
             }
         }
-        if *tab.hover.borrow() != link {
-            *tab.hover.borrow_mut() = link.clone();
+        let (link, spans) = target.into_parts();
+        if *tab.hover.borrow() != spans {
+            *tab.hover.borrow_mut() = spans;
             tab.surface.invalidator.invalidate();
         }
         let button = if pointer.is_left_button_pressed {
@@ -3197,7 +3314,7 @@ impl TerminalApp {
                 if modifiers.contains(KeyModifiers::CTRL)
                     && let Some(link) = link
                 {
-                    tab.clicked_link = Some(link.uri);
+                    tab.clicked_link = Some(link);
                 } else {
                     let clicks = tab
                         .last_click
@@ -3262,11 +3379,10 @@ impl TerminalApp {
             }
             MouseEventKind::Release => {
                 tab.scroll_direction = 0;
-                if let Some(uri) = tab.clicked_link.take()
-                    && link.as_ref().is_some_and(|l| l.uri == uri)
-                {
-                    open = Some(uri);
-                }
+                open = tab
+                    .clicked_link
+                    .take()
+                    .filter(|press| link.as_ref() == Some(press));
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
                     selection.dragging = false;
@@ -3293,8 +3409,8 @@ impl TerminalApp {
         if should_paste {
             self.paste(false, context);
         }
-        if let Some(uri) = open {
-            Self::open_terminal_link(&uri);
+        if let Some(click) = open {
+            click.open(self, context);
         }
     }
 
@@ -3863,7 +3979,7 @@ impl TerminalApp {
             Some(ActiveDrawer::Diagnostics)
         } else if self.command_reference.open {
             Some(ActiveDrawer::CommandReference)
-        } else if self.health.open {
+        } else if self.health.open && !self.process_review_covers_health() {
             Some(ActiveDrawer::Health)
         } else if matches!(self.tabs.active().map(|tab| &tab.page),
             Some(Page::Terminal(tab)) if tab.files.open && matches!(tab.source, Source::Ssh(_)))
@@ -5138,11 +5254,8 @@ impl TerminalApp {
             "Paste raw (no bracketed paste)" => {
                 Message::Clipboard(clipboard_paste::Action::Start(paste, true))
             }
-            label
-                if let Some(enabled) =
-                    attention::notification_toggle(label, attention::LONG_COMMANDS) =>
-            {
-                attention::set_long_commands(paste, enabled)
+            label if let Some((rule, enabled)) = attention::command_toggle(label) => {
+                attention::set_command_notification(paste, rule, enabled)
             }
             label
                 if let Some(enabled) =
@@ -6202,14 +6315,13 @@ impl TerminalApp {
             Some(false) => MenuItem::item("command-watch", "Notify when command finishes"),
             None => MenuItem::disabled("command-watch", "Notify when command finishes"),
         });
-        alerts.push(match live.session.events.long_command_notifications() {
-            Some(enabled) => state_menu_item(
-                "long-command-notifications",
-                attention::LONG_COMMANDS,
-                Some(enabled),
-            ),
-            None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
-        });
+        for (rule, key) in attention::COMMAND_RULES {
+            let label = attention::command_rule_label(rule);
+            alerts.push(match live.session.events.command_notification(rule) {
+                Some(enabled) => state_menu_item(key, label, Some(enabled)),
+                None => MenuItem::disabled(key, label),
+            });
+        }
         if let Some(enabled) = attention::ssh_disconnects(live) {
             alerts.push(attention::ssh_disconnect_item(enabled));
         }
@@ -6929,6 +7041,9 @@ impl Component for TerminalApp {
             Message::Shortcut(Shortcut::NavigateBack) => {
                 self.toolbar_back().unwrap_or(Message::ControlIdle)
             }
+            Message::Shortcut(Shortcut::NavigateForward) => {
+                self.toolbar_forward().unwrap_or(Message::ControlIdle)
+            }
             message => message,
         };
         let health_was_open = self.health.open;
@@ -6970,12 +7085,15 @@ impl Component for TerminalApp {
                 | Message::PickerFuzzy(..)
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
+                | Message::CopyRunningCommand(..)
                 | Message::WindowHistory(..)
                 | Message::QuickConnect(
                     quick_connect::Action::Focus(..) | quick_connect::Action::Focused(..)
                 )
                 | Message::Discovery(
-                    session_browser::Action::Query(..) | session_browser::Action::Focus(..)
+                    session_browser::Action::Query(..)
+                        | session_browser::Action::Focus(..)
+                        | session_browser::Action::Reveal(..)
                 )
                 | Message::PaneText(..)
                 | Message::HostGroup(host_groups::Action::Tick | host_groups::Action::Edit(..))
@@ -7220,6 +7338,7 @@ impl Component for TerminalApp {
             Message::WindowTargetsChanged => {
                 self.refresh_open_commands();
                 self.refresh_window_pane_search(context);
+                self.refresh_sibling_history(context);
             }
             Message::WindowSearchChanged => self.refresh_window_search(context),
             Message::PaneActivityChanged => self.refresh_activity_search(context),
@@ -7305,6 +7424,10 @@ impl Component for TerminalApp {
             Message::WatchRunningCommand(launch, pane, target, armed) => {
                 self.watch_selected_running_command(&launch, pane, target, armed);
             }
+            Message::CopyRunningCommand(launch, pane, target) => {
+                self.copy_running_command(&launch, pane, target, context);
+            }
+            Message::RunningDirectory(action) => self.running_directory_action(action, context),
             Message::WindowHistory(action) => self.window_history_action(action, context),
             Message::PaneText(action) => self.pane_text_action(action, context),
             Message::StartRemoteText(request) => self.start_remote_text(request, context),
@@ -8599,7 +8722,7 @@ impl Component for TerminalApp {
                 self.open_in_directory(destination, origin, context)
             }
             Message::OpenOnSshConnection(destination, origin) => {
-                self.open_on_ssh_connection(destination, origin, context);
+                self.open_on_ssh_connection(destination, origin, None, context);
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::SaveFolderShortcut(origin) => {
@@ -8683,8 +8806,8 @@ impl Component for TerminalApp {
                 }
             }
             Message::Shortcut(shortcut) => match shortcut {
-                Shortcut::SubmitSessionSearch(id, listing, query) => {
-                    self.submit_session_search(id, listing, query)
+                Shortcut::SessionSearch(id, listing, query, key) => {
+                    self.session_search_key(id, listing, query, key)
                 }
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
@@ -8729,6 +8852,7 @@ impl Component for TerminalApp {
                 Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindUnreadPanes => self.open_picker("is:unread ", context),
+                Shortcut::FindRecentPanes => self.open_picker("is:recent ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
                 Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),
@@ -8823,6 +8947,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerFollowLog => {
                     self.accept_picker(pane_picker::CommandAction::FollowLog, context)
                 }
+                Shortcut::PickerResumeFile => {
+                    self.accept_picker(pane_picker::CommandAction::ResumeFile, context)
+                }
                 Shortcut::PickerEditProfile => {
                     self.accept_picker(pane_picker::CommandAction::EditProfile, context)
                 }
@@ -8841,6 +8968,8 @@ impl Component for TerminalApp {
                 Shortcut::PickerCopyPaneAddress => self.copy_picker_address(None, context),
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCompareCommand => self.compare_window_command(context),
+                Shortcut::PickerInsertCommand => self.insert_window_command(context),
+                Shortcut::PickerCopyCommand => self.copy_picker_command(context),
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),
@@ -8875,6 +9004,10 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerToggleAlertRead => {
                     self.accept_picker(pane_picker::CommandAction::ToggleAlertRead, context)
+                }
+                Shortcut::PickerAlertOutput => self.toggle_alert_output(context),
+                Shortcut::PickerViewAlertCommand => {
+                    self.accept_picker(pane_picker::CommandAction::ViewAlertCommand, context)
                 }
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
                 Shortcut::PickerHistoryStep { previous } => {
@@ -9047,7 +9180,9 @@ impl Component for TerminalApp {
                     self.refresh_notification_visibility();
                     self.caret_interval = crate::cursor_blink::system_interval();
                 }
-                Shortcut::DrawerFocusChanged | Shortcut::NavigateBack => {}
+                Shortcut::DrawerFocusChanged
+                | Shortcut::NavigateBack
+                | Shortcut::NavigateForward => {}
                 Shortcut::RememberWindow => {
                     if let Err(error) = self.windows.borrow().refresh_drop_down() {
                         log::warn!("Drop-down placement: {error:#}");
@@ -9953,6 +10088,18 @@ impl Component for TerminalApp {
                     _ => {}
                 }
             }
+            Message::ProfileCommandNotifications(id, mode) => {
+                match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+                    Some(Page::NewProfile(draft))
+                        if !draft.durable && draft.command_notifications != mode =>
+                    {
+                        draft.command_notifications = mode;
+                        draft.presentation_changed();
+                    }
+                    Some(Page::LocalProfile(draft)) => draft.set_command_notifications(mode),
+                    _ => {}
+                }
+            }
             Message::ProfileTabColor(id, color) => {
                 match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
                     Some(Page::NewProfile(draft)) if draft.tab_color != color => {
@@ -10218,17 +10365,22 @@ impl Component for TerminalApp {
             header.drawer == drawer && header.back_enabled == self.toolbar_back().is_some()
         });
         let CachedHeader {
-            back_enabled: _,
+            back_enabled,
             drawer: _,
             bar: header,
             sidebar,
             connections,
         } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
-            self.keyboard.set_back_enabled(header.back_enabled);
             *self.header.borrow_mut() = Some(header.clone());
             header
         });
+        // A document owns mouse navigation even at the end of its history.
+        // Keep title-bar Back available for leaving the tool in one step.
+        let mut navigation = match drawer {
+            Some(ActiveDrawer::Health) => self.health.log_buttons(),
+            _ => None,
+        };
         let content = if let Some(id) = self.tabs.active_id() {
             match &self.tabs.get(id).unwrap().page {
                 Page::Terminal(tab) => match self.tabs.active_layout() {
@@ -10271,19 +10423,12 @@ impl Component for TerminalApp {
                 Page::LocalProfile(draft) => self.local_profile_view(id, draft, context),
                 Page::Workspaces(page) => self.workspace_view(id, page, context),
                 Page::ImportConfig(page) => self.import_view(id, page, context),
-                Page::SyscallTrace(page) => {
-                    let targets = if page.capture_open() {
-                        self.syscall_capture_targets()
-                    } else {
-                        Vec::new()
-                    };
-                    page.view(
-                        id,
-                        targets,
-                        self.syscall_attachment_button(id, context),
-                        context,
-                    )
-                }
+                Page::SyscallTrace(page) => page.view(
+                    id,
+                    self,
+                    self.syscall_attachment_button(id, context),
+                    context,
+                ),
                 Page::NewProfile(draft) => self.profile_form(id, draft, context),
                 Page::OpenRouter(page) => page.view(id, context, self),
                 Page::QuickConnect(draft) => quick_connect::view(self, id, draft, context),
@@ -10462,8 +10607,21 @@ impl Component for TerminalApp {
                 context,
             )
         {
+            if !self.health.open
+                && !self.clipboard.is_open()
+                && tab.session.prompts.current().is_none()
+            {
+                navigation = tab.files.log_buttons(tab.session.pane_id);
+            }
             views.push(KeyedView::new(tab.files.entry_dialog_key(), dialog));
         }
+        self.keyboard
+            .set_navigation_buttons(navigation.unwrap_or_else(|| {
+                crate::input::NavigationButtons::tools(
+                    back_enabled,
+                    self.toolbar_forward().is_some(),
+                )
+            }));
         if let Some(id) = self.tabs.active_id()
             && let Some(AppTab {
                 page: Page::Terminal(tab),
@@ -11662,6 +11820,8 @@ mod profile_ui_tests {
                 remote_starting_directory: "/srv/Pilot's Work".into(),
                 font_size: Some(22.try_into().unwrap()),
                 tab_color: TabColor::Purple,
+                command_notifications: Default::default(),
+                long_command_seconds: Default::default(),
                 scrollback_lines: "0".parse().unwrap(),
                 user: "pilot+character".into(),
                 port: 6792,

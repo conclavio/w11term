@@ -2,18 +2,17 @@
 //! traffic is in KiB, while the swap counters are pages, not bytes.
 const KEYS: [&str; 5] = ["pgpgin", "pgpgout", "pswpin", "pswpout", "pgmajfault"];
 
-fn snapshot(lines: &mut std::str::Lines<'_>) -> Option<[u64; 5]> {
-    let mut samples = [0; KEYS.len()];
-    let mut seen = [false; KEYS.len()];
+fn snapshot(lines: &mut std::iter::Enumerate<std::str::Lines<'_>>) -> Option<[(u64, usize); 5]> {
+    let mut samples = [(0, 0); KEYS.len()];
     for _ in KEYS {
-        let mut fields = lines.next()?.split_ascii_whitespace();
+        let (line, text) = lines.next()?;
+        let mut fields = text.split_ascii_whitespace();
         let key = fields.next()?;
         let index = KEYS.iter().position(|&k| k == key)?;
-        if seen[index] {
+        if samples[index].1 != 0 {
             return None;
         }
-        seen[index] = true;
-        samples[index] = super::counter(fields.next()?)?;
+        samples[index] = (super::counter(fields.next()?)?, line + 1);
         if fields.next().is_some() {
             return None;
         }
@@ -21,20 +20,23 @@ fn snapshot(lines: &mut std::str::Lines<'_>) -> Option<[u64; 5]> {
     Some(samples)
 }
 
-pub(super) fn summarize(text: &str) -> Option<String> {
-    let mut lines = text.lines();
+pub(super) fn summarize(text: &str) -> Option<super::Observation> {
+    let mut lines = text.lines().enumerate();
     let first = snapshot(&mut lines)?;
-    let mut delta = snapshot(&mut lines)?;
+    let last = snapshot(&mut lines)?;
     if lines.next().is_some() {
         return None;
     }
-    for (now, start) in delta.iter_mut().zip(first) {
-        *now = now.checked_sub(start)?;
+    let mut delta = [0; KEYS.len()];
+    let mut pairs = [[0; 2]; KEYS.len()];
+    for (index, ((start, before), (now, after))) in first.into_iter().zip(last).enumerate() {
+        delta[index] = now.checked_sub(start)?;
+        pairs[index] = [before, after];
     }
     let [page_in, page_out, swap_in, swap_out, major] = delta;
-    Some(format!(
+    Some(super::Observation::plain(None, format!(
         "Swap in {swap_in} pages · Swap out {swap_out} pages · Major faults {major} · Paging in {page_in} KiB · Paging out {page_out} KiB · stdout lines 1–5 and 6–10"
-    ))
+    )).paired(pairs))
 }
 
 #[cfg(test)]
@@ -46,8 +48,10 @@ mod tests {
 
     #[test]
     fn matches_fields_across_samples_and_preserves_units() {
+        let observation = summarize(&format!("{START}{END}")).unwrap();
+        assert_eq!(observation.pairs, [[1, 10], [2, 7], [3, 8], [4, 9], [5, 6]]);
         assert_eq!(
-            summarize(&format!("{START}{END}")).unwrap(),
+            observation.value,
             "Swap in 7 pages · Swap out 6 pages · Major faults 9 · Paging in 5 KiB · Paging out 8 KiB · stdout lines 1–5 and 6–10"
         );
     }

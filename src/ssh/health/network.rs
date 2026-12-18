@@ -11,14 +11,15 @@ pub struct NetworkSample {
 }
 
 #[derive(Debug)]
-struct Interface {
+pub(super) struct Interface {
     index: u32,
     received: u64,
     transmitted: u64,
     problems: Option<PacketProblems>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PacketProblems {
     pub receive_errors: u64,
     pub receive_drops: u64,
@@ -44,7 +45,51 @@ pub enum PacketProblemReading {
     Counted(PacketProblems),
 }
 
+impl Interface {
+    fn rates(&self, before: &Self, elapsed: Duration) -> Option<(u64, u64)> {
+        let rate =
+            |after: u64, before| units_per_second(u128::from(after.checked_sub(before)?), elapsed);
+        Some((
+            rate(self.received, before.received)?,
+            rate(self.transmitted, before.transmitted)?,
+        ))
+    }
+
+    pub(super) fn activity(
+        &self,
+        before: &Self,
+        elapsed: Duration,
+    ) -> Option<super::InterfaceActivity> {
+        let (rx_bytes_per_second, tx_bytes_per_second) = self.rates(before, elapsed)?;
+        Some(super::InterfaceActivity {
+            elapsed,
+            rx_bytes_per_second,
+            tx_bytes_per_second,
+            problems: self
+                .problems
+                .zip(before.problems)
+                .and_then(|(now, old)| now.since(old)),
+        })
+    }
+}
+
 impl NetworkSample {
+    pub(super) fn into_activity(
+        self,
+        key: &std::hash::RandomState,
+    ) -> Option<super::interval::AnonymousSet<Interface>> {
+        if self.partial {
+            return None;
+        }
+        super::interval::AnonymousSet::new(
+            key,
+            self.uptime,
+            self.interfaces
+                .into_iter()
+                .map(|(name, link)| ((name, link.index), link)),
+        )
+    }
+
     pub fn names(&self) -> impl ExactSizeIterator<Item = &[u8]> {
         self.interfaces.keys().map(Vec::as_slice)
     }
@@ -59,14 +104,7 @@ impl NetworkSample {
     /// Receive and transmit byte rates, averaged over the comparable interval.
     pub fn rates(&self, previous: &Self, name: &[u8]) -> Option<(u64, u64)> {
         let (elapsed, current, before) = self.comparable(previous, name)?;
-        let rate = |current: u64, before| {
-            let delta = u128::from(current.checked_sub(before)?);
-            units_per_second(delta, elapsed)
-        };
-        Some((
-            rate(current.received, before.received)?,
-            rate(current.transmitted, before.transmitted)?,
-        ))
+        current.rates(before, elapsed)
     }
 
     /// Kernel interface error and drop counter increases over the comparable interval.

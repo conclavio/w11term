@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -42,12 +43,27 @@ function Wait-Journal([string]$Text, [string]$Without) {
     }
 }
 
+function Wait-KernelReader([string]$ControlName, [string]$Text, [string]$Without) {
+    Wait-Until "detached reader shows '$ControlName' and '$Text'" {
+        try {
+            $item = Find-ReaderItem $ControlName
+            if (!$item -or !$item.Current.IsEnabled) { return }
+            $shown = Read-DisplayedHealthLog $readerWindow
+            if (!$shown -or !$shown.Contains($Text)) { return }
+            if ($Without -and $shown.Contains($Without)) { throw "Reader unexpectedly included '$Without'" }
+            $item
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Save-Journal([string]$Path) {
     Click-Journal ('Save log snapshot' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'choose snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the journal' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
@@ -103,11 +119,11 @@ try {
         $copy = Find-Element 'Copy log entry' $button
         $copy -and $copy.Current.IsEnabled
     }
-    Click-Journal 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'restore the earlier journal match on the same retained page' {
         (Find-Element "Match 1 of 1${dot}line 3") -and !(Find-Element 'Showing line 2')
     }
-    Click-Journal 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'return to the timestamp with original numbering' { Find-Element 'Showing line 2' }
 
     [IO.File]::WriteAllText($mode, 'denied')
@@ -122,6 +138,10 @@ try {
     Wait-Journal 'recent system warning' 'recent system login'
     if (Find-Element 'Back in log' $button) { throw 'A refreshed journal kept its old history' }
 
+    # Mouse history stops at the current snapshot. Neither button may close
+    # Health or return to the previous service list after a refresh.
+    Send-NavigationButton Back
+    Send-NavigationButton Forward
     Click-Journal 'Follow log'
     $warning = Wait-LiveLogChannel $followTrace 1
     Wait-Journal 'initial warning on follow'
@@ -228,9 +248,16 @@ try {
     Click-Journal 'Follow log'
     $kernelChannel = Wait-LiveLogChannel $followTrace 3
     Wait-Journal 'initial kernel follow error'
-    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+    Click-Journal 'Pop out log snapshot'
+    $reader = Wait-LogSnapshot 'Kernel journal' 'initial kernel follow error'
+    $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+    $kernelOutput = Join-Path $fixture 'live-log-kernel-output'
+    [IO.File]::AppendAllText($kernelOutput,
         '2026-07-01T00:05:06+0000 kernel: live driver error' + [Environment]::NewLine)
     Wait-Journal 'live driver error'
+    # Opening the reader always freezes the initial page, even on a live tail.
+    Invoke-Button (Wait-KernelReader 'Follow sidebar' 'initial kernel follow error' 'live driver error')
+    $null = Wait-KernelReader 'Pause reader' 'live driver error'
     Confirm-Shell $remote '/kernel-follow-shell-active/'
 
     # Match only future entries, even when the current tail already matches.
@@ -238,22 +265,31 @@ try {
     Click-Journal 'Pause on next match'
     $null = Wait-Until 'armed log pause' { Find-Element 'Following until the next match' }
     Click-Journal 'Cancel pause on match'
-    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
-        "kernel: live driver error after cancellation`n")
+    [IO.File]::AppendAllText($kernelOutput, "kernel: live driver error after cancellation`n")
     Wait-Journal 'live driver error after cancellation'
+    Invoke-Button (Wait-KernelReader 'Pause reader' 'live driver error after cancellation')
+    $null = Wait-KernelReader 'Follow sidebar' 'live driver error after cancellation'
+    [IO.File]::AppendAllText($kernelOutput, "kernel: received while reader paused`n")
+    Wait-Journal 'received while reader paused'
+    Invoke-Button (Wait-KernelReader 'Follow sidebar' 'live driver error after cancellation' 'received while reader paused')
+    $null = Wait-KernelReader 'Pause reader' 'received while reader paused'
+    if ((Wait-LiveLogChannel $followTrace 3) -ne $kernelChannel) {
+        throw 'Pausing or resuming the reader replaced the kernel journal channel'
+    }
     Click-Journal 'Pause on next match'
     $null = Wait-Until 'rearmed log pause' { Find-Element 'Cancel pause on match' $button }
     Set-Field 'Find in kernel journal' 'driver error'
     $null = Wait-Until 'editing disarms the old rule' { Find-Element 'Pause on next match' $button }
     Click-Journal 'Pause on next match'
     $null = Wait-Until 'new search armed' { Find-Element 'Following until the next match' }
-    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
-        "kernel: DRIVER ERROR from new event`nkernel: later noise`n")
+    [IO.File]::AppendAllText($kernelOutput, "kernel: DRIVER ERROR from new event`nkernel: later noise`n")
     Wait-LiveLogClose $followTrace $kernelChannel
     Wait-Journal 'DRIVER ERROR from new event' 'later noise'
+    $null = Wait-KernelReader 'Sidebar follow ended' 'DRIVER ERROR from new event' 'later noise'
+    $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     $null = Wait-Until 'first newly matched row is highlighted and copyable' {
         $copy = Find-Element 'Copy log entry' $button
-        (Find-Element ("Paused on match" + $dot + 'line 4')) -and (Find-Element 'Showing line 4') -and
+        (Find-Element ("Paused on match" + $dot + 'line 5')) -and (Find-Element 'Showing line 5') -and
             $copy -and $copy.Current.IsEnabled -and (Find-Element 'Follow log' $button)
     }
     Confirm-Shell $remote '/paused-journal-shell-active/'

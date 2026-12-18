@@ -35,7 +35,13 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' PIPE HUP TERM
-started=$(date +%s%3N)
+# uutils date 0.10 prints 037 ms as 370 with %3N. Trim the full nine digits.
+now_ms() {
+    stamp=$(date +%s%N) || return 1
+    case "$stamp" in *[!0-9]*|'') return 1 ;; esac
+    printf '%s\n' "${stamp%??????}"
+}
+started=$(now_ms)
 exec 8<&0
 timeout -k 2s 50s bash -c "$1" w11term-triage "$work" "$stream_kib" </dev/null 8<&- &
 worker=$!
@@ -64,22 +70,29 @@ if [ "$code" -ne 0 ]; then
 fi
 worker=
 [ ! -e "$work/disconnected" ] || exit 1
-finished=$(date +%s%3N)
+finished=$(now_ms)
 printf 'w11term-linux-triage-v1\t%s\t%s\t%s' "$started" "$finished" "$code"
 if [ "$code" -ne 0 ] && [ -f "$work/stopped" ]; then printf '\tstopped'; fi
 printf '\n'
 for probe in uptime dmesg vmstat mpstat pidstat iostat free sar-dev sar-tcp top; do
-    begin=- end=- status=-
+    begin=- end=- status=- source=
     if [ -s "$work/$probe.start" ]; then
         read -r begin < "$work/$probe.start" || :
     fi
     if [ -s "$work/$probe.done" ]; then
-        read -r status end < "$work/$probe.done" || :
+        read -r status end source < "$work/$probe.done" || source=
+    fi
+    output="$work/$probe.out"
+    if [ "$status" = 127 ] && [ -n "$source" ] && [ -s "$work/$probe.fallback" ]; then
+        output="$work/$probe.fallback"
+    else
+        source=
     fi
     printf '%s\t%s\t%s\t%s\t' "$probe" "$begin" "$end" "$status"
-    if [ -f "$work/$probe.out" ]; then base64 -w 0 "$work/$probe.out"; fi
+    if [ -f "$output" ]; then base64 -w 0 "$output"; fi
     printf '\t'
     if [ -f "$work/$probe.err" ]; then base64 -w 0 "$work/$probe.err"; fi
+    if [ -n "$source" ]; then printf '\t%s' "$source"; fi
     printf '\n'
 done
 printf 'end\n'

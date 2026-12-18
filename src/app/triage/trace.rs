@@ -11,9 +11,18 @@ pub(in crate::app) struct State {
     pub(in crate::app) viewer: Option<TabId>,
 }
 
-pub(super) fn row(content: View, action: View) -> View {
+#[derive(Clone, Copy)]
+pub enum Destination {
+    Trace,
+    Health,
+}
+
+pub(super) fn row(content: View, action: View, saved: bool) -> View {
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Pixel(36.0)])
+        .columns([
+            GridLength::STAR,
+            GridLength::Pixel(if saved { 0.0 } else { 76.0 }),
+        ])
         .column_spacing(4.0)
         .children((content, action))
 }
@@ -21,7 +30,7 @@ pub(super) fn row(content: View, action: View) -> View {
 impl TerminalApp {
     fn active_triage_processes(&self) -> Option<Connection> {
         let panel = &self.triage;
-        let (source, _) = panel.profile_source?;
+        let source = panel.profile_source?.connection;
         (panel.open
             && panel.resource == TriageResource::Cpu
             && panel.report_source().is_some()
@@ -32,10 +41,11 @@ impl TerminalApp {
 
     pub(super) fn lookup_triage_process(
         &mut self,
-        source: Connection,
-        started: Instant,
+        (source, started): (Connection, Instant),
         pid: NonZeroU32,
         command: String,
+        expected_start: Option<u64>,
+        destination: Destination,
         ctx: &ComponentContext<Self>,
     ) {
         if self.triage.trace.pending.is_some() || self.active_triage_processes() != Some(source) {
@@ -48,9 +58,10 @@ impl TerminalApp {
         let ticket = Arc::new(());
         self.triage.trace.pending = Some(ticket.clone());
         self.triage.trace.notice = Some(format!("Checking the name and start time of PID {pid}…"));
-        let rejected = message(Action::TraceReady(
+        let rejected = message(Action::LookupReady(
             ticket.clone(),
             pid,
+            destination,
             Err("Process lookup unavailable.".into()),
         ));
         ctx.spawn_background_with_rejection(move |_| {
@@ -65,17 +76,21 @@ impl TerminalApp {
                 let Some(process) = sample.matching_process_before(pid.get(), &command, started.elapsed()) else {
                     anyhow::bail!("Could not verify PID {pid} from this report. Select a current process in SSH Health.");
                 };
+                anyhow::ensure!(expected_start.is_none_or(|ticks| ticks == process.start_ticks()),
+                    "PID {pid} belongs to a different process. Select a current process in SSH Health.");
                 Ok(process.start_ticks())
             })().map_err(|error| display_output(&format!("{error:#}")));
-            message(Action::TraceReady(ticket, pid, result))
+            message(Action::LookupReady(ticket, pid, destination, result))
         }, rejected);
     }
 
-    pub(super) fn finish_triage_trace_lookup(
+    pub(super) fn finish_triage_process_lookup(
         &mut self,
         ticket: Arc<()>,
         pid: NonZeroU32,
+        destination: Destination,
         result: Result<u64, String>,
+        ctx: &ComponentContext<Self>,
     ) {
         if self
             .triage
@@ -91,6 +106,11 @@ impl TerminalApp {
             return;
         };
         match result {
+            Ok(started) if matches!(destination, Destination::Health) => {
+                if let Some(process) = self.triage.busy_processes.iter().find(|p| p.pid == pid) {
+                    self.inspect_triage_process(source, pid, started, process.command.clone(), ctx);
+                }
+            }
             Ok(started) => {
                 self.triage.search = None;
                 self.triage.trace.draft =
@@ -109,23 +129,28 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn triage_trace_return(&self) -> Option<(TabId, Connection)> {
+        let viewer = self.triage.trace.viewer?;
+        let source = self.triage.profile_source?.connection;
+        self.triage.report_source()?;
+        self.live_trace_return(viewer, source.pane, source.generation)
+            .then_some((viewer, source))
+    }
+
     pub(in crate::app) fn triage_trace_back(&self, viewer: TabId) -> Option<Message> {
-        let (source, _) = self.triage.profile_source?;
-        (self.triage.trace.viewer == Some(viewer)
-            && self.tabs.active_id() == Some(viewer)
-            && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
-            && self.triage.report_source().is_some()
-            && self
-                .history_log_session(source.pane, source.generation)
-                .is_some())
-        .then(|| message(Action::ReturnFromTrace(viewer)))
+        let (owner, _) = self.triage_trace_return()?;
+        (owner == viewer && self.tabs.active_id() == Some(viewer))
+            .then(|| message(Action::ReturnFromTrace(viewer)))
     }
 
     pub(super) fn resume_triage_from_trace(&mut self, viewer: TabId, ctx: &ComponentContext<Self>) {
         if self.triage_trace_back(viewer).is_none() {
             return;
         }
-        let Some((source, _)) = self.triage.profile_source else {
+        let Some(LiveReport {
+            connection: source, ..
+        }) = self.triage.profile_source
+        else {
             return;
         };
         let Some(tab) = self.tab_for_pane(source.pane) else {

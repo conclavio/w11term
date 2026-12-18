@@ -352,24 +352,34 @@ impl<T> Tabs<T> {
         });
     }
 
+    fn prior_visits(
+        &self,
+        pane: impl Fn(&T) -> Option<u64>,
+    ) -> impl Iterator<Item = (u64, TabId, u64)> {
+        let current = self.active_id();
+        self.entries.iter().filter_map(move |entry| {
+            let visit = entry.visit?;
+            // A transferred pane can return if its new window fails to open.
+            // Its original visit counts only in that window, and only while
+            // its session still occupies the same tab entry.
+            (Some(entry.id) != current
+                && visit.window == self.window
+                && pane(&entry.value) == Some(visit.session))
+            .then_some((visit.order, entry.id, visit.session))
+        })
+    }
+
     /// A utility page can return to the most recent terminal; a terminal skips
     /// itself. Resolving a command or rendering its availability is read-only.
     pub fn previous_pane(&self, pane: impl Fn(&T) -> Option<u64>) -> Option<TabId> {
-        let current = self.active_id();
-        self.entries
-            .iter()
-            .filter_map(|entry| {
-                let visit = entry.visit?;
-                // A transferred pane can return if its new window fails to open.
-                // Its original visit counts only in that window, and only while
-                // its session still occupies the same tab entry.
-                (Some(entry.id) != current
-                    && visit.window == self.window
-                    && pane(&entry.value) == Some(visit.session))
-                .then_some((visit.order, entry.id))
-            })
-            .max()
-            .map(|(_, id)| id)
+        self.prior_visits(pane).max().map(|(_, id, _)| id)
+    }
+
+    /// Live pane IDs previously focused in this window, newest first.
+    pub fn recent_panes(&self, pane: impl Fn(&T) -> Option<u64>) -> impl Iterator<Item = u64> {
+        let mut visits: Vec<_> = self.prior_visits(pane).collect();
+        visits.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+        visits.into_iter().map(|(_, _, session)| session)
     }
     pub fn title_for(&self, entry: TabId) -> Option<&TabTitle> {
         let group = self.group_id(entry)?;
@@ -1417,6 +1427,36 @@ mod tests {
         // A new session occupies the old entry but hasn't received focus.
         *tabs.get_mut(shell).unwrap() = Some(104);
         assert_eq!(tabs.previous_pane(pane), None);
+    }
+
+    #[test]
+    fn recent_panes_follow_committed_focus_across_splits_and_utility_tabs() {
+        let mut tabs = Tabs::default();
+        let pane = |value: &Option<u64>| *value;
+        let recent = |tabs: &Tabs<Option<u64>>| tabs.recent_panes(pane).collect::<Vec<_>>();
+        let ssh = tabs.insert(Some(100));
+        tabs.record_pane_focus(pane);
+        let ps = tabs.split(ssh, Some(101), Axis::Rows).unwrap();
+        tabs.record_pane_focus(pane);
+        let other = tabs.insert(Some(102));
+        tabs.record_pane_focus(pane);
+        assert_eq!(recent(&tabs), [101, 100]);
+        assert_eq!(tabs.previous_pane(pane), Some(ps));
+        assert_eq!(tabs.active_id(), Some(other));
+        assert!(tabs.select(ssh));
+        tabs.record_pane_focus(pane);
+        tabs.record_pane_focus(pane);
+        assert_eq!(recent(&tabs), [102, 101]);
+        tabs.insert(None);
+        tabs.record_pane_focus(pane);
+        assert_eq!(recent(&tabs), [100, 102, 101]);
+        *tabs.get_mut(other).unwrap() = Some(103);
+        assert_eq!(recent(&tabs), [100, 101]);
+        tabs.remove(ps);
+        assert_eq!(recent(&tabs), [100]);
+        let moved = tabs.take_group(tabs.group_id(ssh).unwrap()).unwrap();
+        assert!(recent(&tabs).is_empty());
+        assert!(recent(&moved).is_empty());
     }
 
     #[test]

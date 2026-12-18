@@ -49,6 +49,35 @@ impl Picker {
         }
     }
 
+    pub(super) fn prepare_for_sibling(&mut self) -> bool {
+        let Some(rows) = &self.rows else { return false };
+        if self.service.is_some() || self.requested || self.error.is_some() {
+            return false;
+        }
+        if let Some(details) = &mut self.details {
+            if details.requested
+                || details.error.is_some()
+                || !rows
+                    .iter()
+                    .any(|row| row.name == details.name && row.can_inspect())
+                || details
+                    .reading
+                    .as_ref()
+                    .is_none_or(|reading| reading.timer.name != details.name)
+            {
+                return false;
+            }
+            if let Some(calendar) = &mut details.calendar
+                && !calendar.prepare_for_sibling()
+            {
+                return false;
+            }
+            details.visit = Arc::new(());
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
     fn loaded(
         &mut self,
         SystemdTimerList {
@@ -247,7 +276,7 @@ impl Picker {
         timer: &str,
         unit: &ServiceUnit,
         trigger: Option<DateTime<Utc>>,
-    ) -> Option<(&'static str, Option<LogRange>)> {
+    ) -> Option<(&'static str, Option<LogEvent>)> {
         let activates = |row: &SystemdTimer| row.name == timer && row.activates_service(unit);
         if let Some(details) = &self.details {
             if details.requested
@@ -260,18 +289,18 @@ impl Picker {
                 .reading
                 .as_ref()
                 .filter(|reading| activates(&reading.timer))?;
-            let range = match trigger {
+            let event = match trigger {
                 Some(trigger)
                     if details.error.is_none()
                         && reading.timer.last == Some(trigger)
                         && self.service.as_ref().is_none_or(|service| service == unit) =>
                 {
-                    Some(LogRange::around_sample(trigger)?)
+                    Some(LogEvent::new(trigger)?)
                 }
                 None if self.service.is_none() => None,
                 _ => return None,
             };
-            return Some(("Back to timer details", range));
+            return Some(("Back to timer details", event));
         }
         (self.service.is_none()
             && trigger.is_none()
@@ -566,7 +595,7 @@ impl TerminalApp {
         if browser.pending() || browser.action_review.is_some() {
             return;
         }
-        let Some((label, range)) = browser
+        let Some((label, event)) = browser
             .timers
             .as_ref()
             .and_then(|picker| picker.journal_selection(visit, timer, &unit, trigger))
@@ -578,7 +607,7 @@ impl TerminalApp {
             LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
             name,
             label,
-            range,
+            event,
         );
     }
 
@@ -608,14 +637,58 @@ impl TerminalApp {
         source: LogSource,
         name: String,
         label: &'static str,
-        range: Option<LogRange>,
+        event: Option<LogEvent>,
     ) {
-        let mut journal = Browser::new(Kind::Systemd);
-        journal.direct = true;
-        journal.return_label = label;
-        journal.start_range = range;
-        journal.select_log(source, name);
+        let mut journal = Browser::direct_journal(source, name, label, event);
         journal.return_browser = self.health.inventory.take().map(Box::new);
         self.health.inventory = Some(journal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_completed_standalone_timer_list_changes_shells() {
+        let mut picker = Picker::new();
+        let old = picker.visit.clone();
+        picker.update(Action::Filter("cache".into()), false);
+        assert!(!picker.prepare_for_sibling());
+        let request = picker.next_request().unwrap();
+        assert!(!picker.prepare_for_sibling());
+        picker.finish(
+            &request,
+            Ok(Data::Timers(SystemdTimerList {
+                installed_complete: true,
+                rows: vec![SystemdTimer {
+                    name: "cache.timer".into(),
+                    listed_by_manager: true,
+                    installed: Some("enabled".into()),
+                    next: None,
+                    last: None,
+                    activates: vec![],
+                }],
+            })),
+        );
+        assert!(picker.prepare_for_sibling());
+        assert!(!Arc::ptr_eq(&old, &picker.visit));
+        assert!(picker.next_request().is_none());
+        assert_eq!(picker.query, "cache");
+        picker.update(Action::Inspect("cache.timer".into()), false);
+        assert!(!picker.prepare_for_sibling());
+        let details = picker.next_request().unwrap();
+        assert!(!picker.prepare_for_sibling());
+        picker.finish(&details, Err("read failed".into()));
+        assert!(!picker.prepare_for_sibling());
+        assert!(picker.close_details());
+        picker.refresh();
+        assert!(!picker.prepare_for_sibling());
+        let refresh = picker.next_request().unwrap();
+        picker.finish(&refresh, Err("refresh failed".into()));
+        assert!(!picker.prepare_for_sibling());
+        picker.clear_error();
+        picker.service = Some(ServiceUnit::parse_instance("cache.service").unwrap());
+        assert!(!picker.prepare_for_sibling());
     }
 }

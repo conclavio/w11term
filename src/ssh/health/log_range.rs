@@ -37,13 +37,34 @@ impl LogRange {
         (self.from, self.until)
     }
 
+    /// A positive elapsed duration shared by interactive and CLI log queries.
+    pub fn parse_duration(value: &str) -> Option<Duration> {
+        let (digits, unit) = value.split_at_checked(value.len().checked_sub(1)?)?;
+        let multiplier = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "d" => 86_400,
+            _ => return None,
+        };
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits
+            .parse::<i64>()
+            .ok()
+            .filter(|&amount| amount > 0)
+            .and_then(|amount| amount.checked_mul(multiplier))
+            .and_then(Duration::try_seconds)
+    }
+
     /// Center a five-minute journal window on the recorded sample's whole second.
     pub fn around_sample(time: DateTime<impl TimeZone>) -> Option<Self> {
         Self::centered_on(time, 300)
     }
 
     /// Use the sample's whole second. With odd widths, the extra second follows the midpoint.
-    pub(super) fn centered_on(time: DateTime<impl TimeZone>, seconds: u64) -> Option<Self> {
+    pub fn centered_on(time: DateTime<impl TimeZone>, seconds: u64) -> Option<Self> {
         let second = time.timestamp();
         if second < 0 {
             return None;
@@ -56,6 +77,17 @@ impl LogRange {
 
     pub fn overlaps(self, other: Self) -> bool {
         self.from < other.until && other.from < self.until
+    }
+
+    /// Move by the elapsed span in UTC, without repeating a boundary second.
+    pub fn previous_window(self) -> Option<Self> {
+        let from = self.from.checked_sub_signed(self.until - self.from)?;
+        Self::new(from, self.from).ok()
+    }
+
+    pub fn next_window(self) -> Option<Self> {
+        let until = self.until.checked_add_signed(self.until - self.from)?;
+        Self::new(self.until, until).ok()
     }
 
     /// Start at the whole second containing the supplied journal entry.
@@ -248,6 +280,46 @@ mod tests {
             }
         };
         assert_eq!(first_local_second(local, resolve), resolve(first).single());
+    }
+
+    #[test]
+    fn adjacent_windows_are_gapless_and_reversible_during_the_repeated_hour() {
+        let instant = |value| DateTime::parse_from_rfc3339(value).unwrap().to_utc();
+        let start = instant("2026-11-01T01:59:57-07:00");
+        let end = instant("2026-11-01T01:00:04-08:00");
+        let range = LogRange::new(start, end).unwrap();
+        let earlier = range.previous_window().unwrap();
+        let later = range.next_window().unwrap();
+        assert_eq!(earlier.bounds(), (start - Duration::seconds(7), start));
+        assert_eq!(later.bounds(), (end, end + Duration::seconds(7)));
+        assert!(!range.overlaps(earlier));
+        assert!(!range.overlaps(later));
+        assert_eq!(earlier.next_window(), Some(range));
+        assert_eq!(later.previous_window(), Some(range));
+        assert!(
+            earlier
+                .docker_options()
+                .ends_with("--until=2026-11-01T08:59:56.999999999Z")
+        );
+        assert!(later.journal_options().starts_with("--since=@1793523604 "));
+    }
+
+    #[test]
+    fn adjacent_windows_reject_partial_spans_at_both_calendar_limits() {
+        let epoch = DateTime::UNIX_EPOCH;
+        let end = DateTime::parse_from_rfc3339("9999-12-31T23:59:59Z")
+            .unwrap()
+            .to_utc();
+        let range =
+            LogRange::new(epoch + Duration::seconds(1), end - Duration::seconds(1)).unwrap();
+        assert!(range.previous_window().is_none());
+        assert!(range.next_window().is_none());
+        let initial = LogRange::new(epoch, epoch + Duration::seconds(1)).unwrap();
+        assert!(initial.previous_window().is_none());
+        assert_eq!(
+            initial.next_window().unwrap().previous_window(),
+            Some(initial)
+        );
     }
 
     #[test]

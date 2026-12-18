@@ -1,42 +1,26 @@
-//! Recognize only the exact paired checks built by the scratchpad. A single
-//! editable observation goes into the result, ahead of both original streams.
-use super::ReviewedCheck;
+pub(super) use triage_intervals::{CPU, DISK, INTERFACE, LOADAVG, MEMINFO, MEMORY, TCP};
+use w11term::ssh::triage_intervals;
 
-mod cpu;
-mod disk;
-mod memory;
-mod network;
-
-pub(super) const CPU: &str = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat";
-pub(super) const DISK: &str = "cat /proc/diskstats && sleep 2 && cat /proc/diskstats";
-pub(super) const MEMORY: &str = "grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat && sleep 2 && grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat";
-pub(super) const INTERFACE: &str = "cat /proc/net/dev && sleep 2 && cat /proc/net/dev";
-pub(super) const TCP: &str =
-    "grep '^Tcp:' /proc/net/snmp && sleep 2 && grep '^Tcp:' /proc/net/snmp";
-
-fn counter(value: &str) -> Option<u64> {
-    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value.parse().ok()
+pub(super) struct Observation {
+    pub text: String,
+    pub label: Option<String>,
 }
 
-pub(super) fn summarize(command: &str, check: &ReviewedCheck) -> Option<String> {
-    if check.exit_status != Some(0)
-        || check.partial
-        || check.stdout_truncated
-        || check.stderr_truncated
-        || !check.stderr.is_empty()
-        || !check.stdout.ends_with('\n')
-    {
-        return None;
+pub(super) fn summarize(command: &str, check: &super::ReviewedCheck) -> Option<Observation> {
+    if let Some(pressure) = triage_intervals::summarize_pressure(command, check) {
+        return Some(Observation {
+            text: format!("Local snapshot · {}", pressure.summary),
+            // The usual first-line preview would hide other resources in a block.
+            label: Some(format!("Pressure · {}", pressure.resources)),
+        });
     }
-    match command {
-        CPU => cpu::summarize(&check.stdout),
-        DISK => disk::summarize(&check.stdout),
-        MEMORY => memory::summarize(&check.stdout),
-        INTERFACE => network::interface(&check.stdout),
-        TCP => network::tcp(&check.stdout),
-        _ => None,
-    }
+    let text = if let Some((line, summary)) = triage_intervals::summarize_snapshot(command, check) {
+        format!("Local snapshot · {summary} (stdout line {line})")
+    } else {
+        format!(
+            "Local interval · {}",
+            triage_intervals::summarize(command, check)?
+        )
+    };
+    Some(Observation { text, label: None })
 }

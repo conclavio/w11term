@@ -412,7 +412,7 @@ function Test-NativeUsageRecording {
         $path = Join-Path $State 'docker-native-usage-recording.json'
         $null = Wait-Until 'enter the recording output filename' {
             [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
-                [FixtureDialog]::SetFilename($dialog, $path, 'docker-usage-recording.json')
+                [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'docker-usage-recording.json')
         }
         $null = Wait-Until 'confirm the recording save' { [FixtureDialog]::ClickButton($dialog, 1) }
         $null = Wait-Until 'the recording is written' { [IO.File]::Exists($path) }
@@ -461,13 +461,14 @@ function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 
     $range = "--since=$since --until=$until"
     $logTrace = Join-Path $fixture 'log-history-trace'
     $logMode = Join-Path $fixture 'log-history-mode'
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range))
+    $stamp = $at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $culture)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range, "$stamp recorded sample on stderr"))
     [IO.File]::WriteAllText($logTrace, '')
     [IO.File]::WriteAllText($logMode, 'command-window')
     try {
         Click-Docker "Logs around sample for $Name"
         $null = Wait-Until 'selected sample logs load from the captured full container ID' {
-            (Get-ContainerLog) -like '*command window docker stderr*'
+            (Get-ContainerLog) -like '*recorded sample on stderr*' -and (Find-Element 'Showing line 1')
         }
         $expected = "LC_ALL=C docker container logs --timestamps $range -- $Id"
         $requests = @(Read-LiveLogTrace $logTrace | ForEach-Object { $_.Split(' ', 2)[1] })
@@ -930,7 +931,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
                 $dialog = Wait-OwnedDialog 'Save SSH log comparison'
                 $null = Wait-Until 'enter the Docker peak event archive path' {
                     [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-                        [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+                        [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-log-comparison.w11log')
                 }
                 $null = Wait-Until 'save the Docker peak event archive' { [FixtureDialog]::ClickButton($dialog, 1) }
                 $null = Wait-Until 'the Docker peak comparison was archived' { [IO.File]::Exists($archive) }
@@ -1346,7 +1347,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'enter the partial Compose log snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $partialComposeLog) -or
-            [FixtureDialog]::SetFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the partial Compose log snapshot' {
         [FixtureDialog]::ClickButton($dialog, 1)
@@ -1445,7 +1446,7 @@ try {
     [IO.File]::WriteAllText($rankingMode, 'hold')
     $null = Wait-Until 'the usage snapshot filename is entered' {
         [FixtureDialog]::SetCommonDialogFilename($usageDialog, $usageFile) -or
-            [FixtureDialog]::SetFilename($usageDialog, $usageFile, 'docker-usage.json')
+            [FixtureDialog]::SetTimestampedFilename($usageDialog, $usageFile, 'docker-usage.json')
     }
     $null = Wait-Until 'confirm the usage snapshot save' { [FixtureDialog]::ClickButton($usageDialog, 1) }
     $null = Wait-Until 'the versioned usage snapshot is saved' { [IO.File]::Exists($usageFile) }
@@ -2046,7 +2047,8 @@ try {
     $dockerFrom = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
     $dockerUntil = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
     $peakTrace = Join-Path $fixture 'log-history-trace'
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil"))
+    $stamp = $at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil", "$stamp CPU peak on stderr"))
     [IO.File]::WriteAllText($peakTrace, '')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
     Click-Docker 'Logs around peak'
@@ -2054,7 +2056,7 @@ try {
     $null = Wait-Until 'memory is also available in the peak menu' { Find-Element 'Memory peak' $menu }
     Invoke-Button (Wait-Until 'the CPU peak log action' { Find-Element 'CPU peak' $menu })
     $null = Wait-Until 'the CPU peak opens the historical Docker logs' {
-        (Get-ContainerLog) -like '*command window docker stderr*'
+        (Get-ContainerLog) -like '*CPU peak on stderr*' -and (Find-Element 'Showing line 1')
     }
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
     $expected = "LC_ALL=C docker container logs --timestamps --since=$dockerFrom --until=$dockerUntil -- $id"

@@ -25,6 +25,7 @@ pub(in crate::app::openrouter_assistance) fn build(
     text.push_str("\nChecks and their outcomes\n");
     let mut streams = Vec::new();
     let mut excerpts = Vec::new();
+    let process_interval = report.process_interval();
     for (index, (probe, sample)) in report
         .target
         .probes
@@ -43,7 +44,7 @@ pub(in crate::app::openrouter_assistance) fn build(
                 } else {
                     2
                 };
-                let mut heading = format!("\n{} {name} excerpt\n", sample.id);
+                let mut heading = excerpt_heading(&sample.id, name, sample.fallback_source());
                 if output.at_byte_limit {
                     heading.push_str("[Capture byte limit reached]\n");
                 }
@@ -72,9 +73,12 @@ pub(in crate::app::openrouter_assistance) fn build(
         let exit = sample
             .exit_status
             .map_or_else(|| "unavailable".into(), |n| n.to_string());
+        let fallback = sample.fallback_source().map_or_else(String::new, |source| {
+            format!(" · stdout from {source} fallback")
+        });
         let _ = writeln!(
             text,
-            "{}: {} · {} · Exit {exit}{empty} · {}",
+            "{}: {} · {} · Exit {exit}{empty}{fallback} · {}",
             sample.id,
             field(&probe.command, 100),
             status_label(sample.status),
@@ -122,24 +126,34 @@ pub(in crate::app::openrouter_assistance) fn build(
         }
 
         let mut priority = Vec::new();
+        let mut header_rows = 4;
         if stream.stdout {
+            if stream.id == "pidstat" {
+                if let Some(interval) = &process_interval {
+                    // Only the first row supplies units. The busiest matched
+                    // processes can occur anywhere in the original PID order.
+                    header_rows = 1;
+                    priority.extend(interval.processes.iter().take(5).map(|row| row.line));
+                } else {
+                    let mut busy: Vec<_> =
+                        report.pidstat_rows().filter(|row| row.cpu > 0.0).collect();
+                    busy.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+                    priority.extend(busy.iter().take(8).map(|row| row.line));
+                }
+            }
             priority.extend(
                 report
                     .findings
                     .iter()
                     .filter(|f| f.sample_id == stream.id)
-                    .filter_map(|f| f.stdout_line),
+                    .flat_map(|f| f.evidence_lines()),
             );
-            if stream.id == "pidstat" {
-                let mut busy: Vec<_> = report.pidstat_rows().filter(|row| row.cpu > 0.0).collect();
-                busy.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-                priority.extend(busy.iter().take(8).map(|row| row.line));
-            }
         }
         append_rows(
             excerpt,
             if stream.stdout { stream.id } else { "stderr" },
             &stream.source,
+            header_rows,
             &priority,
             budget,
         );
@@ -174,7 +188,14 @@ fn cost(number: usize, body: usize) -> usize {
     number.ilog10() as usize + 1 + 3 + body
 }
 
-fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], budget: usize) {
+fn append_rows(
+    text: &mut String,
+    id: &str,
+    source: &str,
+    header_rows: usize,
+    priority: &[usize],
+    budget: usize,
+) {
     const OMITTED: &str = "[Some rows omitted]\n";
     const CLIPPED: &str = " […]";
     let mut rows: Vec<_> = numbered(source).collect();
@@ -191,7 +212,10 @@ fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], bu
             } else {
                 1
             }
-        } else if number <= 4 || (id == "top" && number <= 10) || (id == "iostat" && number <= 9) {
+        } else if number <= header_rows
+            || (id == "top" && number <= 10)
+            || (id == "iostat" && number <= 9)
+        {
             0
         } else if let Some(pos) = priority.iter().position(|&n| n == number) {
             1 + pos.min(20)
@@ -262,6 +286,72 @@ mod tests {
         limit: openrouter::InputLimit,
     ) -> String {
         build(report, selected, limit).0
+    }
+
+    #[test]
+    fn paired_counters_keep_the_failed_check_and_label_only_the_substitute_stream() {
+        let mut saved = serde_json::to_value(super::super::tests::report().as_ref()).unwrap();
+        saved["target"]["probes"][3]["fallback_source"] = "/proc/stat".into();
+        saved["collection"]["finished_unix_ms"] = 3000.into();
+        saved["collection"]["samples"][3] = serde_json::json!({
+            "id": "mpstat", "status": "missing", "exit_status": 127,
+            "started_unix_ms": 1000, "finished_unix_ms": 3000,
+            "fallback_source": "/proc/stat",
+            "stdout": {
+                "text": "cpu 1 0 0 1 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\ncpu 4 0 0 2 0 0 0 0 0 0\ncpu0 4 0 0 2 0 0 0 0 0 0\n",
+                "at_byte_limit": false
+            },
+            "stderr": {"text": "mpstat unavailable", "at_byte_limit": false}
+        });
+        let report: TriageReport = serde_json::from_value(saved.clone()).unwrap();
+        let full = preview(&report, Some(3), openrouter::InputLimit::CHOICES[0]);
+        let selected = excerpt(&report, 3, Some(Focus::Stdout(3)), 4096).unwrap();
+        assert!(full.contains("Utility missing · Exit 127 · stdout from /proc/stat fallback"));
+        for text in [full, selected] {
+            assert!(text.contains("mpstat stdout excerpt\n[Fallback stdout · Two /proc/stat snapshots about 2 seconds apart]\n1: cpu 1"));
+            assert!(text.contains("3: cpu 4"));
+            assert!(text.contains("mpstat stderr excerpt\n1: mpstat unavailable"));
+        }
+
+        // A plan can support fallback reads without producing substitute data.
+        saved["collection"]["samples"][3]["fallback_source"] = serde_json::Value::Null;
+        let original: TriageReport = serde_json::from_value(saved).unwrap();
+        let text = preview(&original, Some(3), openrouter::InputLimit::default());
+        assert!(!text.contains("/proc/stat"));
+        assert!(text.contains("mpstat stdout excerpt\n1: cpu 1"));
+    }
+
+    #[test]
+    fn shortened_process_interval_keeps_units_and_the_late_busy_row() {
+        let mut saved = serde_json::to_value(super::super::tests::report().as_ref()).unwrap();
+        let mut output = String::from("proc-cpu-v1\t100\t310.00\t312.00\t420\n");
+        for pid in 100..500 {
+            let _ = writeln!(output, "{pid}\t123\t0\t0\t1\t0\thelper");
+        }
+        output.push_str("77\t2000\t80\t10\t300\t40\trender worker\n");
+        saved["target"]["probes"][4]["fallback_source"] = "/proc/PID/stat".into();
+        saved["collection"]["finished_unix_ms"] = 3000.into();
+        saved["collection"]["samples"][4] = serde_json::json!({
+            "id": "pidstat", "status": "missing", "exit_status": 127,
+            "started_unix_ms": 1000, "finished_unix_ms": 3000,
+            "fallback_source": "/proc/PID/stat",
+            "stdout": {"text": output, "at_byte_limit": false},
+            "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
+        });
+        let report: TriageReport = serde_json::from_value(saved).unwrap();
+        let small = openrouter::InputLimit::CHOICES[0];
+        let (draft, full) = build(&report, Some(2), small);
+        assert!(draft.len() <= small.bytes() && full > small.bytes());
+        assert!(draft.contains("Utility missing · Exit 127 · stdout from /proc/PID/stat fallback"));
+        assert!(draft.contains("pidstat stderr excerpt\n1: pidstat unavailable"));
+        let (_, rows) = draft.split_once("pidstat stdout excerpt\n").unwrap();
+        let (rows, _) = rows.split_once("\npidstat stderr excerpt").unwrap();
+        assert!(rows.contains("ticks/s"));
+        assert!(rows.contains("1: proc-cpu-v1\t100\t310.00\t312.00\t420"));
+        assert!(rows.contains("402: 77\t2000\t80\t10\t300\t40\trender worker"));
+        assert!(rows.contains("[Some rows omitted]"));
+        let complete = preview(&report, None, openrouter::InputLimit::default());
+        assert_eq!(full, complete.len());
     }
 
     #[test]

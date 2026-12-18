@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/service-details.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -18,7 +19,7 @@ function Click-Service([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll -HalfPage }
         else { $item }
     })
 }
@@ -38,12 +39,24 @@ function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
         $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
 }
 
-function Get-ServiceDetails([string]$Section, [string]$Scope = 'systemd') {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "$Scope-details-$Section")
-    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
-    if ($element) { $element.Current.Name }
+function Close-ServiceFiles {
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the inspected worker service' {
+        $runtime = Get-ServiceDetails 'runtime'
+        !(Find-Element 'Close files' $button) -and
+            (Find-Element "Canonical unit${dot}worker@canonical.service") -and
+            $runtime -and $runtime.Contains("Main PID${dot}42")
+    }
+}
+
+function Close-TimerFiles {
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the inspected cache refresh schedule' {
+        $schedule = Get-ServiceDetails 'schedule' 'timer'
+        !(Find-Element 'Close files' $button) -and
+            (Find-Element 'Refresh cache from the timer') -and
+            $schedule -and $schedule.Contains("OnBootSec${dot}5min")
+    }
 }
 
 function Get-JournalSelection([string]$Name) {
@@ -67,7 +80,7 @@ function Save-FixtureJournal([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'choose the filtered journal snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the filtered snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the filtered snapshot was written' { [IO.File]::Exists($Path) }
@@ -278,7 +291,8 @@ try {
     $triggerBounds = "From $triggerFrom${dot}Before $triggerBefore"
     Click-Service 'Journal around last trigger for cache.service'
     $null = Wait-Until 'the timer action opens its service journal at the exact Windows-local range' {
-        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger') -and
+            (Find-Element 'Showing line 1') -and (Find-Element '4 s after event')
     }
     Assert-LiveShell 'shell-during-timer-trigger-journal/'
     Click-Service 'Back to timer details'
@@ -307,7 +321,8 @@ try {
     $null = Wait-Until 'the service timer opens the schedule inspector' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Journal around last trigger for cache.service'
     $null = Wait-Until 'the service-scoped timer links to the same bounded journal' {
-        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger') -and
+            (Find-Element 'Showing line 1') -and (Find-Element '4 s after event')
     }
     Click-Service 'Back to timer details'
     $null = Wait-Until 'Back restores the scoped timer inspector after the trigger journal' {
@@ -409,7 +424,8 @@ try {
             (Find-Element '/usr/bin/service-worker') -and
             (Find-Element 'Profile this process' $button) -and
             !(Find-Element 'Open process service journal' $button) -and
-            (Find-Element '["service-worker", "--label", "two words"]') -and
+            (Find-Element 'service-worker') -and (Find-Element '--label') -and
+            (Find-Element 'two words') -and (Find-Element 'Copy argument 2' $button) -and
             (Find-Element 'Open working directory in Files' $button)
     }
     $null = Assert-ProcessToolRow
@@ -582,11 +598,11 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'choose the service run comparison archive path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-log-comparison.w11log')
     }
     $null = Wait-Until 'save the service run comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the service run comparison archive is written' { [IO.File]::Exists($archive) }
-    Click-Service 'Back to service runs'
+    Click-Service 'Go back in active view'
     $null = Wait-Until 'the selected run order survives returning from the comparison' {
         (Get-JournalSelection 'Before service run') -ceq $latestChoice -and
             (Get-JournalSelection 'After service run') -ceq $olderChoice -and
@@ -713,12 +729,7 @@ try {
     $null = Wait-Until 'the unit file stays selected in its containing folder' {
         (Find-Element "worker's unit.service") -and (Find-Element "/etc/systemd/service units")
     }
-    Click-Service 'Close files'
-    $null = Wait-Until 'Files returns to the terminal' { !(Find-Element 'Close files' $button) }
-    [IO.File]::WriteAllText($mode, 'ok')
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
-    Click-Service 'Systemd services'
-    Click-Service 'Inspect service worker@demo.service'
+    Close-ServiceFiles
     $overridePath = "/etc/systemd/service units/worker overrides.d/90-operator's override.conf"
     $override = Get-NativeMenuAction 'Drop-ins' $overridePath
     # Keep the picker open across a Health polling interval before choosing.
@@ -733,11 +744,7 @@ try {
     Assert-LiveShell 'shell-after-drop-in-preview/'
     Click-Service 'Close preview'
     $null = Wait-Until 'the drop-in preview closes' { !(Find-Element 'Close preview' $button) }
-    Click-Service 'Close files'
-    $null = Wait-Until 'Files returns to the terminal again' { !(Find-Element 'Close files' $button) }
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
-    Click-Service 'Systemd services'
-    Click-Service 'Inspect service worker@demo.service'
+    Close-ServiceFiles
     Click-Service 'Inspect main process'
     Click-Service 'Open working directory in Files'
     $null = Wait-Until 'the verified service process opens its literal directory in Files' {
@@ -746,16 +753,19 @@ try {
     }
     Assert-LiveShell 'shell-after-service-process-directory/'
     Click-Service 'Close files'
-    $null = Wait-Until 'close the service process folder' { !(Find-Element 'Close files' $button) }
+    $null = Wait-Until 'Files returns to the verified service process' {
+        !(Find-Element 'Close files' $button) -and (Find-Element "Main PID${dot}42") -and
+            (Find-Element '/usr/bin/service-worker') -and (Find-Element 'Back to service details' $button)
+    }
+    Click-Service 'Back to service details'
+    Click-Service 'Back to services'
+    $null = Wait-Until 'all three Files visits preserve the original service filter' {
+        (Find-Element '1 of 4 services') -and (Find-Element 'Inspect service worker@demo.service' $button)
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
-    function Open-CacheTimerInspection {
-        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
-        Click-Service 'Systemd services'
-        Click-Service 'Timers'
-        Click-Service 'Inspect timer cache-refresh.timer'
-    }
-    Open-CacheTimerInspection
+    Click-Service 'Timers'
+    Click-Service 'Inspect timer cache-refresh.timer'
     Click-Service 'Open unit file in Files'
     $null = Wait-Until 'the timer unit opens in the original SSH pane as a read-only preview' {
         $field = Find-Element 'File contents'
@@ -768,11 +778,9 @@ try {
     $null = Wait-Until 'closing the timer preview leaves the containing folder visible' {
         (Find-Element 'cache-refresh.timer') -and (Find-Element '/etc/systemd/system')
     }
-    Click-Service 'Close files'
-    $null = Wait-Until 'close the timer configuration folder' { !(Find-Element 'Close files' $button) }
-    Open-CacheTimerInspection
+    Close-TimerFiles
     $timerOverride = "/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf"
-    Invoke-Button (Get-ScrollableMenuAction 'Drop-ins' $timerOverride -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Drop-ins' $timerOverride -VisibleItem -HalfPage)
     $null = Wait-Until 'the chosen timer drop-in opens with its exact contents' {
         $field = Find-Element 'File contents'
         if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
@@ -782,9 +790,7 @@ try {
     Assert-LiveShell 'shell-after-timer-drop-in-preview/'
     Click-Service 'Close preview'
     $null = Wait-Until 'close the timer drop-in preview' { !(Find-Element 'Close preview' $button) }
-    Click-Service 'Close files'
-    $null = Wait-Until 'close the timer drop-in folder' { !(Find-Element 'Close files' $button) }
-    Open-CacheTimerInspection
+    Close-TimerFiles
 
     $ssh = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
     $endpoint = "$($ssh.user)@$($ssh.host):$($ssh.port)"

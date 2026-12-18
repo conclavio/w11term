@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) {
@@ -83,7 +84,7 @@ function Find-LogExportStatus {
 
 function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Suggested) {
     $null = Wait-Until 'choose the log export destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, $Suggested)
+        [FixtureDialog]::SetTimestampedFilename($Dialog, $Path, $Suggested)
     }
     $null = Wait-Until 'accept the log export destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $notice = @{ Text = '' }
@@ -244,10 +245,10 @@ try {
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'
-    Click 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'go back to the original timestamp jump' { Find-Element 'Showing line 9999' }
     Wait-Log 'late marker'
-    Click 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'go forward to the exact line selection' { Find-Element 'Showing line 5000' }
     Go-ToLine 10001
     $null = Wait-Until 'a line outside the capture reports the available numbers' {
@@ -498,7 +499,7 @@ try {
     }
     Click 'Previous match'
     $null = Wait-Until 'navigate away from the long entry' { Find-Element 'Match on line 1' }
-    Click 'Back in log'
+    Send-NavigationButton Back
     Wait-Log 'same size late marker'
     $null = Wait-Until 'restore the search hit and its context' { Find-Element 'Match on line 2' }
     Click 'Forward in log'
@@ -506,10 +507,37 @@ try {
     Click 'Next match'
     Wait-Log 'same size late marker'
     Click 'Show matches'
+    $null = Wait-Until 'match list has its own navigation' { Find-Element 'Open matching line 2' $button }
+    Send-NavigationButton Back
+    Send-NavigationButton Forward
     Click 'Open matching line 2'
     Wait-Log 'same size late marker'
-    Click 'Close log'
-    $null = Wait-Until 'return to file list' { Find-Element 'server.log' $button }
+    Click 'Move to window'
+    $reader = Wait-LogSnapshot 'server.log' 'same size late marker'
+    try {
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+        $null = Wait-Until 'move returns the original window to the file list' {
+            (Find-Element 'server.log' $button) -and !(Find-Element 'Close log' $button)
+        }
+        $null = Wait-Until 'the detached log retains the active search and late selection' {
+            $filter = Find-ReaderItem 'Filter log snapshot'
+            $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq 'SAME SIZE' -and
+                (Find-ReaderItem "Match 2 of 2${dot}Line 2") -and !(Find-ReaderItem 'Follow sidebar')
+        }
+        # Changing the fixture must not change either the retained bytes or the hit index.
+        [IO.File]::WriteAllText($disk, "new generation after detaching`n", $utf8)
+        Invoke-Button (Find-ReaderItem 'Previous match')
+        $null = Wait-Until 'detached navigation still reads the old file after replacement' {
+            (Find-ReaderItem "Match 1 of 2${dot}Line 1") -and
+                (Read-DisplayedHealthLog $readerWindow) -like '*same size after rotation*'
+        }
+        Invoke-Button (Find-ReaderItem 'Next match')
+        $null = Wait-Until 'later text on the original line still matches' {
+            (Read-DisplayedHealthLog $readerWindow) -like '*same size late marker*'
+        }
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
     Click 'Close files'
     $null = Wait-Until 'close the file drawer before opening a log by path' { !(Find-Element 'Close files' $button) }
     $direct = 'night shift [1].log'

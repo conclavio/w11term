@@ -1,0 +1,288 @@
+# Collect and compare Linux performance reports
+
+[CLI reference](../../CONTROL.md) · [Guides](../README.md) · [w11term](../../README.md)
+
+- [Collect Linux performance triage](#collect-linux-performance-triage)
+- [Compare two reports](#compare-two-reports)
+- [Check regression budgets](#check-regression-budgets)
+- [Search a Linux performance report](#search-a-linux-performance-report)
+- [Collect Linux triage across SSH panes](#collect-linux-triage-across-ssh-panes)
+  - [Compare saved batches from a script](#compare-saved-batches-from-a-script)
+  - [Check fleet regression budgets](#check-fleet-regression-budgets)
+
+## Collect Linux performance triage
+
+If you switch panes during review, **Return to source pane** takes you back to the SSH session selected for this run. It keeps the stream limit and any comparison baseline. If you started from SSH Health, **Back** on the original pane restores your graphs and expanded sections. Collection still requires **Run triage** or **Run and compare**. If the original session ended, start a new review.
+
+In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.
+
+From an open report, focus a connected SSH pane for the same verified endpoint and choose **Repeat and compare**. Review the baseline, verified endpoint, and current collection commands, then choose **Run and compare**. The open report is **Before** and the new capture is **After**. Running on a different connection requires a fresh review. **Cancel repeat** returns to the baseline, and **Stop and keep report** compares the partial capture with its coverage shown. Choose **Save bundle…** to keep both runs in one file.
+
+Findings summarize observed CPU activity and runnable tasks, available memory and swapping, disk activity and queueing, network traffic and TCP errors, and kernel-log evidence. Peaks use the collected interval rows and exclude the first vmstat row and sar averages. Missing or denied samples appear under their resource. The same findings are saved in the JSON report and can be derived when opening an earlier capture. [Linux performance checklist](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf) · [iostat metrics](https://github.com/sysstat/sysstat/blob/master/man/iostat.in) · [sar metrics](https://github.com/sysstat/sysstat/blob/master/man/sar.in)
+
+In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
+
+**Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty.
+
+On the original SSH connection, select the process row to profile CPU, the information icon to [inspect the live process in SSH Health](../guide/processes.md), or the trace icon to review a syscall capture. Before inspection, w11term checks that the name matches and the process was already running when triage began. It also checks the recorded start time when available. If the process has exited or its identity cannot be verified, the report stays open.
+
+Choose **Back to Linux triage** in the inspector to return to the same report and sample without repeating the checks. In a saved report, selecting a process opens its recorded evidence. Live actions are unavailable.
+
+If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
+
+### When a Linux utility is missing
+
+If a command is absent, triage can still read the corresponding Linux kernel data. Select the **/proc** finding to inspect the original rows and the missing-command error.
+
+For a missing `uptime`, one `/proc/loadavg` snapshot gives the 1-, 5- and 15-minute load averages. It cannot supply time since boot or the number of logged-in users. For a missing `free`, one `/proc/meminfo` snapshot shows available and total memory and, when reported, swap usage. The finding uses `MemAvailable`. If that field is absent, inspect the raw counters directly. The analysis draft identifies single snapshots separately from interval readings.
+
+For the checks below, the collector reads counters twice, about two seconds apart. The reads share the check’s output limit.
+
+| Missing check | Counter source | What the pair shows |
+| --- | --- | --- |
+| `mpstat` | `/proc/stat` | CPU busy time, I/O wait and steal time |
+| `pidstat` | `/proc/PID/stat` | CPU usage by process over one measured interval |
+| `vmstat` | `/proc/vmstat` | Paging, swap activity and major faults |
+| `iostat` | `/proc/diskstats` | Activity on the busiest observed device |
+| `sar -n DEV` | `/proc/net/dev` | Bytes received and sent, errors and drops on the busiest non-loopback interface |
+| `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
+
+The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
+
+The `/proc/net/dev` finding matches interfaces by name across readings and cites both rows. A live report can [prepare a packet capture](../guide/health.md) for the interface with the largest positive increase in combined RX and TX bytes, excluding `lo`. These byte counts do not supply the KiB/s rates used by interface comparisons and budgets.
+
+For **Interval CPU**, 100% represents one logical CPU. A multithreaded process can exceed 100%. The collector matches the PID, kernel start time and process name across both reads. It skips processes that exit, change identity, lose counter values or cannot be read. The scan requires `awk`, `getconf` and at most 4,096 visible process entries. A report with no valid matches or a full output buffer falls back to the existing `top` snapshot when available. The process comparison and budgets still require `pidstat` for UID and interval data.
+
+The `proc-cpu-v1` header in the saved stdout gives ticks per second, the start and end uptime in seconds, and the count of matched processes including idle ones. Each active row records PID, start ticks, user and system ticks before and after, and the process name. The collector omits command arguments. Profile review and syscall trace selection check the recorded start time to catch PID reuse.
+
+In a live report, select a missing utility and choose **Check installation options**. w11term checks the original SSH connection on demand and offers a command for just that package when it recognizes the distribution. Shells sharing the connection can see the results and use **Check again** to refresh availability without changing the recorded samples. Reopened files and separate logins have no installation action.
+
+Choose **Insert** to [place the command at the selected shell’s prompt](diagnostics.md#check-diagnostic-tools) for review or use the copy icon. The command result stays with that shell.
+
+To inspect, trace or profile a process after switching panes, choose **Return to source pane** above the report. This selects the original SSH shell and keeps the report and selected sample in place. If the shell closed or reconnected, the report stays readable. Run a new collection to use live process actions on a new connection.
+
+## Compare two reports
+
+Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
+
+For a kernel counter change, **Before** and **After** identify the reports. Inside each report, **Reading 1** and **Reading 2** show the source lines used to calculate the change during that capture. For example, the two `/proc/diskstats` lines follow the same device even when the kernel lists devices in a different order. Swapping reports keeps each pair in capture order. The comparison review draft includes the selected pairs and leaves out unrelated rows. A side without a matching pair is marked as missing.
+
+Linux triage shows collection and probe times in the viewing machine’s Windows time zone. **Windows local timestamps** also converts dated `dmesg` messages and clock times in `uptime`, `top`, `mpstat`, `pidstat`, and `sar` output when the date is known. Clear the checkbox to see the original probe output. Text comparison exports show local collection times and recognized observation times alongside the original, numbered evidence. Saved reports and JSON exports retain the recorded Unix times and source text. [dmesg timestamp formats](https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.1/sys-utils/dmesg.1.adoc)
+
+Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
+
+Choose the inspect icon beside a reading in either column to see that report’s original output with numbered lines. The header identifies the side, check and line. Use the up and down arrows to move through the captured stream. Both the toolbar Back arrow and **Back to triage comparison** return to the selected change with the filter and report order intact. Inspecting adjacent lines leaves them out of the selected reading sent for review.
+
+Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or displayed value. All words must match somewhere in the row, regardless of case or word order. **Changes only** keeps summary changes, one-sided observations, and paired observations with a reported delta. The selection stays in place while it still matches. Swapping reports keeps the filters. Text and JSON exports use the matching rows and include their source probe output. Use `--query TEXT` and `--changes-only` for the same filters in `compare-linux-triage`.
+
+When more than 50 rows match, use the arrows above the list to page through them. Changing pages selects the first row on the new page. Following a citation opens the page containing its source. Search and export cover all matching rows. The analysis preview starts with the selected row and can include matches from other pages within the preview limit.
+
+Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, and average latency for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
+
+Choose **Network interfaces** to compare peak receive, transmit, and combined traffic for each interface in `sar -n DEV`. Combined traffic uses receive and transmit from the same interval. The comparison uses interval rows and skips the summary averages. Unchanged and one-sided interface measurements remain available with their original rows. Numeric deltas require the same recorded endpoint, interface name, sampling recipe, and complete probes. Use `compare-linux-triage BEFORE AFTER --scope interfaces` for the same report offline. Each JSON row has an `interface` object with the name, metric, and comparability.
+
+Choose **Logical CPUs** to compare peak busy time, I/O wait, and steal time for each logical CPU in `mpstat -P ALL`. Busy time is 100% minus idle, I/O wait, and steal time in the same interval. Each peak links to the row where it occurred. The comparison skips aggregate and average rows. Numeric deltas require the same recorded endpoint, logical CPU number, sampling recipe, and complete probes. Use `compare-linux-triage BEFORE AFTER --scope cpus` for the same report offline. Each JSON row has a `cpu` object with the numeric ID, metric, and comparability. [mpstat manual](https://github.com/sysstat/sysstat/blob/master/man/mpstat.1)
+
+Choose **Processes** to compare the highest interval CPU usage for each recorded command name and numeric UID in `pidstat`. Each peak belongs to a single process instance and can exceed 100% when it uses multiple CPUs. The list starts with the highest observed peaks, and each side shows the contributing PID and source row. Numeric deltas require both observations, the same recorded endpoint and sampling recipe, and complete `pidstat` probes. One-sided observations remain available. Use `compare-linux-triage BEFORE AFTER --scope processes` for text or JSON. JSON includes `process.command`, `process.uid`, `process.comparable`, and the observed `pid` on each side. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.1)
+
+Expand **Process CPU by interval** for the selected process to see the busiest instance in each interval that recorded it. Each side shows how many reported intervals contain that process, flags incomplete probes, and keeps the contributing PID and exact source line. Skipped interval numbers indicate that the process was unobserved in those `pidstat` intervals. Use **Windows local timestamps** to switch the displayed clock. Text exports include the interval readings and source line numbers. JSON adds `intervals` to each process side with coverage, recorded clocks, and original evidence.
+
+The two CPU charts share a scale and align by reported interval number. Each bar shows the CPU reading for its interval, with a bottom marker for a measured zero. Hover over an empty column to see whether the process was unobserved or the capture had already ended. Dense captures group adjacent intervals and show the peak of each group, with the exact readings underneath.
+
+Use the interval picker beneath the charts to highlight the same reported interval on both sides and show its exact readings or explain missing data. In a dense chart, the highlight marks the group that contains that interval. The selected interval stays in place when you swap reports. Choose **All intervals** to see every reading again.
+
+Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
+
+Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` file. It embeds both reports in the displayed order and restores the comparison scope, search, and **Changes only** setting. Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
+
+Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.
+
+For findings calculated from two kernel readings, `changes[].before.evidence_pairs` and `changes[].after.evidence_pairs` each list the matching rows available on that side. Each pair has `first` and `second` objects with `stdout_line` (one-based) and `text`. The array is omitted when there are no pairs. The existing single-line `evidence` field retains its original meaning. Text exports cite the paired line numbers above the numbered output.
+
+```powershell
+$comparison = & $ctl compare-linux-triage '.\before.json' '.\after.json' | ConvertFrom-Json
+$comparison.changes
+& $ctl compare-linux-triage '.\before.json' '.\after.json' --format text --output-file '.\comparison.txt'
+```
+
+With `--output-file`, the command saves a new file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr. The command requires no GUI or SSH connection.
+
+## Check regression budgets
+
+Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
+
+- `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
+- `--max-process-cpu-increase-pp UID:COMMAND=N` limits the increase in peak CPU for a recorded command and numeric UID, in percentage points.
+- `--max-logical-cpu-busy-increase-pp CPU=N`, `--max-logical-cpu-io-wait-increase-pp CPU=N`, and `--max-logical-cpu-steal-increase-pp CPU=N` limit changes in the corresponding peak for one numeric logical CPU ID, in percentage points.
+- `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
+- `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
+- `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-interface-receive-increase-kib-per-second INTERFACE=N`, `--max-interface-transmit-increase-kib-per-second INTERFACE=N`, and `--max-interface-traffic-increase-kib-per-second INTERFACE=N` limit increases in peak receive, transmit, and combined traffic for a named interface, in KiB/s.
+- `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
+
+```powershell
+& $ctl check-linux-triage '.\before.json' '.\after.json' --max-cpu-busy-increase-pp 10 --max-available-memory-drop-mib 256 --max-tcp-retransmits-increase-per-second 0.25 --output-file '.\triage-check.json'
+```
+
+Limits accept up to two decimal places. The check rounds readings to hundredths before calculating the signed delta. A change in the opposite direction counts as zero against the limit. Each JSON result records the before and after readings and their source lines, the signed delta, the value checked against the limit, and any reason it was inconclusive.
+
+The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
+
+For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+
+For example, `--max-logical-cpu-busy-increase-pp 2=10 --max-logical-cpu-io-wait-increase-pp 2=2.5` checks CPU 2 using the same `mpstat` peaks as the **Logical CPUs** view. Repeat a flag to check another CPU. If a complete probe omits a selected CPU on either side, the result is inconclusive with `cpu_not_observed`. Each result includes the numeric `cpu` and the available source rows.
+
+For example, `--max-interface-traffic-increase-kib-per-second eth0=128` checks the peak combined rate on `eth0`. Each combined rate adds receive and transmit from the same `sar -n DEV` interval. Repeat a flag to check another interface. If a complete probe has no row for the selected interface on either side, the result is inconclusive with `interface_not_observed`. Each result includes the interface name and available source rows.
+
+For example, `--max-process-cpu-increase-pp '1000:render worker=25'` checks the busiest observed process named `render worker` under UID 1000 in each capture. Use the exact command name from the **Processes** view. The two peaks may come from different PIDs, and the limit can exceed 100 percentage points for a multicore workload. If a complete `pidstat` probe has no matching process on either side, the result is inconclusive with `process_not_observed`. Each available reading includes its PID and original sample row.
+
+Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for review and reuse. Pass the file with `--settings-file` in place of the inline limit flags. Supply the Before and After report paths on each run. Saving settings without `--output-file` prints the JSON.
+
+```powershell
+& $ctl save-linux-triage-budget-settings --max-cpu-busy-increase-pp 10 --max-available-memory-drop-mib 256 --output-file '.\triage-budgets.json'
+& $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
+```
+
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+
+Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
+
+```powershell
+$plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane --stream-kib 64 | ConvertFrom-Json).result.plan
+$plan
+& $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --stream-kib ($plan.max_bytes_per_stream / 1024) --output-file '.\linux-triage.json'
+$report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
+$report.collection.samples | Select-Object id, status, exit_status, fallback_source
+```
+
+In a preview, `plan.probes[].fallback_source` identifies a possible kernel data source. In a saved report, `collection.samples[].fallback_source` is present only when all required reads succeeded. The sample retains `status: "missing"`, `exit_status: 127` and the original stderr. Its stdout contains the single snapshot or paired counters. Older reports without these optional fields still open.
+
+Use the same `--stream-kib` value on both commands. A preview makes no change to the pane. Each invocation defaults to 16 KiB. The supported values are `16`, `64` and `256`. The named pipe accepts the optional integer `stream_kib` on `linux-triage` and returns the plan's `max_bytes_per_stream` in bytes. Larger captures require a GUI version that supports this option.
+
+In the app, each new single-host review, including **Repeat and compare**, starts at **256 KiB** so a large process list has room to finish. Choose **16 KiB** or **64 KiB** before running to reduce the allowance for this capture. Each check has separate limits for standard output and standard error. Across all ten checks the maximum is 5 MiB at the default, 320 KiB at 16 KiB, or 1,280 KiB at 64 KiB. Fleet runs use 16 KiB per stream.
+
+When the initial draft needs shorter excerpts, a local hint gives the smallest **Input limit for this analysis** that can fit all captured nonblank rows, including line numbers and escaped text. If even 1024 KiB would be too small, the hint says so. A separate notice lists streams that reached the SSH capture limit. These hints stay outside the editable text and the provider request.
+
+The analysis input limit controls how much captured text fits in the draft. Raising it can include more of the recorded output. If a check reached its capture limit, only a fresh reading can supply missing data.
+
+Long samples have previous and next arrows above each stream. Each page displays up to 150 lines or 16 KiB of captured text. Switching samples starts at the first page. Saving a report, comparing captures and preparing an analysis all use the underlying sample, independent of the page on screen.
+
+The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
+
+## Search a Linux performance report
+
+In a live or reopened report, choose **Find in triage report** beside **Triage samples**. Type part of a process name, PID or message. The arrows move through matching lines across all checks and wrap at each end. Each match shows its check, stream and original line number. The sample and page change automatically. The highlighted excerpt uses original output, even when the surrounding sample shows local timestamps.
+
+With the search field focused, use **Enter** for the next matching line and **Shift+Enter** for the previous one. The terminal’s next and previous match shortcuts also work here, including remapped shortcuts. The defaults are **F3** and **Shift+F3**. Press **Esc** to close search and keep the current page.
+
+While searching, narrow **All checks** to one check such as **pidstat** and **All output** to **stdout** or **stderr**. Both filters apply together and remain in place as you edit the query or inspect a result. Closing search resets them.
+
+Choose **Inspect triage match** beside a result to see the numbered line and up to two neighbors on each side. The preview keeps even a late match on a long row in view. Step through that stream with the arrows. **Back to triage search** returns to your query, match number and original page.
+
+Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
+
+After a reply about this report, use the paperclip beside the match count to attach just the highlighted excerpt to your follow-up. The paperclip beside **Triage samples** still attaches a broader sample. The shorter attachment includes the check, status, stream, original line number and displayed text. Changing the search leaves your draft intact. Edit or redact it before reviewing and sending. The conversation can still include evidence shared in previous requests.
+
+To start a new analysis with only the rows in the inspection view, choose **Review visible triage lines**. The editable draft includes the numbered excerpt and its check, stream and status. Changing the input limit cannot expand the excerpt into a full report. Add your question and review the text before sending. After a reply, use the paperclip to add another excerpt.
+
+For more context, choose **Inspect triage match**. In that view the paperclip attaches just the numbered rows on screen, including up to two lines on each side of the active row from that stream. Long rows keep the same visible excerpts. Moving to another row or going back leaves the staged text unchanged. The original local output may include values redacted from an earlier request. Check the new attachment before sending.
+
+Use `search-linux-triage` to search the captured output of all ten checks on Windows, with the GUI closed and no SSH connection. The search treats the query as literal text, ignores case and uses the original timestamps. Supply one nonblank line of up to 256 UTF-8 bytes. Each matching line appears once, in check order with standard output before standard error.
+
+```powershell
+$found = & $ctl search-linux-triage .\linux-triage.json --query 'permission denied' | ConvertFrom-Json
+$found.rows | Format-Table id, stream, line, excerpt, at_byte_limit
+```
+
+The JSON object contains `version`, `total`, `offset`, `limit` and `rows`. Use `--offset` to skip matching lines and `--limit` to request 1–500 rows at a time. The defaults are 0 and 50. An empty page succeeds. Line numbers start at 1 in each stream. Long lines show an excerpt around the first match. An ellipsis marks omitted text. Check `at_byte_limit` before assuming the whole stream was captured. Excerpts can contain private data.
+
+To narrow a search to one check or stream, use `--check ID` or `--stream stdout|stderr`. Both filters apply before counting and paging. Use `--query=TEXT` when the text begins with two dashes.
+
+```powershell
+& $ctl search-linux-triage .\linux-triage.json --check pidstat --stream stdout --query=--config
+```
+
+Open a specific match in its own Windows viewer using the same file. This reads the local report without starting a shell or reconnecting to the host.
+
+```powershell
+$row = $found.rows | Select-Object -First 1
+if ($row) {
+    .\w11term.exe --open-triage-report .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+Use `--check` alone to select an entire check. Adding `--line` highlights a one-based source line with its neighboring rows. The default stream is `stdout`. Use **Back to triage report** to return to the page containing that line. An absent line produces an error. These positions refer to the file as it exists when opened, so use the same unmodified report that you searched.
+
+In the source viewer, use **Previous source line** and **Next source line** to step through the same stream, including from a model citation. **Back to triage report** opens the page containing the selected row. The five-line preview shortens rows longer than 2,048 characters. The report retains all captured text.
+
+To show the match in a running window, pass the same fields to `open-diagnostic`. Use a window ID from `list-windows`.
+
+```powershell
+if ($row) {
+    & $ctl --pid 12345 open-diagnostic --window 1 --kind triage-report --file .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+The reply confirms the check, and includes the stream and line when a specific row was requested. An out-of-range line fails before replacing the report. The named pipe accepts `check`, `stream` and `line` on a single `triage-report` artifact.
+
+## Collect Linux triage across SSH panes
+
+In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.
+
+Use `preview-linux-triage` on each of two to four authenticated SSH panes to review the endpoint and get its connection generation. Pass each selection as `--target PANE:GENERATION` and choose a new local directory under an existing parent.
+
+```powershell
+$first = (& $ctl --pid 12345 preview-linux-triage --pane 3 | ConvertFrom-Json).result.plan
+$second = (& $ctl --pid 12345 preview-linux-triage --pane 11 | ConvertFrom-Json).result.plan
+& $ctl --pid 12345 linux-triage-many --target "3:$($first.connection_generation)" `
+    --target "11:$($second.connection_generation)" --output-directory '.\fleet-triage'
+```
+
+Every selection must still match its reviewed generation and represent a distinct SSH endpoint. w11term checks the selections and destination before starting the collectors. Each collector runs the existing read-only probes on a separate SSH channel. The interactive shells and window focus stay available during collection.
+
+The new directory contains `summary.json` and a standard Linux triage report for each successful target, named by selection order as `host-01.json`, `host-02.json`, and so on. A failed target has an error in the summary and leaves a gap in the report numbering. A collected report can include individual probe failures, such as permission denied reading the kernel log.
+
+Keep the summary and its reports together in a local Windows folder. Opening a sibling report from the batch requires a regular file with no symbolic links or junctions in its path. The saved batch summary remains available when a report is missing.
+
+In **Diagnostics → Open saved diagnostic**, choose `summary.json` to see every target in selection order. Choose **Open report** beside a collected host, then **Back** to return to the batch. Keep the report files beside the summary when moving the batch. A missing or mismatched report shows an error while the remaining rows stay available. The batch and reports can be opened after all SSH sessions close.
+
+To compare two runs, open the Before batch and choose **Compare with batch…**, then select the After summary. Hosts match by SSH user, host, and port. The comparison preserves Before order and appends hosts found only in the After batch. Each side shows whether the host was collected, failed, or absent. **Compare reports** opens the existing Linux triage comparison for a host with a report on each side. A missing report or changed host key leaves the fleet comparison available. **Back to batch comparison** returns to the same Before and After batches.
+
+```powershell
+& $ctl --pid 12345 open-diagnostic --window 1 --kind triage-batch --file '.\fleet-triage\summary.json'
+```
+
+Use `open-diagnostic --kind triage-report --file PATH` to open an individual report directly.
+
+The JSON pipe request uses `verb: "linux-triage-many"`, a `targets` array of `{pane, connection_generation}` objects, and an absolute `output_directory`. The result includes the absolute `path` and `summary_path`, an `outcome`, and the same ordered `targets` array written to the summary. Each result row includes the original pane and generation, the verified `endpoint`, and either `status: "collected"` with a relative `report` or `status: "failed"` with an `error`.
+
+Exit code `0` means `complete`, `2` means `partial`, and `1` means `failed` or a request error. A finished batch returns its summary even when every remote collection fails. A preflight or local publishing error leaves no new output directory.
+
+### Compare saved batches from a script
+
+`compare-linux-triage-batches` reads saved batches without a running w11term instance. It lists the hosts in Before order, followed by hosts found only in After. By default it prints a version 1 JSON matrix with the Before and After summaries, their outcomes, and `rows` with a `collected`, `failed`, or `absent` status for each side. `has_report_pair` means both summaries declare a collected report. Use `--format text` for a readable list.
+
+```powershell
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json'
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --endpoint 'ops@build.example:22' --format bundle --output-file '.\build.w11triage'
+```
+
+`--endpoint` verifies the selected host’s two report files and host keys. It enables the same scope, filtering, and JSON or text output as `compare-linux-triage`. Use `--format bundle` with an endpoint to save a reopenable per-host `.w11triage` file. `--output-file` saves to a new file and returns its path in the JSON reply.
+
+Valid summaries produce a matrix and exit `0` even when collection failed. An ambiguous endpoint, a missing or mismatched report for a selected host, or a request error exits `1`.
+
+### Check fleet regression budgets
+
+`check-linux-triage-batches` applies the same limits and settings files as `check-linux-triage` to every endpoint in either saved batch. Supply inline limit flags or a file from `save-linux-triage-budget-settings`. [Linux triage limits and settings](#collect-linux-performance-triage)
+
+In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. **Compare reports** still opens the original evidence for a host. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+
+```powershell
+& $ctl check-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --max-cpu-busy-increase-pp 10 --output-file '.\fleet-budget-check.json'
+```
+
+The version 1 JSON report contains the aggregate `outcome`, counts by verdict, and host rows in Before order followed by After-only hosts. Each row retains both collection statuses. A verified pair includes the individual limit readings and evidence. An absent host, failed collection, unavailable report, or changed host key makes that row inconclusive.
+
+Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` means at least one row was inconclusive or the request failed. Exit `0` means every host passed. Valid checks produce a report for all three verdicts. Use `--output-file` to save it to a new file and receive its path in the JSON reply.

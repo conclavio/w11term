@@ -8,6 +8,7 @@ use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandle
 mod export;
 mod reveal;
 pub(super) mod review;
+mod trace;
 mod usage;
 mod watch;
 
@@ -24,8 +25,10 @@ pub enum Action {
     Baseline(Arc<()>, bool),
     ChangesOnly(Arc<()>, bool),
     Save(Arc<()>, bool),
+    Trace(Arc<()>, Arc<Snapshot>),
     PrepareCapture(Arc<()>, u32, SocketDetails),
-    RevealPath(Arc<Snapshot>, u32),
+    Forward(Arc<Snapshot>, u32),
+    RevealPath(Arc<Snapshot>, u32, reveal::PathAction),
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
     WatchCount(Arc<()>, bool),
@@ -64,6 +67,71 @@ fn dispatch(action: Action) -> Message {
     Message::Health(super::Action::ProcessHandles(action))
 }
 
+// The existing SSH forward always dials literal IPv4 127.0.0.1 on the host.
+// IPv6 ::1, other 127/8 addresses and wildcard listeners aren't exact matches.
+fn forward_port(socket: SocketDetails) -> Option<std::num::NonZeroU16> {
+    if socket.protocol != "TCP"
+        || socket.state != Some("Listening")
+        || socket.peer.is_some()
+        || socket.local.ip().to_canonical() != std::net::Ipv4Addr::LOCALHOST
+    {
+        return None;
+    }
+    std::num::NonZeroU16::new(socket.local.port())
+}
+
+#[test]
+fn only_a_tcp_listener_matching_the_exact_forward_destination_is_offered() {
+    let listener = SocketDetails {
+        local: "127.0.0.1:8443".parse().unwrap(),
+        protocol: "TCP",
+        state: Some("Listening"),
+        peer: None,
+    };
+    assert_eq!(forward_port(listener).unwrap().get(), 8443);
+    let with_address = |text: &str| SocketDetails {
+        local: text.parse().unwrap(),
+        ..listener
+    };
+    assert_eq!(
+        forward_port(with_address("[::ffff:127.0.0.1]:8080"))
+            .unwrap()
+            .get(),
+        8080
+    );
+    for address in [
+        "127.0.0.1:0",
+        "127.0.0.2:80",
+        "0.0.0.0:80",
+        "[::1]:80",
+        "[::]:80",
+        "10.0.0.1:80",
+    ] {
+        assert!(forward_port(with_address(address)).is_none(), "{address}");
+    }
+    assert!(
+        forward_port(SocketDetails {
+            protocol: "UDP",
+            ..listener
+        })
+        .is_none()
+    );
+    assert!(
+        forward_port(SocketDetails {
+            state: Some("Established"),
+            ..listener
+        })
+        .is_none()
+    );
+    assert!(
+        forward_port(SocketDetails {
+            peer: Some(listener.local),
+            ..listener
+        })
+        .is_none()
+    );
+}
+
 pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
     process_tools::button(
         TITLE,
@@ -74,6 +142,21 @@ pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn prepare_for_sibling(mut self) -> Option<Self> {
+        let snapshot = self.result.as_mut()?;
+        self.pending = None;
+        self.reveal = reveal::State::default();
+        self.watch.cancel_pending();
+        // RevealPath checks the snapshot pointer separately from the visit.
+        *snapshot = Arc::new((**snapshot).clone());
+        Some(self)
+    }
+
+    pub(super) fn rebind(&mut self, source: Connection, owner: Arc<()>) {
+        self.visit = Arc::new(());
+        self.live = Some(LiveProcess { owner, source });
+    }
+
     fn snapshot_with_history(&self) -> Option<Arc<Snapshot>> {
         let snapshot = self.result.as_ref()?;
         let Some(history) = self.watch.history() else {
@@ -306,10 +389,11 @@ impl Browser {
 
     pub fn view(
         &self,
-        can_prepare_capture: bool,
-        can_reveal_path: bool,
+        app: Option<&TerminalApp>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        let can_prepare_capture = app.is_some_and(|app| app.packet_capture.pending.is_none());
+        let can_reveal_path = app.is_some_and(|app| self.can_reveal_path(app));
         let visit = self.visit.clone();
         let filter = visit.clone();
         let mut body = Vec::new();
@@ -322,10 +406,17 @@ impl Browser {
                     .content("Back to process details"),
             ));
         }
-        body.push(KeyedView::new(
-            "pid",
-            caption(&format!("PID {}", self.identity.0)),
-        ));
+        let pid = caption(&format!("PID {}", self.identity.0));
+        let identity = match app.and_then(|app| self.trace_button(app, ctx)) {
+            Some(trace) => Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    pid.vertical_alignment(VerticalAlignment::Center),
+                    Border::new().grid_column(1).content(trace),
+                )),
+            None => pid.into(),
+        };
+        body.push(KeyedView::new("pid", identity));
         if self.has_descriptor_rows() {
             body.push(KeyedView::new(
                 "filter",
@@ -463,7 +554,7 @@ impl Browser {
                         .map_or_else(View::empty, |socket| {
                             let number = handle.number;
                             let visit = self.visit.clone();
-                            Button::new()
+                            let prepare = Button::new()
                                 .style(ButtonStyle::Subtle)
                                 .horizontal_alignment(HorizontalAlignment::Left)
                                 .automation_name(format!("Prepare packet capture for FD {number}"))
@@ -471,7 +562,15 @@ impl Browser {
                                 .on_click(ctx.callback(move |_| {
                                     dispatch(Action::PrepareCapture(visit.clone(), number, socket))
                                 }))
-                                .content("Prepare packet capture")
+                                .content("Prepare packet capture");
+                            if socket.peer.is_none() {
+                                StackPanel::new().spacing(2.0).children((
+                                    caption("All peers on this address and port"),
+                                    prepare,
+                                ))
+                            } else {
+                                prepare
+                            }
                         });
                     let status = match row.change {
                         HandleChange::Unchanged => "",
@@ -496,12 +595,30 @@ impl Browser {
                             .is_text_selection_enabled(true)
                             .into()
                     });
+                    let shortcut = if self.live.is_some()
+                        && result.capture_namespace.is_some()
+                        && let Some(entry) = row.current
+                        && let Some(port) = entry.socket.and_then(forward_port)
+                    {
+                        let number = entry.number;
+                        let snapshot = snapshot.clone();
+                        title_tools::button(&format!("Forward port for FD {number}"))
+                            .grid_column(1)
+                            .width(30.0)
+                            .height(28.0)
+                            .is_enabled(!self.pending() && self.error.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                dispatch(Action::Forward(snapshot.clone(), number))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8ab}").tooltip_with(
+                                title_tools::below(format!("Forward 127.0.0.1:{port} to Windows…")),
+                            ))
+                    } else {
+                        self.path_actions(row.current, snapshot, can_reveal_path, ctx)
+                    };
                     let header = Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            TextBlock::new().text(label),
-                            self.reveal_button(row.current, snapshot, can_reveal_path, ctx),
-                        ));
+                        .children((TextBlock::new().text(label), shortcut));
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
@@ -590,7 +707,10 @@ fn display_target(target: &[u8]) -> String {
 
 impl Panel {
     fn live_process_panel_visible(&self) -> bool {
-        self.open && self.saved.is_none() && self.log_inspection.is_none()
+        self.open
+            && self.saved.is_none()
+            && self.log_inspection.is_none()
+            && self.trace_draft.is_none()
     }
 
     fn active_process_handles(&self) -> bool {
@@ -619,7 +739,10 @@ impl Panel {
                     let _ = browser.reveal.finish(&ticket);
                 }
             }
-            action => return Some(action),
+            // Files can cover a running descriptor watch. Finish the outstanding
+            // reads above, but never handle UI actions while Health is hidden.
+            action if self.open => return Some(action),
+            _ => {}
         }
         None
     }
@@ -695,16 +818,45 @@ impl TerminalApp {
         if !self.health.active_process_handles() {
             return;
         }
+        if let Action::Trace(visit, snapshot) = action {
+            self.trace_handle_process(&visit, &snapshot);
+            return;
+        }
         if let Action::Save(visit, comparison) = action {
             self.save_process_handles(visit, comparison, ctx);
             return;
         }
-        if let Action::RevealPath(snapshot, number) = action {
-            self.reveal_process_handle(snapshot, number, ctx);
+        if let Action::RevealPath(snapshot, number, action) = action {
+            self.reveal_process_handle(snapshot, number, action, ctx);
             return;
         }
         if let Action::PathRead(ticket, result) = action {
             self.process_handle_path_read(&ticket, result, ctx);
+            return;
+        }
+        if let Action::Forward(snapshot, number) = action {
+            if self.picker.is_none()
+                && self.switcher.is_none()
+                && self.can_open_window_dialog()
+                && let Some(browser) = self.health.handles.as_ref()
+                && !browser.pending()
+                && browser.error.is_none()
+                && let Some(live) = &browser.live
+                && browser
+                    .result
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &snapshot))
+                && snapshot.handles.capture_namespace.is_some()
+                && let Some(port) = snapshot
+                    .handles
+                    .entries
+                    .iter()
+                    .find(|entry| entry.number == number)
+                    .and_then(|entry| entry.socket)
+                    .and_then(forward_port)
+            {
+                self.prepare_health_forward(live.source.pane, live.source.generation, port, ctx);
+            }
             return;
         }
         if let Action::PrepareCapture(visit, number, expected) = action {

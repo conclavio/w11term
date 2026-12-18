@@ -148,7 +148,7 @@ impl TerminalApp {
             generation: origin.connection,
         };
         if self.health.connection != Some(connection) {
-            self.select_health_connection(Some(connection));
+            self.select_health_connection(connection, ctx);
         }
         let destination = item.section();
         if let Some(section) = self.health.section()

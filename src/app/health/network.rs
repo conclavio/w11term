@@ -1,4 +1,5 @@
 use super::*;
+use std::num::NonZeroU32;
 use w11term::{
     control::PacketCaptureOptions,
     ssh::health::{NetworkSample, PacketProblemReading, PacketProblems},
@@ -6,7 +7,11 @@ use w11term::{
 
 pub(super) fn summary(reading: &Reading) -> String {
     let (Some(sample), Some(rows)) = (&reading.snapshot.network, &reading.network) else {
-        return "Network counters unavailable".into();
+        return if reading.network_peak.is_some() {
+            "Counters unavailable · Recent errors or drops".into()
+        } else {
+            "Network counters unavailable".into()
+        };
     };
     let count = rows.data.len();
     let label = if count == 1 {
@@ -20,6 +25,8 @@ pub(super) fn summary(reading: &Reading) -> String {
             "{count} {label}{coverage} · {} with errors or drops",
             rows.with_problems
         )
+    } else if reading.network_peak.is_some() {
+        format!("{count} {label}{coverage} · Recent errors or drops")
     } else {
         format!("{count} {label}{coverage}")
     }
@@ -27,12 +34,17 @@ pub(super) fn summary(reading: &Reading) -> String {
 
 pub use w11term::ssh::health::saved::history::InterfaceId;
 
+#[derive(Clone, Copy)]
+pub(super) struct Interval {
+    pub(super) rates: (u64, u64),
+    pub(super) problems: PacketProblemReading,
+}
+
 struct Row {
     id: InterfaceId,
     name: String,
     rates: Option<(u64, u64)>,
     problems: PacketProblemReading,
-    capture_name: Option<String>,
 }
 
 pub(super) struct Rows {
@@ -63,10 +75,6 @@ impl Rows {
                     name,
                     rates: prior_sample.and_then(|prior| sample.rates(prior, raw_name)),
                     problems: sample.packet_problems(prior_sample, raw_name),
-                    capture_name: std::str::from_utf8(raw_name)
-                        .ok()
-                        .filter(|name| is_named_interface(name))
-                        .map(str::to_owned),
                 }
             })
             .collect();
@@ -90,10 +98,16 @@ impl Rows {
         self.data.binary_search_by(|row| row.id.cmp(id)).is_ok()
     }
 
-    pub(super) fn measurements(&self) -> impl Iterator<Item = (&InterfaceId, (u64, u64))> + Clone {
-        self.data
-            .iter()
-            .filter_map(|row| row.rates.map(|rates| (&row.id, rates)))
+    pub(super) fn measurements(&self) -> impl Iterator<Item = (&InterfaceId, Interval)> + Clone {
+        self.data.iter().filter_map(|row| {
+            Some((
+                &row.id,
+                Interval {
+                    rates: row.rates?,
+                    problems: row.problems,
+                },
+            ))
+        })
     }
 
     fn source(
@@ -153,14 +167,15 @@ impl Row {
             caption(&rates).automation_name(format!("{} · {rates}", self.name)),
             caption(&problems).automation_name(format!("{} · {problems}", self.name)),
         ));
-        let capture = self.capture_name.clone().map(|name| {
+        let capture = capture_target(&self.id).map(|(name, _)| {
+            let id = self.id.clone();
             let label = format!("Capture packets on {name}");
             title_tools::button(&label)
                 .width(32.0)
                 .height(32.0)
                 .is_enabled(capture_idle)
                 .on_click(sender.callback(move |_| {
-                    Message::Health(Action::CaptureInterface(source, name.clone()))
+                    Message::Health(Action::CaptureInterface(source, id.clone()))
                 }))
                 .content(
                     FontIcon::new()
@@ -201,53 +216,96 @@ impl Row {
     }
 }
 
-fn is_named_interface(name: &str) -> bool {
-    // tcpdump treats "any" and device numbers as selectors rather than literal interfaces.
-    name != "any"
-        && !name.bytes().all(|byte| byte.is_ascii_digit())
-        && PacketCaptureOptions::supports_interface(name)
+fn capture_target(id: &InterfaceId) -> Option<(&str, NonZeroU32)> {
+    let index = NonZeroU32::new(id.index)?;
+    let name = std::str::from_utf8(&id.name).ok()?;
+    PacketCaptureOptions::supports_named_interface(name).then_some((name, index))
 }
 
 pub(super) fn view(
     reading: &Reading,
     panel: &Panel,
     capture_idle: bool,
+    can_export: bool,
     sender: LocalSender<Message>,
 ) -> View {
-    let (Some(rows), Some(Connection { pane, generation })) = (&reading.network, panel.connection)
-    else {
-        return caption("This Linux host did not report network counters.").into();
+    let Some(Connection { pane, generation }) = panel.connection else {
+        return View::empty();
     };
-    if rows.data.is_empty() {
-        return caption("This sample contains no interface readings.").into();
-    }
     let source = flame_graph::Connection { pane, generation };
-    StackPanel::new().spacing(5.0).children((
-        caption("Traffic rates and packet counts since the previous sample"),
-        ItemsRepeater::new().virtual_source(rows.source(
-            source,
-            capture_idle,
-            panel.network_history.clone(),
-            reading.history.clone(),
-            sender,
+    let shortcut = reading
+        .network_peak
+        .clone()
+        .map_or_else(View::empty, |peak| {
+            let name = diagnostics::safe_text(&String::from_utf8_lossy(&peak.link.name));
+            let detail = format!("{name} · {} {}", peak.metric, peak.count);
+            let when = peak
+                .sampled
+                .with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string();
+            let hint = format!(
+                "Inspect peak at {when} · Interface index {} · Pauses live sampling",
+                peak.link.index
+            );
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .padding(Thickness::new(3., 2., 3., 2.))
+                .is_enabled(can_export && panel.baseline_picker.is_none())
+                .automation_name(format!("Inspect network peak · {detail}"))
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::InspectRecent(source, Some(peak.clone())))
+                }))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            FontIcon::new().glyph("\u{e9d9}"),
+                            caption(&format!("Peak at {when} · {detail}"))
+                                .text_wrapping(TextWrapping::Wrap)
+                                .grid_column(1)
+                                .tooltip_with(title_tools::below(hint)),
+                        )),
+                )
+        });
+    let current: View = match &reading.network {
+        None => caption("This Linux host did not report network counters.").into(),
+        Some(rows) if rows.data.is_empty() => {
+            caption("This sample contains no interface readings.").into()
+        }
+        Some(rows) => StackPanel::new().spacing(5.0).children((
+            caption("Traffic rates and packet counts since the previous sample"),
+            ItemsRepeater::new().virtual_source(rows.source(
+                source,
+                capture_idle,
+                panel.network_history.clone(),
+                reading.history.clone(),
+                sender,
+            )),
         )),
-    ))
+    };
+    StackPanel::new().spacing(5.0).children((shortcut, current))
 }
 
 impl TerminalApp {
+    fn current_health_interface(&self, source: flame_graph::Connection, id: &InterfaceId) -> bool {
+        let panel = &self.health;
+        panel.resource_is_open(Resource::Network, source)
+            && panel
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.network.as_ref())
+                .is_some_and(|rows| rows.contains(id))
+    }
+
     pub(super) fn toggle_network_history(
         &mut self,
         source: flame_graph::Connection,
         id: InterfaceId,
     ) {
-        let panel = &mut self.health;
-        if panel.resource_is_open(Resource::Network, source)
-            && panel
-                .reading
-                .as_ref()
-                .and_then(|reading| reading.network.as_ref())
-                .is_some_and(|rows| rows.contains(&id))
-        {
+        if self.current_health_interface(source, &id) {
+            let panel = &mut self.health;
             panel.network_history = (panel.network_history.as_ref() != Some(&id)).then_some(id);
         }
     }
@@ -255,27 +313,59 @@ impl TerminalApp {
     pub(super) fn capture_health_interface(
         &mut self,
         source: flame_graph::Connection,
-        name: String,
+        id: InterfaceId,
     ) {
-        if self.health.open
-            && self.health.inventory.is_none()
-            && self.health.processes.is_none()
-            && self.health.device_mounts.is_none()
-            && self.health.expanded[Resource::Network as usize]
-            && self.health.connection
-                == Some(Connection {
-                    pane: source.pane,
-                    generation: source.generation,
-                })
-            && is_named_interface(&name)
-            && self
-                .health
-                .reading
-                .as_ref()
-                .and_then(|reading| reading.snapshot.network.as_ref())
-                .is_some_and(|sample| sample.names().any(|raw| raw == name.as_bytes()))
+        if self.current_health_interface(source, &id)
+            && let Some((name, index)) = capture_target(&id)
         {
-            self.open_health_packet_capture(source, name);
+            self.open_health_packet_capture(source, name.into(), index);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interface(name: &[u8], index: u32) -> InterfaceId {
+        InterfaceId {
+            name: name.into(),
+            index,
+        }
+    }
+
+    #[test]
+    fn capture_requires_a_literal_device_with_a_known_linux_index() {
+        let id = interface(b"eth0.42", 9);
+        assert_eq!(
+            capture_target(&id),
+            Some(("eth0.42", NonZeroU32::new(9).unwrap()))
+        );
+        for invalid in [
+            interface(b"eth0", 0),
+            interface(b"any", 1),
+            interface(b"2", 2),
+            interface(b"eth\xff", 3),
+        ] {
+            assert!(capture_target(&invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn queued_health_click_cannot_follow_a_recreated_link() {
+        let current = interface(b"veth0", 38);
+        let rows = Rows {
+            revision: 1,
+            data: Rc::new([Row {
+                id: current.clone(),
+                name: "veth0".into(),
+                rates: None,
+                problems: PacketProblemReading::Measuring,
+            }]),
+            with_problems: 0,
+        };
+        assert!(rows.contains(&current));
+        assert!(!rows.contains(&interface(b"veth0", 37)));
+        assert!(!rows.contains(&interface(b"veth1", 38)));
     }
 }

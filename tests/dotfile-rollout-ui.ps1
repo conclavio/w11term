@@ -176,9 +176,10 @@ try {
     Select-Tab 'Edit East'
     Click 'Save rollout receipt'
     $dialog = Wait-OwnedDialog 'Save dotfile rollout receipt'
+    $suggested = Get-ExportSuggestion $dialog 'dotfile-rollout.json'
     $null = Wait-Until 'cancel the receipt picker' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Control 'Save rollout receipt'
-    if ([IO.File]::Exists((Join-Path $State 'dotfile-rollout.json'))) { throw 'Canceled picker wrote a receipt' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Canceled picker wrote a receipt' }
 
     Click 'Save rollout receipt'
     $dialog = Wait-OwnedDialog 'Save dotfile rollout receipt'

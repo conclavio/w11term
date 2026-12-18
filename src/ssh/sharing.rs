@@ -244,7 +244,8 @@ impl ConnectionShare {
             })
             .clone()
     }
-    pub(crate) fn transport_id(&self) -> u64 {
+    /// Process-local ID shared by all shells on this authenticated SSH transport.
+    pub fn transport_id(&self) -> u64 {
         self.0.transport.borrow().id
     }
     /// Observe the shells on this authenticated connection without keeping it open.

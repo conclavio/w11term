@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     os::windows::fs::OpenOptionsExt,
     path::Path,
@@ -19,14 +19,30 @@ pub(crate) fn update<T: Serialize>(
     edit: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     locked(path, label, |directory| {
-        let value = edit()?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(&mut file, &value)?;
-        file.write_all(b"\n")?;
-        file.as_file().sync_all()?;
-        persist_with_retry(file, path, label, || Ok(()), wait_before_retry)?;
-        Ok(value)
+        write(directory, path, label, edit()?)
     })
+}
+
+/// For serialized background queues only. Never wait for another process on
+/// the UI thread. Read the current value inside the edit after taking the lock.
+pub(crate) fn update_waiting<T: Serialize>(
+    path: &Path,
+    label: &str,
+    edit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let (directory, lock) = open_lock(path, label)?;
+    lock.lock()
+        .with_context(|| format!("Could not lock {label}"))?;
+    write(directory, path, label, edit()?)
+}
+
+fn write<T: Serialize>(directory: &Path, path: &Path, label: &str, value: T) -> Result<T> {
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer_pretty(&mut file, &value)?;
+    file.write_all(b"\n")?;
+    file.as_file().sync_all()?;
+    persist_with_retry(file, path, label, || Ok(()), wait_before_retry)?;
+    Ok(value)
 }
 
 fn retry_duration(delay: Duration, gui_thread: bool) -> Duration {
@@ -110,6 +126,13 @@ pub(crate) fn locked<T>(
     label: &str,
     edit: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
+    let (directory, lock) = open_lock(path, label)?;
+    lock.try_lock()
+        .with_context(|| format!("Another window is saving {label}. Try again."))?;
+    edit(directory)
+}
+
+fn open_lock<'a>(path: &'a Path, label: &str) -> Result<(&'a Path, File)> {
     let directory = path
         .parent()
         .with_context(|| format!("Saved {label} path has no parent"))?;
@@ -120,15 +143,30 @@ pub(crate) fn locked<T>(
         .create(true)
         .truncate(false)
         .open(path.with_extension("lock"))?;
-    lock.try_lock()
-        .with_context(|| format!("Another window is saving {label}. Try again."))?;
-    edit(directory)
+    Ok((directory, lock))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    #[test]
+    fn waiting_writer_shares_the_regular_lock_and_releases_it_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let result = update_waiting::<()>(&path, "history", || {
+            let busy = update::<()>(&path, "history", || panic!("contended edit ran")).unwrap_err();
+            assert!(matches!(
+                busy.downcast_ref::<fs::TryLockError>(),
+                Some(fs::TryLockError::WouldBlock)
+            ));
+            anyhow::bail!("edit rejected")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "edit rejected");
+        assert!(!path.exists());
+        update(&path, "history", || Ok(42)).unwrap();
+    }
 
     #[test]
     fn gui_retries_stay_short_without_shortening_worker_retries() {

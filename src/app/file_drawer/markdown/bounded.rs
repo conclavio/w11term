@@ -87,6 +87,7 @@ fn groups(inlines: Vec<RichTextInline>) -> Vec<Vec<RichTextInline>> {
     let mut push = |item: RichTextInline| {
         let text = match &item {
             RichTextInline::Run(run) => run.text.as_str(),
+            RichTextInline::Action { text, .. } => text.as_str(),
             RichTextInline::LineBreak => "\n",
             // web_link already caps supplied and canonical URLs at 2 KiB.
             RichTextInline::Hyperlink(link) => link.text.as_str(),
@@ -196,6 +197,7 @@ mod tests {
                         assert_eq!(target, link);
                         actual.push_str(&target.text);
                     }
+                    RichTextInline::Action { .. } => panic!("unexpected inline action"),
                     RichTextInline::LineBreak => actual.push('\n'),
                 }
             }

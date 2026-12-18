@@ -1,5 +1,5 @@
 //! Bounded per-pane event journal with monotonic cursors and loss detection.
-use crate::options::GroupPromptPattern;
+use crate::options::{GroupPromptPattern, LongCommandSeconds};
 use crate::sftp::{TransferId, TransferOperation, TransferOutcome};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -42,7 +42,7 @@ pub use inbox::{
 };
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
 pub use output_watch::MatchWatch;
-pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};
+pub use output_watch::{AutomaticAlerts, OutputTrigger, OutputWatch, PaneWatches};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
@@ -52,7 +52,15 @@ pub use ssh_attempt::{
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 
 const CAPACITY: usize = 4096;
+#[cfg(test)]
 const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandNotification {
+    Long,
+    Failed,
+}
+
 pub const RECENT_SFTP_TRANSFER_LIMIT: usize = 20;
 #[derive(Clone, Debug, Serialize)]
 pub struct Event {
@@ -252,6 +260,13 @@ pub(crate) struct PaneExit {
     pub ssh_connection: Option<SshConnectionPhase>,
 }
 
+pub(crate) struct Inspection {
+    pub ssh_connection: Option<SshConnectionPhase>,
+    pub ssh_interruption: Option<SshInterruption>,
+    pub ssh_setup: Option<ssh_setup::SshSetup>,
+    pub watches: PaneWatches,
+}
+
 #[derive(Debug, Default)]
 struct State {
     next: u64,
@@ -275,6 +290,8 @@ struct State {
     group_serial: u64,
     next_prompt: u64,
     notify_long_commands: bool,
+    long_command_seconds: LongCommandSeconds,
+    notify_failed_commands: bool,
     ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
     connected_generation: Option<u64>,
@@ -520,10 +537,18 @@ pub struct Events {
     review_changed: Arc<AtomicBool>,
 }
 impl Events {
-    pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
+    pub(crate) fn for_pane(
+        pattern: Option<GroupPromptPattern>,
+        notifications: crate::options::CommandNotifications,
+        long_command_seconds: LongCommandSeconds,
+    ) -> Self {
+        use crate::options::CommandNotifications::{Failed, FailedOrLong};
         Self {
             state: Arc::new(Mutex::new(State {
                 group_prompt_pattern: pattern,
+                notify_failed_commands: matches!(notifications, Failed | FailedOrLong),
+                notify_long_commands: notifications.includes_long(),
+                long_command_seconds,
                 ..State::default()
             })),
             changed: Arc::new(Notify::new()),
@@ -640,19 +665,14 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
-    pub(crate) fn ssh_inspection(
-        &self,
-    ) -> (
-        Option<SshConnectionPhase>,
-        Option<SshInterruption>,
-        Option<ssh_setup::SshSetup>,
-    ) {
+    pub(crate) fn inspection(&self) -> Inspection {
         let state = self.state.lock().unwrap();
-        (
-            state.ssh_connection_phase.clone(),
-            state.ssh_interruption,
-            state.ssh_setup(),
-        )
+        Inspection {
+            ssh_connection: state.ssh_connection_phase.clone(),
+            ssh_interruption: state.ssh_interruption,
+            ssh_setup: state.ssh_setup(),
+            watches: state.pane_watches(),
+        }
     }
 
     pub fn ssh_disconnect_notifications(&self) -> bool {
@@ -673,7 +693,7 @@ impl Events {
             SshDisconnectWatch::Off
         };
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 
@@ -890,14 +910,20 @@ impl Events {
             return false;
         }
         let closed = !std::mem::replace(&mut state.restart_closed, true);
+        let watched = state.ssh_disconnect_watch != SshDisconnectWatch::Off;
         state.ssh_disconnect_watch = SshDisconnectWatch::Off;
         state.connected_generation = None;
         let changed = state.ssh_connection_phase.is_some()
             && Self::record_ssh_phase(&mut state, SshConnectionPhase::Disconnected);
-        if state.restart_token.take().is_some()
+        let had_token = state.restart_token.take().is_some();
+        if (watched || had_token)
             && let Some((_, _, inbox)) = &state.inbox
         {
-            inbox.refresh();
+            if watched {
+                inbox.watches_changed();
+            } else {
+                inbox.refresh();
+            }
         }
         drop(state);
         if closed || changed {
@@ -912,26 +938,46 @@ impl Events {
     }
 
     pub fn long_command_notifications(&self) -> Option<bool> {
+        self.command_notification(CommandNotification::Long)
+    }
+
+    pub fn command_notification(&self, rule: CommandNotification) -> Option<bool> {
         let state = self.state.lock().unwrap();
-        state
-            .command_watch
-            .as_ref()
-            .map(|_| state.notify_long_commands)
+        state.command_watch.as_ref()?;
+        Some(match rule {
+            CommandNotification::Long => state.notify_long_commands,
+            CommandNotification::Failed => state.notify_failed_commands,
+        })
     }
 
     pub fn set_long_command_notifications(&self, connection: u64, enabled: bool) {
+        self.set_command_notification(connection, CommandNotification::Long, enabled);
+    }
+
+    pub fn set_command_notification(
+        &self,
+        connection: u64,
+        rule: CommandNotification,
+        enabled: bool,
+    ) {
         let mut state = self.state.lock().unwrap();
         if state
             .command_watch
             .as_ref()
             .is_none_or(|watch| watch.generation != connection)
-            || state.notify_long_commands == enabled
         {
             return;
         }
-        state.notify_long_commands = enabled;
+        let current = match rule {
+            CommandNotification::Long => &mut state.notify_long_commands,
+            CommandNotification::Failed => &mut state.notify_failed_commands,
+        };
+        if *current == enabled {
+            return;
+        }
+        *current = enabled;
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 
@@ -1230,10 +1276,29 @@ impl Events {
 
     /// The pane can watch this capture if its semantic start is unambiguous.
     pub fn running_command_watch(&self, generation: u64) -> Option<bool> {
+        self.command_watch_for(generation, None)
+    }
+
+    /// A watch for a different capture must not carry over while the worker
+    /// catches up with a new terminal snapshot.
+    pub fn running_capture_watch(&self, target: RunningCommandTarget) -> Option<bool> {
+        self.command_watch_for(target.generation, Some(target))
+    }
+
+    fn command_watch_for(
+        &self,
+        generation: u64,
+        target: Option<RunningCommandTarget>,
+    ) -> Option<bool> {
         let state = self.state.lock().unwrap();
         let watch = state.command_watch.as_ref().filter(|watch| {
             watch.generation == generation && watch.running.as_ref().is_some_and(|run| run.linkable)
         })?;
+        if let Some(ManualCommandWatch::Running(armed)) = &watch.armed
+            && target.is_some_and(|target| target != *armed)
+        {
+            return None;
+        }
         Some(watch.armed.is_some())
     }
 
@@ -1416,7 +1481,7 @@ impl Events {
     }
 
     #[cfg(test)]
-    fn semantic_prompt_at(
+    pub(crate) fn semantic_prompt_at(
         &self,
         marker: &wezterm_term::FinalTermSemanticPrompt,
         completed: Option<u64>,
@@ -1440,6 +1505,8 @@ impl Events {
         use wezterm_term::FinalTermSemanticPrompt::*;
         let previous = state.watch_state();
         let notify_long_commands = state.notify_long_commands;
+        let long_command_threshold = state.long_command_seconds.duration();
+        let notify_failed_commands = state.notify_failed_commands;
         let State {
             command_watch,
             next_prompt,
@@ -1527,7 +1594,10 @@ impl Events {
             watch.reviewed_results.push_back((input.prompt, link));
         }
         let elapsed = now.saturating_duration_since(running.started);
-        let automatic = notify_long_commands && elapsed >= LONG_COMMAND_THRESHOLD;
+        let automatic = (notify_long_commands && elapsed >= long_command_threshold)
+            || (notify_failed_commands
+                && running.linkable
+                && exit_code.is_some_and(|code| code != 0));
         watch.running = None;
         let manual = match watch.armed.take() {
             Some(ManualCommandWatch::Running(target)) => command
@@ -1644,6 +1714,24 @@ impl Events {
         drop(state);
         self.changed.notify_waiters();
         previous_bell.is_none()
+    }
+
+    /// Notify only the SSH generation whose accepted sample stopped the list.
+    /// Process names, filters, command lines and PIDs stay out of the journal.
+    pub fn record_process_match(&self, generation: u64, count: usize) {
+        let state = self.state.lock().unwrap();
+        if count == 0
+            || state.connected_generation != Some(generation)
+            || state.ssh_connection_phase != Some(SshConnectionPhase::Connected)
+        {
+            return;
+        }
+        self.append(
+            state,
+            "ssh-process-match",
+            serde_json::json!({"connection": generation, "count": count}),
+            None,
+        );
     }
 
     pub fn push(&self, kind: &str, data: Value) {
@@ -2223,6 +2311,57 @@ mod tests {
     }
 
     #[test]
+    fn process_matches_notify_only_the_current_ssh_login_with_a_count() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, false);
+        pane.record_process_match(1, 1);
+        pane.terminal_connected(2, true);
+        pane.record_process_match(1, 1);
+        pane.record_process_match(2, 0);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_process_match(2, 1);
+        let event = pane
+            .since(0)
+            .events
+            .into_iter()
+            .find(|event| event.kind == "ssh-process-match")
+            .unwrap();
+        assert_eq!(event.data, serde_json::json!({"connection":2,"count":1}));
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, NoticeCategory::Ssh);
+        assert_eq!(rows[0].message, "SSH Health paused · 1 matching process");
+        assert_eq!(
+            rows[0].target,
+            NoticeTarget::Pane {
+                pane: 12,
+                sequence: event.sequence
+            }
+        );
+        pane.set_ssh_connection_phase(SshConnectionPhase::Disconnected);
+        pane.record_process_match(2, 3);
+        pane.terminal_connected(3, true);
+        pane.record_process_match(2, 4);
+        pane.record_process_match(3, 2);
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(
+            inbox.rows()[0].message,
+            "SSH Health paused · 2 matching processes"
+        );
+        assert_eq!(
+            pane.since(0)
+                .events
+                .iter()
+                .filter(|e| e.kind == "ssh-process-match")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn ssh_alerts_pair_disconnects_and_recoveries_without_repeating_or_leaking_errors() {
         use SshConnectionPhase::*;
         let inbox = Inbox::new(|| {});
@@ -2778,6 +2917,21 @@ mod tests {
         events.semantic_prompt_at(&start, None, now);
         events.set_running_command_watch(target, true);
         assert_eq!(events.running_command_watch(1), Some(true));
+        assert_eq!(events.running_capture_watch(target), Some(true));
+        assert_eq!(
+            events.running_capture_watch(RunningCommandTarget {
+                start_token: 2,
+                ..target
+            }),
+            None
+        );
+        assert_eq!(
+            events.running_capture_watch(RunningCommandTarget {
+                generation: 2,
+                ..target
+            }),
+            None
+        );
         events.semantic_prompt_at(&end, Some(3), now);
         events.semantic_prompt_at(&start, None, now);
         events.semantic_prompt_at(&end, Some(4), now);
@@ -2893,6 +3047,134 @@ mod tests {
         let batch = events.since(batch.next);
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].data, serde_json::json!({"exit_code":17}));
+    }
+
+    #[test]
+    fn a_panes_long_command_threshold_is_inclusive_and_survives_reconnects() {
+        use crate::options::CommandNotifications::Long;
+        use wezterm_term::FinalTermSemanticPrompt::{
+            CommandStatus, MarkEndOfInputAndStartOfOutput,
+        };
+        let start = MarkEndOfInputAndStartOfOutput {
+            aid: None,
+            command: None,
+        };
+        let end = CommandStatus {
+            aid: None,
+            status: Some(0),
+        };
+        for seconds in [1_u32, 120] {
+            let events = Events::for_pane(None, Long, seconds.try_into().unwrap());
+            let threshold = Duration::from_secs(u64::from(seconds));
+            let mut now = Instant::now();
+            for generation in 1..=2 {
+                events.command_stream(Some(generation));
+                events.semantic_prompt_at(&start, None, now);
+                events.semantic_prompt_at(
+                    &end,
+                    Some(1),
+                    now + threshold - Duration::from_millis(1),
+                );
+                assert_eq!(events.since(0).events.len() as u64, generation - 1);
+                now += threshold;
+                events.semantic_prompt_at(&start, None, now);
+                events.semantic_prompt_at(&end, Some(2), now + threshold);
+                let batch = events.since(0);
+                assert_eq!(batch.events.len() as u64, generation);
+                assert_eq!(
+                    batch.events.last().unwrap().data["duration_ms"],
+                    seconds * 1000
+                );
+                events.command_stream(None);
+                now += threshold;
+            }
+        }
+    }
+
+    #[test]
+    fn profile_notifications_seed_new_panes_once_and_wait_for_a_live_stream() {
+        use crate::options::CommandNotifications::*;
+        for (mode, failed, long) in [
+            (Off, false, false),
+            (Failed, true, false),
+            (Long, false, true),
+            (FailedOrLong, true, true),
+        ] {
+            let events = Events::for_pane(None, mode, Default::default());
+            let rule = CommandNotification::Failed;
+            assert_eq!(events.command_notification(rule), None);
+            events.command_stream(Some(1));
+            assert_eq!(events.command_notification(rule), Some(failed));
+            assert_eq!(events.long_command_notifications(), Some(long));
+            events.set_command_notification(1, rule, !failed);
+            events.command_stream(None);
+            events.command_stream(Some(2));
+            assert_eq!(events.command_notification(rule), Some(!failed));
+            assert_eq!(events.long_command_notifications(), Some(long));
+        }
+    }
+
+    #[test]
+    fn failed_command_rule_requires_a_paired_failure_and_combines_with_other_watches() {
+        use wezterm_term::FinalTermSemanticPrompt::{
+            CommandStatus, MarkEndOfInputAndStartOfOutput,
+        };
+        let events = Events::default();
+        let rule = CommandNotification::Failed;
+        let start = MarkEndOfInputAndStartOfOutput {
+            aid: Some("shell".into()),
+            command: None,
+        };
+        let end = |status| CommandStatus {
+            aid: Some("shell".into()),
+            status,
+        };
+        let now = Instant::now();
+        events.command_stream(Some(1));
+        assert_eq!(events.command_notification(rule), Some(false));
+        events.set_command_notification(1, rule, true);
+        assert_eq!(events.long_command_notifications(), Some(false));
+        events.semantic_prompt_at(&end(Some(1)), None, now);
+        for status in [None, Some(0)] {
+            events.semantic_prompt_at(&start, None, now);
+            events.semantic_prompt_at(&end(status), None, now);
+        }
+        // Overlapping starts cannot identify a single result.
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(7)), None, now);
+        assert!(events.since(0).events.is_empty());
+
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(-1)), Some(4), now + Duration::from_millis(20));
+        let first = events.since(0);
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(
+            first.events[0].data,
+            serde_json::json!({"exit_code":-1,"duration_ms":20})
+        );
+        assert_eq!(
+            first.events[0].command,
+            Some(CommandLink {
+                generation: 1,
+                id: 4
+            })
+        );
+        events.set_long_command_notifications(1, true);
+        events.set_command_watch(true);
+        events.semantic_prompt_at(&start, None, now);
+        events.semantic_prompt_at(&end(Some(17)), Some(5), now + LONG_COMMAND_THRESHOLD);
+        assert_eq!(events.since(first.next).events.len(), 1);
+        assert_eq!(events.command_watch(), Some(false));
+
+        events.command_stream(None);
+        assert_eq!(events.command_notification(rule), None);
+        events.command_stream(Some(2));
+        events.set_command_notification(1, rule, false);
+        assert_eq!(events.command_notification(rule), Some(true));
+        events.set_command_notification(2, rule, false);
+        assert_eq!(events.command_notification(rule), Some(false));
+        assert_eq!(events.long_command_notifications(), Some(true));
     }
 
     #[test]

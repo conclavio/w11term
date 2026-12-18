@@ -44,7 +44,7 @@ function Save-LogComparison([string]$Archive) {
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'enter the peak journal archive path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Archive) -or
-            [FixtureDialog]::SetFilename($dialog, $Archive, 'ssh-log-comparison.w11log')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Archive, 'ssh-log-comparison.w11log')
     }
     $null = Wait-Until 'save the peak journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'both journal snapshots were archived' { [IO.File]::Exists($Archive) }

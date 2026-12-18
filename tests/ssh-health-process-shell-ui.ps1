@@ -1,0 +1,242 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$working = [IO.Directory]::CreateDirectory((Join-Path $fixture 'work area'))
+[IO.File]::WriteAllText((Join-Path $working.FullName 'worker.txt'), 'working folder')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'argument.txt'
+[IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'many-arguments')
+$shellAction = 'Open shell in working directory'
+$shellMenu = 'Working directory shell options'
+$filesAction = 'Open working directory in Files'
+$executableAction = 'Show executable in Files'
+$target = Join-Path $fixture 'process-executable-target'
+
+function Set-ArgumentFilter([string]$Query) {
+    $box = Wait-Until 'argument filter' {
+        Find-Element 'Filter command arguments' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
+function Test-ArgumentCopy([int]$Index, [string]$Action, [string]$Expected) {
+    $argumentButton = "Copy argument $Index"
+    $argumentScroll = @{scroll = $null}
+    $reveal = { Move-NativeControlIntoView (Find-Element $argumentButton $button) $argumentScroll -HalfPage }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before copy')
+    $choice = Get-NativeMenuAction $argumentButton $Action -Reveal $reveal -VisibleItem
+    if ($Index -eq 3) {
+        # Cross a dashboard timer tick with the menu open.
+        Start-Sleep -Milliseconds 1150
+        if ($choice.Current.IsOffscreen -or !$choice.Current.IsEnabled) { throw 'Argument menu closed during a sample' }
+    }
+    Invoke-Button $choice
+    $null = Wait-Until "clipboard value for argument $Index" { (Read-ClipboardFixture) -ceq $Expected }
+    if ($argumentScroll.scroll -and $argumentScroll.scroll.Current.VerticallyScrollable) {
+        $argumentScroll.scroll.SetScrollPercent(-1,0)
+    }
+}
+
+function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker) {
+    $null = Wait-Until "verified directory for $Executable" {
+        (Find-Element $Executable) -and (Find-Element '/work area') -and
+            (Find-Element $filesAction $button) -and (Find-Element $shellAction $button).Current.IsEnabled
+    }
+    $dpi = Assert-ProcessToolRow
+    $null = Wait-Until 'destination caret fits beside the one-click split' {
+        $main = Find-Element $shellAction $button -Visible
+        $caret = Find-Element $shellMenu $button -Visible
+        if (!$main -or !$caret) { return }
+        $a = $main.Current.BoundingRectangle
+        $b = $caret.Current.BoundingRectangle
+        $b.Left -ge $a.Right -and [Math]::Abs($b.Top - $a.Top) -le 2 -and
+            [Math]::Abs($b.Width - 20 * $dpi / 96) -le 2 -and [Math]::Abs($b.Height - $a.Height) -le 2
+    }
+    Test-ArgumentCopy 2 'Copy value' 'two words'
+    $null = Wait-Until "argument copy feedback for $Executable" { Find-Element 'Copied argument 2' }
+    [IO.File]::WriteAllText($target, $Executable)
+    Click $executableAction
+    $name = $Executable.Split('/')[-1]
+    $null = Wait-Until "SFTP selects $Executable without previewing it" {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/usr/bin') -and (Find-Element $name $button) -and
+            $actions -and $actions.Current.IsEnabled -and !(Find-Element $Back $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until "Back restores $Executable to its inspector" {
+        (Find-Element $Executable) -and (Find-Element $Back $button) -and
+            (Find-Element $executableAction $button -Visible) -and !(Find-Element 'Close files' $button)
+    }
+    Click $filesAction
+    $null = Wait-Until "the working folder for $Executable" {
+        (Find-Element '/work area') -and (Find-Element 'worker.txt' $button) -and (Find-Element 'Close files' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until "Back shows the original directory button for $Executable" {
+        (Find-Element $filesAction $button -Visible) -and (Find-Element $Back $button) -and
+            !(Find-Element 'Close files' $button)
+    }
+    $original = Sessions | Where-Object active
+    Click $shellAction
+    $child = Wait-DirectoryChild $original 2 'right'
+    Wait-Text $child.id 'workspace-command-started'
+    Wait-Focus $child.id
+    Send-Remote $child.id $Marker
+    $null = Wait-Until "same inspector on the new shell for $Executable" {
+        (Find-Element $Executable) -and (Find-Element $Back $button) -and
+            (Find-Element $shellAction $button).Current.IsEnabled -and !(Find-Element 'Close files' $button) -and
+            !(Find-Element 'Copied argument 2')
+    }
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $original.id
+    $mode, $label = if ($Marker -eq 'process-live') { 'tab','New tab' } else { 'below','Split below source pane' }
+    $scroll = @{scroll = $null}
+    $reveal = { Move-NativeControlIntoView (Find-Element $shellMenu $button) $scroll -HalfPage }
+    $choice = Get-NativeMenuAction $shellMenu $label -Reveal $reveal -VisibleItem
+    Start-Sleep -Milliseconds 1150
+    if ($choice.Current.IsOffscreen -or !$choice.Current.IsEnabled) { throw 'Shell menu closed during a sample' }
+    Invoke-Button $choice
+    $child = Wait-DirectoryChild $original 2 $mode
+    Wait-Text $child.id 'workspace-command-started'
+    Wait-Focus $child.id
+    Send-Remote $child.id "$Marker-$mode"
+    $null = Wait-Until "same inspection after opening $mode" {
+        (Find-Element $Executable) -and (Find-Element $Back $button) -and (Find-Element $shellMenu $button)
+    }
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $original.id
+    Click $Back
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','150','--rows','24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $source = (Sessions).id
+    Wait-Text $source 'ready'
+    # The shell reports another folder. No new shell should use it.
+    $null = Control @('send-text','--pane',"$source",'--no-paste','report-current')
+    Wait-Text $source 'current-reported'
+    Run-Palette 'SSH Health'
+    Click 'Processes'
+    Click 'Inspect PID 42'
+    $null = Wait-Until 'a working directory in another filesystem cannot be opened' {
+        (Find-Element '/work area') -and !(Find-Element $filesAction $button) -and
+            !(Find-Element $shellAction $button) -and !(Find-Element $shellMenu $button)
+    }
+    $null = Wait-Until 'argument page preserves word boundaries and empty values' {
+        (Find-Element 'Page 1 of 2') -and (Find-Element 'two words') -and
+        (Find-Element 'Empty argument') -and !(Find-Element 'Copy argument 8' $button)
+    }
+    Test-ArgumentCopy 3 'Copy for shell' "''"
+    Set-ArgumentFilter 'cfg'
+    $null = Wait-Until 'fuzzy match across argument pages' {
+        (Find-Element 'Argument 11 actions' $button) -and !(Find-Element 'Copy argument 0' $button) -and
+        !(Find-Element 'Next arguments' $button)
+    }
+    Set-ArgumentFilter '#8'
+    $null = Wait-Until 'original index selected from the second page' {
+        (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 11 actions' $button)
+    }
+    Test-ArgumentCopy 8 'Copy value' 'it''s $literal'
+    Set-ArgumentFilter '#99'
+    $null = Wait-Until 'empty filtered list has no old copy actions' {
+        (Find-Element 'No matching arguments') -and !(Find-Element 'Copy argument 8' $button)
+    }
+    Set-ArgumentFilter ''
+    $null = Wait-Until 'clearing the argument filter restores page one' {
+        (Find-Element 'Page 1 of 2') -and (Find-Element 'Copy argument 0' $button)
+    }
+    Click 'Next arguments'
+    $null = Wait-Until 'later arguments retain indices and forbid unsafe copies' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Copy argument 8' $button) -and
+        (Find-Element 'Copy argument 9' $button) -and !(Find-Element 'Copy argument 9' $button).Current.IsEnabled -and
+        (Find-Element 'Copy argument 10' $button) -and !(Find-Element 'Copy argument 10' $button).Current.IsEnabled
+    }
+    Test-ArgumentCopy 8 'Copy for shell' ("'it'\''s " + '$literal' + "'")
+    $pathScroll = @{scroll = $null}
+    $revealPath = { Move-NativeControlIntoView (Find-Element 'Argument 11 actions' $button) $pathScroll -HalfPage }
+    Invoke-Button (Get-NativeMenuAction 'Argument 11 actions' 'Show path in SSH Files' -VisibleItem -Reveal $revealPath)
+    $null = Wait-Until 'a named option selects its path without starting a preview' {
+        (Find-Element '/usr/bin') -and (Find-Element 'worker' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
+            !(Find-Element 'Close preview' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the same argument page' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 11 actions' $button -Visible) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+    }
+    foreach ($choice in 'Preview file', 'Open as log') {
+        $pathScroll = @{scroll = $null}
+        $revealPath = { Move-NativeControlIntoView (Find-Element 'Argument 12 actions' $button) $pathScroll -HalfPage }
+        Invoke-Button (Get-NativeMenuAction 'Argument 12 actions' $choice -VisibleItem -Reveal $revealPath)
+        $isLog = $choice -eq 'Open as log'
+        $viewer = if ($isLog) { 'Log lines' } else { 'File contents' }
+        $close = if ($isLog) { 'Close log' } else { 'Close preview' }
+        $null = Wait-Until "the named argument opens in $viewer" {
+            $document = Read-NativeDocumentText (Find-Element $viewer)
+            $document -and $document.Contains('argument log fixture') -and
+                (!$isLog -or (Find-Element 'Follow log' $button))
+        }
+        Click $close
+        $null = Wait-Until 'the named document returns to its directory' {
+            (Find-Element 'my worker.log' $button) -and !(Find-Element $close $button)
+        }
+        Click 'Go back in active view'
+        $null = Wait-Until 'the inspected PID retains the argument page after viewing the file' {
+            (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button -Visible) -and
+                (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+        }
+    }
+    # The process cwd is in another mount namespace. An absolute log path
+    # names a folder in the SSH login even when the worker cwd is unavailable.
+    $original = Sessions | Where-Object active
+    $pathScroll = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction 'Argument 12 actions' 'Split below source pane' -Submenu 'Shell in containing folder' -VisibleItem -Reveal $revealPath)
+    $logShell = Wait-DirectoryChild $original 2 'below'
+    Wait-Text $logShell.id 'workspace-command-started'
+    Wait-Focus $logShell.id
+    Send-Remote $logShell.id 'argument-live'
+    $null = Wait-Until 'keep the process and argument page in the log folder split' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button) -and
+            !(Find-Element 'Close files' $button)
+    }
+    $null = Control @('close-pane','--pane',"$($logShell.id)")
+    Wait-Focus $original.id
+    [IO.File]::WriteAllText($target, '/usr/bin/different')
+    Click $executableAction
+    $null = Wait-Until 'a changed executable cannot select a different binary' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The executable changed') }) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'same-directory')
+    Click 'Refresh process details'
+    $null = Wait-Until 'refresh discards the previous argument page and copy status' {
+        (Find-Element 'Copy argument 0' $button) -and !(Find-Element 'Copy argument 8' $button) -and
+        !(Find-Element 'Copied argument 8 for a POSIX shell')
+    }
+    Test-InspectorShell '/usr/bin/worker' 'Back to processes' 'process-live'
+
+    Click 'Systemd services'
+    Click 'Inspect service worker@demo.service'
+    Click 'Inspect main process'
+    $null = Wait-Until 'a changed service invocation cannot launch a shell' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
+            !(Find-Element $filesAction $button) -and !(Find-Element $shellAction $button) -and
+            !(Find-Element $shellMenu $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-main-process-mode'), 'ok')
+    Click 'Refresh main process'
+    Test-InspectorShell '/usr/bin/service-worker' 'Back to service details' 'service-live'
+    Wait-Focus $source
+    Send-Remote $source 'parent-live'
+    if ((Control @('get-text','--pane',"$source")).text.Contains('workspace-command-started')) {
+        throw 'A split replaced the original shell'
+    }
+} finally {
+    Close-FixtureApp $app
+}

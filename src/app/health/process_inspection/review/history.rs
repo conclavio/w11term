@@ -62,7 +62,8 @@ impl Review {
     }
 
     pub(super) fn select(&mut self, index: usize) {
-        if index < self.history.buckets().len() {
+        if index != self.selected && index < self.history.buckets().len() {
+            self.log_visit = Arc::new(());
             self.selected = index;
         }
     }
@@ -132,6 +133,7 @@ impl Review {
         visit: &Arc<()>,
         export_idle: bool,
         can_review: bool,
+        journal: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let source = self
@@ -261,7 +263,10 @@ impl Review {
                 export_idle && can_review && self.baseline.idle(),
                 ctx.callback(move |_| dispatch(Action::ReviewRecording(target.clone(), selected))),
             );
-            rows.push(sample_time_with_action(report.sampled_at, Some(review)));
+            let actions = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .children((journal.unwrap_or_else(View::empty), review));
+            rows.push(sample_time_with_action(report.sampled_at, Some(actions)));
             rows.extend(memory_rows(&report.memory, self.expanded, |section| {
                 let visit = visit.clone();
                 ctx.callback(move |value| dispatch(Action::Expand(visit.clone(), section, value)))

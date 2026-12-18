@@ -86,9 +86,7 @@ impl FileDrawer {
             }
         };
         self.following = false;
-        if let Some(search) = self.search.take() {
-            self.saved_search = Some(search);
-        }
+        self.save_search_for_reveal();
         self.status.clear();
         self.reveal = listing.selected.map(RevealTarget::Existing);
         self.accept_listing(None, listing.directory, listing.entries);

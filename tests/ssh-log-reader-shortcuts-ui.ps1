@@ -8,23 +8,36 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
+$longEntry = 'event needle two ' + ('z' * 9000) + ' needle at end of full entry'
+$jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false],"request_id":"Req.abc-123"}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
+# The reader defaults to the Windows clock, including when reopening a file
+# saved with the server's timestamps. Cross a repeated hour in the source.
+$startStamp = '2026-11-01T01:59:59.500-04:00'
+$endStamp = '2026-11-01T01:00:00.750-05:00'
+function Get-ReaderTimestamp([string]$Stamp) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    [DateTimeOffset]::Parse($Stamp, $culture).ToLocalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffzzz', $culture)
+}
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
-    'event start', 'event warming up', 'event needle one', 'event intervening context',
-    'event running', 'event needle two', 'event finished', ''
+    '2026-11-01T01:59:59.375-04:00 event start',
+    "$startStamp event warming up", $jsonEntry,
+    "$endStamp event intervening context",
+    'event running request_id=Req.abc-123', $longEntry, 'event finished ReqXabc-123', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
 
-function Press-ReaderKey([uint32]$Key) {
+function Press-ReaderKey([uint32]$Key, [string]$Focus = 'Filter log snapshot') {
     # Two top-level windows share the process. Only post to the focused
     # input HWND if it belongs to this reader, never the main window.
     $target = Wait-Until 'keyboard focus inside the detached reader' {
         try {
-            $field = Find-ReaderItem 'Filter log snapshot'
+            $field = Find-ReaderItem $Focus
             if (!$field) { return }
             if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
             $focused = [FixtureMessages]::FocusedWindow($readerWindow, $app.Id)
@@ -53,6 +66,23 @@ function Invoke-ReaderAction([string]$Name) {
     }
 }
 
+function Invoke-ReaderCopy([string]$Name) {
+    # Scope the native menu lookup to the detached reader.
+    $window = $readerWindow
+    Invoke-NativeMenuAction 'More log copy options' $Name
+}
+
+function Invoke-ReaderGap([string]$Name) {
+    $window = $readerWindow
+    Invoke-NativeMenuAction 'Longest gaps between matches' $Name
+}
+
+function Wait-ReaderCopy([string]$Expected) {
+    $null = Wait-Until 'the isolated copy fixture has the exact requested text' {
+        (Read-ClipboardFixture) -ceq $Expected
+    }
+}
+
 function Wait-ReaderPage([string]$Footer, [string]$Rows, [string]$Query = 'needle') {
     Wait-Until "reader shows $Footer with original rows $Rows" {
         try {
@@ -61,7 +91,7 @@ function Wait-ReaderPage([string]$Footer, [string]$Rows, [string]$Query = 'needl
             if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $Query) { return }
             $body = Read-DisplayedHealthLog $readerWindow
             if (!$body) { return }
-            $numbers = [regex]::Matches($body, '(\d+)\s+event ') | ForEach-Object { $_.Groups[1].Value }
+            $numbers = [regex]::Matches($body, '(\d+)\s+(?:\d{4}-\d{2}-\d{2}T\S+\s+)?event ') | ForEach-Object { $_.Groups[1].Value }
             if (($numbers -join ',') -ceq $Rows) { return $body }
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
@@ -74,17 +104,194 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'offline diagnostic control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening an offline log started a terminal' }
+    $original = Wait-Until 'the source window shows the full log before detaching' {
+        $body = Read-DisplayedHealthLog $window
+        if ($body -like '*event finished*') { $body }
+    }
     $null = Wait-ProfileControl 'Pop out log snapshot' ([System.Windows.Automation.ControlType]::Button) -Invoke
     $reader = Wait-LogSnapshot '*' 'event finished'
     try {
         $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
         $all = Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' ''
+        Invoke-ReaderAction '2'
+        $null = Wait-Until 'click an unselected line number and read only its original entry' {
+            (Find-ReaderItem 'Line 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*event warming up*'
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' '') -cne $all) { throw 'Line click changed the original page' }
+        if ((Find-ReaderItem 'Back to previous log location').Current.IsEnabled) { throw 'Inspecting a line added an extra history stop' }
+        Invoke-ReaderAction '2'
+        Invoke-ReaderAction 'Measure from this entry'
+        $null = Wait-Until 'elapsed times on both sides of the reference across a repeated hour' {
+            $body = Read-DisplayedHealthLog $readerWindow
+            $body -like "*$([char]0x2212)0.125 s*" -and $body -like '*+1.25 s*' -and
+                $body -like "*$([char]0x2014)*" -and (Find-ReaderItem 'Go to time reference')
+        }
+        Set-ReaderFilter 'intervening'
+        $null = Wait-Until 'elapsed time is retained when the reference is filtered out' {
+            (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
+        }
+        Invoke-ReaderCopy 'Copy all matches with elapsed times'
+        $localStart = Get-ReaderTimestamp $startStamp
+        $localEnd = Get-ReaderTimestamp $endStamp
+        Wait-ReaderCopy "Time from line 2 ($localStart)`r`n4`t+1.25 s`t$localEnd event intervening context"
+        $null = Wait-Until 'confirmed copying a single complete result' { Find-ReaderItem 'Copied the matching line' }
+        Invoke-ReaderAction '4'
+        $null = Wait-Until 'elapsed time on a full entry' { Find-ReaderItem '+1.25 s from line 2' }
+        Invoke-ReaderAction 'Back to log'
+        Invoke-ReaderAction 'Go to time reference'
+        $null = Wait-Until 'jump to reference outside the filter' {
+            Find-ReaderItem ('Line 2' + $dot + 'Showing 1' + $dash + '7 of 7')
+        }
+        Invoke-ReaderAction 'Back to previous log location'
+        $null = Wait-Until 'Back returns to the filtered time measurement' {
+            (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
+        }
+        Invoke-ReaderAction 'Clear time reference'
+        $null = Wait-ReaderPage 'Match 1 of 1' '4' 'intervening'
+        if (Find-ReaderItem 'Longest gaps between matches') { throw 'Offered gaps for a single line' }
+        Set-ReaderFilter '2026-'
+        $timed = Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-'
+        Invoke-ReaderGap "1.250 s${dot}End at line 4"
+        $end = Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-'
+        Invoke-ReaderGap "1.250 s${dot}Start at line 2"
+        $null = Wait-ReaderPage "Match 2 of 3${dot}Line 2" '1,2,3,4,5,6,7' '2026-'
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-') -cne $end) { throw 'Back lost the end of the gap' }
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-') -cne $timed) { throw 'Back lost the timed matches' }
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Invoke-ReaderAction '6'
+        $null = Wait-Until 'second filtered result opens original line 6 directly' {
+            (Find-ReaderItem 'Line 6') -and (Find-ReaderItem 'Part 1 of 2')
+        }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Line click changed the filtered results' }
         Assert-ReaderContrast $reader -CheckSearchHighlight
+
+        $jump = Find-ReaderItem 'Log line number or timestamp'
+        $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#3')
+        Invoke-ReaderAction 'Go to match'
+        $null = Wait-Until 'an invalid match explains the valid range' { Find-ReaderItem 'Enter a match from #1 to #2.' }
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        $jump = Find-ReaderItem 'Log line number or timestamp'
+        $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#2')
+        Invoke-ReaderAction 'Go to match'
+        $second = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
+        if ($second.Contains('end of full entry')) { throw 'Expected a shortened line in the reader' }
+        Invoke-ReaderCopy 'Copy line number'
+        Wait-ReaderCopy '6'
+        Invoke-ReaderAction 'View full entry'
+        $null = Wait-Until 'first section of the full entry, without the surrounding page' {
+            (Find-ReaderItem 'Part 1 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Invoke-ReaderAction 'Next part'
+        if (Find-ReaderItem 'Format JSON') { throw 'Unexpected JSON control for a plain entry' }
+        $null = Wait-Until 'last section includes the end of the entry' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
+        }
+        $find = Find-ReaderItem 'Find in entry'
+        $find.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
+        $null = Wait-Until 'entry search starts at the first occurrence' {
+            (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Press-ReaderKey 0x72 'Find in entry'
+        $null = Wait-Until 'F3 stays inside the selected entry and finds the second occurrence' {
+            (Read-DisplayedHealthLog $readerWindow) -like '*needle at end of full entry*'
+        }
+        Invoke-ReaderAction 'Find in log'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        $case = Find-ReaderItem 'Match case'
+        if ($case.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {
+            throw 'Whole-log search lost the entry search case setting'
+        }
+        foreach ($i in 1,2) {
+            Send-NavigationButton Back -Target $readerWindow
+            $null = Wait-Until 'Back restores the second occurrence inside the original full entry' {
+                $field = Find-ReaderItem 'Find in entry'
+                $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'needle' -and
+                    (Read-DisplayedHealthLog $readerWindow) -like '*needle at end of full entry*'
+            }
+            if ($i -eq 1) {
+                Send-NavigationButton Forward -Target $readerWindow
+                $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+            }
+        }
+        Invoke-ReaderAction 'Next occurrence'
+        $null = Wait-Until 'entry search wrapped to the first occurrence' {
+            (Find-ReaderItem 'Wrapped to start') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Press-ReaderKey 0x1B 'Find in entry'
+        $null = Wait-Until 'clearing the search restores the original part' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
+        }
+        if ((Read-ClipboardFixture) -cne '6') { throw 'Viewing changed the clipboard' }
+        Invoke-ReaderAction 'Copy full entry'
+        Wait-ReaderCopy $longEntry
+        Press-ReaderKey 0x1B 'Back to log'
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Esc lost the selected match' }
+        Invoke-ReaderAction 'View full entry'
+        $null = Wait-Until 'reopened the highlighted entry' { Find-ReaderItem 'Part 1 of 2' }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Back lost the selected match' }
+        Invoke-ReaderCopy 'Copy full entry'
+        Wait-ReaderCopy $longEntry
+        $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
+        Invoke-ReaderCopy 'Copy all matching lines'
+        Wait-ReaderCopy "$jsonEntry`r`n$longEntry"
+        $null = Wait-Until 'copied all unabridged matches without unrelated context' { Find-ReaderItem 'Copied all 2 matching lines' }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }
+        Invoke-ReaderCopy 'Copy page with line numbers'
+        $null = Wait-Until 'copy retains the two original line numbers and omits the preview tail' {
+            $copied = Read-ClipboardFixture
+            $copied -and $copied.StartsWith("3`t$jsonEntry`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
+        }
+        Invoke-ReaderAction 'Copy displayed log page'
+        $null = Wait-Until 'the main copy action keeps plain text without line numbers' {
+            $copied = Read-ClipboardFixture
+            $copied -and $copied.StartsWith("$jsonEntry`r`nevent needle two ")
+        }
+        Send-NavigationButton Forward -Target $readerWindow
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Forward lost the match jump' }
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
 
         Press-ReaderKey 0x72 # F3
         $first = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
+        Invoke-ReaderAction 'View full entry'
+        $format = Wait-Until 'JSON view offered for a journal payload' { Find-ReaderItem 'Format JSON' }
+        $format.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $null = Wait-Until 'the indented payload has both original numeric fields' {
+            (Read-DisplayedHealthLog $readerWindow) -match 'event needle one\s+\{\s+"id": 1234567890123456789012,\s+"id": 1\.200e\+5,'
+        }
+        Invoke-ReaderAction 'Copy original'
+        Wait-ReaderCopy $jsonEntry
+        if (Find-ReaderItem '1234567890123456789012') { throw 'Turned a generic JSON number into a link' }
+        Invoke-ReaderAction 'Req.abc-123'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,5' 'Req.abc-123'
+        Invoke-ReaderAction 'Back to previous log location'
+        $null = Wait-Until 'Back to the original formatted JSON entry and request ID' {
+            (Find-ReaderItem 'Copy original') -and (Find-ReaderItem 'Req.abc-123')
+        }
+        if ((Read-ClipboardFixture) -cne $jsonEntry) { throw 'Following a request ID changed the clipboard' }
+        (Find-ReaderItem 'Find in entry').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('"id": ')
+        $null = Wait-Until 'formatted JSON matches the spacing of the formatted view' {
+            (Find-ReaderItem 'Next occurrence').Current.IsEnabled
+        }
+        Invoke-ReaderAction 'Find in log'
+        $null = Wait-Until 'no match in the compact source leaves the formatted entry visible' {
+            (Find-ReaderItem 'No matching lines in the searchable snapshot. Check spacing in the original text.') -and
+                (Find-ReaderItem 'Copy original')
+        }
+        (Find-ReaderItem 'Format JSON').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $null = Wait-Until 'the same query is checked against the compact original line' { Find-ReaderItem 'No matches' }
+        $null = Wait-Until 'the original entry without added whitespace' {
+            (Read-DisplayedHealthLog $readerWindow) -match [regex]::Escape($jsonEntry)
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) { throw 'Lost match after JSON inspection' }
         Press-ReaderKey 0x72
         $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
         Press-ReaderKey 0x72
@@ -94,12 +301,12 @@ try {
         $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('6')
         Invoke-ReaderAction 'Go to line'
         $lineSix = Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' ''
-        Invoke-ReaderAction 'Back to previous log location'
+        Send-NavigationButton Back -Target $readerWindow
         if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) {
             throw 'Back lost the filtered match context'
         }
         Assert-ReaderContrast $reader -CheckSearchHighlight
-        Invoke-ReaderAction 'Forward to next log location'
+        Send-NavigationButton Forward -Target $readerWindow
         if ((Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' '') -cne $lineSix) {
             throw 'Forward lost the unfiltered jump destination'
         }
@@ -113,9 +320,40 @@ try {
         Press-ReaderKey 0x1b
         if ((Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' '') -cne $all) { throw 'Esc did not clear the filter' }
         if ((Control @('list')).sessions.Count -ne 0) { throw 'Reader navigation opened a terminal' }
+        if ((Read-DisplayedHealthLog $window) -cne $original) { throw 'Detached navigation changed the source window' }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
+
+    $field = Wait-Until 'source snapshot search' { Find-Element 'Find in ssh log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
+    Submit-LogField 'Find in ssh log snapshot'
+    $null = Wait-Until 'first source match' { Find-Element "Match 1 of 2${dot}line 3" }
+    Submit-LogField 'Find in ssh log snapshot'
+    $selected = Wait-Until 'second source match with the original neighboring lines' {
+        $body = Read-DisplayedHealthLog $window
+        if ((Find-Element "Match 2 of 2${dot}line 6") -and $body -like '*event needle two*' -and $body -notlike '*event start*') { $body }
+    }
+    $null = Wait-ProfileControl 'Pop out log snapshot' ([System.Windows.Automation.ControlType]::Button) -Invoke
+    $reader = Wait-LogSnapshot '*' 'event needle two'
+    try {
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+        $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '3,4,5,6,7'
+        Assert-ReaderContrast $reader -CheckSearchHighlight
+        Press-ReaderKey 0x72
+        $null = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Lines 3${dash}7 of 7" '3,4,5,6,7' ''
+        if ((Read-DisplayedHealthLog $window) -cne $selected -or !(Find-Element "Match 2 of 2${dot}line 6")) {
+            throw 'The reader changed the original search or selected line'
+        }
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
+} catch {
+    throw "$($_.Exception.Message) $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

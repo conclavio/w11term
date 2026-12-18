@@ -247,25 +247,46 @@ impl TerminalApp {
 
     /// Resolve again on activation. Cached title bars must never keep an
     /// action bound to an earlier pane, connection or diagnostic visit.
+    pub(super) fn toolbar_forward(&self) -> Option<Message> {
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
+            return None;
+        }
+        match self.active_drawer() {
+            Some(ActiveDrawer::Health) => return self.health.process_forward(),
+            Some(ActiveDrawer::Files) => {}
+            _ => return None,
+        }
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        live.files.forward_message(
+            live.session.pane_id,
+            live.session.ssh_connection_generation()?,
+        )
+    }
+
     pub(super) fn toolbar_back(&self) -> Option<Message> {
         if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
             return None;
         }
         match self.active_drawer() {
             Some(ActiveDrawer::PacketCapture) => {
-                return Some(self.packet_capture.back_message(self.health_capture_back()));
+                let parent = self
+                    .health_capture_back()
+                    .or_else(|| self.triage_drawer_back());
+                return Some(self.packet_capture.back_message(parent));
             }
             Some(ActiveDrawer::FlameGraph) => {
                 let parent = self
                     .health_capture_back()
-                    .or_else(|| self.triage_profile_back());
+                    .or_else(|| self.triage_drawer_back());
                 return Some(self.flame_graph.back_message(parent));
             }
             Some(ActiveDrawer::Triage) => {
                 if let Some(draft) = &self.triage.trace.draft {
                     return draft.back_message();
                 }
-                return Some(self.triage.back_message());
+                return Some(self.triage.back_message(self.health_capture_back()));
             }
             Some(ActiveDrawer::Diagnostics) => {
                 return Some(Message::Diagnostics(diagnostics::Action::Close));
@@ -277,6 +298,7 @@ impl TerminalApp {
         let tab = self.tabs.active_id()?;
         match &self.tabs.get(tab)?.page {
             Page::Attention(page) => page.back_message(),
+            Page::LocalForwards(_) => self.health_capture_back(),
             Page::SyscallTrace(page) => page.back_message(
                 tab,
                 self.health_capture_back()
@@ -288,9 +310,37 @@ impl TerminalApp {
             Page::OpenRouter(page) => page
                 .back_source()
                 .filter(|&source| self.tabs.get(source).is_some())
-                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
+                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab)))
+                .or_else(|| page.process_back(tab, self)),
             Page::Terminal(live) if live.files.open => {
-                live.files.back_message(live.session.pane_id)
+                let pane = live.session.pane_id;
+                let health =
+                    self.files_from_health(pane, live.session.health_connection_generation());
+                let history = if health {
+                    None
+                } else {
+                    self.history_from_files(live)
+                };
+                let running = self.running_from_files(live);
+                let back = live
+                    .files
+                    .back_message(pane, health || history.is_some() || running.is_some())?;
+                if let Some(visit) = running
+                    && matches!(back, Message::Files(FileAction::Close(_)))
+                {
+                    return Some(Message::RunningDirectory(
+                        pane_picker::RunningDirectoryAction::Back(visit.clone()),
+                    ));
+                }
+                if let Some(tab) = history
+                    && matches!(back, Message::Files(FileAction::Close(_)))
+                {
+                    Some(Message::History(command_history::Action::ReturnFromFiles(
+                        pane, tab,
+                    )))
+                } else {
+                    Some(back)
+                }
             }
             _ => None,
         }

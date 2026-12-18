@@ -1,0 +1,80 @@
+# Check a fleet and watch a rollout
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Compare SSH host groups](#compare-ssh-host-groups)
+- [Check a rollout baseline](#check-a-rollout-baseline)
+- [Watch a rollout](#watch-a-rollout)
+- [Collect Linux triage across hosts](#collect-linux-triage-across-hosts)
+
+## Compare SSH host groups
+
+In an SSH host group, use **Roster actions → Check SSH Health…** to compare total CPU, RAM used and capacity, and one-minute load for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
+
+Sort the readings by CPU, percentage of RAM used, or one-minute load. Hosts without a reading for the selected metric appear below measured hosts. Select a host name to open the SSH Health sidebar beside its existing shell. Return to the group tab to see the same readings and sort order.
+
+Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory and load values, or the error that prevented a reading.
+
+Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM, and one-minute load. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
+
+## Check a rollout baseline
+
+Before a rollout, choose **Rollout baseline → Capture current readings** from the finished Health check. After the rollout, choose **Check against rollout baseline…** from the roster or Health report. This takes fresh readings and opens the comparison and its watch controls. The baseline stays available while the group tab is open. Use the same checked, shown SSH panes and endpoints for the follow-up check.
+
+Use **Choose rollout policy…** under **Rollout baseline** to keep the verified limits with that baseline. Follow-up checks apply those limits automatically, even after the policy file moves. Change or clear the policy in the same menu.
+
+Use **Rollout baseline → Save rollout setup…** to save the baseline readings and selected policy together. To resume in a new tab or after restarting w11term, check and show the same SSH addresses, with one pane per address. Open the setup with **Roster actions → Restore rollout baseline…**. The roster shows the saved timestamp, sampled host count, and policy. Choose **Check against rollout baseline…** to take fresh readings and apply the saved limits. The restore action also accepts plain group Health reports.
+
+From the saved setup in Diagnostics, **Open new SSH group…** lets you review matching local profiles and open a fresh group with the baseline and policy already loaded.
+
+To review a setup's readings and policy before connecting, choose **Diagnostics → Open saved diagnostic…**. When a group tab is open, **Use in SSH group…** also checks the live roster and lets you apply the reviewed setup.
+
+Use **Open saved diagnostic…** in Diagnostics to review a saved group Health report, or **Compare saved diagnostics…** to choose a baseline and current report. The offline comparison can apply policies and save a check report. Recent diagnostics remembers the two files in order. [Open reports from the command line](../control/group-health.md#compare-saved-ssh-group-health-reports)
+
+Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](../control/group-health.md#save-and-reuse-group-health-policies)
+
+Choose **New policy…** or **Edit policy…** to set the thresholds in Windows. Leave unused limits blank and choose **Save and apply…** to write the policy file and evaluate the current comparison.
+
+Use **Save check report…** beside the applied policy to save the verdict, effective limits, and per-host results in the same JSON format as `check-ssh-group-health`.
+
+Open a saved check report from **Open saved diagnostic…** or **Recent diagnostics** to review its overall verdict, thresholds, and host results without the source reports or policy file. Filter to **Exceeded**, **Inconclusive**, or **Passed** to focus on the hosts you need. [Reopen a group Health check report](../control/group-health.md#reopen-a-saved-group-health-check)
+
+Use **Compare saved diagnostics…** with two saved check reports to review changes by SSH endpoint. The comparison shows regressions, recoveries, sampling gaps, and roster changes. [Compare Health checks from the CLI](../control/group-health.md#compare-saved-ssh-group-health-checks)
+
+Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](../control/group-health.md#compare-saved-ssh-group-health-reports)
+
+Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](../control/group-health.md#collect-an-ssh-group-health-snapshot)
+
+Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, or load limits to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](../control/group-health.md#check-saved-ssh-group-health-reports)
+
+Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline. Add `--setup FILE` to use the baseline and limits saved together by **Save rollout setup…**. [Live check options](../control/group-health.md#check-a-live-ssh-group-against-a-baseline)
+
+## Watch a rollout
+
+Use `w11term-cli watch-live-ssh-group-health` to repeat a baseline check after a rollout. It stops when a limit is exceeded, reports gaps in sampling, and can save each round as a verdict for Diagnostics. [Watch a live group](../control/group-health.md#watch-a-live-ssh-group-after-a-rollout)
+
+In a live group's comparison, apply a policy and choose **Watch Health…** to run the same check from Windows. Set the sample count and interval, then start the watch. It keeps collecting when you switch to another tab. Choose a completed round to see its host verdicts or select **Save round report…** to reopen it in Diagnostics. **Cancel watch** leaves completed rounds available in the watch.
+
+When a Windows watch exceeds a limit or ends inconclusively, it adds one entry to the **Attention inbox** and leaves your active tab in place. Open the entry to inspect the affected round while it is still retained by the watch.
+
+Choose **Save watch…** to keep the policy, watch state, and every completed round in one JSON file. Open it in Diagnostics to review the rounds after the live watch closes. A file saved during collection shows the rounds completed when you chose Save.
+
+Scripts can write the same file with `watch-live-ssh-group-health --evidence-file PATH`, summarize it offline, and extract an individual round as a check report. [CLI evidence options](../control/group-health.md#watch-a-live-ssh-group-after-a-rollout)
+
+Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. Search by host name or SSH address and filter by observed breaches or gaps in host evidence. **Swap Before and After watches** changes the order and recalculates the repeat gate. The CLI can export the full comparison as JSON or Markdown. [Watch comparison commands](../control/group-health.md#watch-a-live-ssh-group-after-a-rollout)
+
+Use **Export watch comparison** to save the full comparison or the shown hosts as Markdown. Choose **Save watch comparison…** in the same menu to keep both watches in one file that reopens after the source files move. The CLI can extract either original watch from that archive. [Portable watch comparisons](../control/group-health.md#watch-a-live-ssh-group-after-a-rollout)
+
+Choose **Inspect Before watch** or **Inspect After watch** to browse the original rounds from a comparison. A host’s breach button opens the recorded round with that host first. Back returns to the comparison with its filter restored.
+
+Turn on **Show peak increases** to see the largest CPU, RAM, and load increases that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds.
+
+Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset. Use **Inspect Before round** or **Inspect After round** to see a recorded round. If the round contains the selected host, its entry appears first. **Back to host history comparison** restores the metric, alignment, and selected reading.
+
+Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](../control/group-health.md#save-and-reuse-group-health-policies)
+
+## Collect Linux triage across hosts
+
+Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Use **Compare with batch…** in Diagnostics or `w11term-cli compare-linux-triage-batches` to compare saved runs and drill into a host's measurements. [Collect Linux triage across SSH panes](../control/triage.md#collect-linux-triage-across-ssh-panes)
+
+Use **Batch budget actions → Check budgets…** in Diagnostics or `w11term-cli check-linux-triage-batches` to apply one set of regression limits to two saved fleet runs. Both can save the verdict and per-host evidence as JSON. [Check fleet regression budgets](../control/triage.md#check-fleet-regression-budgets)

@@ -24,7 +24,7 @@ use windows::Win32::{
 };
 
 mod window;
-pub(crate) use window::{WindowScope, window};
+pub(crate) use window::{ReaderBinding, WindowScope, window};
 use window::{with_input, with_input_mut};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ pub enum PickerStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryPickerOption {
+    AllWindows,
     Status,
     Order,
     Output,
@@ -127,7 +128,7 @@ struct State {
     wheel_remainder: i32,
     zoom_remainder: i32,
     modal: bool,
-    back_enabled: bool,
+    navigation: NavigationButtons,
     drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
@@ -319,7 +320,8 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     NavigateBack,
-    SubmitSessionSearch(u64, u64, u64),
+    NavigateForward,
+    SessionSearch(u64, u64, u64, SessionSearchKey),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
     StepTriageSearch(u64, bool),
@@ -394,6 +396,7 @@ pub enum Shortcut {
     FindPaneActivity,
     FindWaitingPanes,
     FindUnreadPanes,
+    FindRecentPanes,
     FindSshConnections,
     FindOfflineSsh,
     FindSshPrompts,
@@ -438,9 +441,12 @@ pub enum Shortcut {
     PickerCopyPaneAddress,
     PickerComparePane,
     PickerCompareCommand,
+    PickerInsertCommand,
+    PickerCopyCommand,
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
+    PickerResumeFile,
     PickerFolderShell(Option<Axis>),
     PickerReopenSeparately,
     PickerForgetClosedItem,
@@ -454,6 +460,8 @@ pub enum Shortcut {
     PickerCopyMatch,
     PickerCopyAlert,
     PickerToggleAlertRead,
+    PickerAlertOutput,
+    PickerViewAlertCommand,
     PickerTextStep { previous: bool },
     PickerHistoryStep { previous: bool },
     HistoryStep { page: u64, previous: bool },
@@ -478,10 +486,57 @@ pub enum Shortcut {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionSearchKey {
+    Previous,
+    Next,
+    PageUp,
+    PageDown,
+    ClearSelection,
+    Attach,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogNavigation {
     Find { previous: bool },
     Line,
     Time,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavigationButtons {
+    pub back: Option<Shortcut>,
+    pub forward: Option<Shortcut>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BrowserButton {
+    Back,
+    Forward,
+}
+
+fn browser_button(detail: LPARAM) -> Option<BrowserButton> {
+    use windows::Win32::System::SystemServices::{
+        APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+    };
+    let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
+    if command == APPCOMMAND_BROWSER_BACKWARD.0 {
+        Some(BrowserButton::Back)
+    } else if command == APPCOMMAND_BROWSER_FORWARD.0 {
+        Some(BrowserButton::Forward)
+    } else {
+        None
+    }
+}
+
+impl NavigationButtons {
+    pub fn tools(back: bool, forward: bool) -> Self {
+        Self {
+            back: back.then_some(Shortcut::NavigateBack),
+            forward: forward.then_some(Shortcut::NavigateForward),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,8 +647,17 @@ impl SearchField {
             (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
                 Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
             }
-            (Self::Sessions(tab, listing, query), Primary, 0x0d) => {
-                Some(Shortcut::SubmitSessionSearch(tab, listing, query))
+            (Self::Sessions(tab, listing, query), Primary, _) => {
+                let key = match vk {
+                    0x26 => SessionSearchKey::Previous,
+                    0x28 => SessionSearchKey::Next,
+                    0x21 => SessionSearchKey::PageUp,
+                    0x22 => SessionSearchKey::PageDown,
+                    0x1b => SessionSearchKey::ClearSelection,
+                    0x0d => SessionSearchKey::Attach,
+                    _ => return None,
+                };
+                Some(Shortcut::SessionSearch(tab, listing, query, key))
             }
             (Self::Files(pane, generation, search), Primary, 0x0d) => {
                 Some(Shortcut::SubmitFileSearch(pane, generation, search))
@@ -1162,11 +1226,11 @@ impl KeyboardBridge {
             ime::cancel();
         }
     }
-    pub fn set_back_enabled(&self, enabled: bool) {
+    pub fn set_navigation_buttons(&self, buttons: NavigationButtons) {
         let _native = self.scope.enter();
         with_input_mut(|state| {
             if let Some(state) = state {
-                state.back_enabled = enabled;
+                state.navigation = buttons;
             }
         });
     }
@@ -1787,7 +1851,7 @@ impl State {
             wheel_remainder: 0,
             zoom_remainder: 0,
             modal: false,
-            back_enabled: false,
+            navigation: NavigationButtons::default(),
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
@@ -1997,18 +2061,32 @@ impl State {
     }
 
     fn app_command(&self, detail: LPARAM) -> bool {
-        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
-        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
-        if self.back_enabled
-            && !self.modal
-            && !self.switcher
-            && self.picker.is_none()
-            && command == APPCOMMAND_BROWSER_BACKWARD.0
-        {
-            (self.shortcut)(Shortcut::NavigateBack);
-            return true;
+        if self.switcher || self.picker.is_some() {
+            return false;
         }
-        false
+        let action = match browser_button(detail) {
+            Some(BrowserButton::Back) => self.navigation.back,
+            Some(BrowserButton::Forward) => self.navigation.forward,
+            None => None,
+        };
+        let Some(action) = action else {
+            return false;
+        };
+        // Only the exact SFTP reader that owns this modal may navigate.
+        // A prompt, another file or a replaced SSH login invalidates it.
+        match action {
+            Shortcut::SubmitFileLog(pane, generation, serial, _) => {
+                if !self.modal
+                    || self.search_field != Some(SearchField::FileLog(pane, generation, serial))
+                {
+                    return false;
+                }
+            }
+            _ if self.modal => return false,
+            _ => {}
+        }
+        (self.shortcut)(action);
+        true
     }
 
     fn handle(&mut self, message: &MSG) -> bool {
@@ -2246,6 +2324,14 @@ impl State {
                     (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerToggleAlertRead
                     }
+                    (PickerStage::Alerts, 0x78) if modifiers().is_empty() => {
+                        Shortcut::PickerAlertOutput
+                    }
+                    (PickerStage::CommandHistory | PickerStage::RunningCommands, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyCommand
+                    }
                     (PickerStage::Alerts, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2281,6 +2367,9 @@ impl State {
                     (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
                         Shortcut::PickerFollowLog
                     }
+                    (PickerStage::RecentSftpFiles, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerResumeFile
+                    }
                     (
                         PickerStage::Palette
                         | PickerStage::SftpFolders
@@ -2288,6 +2377,9 @@ impl State {
                         | PickerStage::RecentSftpLogs,
                         0x0d,
                     ) if modifiers() == KeyModifiers::CTRL => Shortcut::PickerPinAction,
+                    (PickerStage::Alerts, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerViewAlertCommand
+                    }
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
@@ -2299,6 +2391,9 @@ impl State {
                     }
                     (PickerStage::CommandHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerCompareCommand
+                    }
+                    (PickerStage::CommandHistory, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerInsertCommand
                     }
                     (PickerStage::TextSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerTextList
@@ -2480,6 +2575,9 @@ impl State {
                     }
                     (PickerStage::TextSearch, 0x77) if modifiers().is_empty() => {
                         Shortcut::PickerTextOrder
+                    }
+                    (PickerStage::CommandHistory, 0x74) if modifiers().is_empty() => {
+                        Shortcut::PickerHistoryOption(HistoryPickerOption::AllWindows)
                     }
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
@@ -2765,6 +2863,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts
@@ -2801,6 +2900,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
@@ -3209,6 +3309,7 @@ impl From<Action> for Shortcut {
             Action::FindPaneActivity => Self::FindPaneActivity,
             Action::FindWaitingPanes => Self::FindWaitingPanes,
             Action::FindUnreadPanes => Self::FindUnreadPanes,
+            Action::FindRecentPanes => Self::FindRecentPanes,
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
@@ -3435,7 +3536,7 @@ mod tests {
     }
 
     #[test]
-    fn back_app_commands_require_a_destination_and_leave_forward_alone() {
+    fn navigation_app_commands_require_their_own_destination_and_no_overlay() {
         use windows::Win32::System::SystemServices::{
             APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
         };
@@ -3444,20 +3545,71 @@ mod tests {
         let mut state = State::new(move |action| seen.borrow_mut().push(action));
         let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
-        state.back_enabled = true;
+        state.navigation = NavigationButtons::tools(true, false);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        state.navigation = NavigationButtons::tools(true, true);
         state.modal = true;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         state.modal = false;
         state.switcher = true;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         state.switcher = false;
         state.picker = Some(PickerStage::Palette);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
-        state.picker = None;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        state.picker = None;
         assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
-        assert_eq!(*actions.borrow(), [Shortcut::NavigateBack; 2]);
+        state.navigation = NavigationButtons::tools(false, true);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_FORWARD.0 << 16) as isize)));
+        assert!(!state.app_command(mouse(0)));
+        state.navigation = NavigationButtons {
+            back: Some(Shortcut::SubmitHealthLog(7, LogNavigation::Back)),
+            forward: None,
+        };
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::NavigateBack,
+                Shortcut::NavigateBack,
+                Shortcut::NavigateForward,
+                Shortcut::NavigateForward,
+                Shortcut::SubmitHealthLog(7, LogNavigation::Back),
+            ]
+        );
+    }
+
+    #[test]
+    fn modal_navigation_requires_the_active_sftp_log_identity() {
+        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |action| seen.borrow_mut().push(action));
+        let button = LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize);
+        let action = Shortcut::SubmitFileLog(17, 3, 9, LogNavigation::Back);
+        state.navigation.back = Some(action);
+        state.modal = true;
+        for field in [
+            None,
+            Some(SearchField::HealthLog(9)),
+            Some(SearchField::FileLog(18, 3, 9)),
+            Some(SearchField::FileLog(17, 4, 9)),
+            Some(SearchField::FileLog(17, 3, 10)),
+        ] {
+            state.search_field = field;
+            assert!(!state.app_command(button));
+        }
+        state.search_field = Some(SearchField::FileLog(17, 3, 9));
+        assert!(state.app_command(button));
+        state.modal = false;
+        assert!(!state.app_command(button));
+        assert_eq!(*actions.borrow(), [action]);
     }
 
     #[test]
@@ -3822,6 +3974,7 @@ mod tests {
             Action::FindPaneActivity,
             Action::FindWaitingPanes,
             Action::FindUnreadPanes,
+            Action::FindRecentPanes,
             Action::FindSshConnections,
             Action::FindOfflineSsh,
             Action::FindSshPrompts,
@@ -3860,6 +4013,7 @@ mod tests {
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes
+                | Action::FindRecentPanes
                 | Action::FindSshConnections
                 | Action::FindOfflineSsh
                 | Action::FindSshPrompts => PickerStage::PaneSearch,
@@ -4031,8 +4185,22 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::CommandHistory);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::RunningCommands);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::CommandHistory);
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Alerts);
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
         assert!(!state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0x80;
@@ -4047,12 +4215,14 @@ mod tests {
                 Shortcut::PickerCopyPaneAddress,
                 Shortcut::PickerCopyMatch,
                 Shortcut::PickerCopyAlert,
+                Shortcut::PickerCopyCommand,
+                Shortcut::PickerCopyCommand,
             ]
         );
     }
 
     #[test]
-    fn holding_f6_in_alert_search_toggles_only_one_row() {
+    fn holding_alert_shortcuts_only_toggles_once() {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -4065,9 +4235,52 @@ mod tests {
         assert!(state.handle(&f6(WM_KEYDOWN, false)));
         assert!(state.handle(&f6(WM_KEYDOWN, true)));
         assert!(state.handle(&f6(WM_KEYUP, false)));
+        let f9 = |msg, repeat| find_key(msg, 0x78, 0x43, repeat);
+        assert!(state.handle(&f9(WM_KEYDOWN, false)));
+        assert!(state.handle(&f9(WM_KEYDOWN, true)));
+        assert!(state.handle(&f9(WM_KEYUP, false)));
         state.picker = Some(PickerStage::SearchSyntax);
         assert!(!state.handle(&f6(WM_KEYDOWN, false)));
-        assert_eq!(actions.take(), [Shortcut::PickerToggleAlertRead]);
+        assert!(!state.handle(&f9(WM_KEYDOWN, false)));
+        assert_eq!(
+            actions.take(),
+            [Shortcut::PickerToggleAlertRead, Shortcut::PickerAlertOutput]
+        );
+    }
+
+    #[test]
+    fn f5_toggles_command_history_scope_once_and_still_refreshes_text_search() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::CommandHistory),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let f5 = |msg, repeat| find_key(msg, 0x74, 0x3f, repeat);
+        assert!(state.handle(&f5(WM_KEYDOWN, false)));
+        assert!(state.handle(&f5(WM_KEYDOWN, true)));
+        assert!(state.handle(&f5(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&f5(WM_KEYDOWN, false)));
+        assert!(state.handle(&f5(WM_KEYUP, false)));
+        assert_eq!(
+            actions.take(),
+            [
+                Shortcut::PickerHistoryOption(HistoryPickerOption::AllWindows),
+                Shortcut::PickerTextRefresh,
+            ]
+        );
+    }
+
+    #[test]
+    fn shift_enter_recalls_one_command_and_leaves_enter_for_history_preview() {
+        assert_picker_modified_enter(
+            PickerStage::CommandHistory,
+            VK_SHIFT.0,
+            Shortcut::PickerInsertCommand,
+        );
     }
 
     #[test]
@@ -4116,7 +4329,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_enter_starts_follow_once_only_in_the_recent_log_picker() {
+    fn shift_enter_follows_logs_or_resumes_files_once_in_the_matching_picker() {
         assert_picker_modified_enter(
             PickerStage::RecentSftpLogs,
             VK_SHIFT.0,
@@ -4125,13 +4338,18 @@ mod tests {
         assert_picker_modified_enter(
             PickerStage::RecentSftpFiles,
             VK_SHIFT.0,
-            Shortcut::PickerAccept,
+            Shortcut::PickerResumeFile,
         );
     }
 
     #[test]
     fn text_picker_ctrl_enter_lists_matches_once_and_enter_still_reveals() {
         assert_picker_ctrl_enter(PickerStage::TextSearch, Shortcut::PickerTextList);
+    }
+
+    #[test]
+    fn alert_ctrl_enter_opens_the_capture_once_and_enter_still_focuses() {
+        assert_picker_ctrl_enter(PickerStage::Alerts, Shortcut::PickerViewAlertCommand);
     }
 
     #[test]
@@ -4901,6 +5119,33 @@ mod tests {
     }
 
     #[test]
+    fn session_navigation_uses_only_unmodified_keys_in_the_search_box() {
+        let field = SearchField::Sessions(17, 3, 5);
+        for (vk, key) in [
+            (0x26, SessionSearchKey::Previous),
+            (0x28, SessionSearchKey::Next),
+            (0x21, SessionSearchKey::PageUp),
+            (0x22, SessionSearchKey::PageDown),
+            (0x1b, SessionSearchKey::ClearSelection),
+            (0x0d, SessionSearchKey::Attach),
+        ] {
+            let shortcut = |mods| field.shortcut(FocusedField::Primary, vk, mods);
+            assert_eq!(
+                shortcut(KeyModifiers::NONE),
+                Some(Shortcut::SessionSearch(17, 3, 5, key))
+            );
+            assert_eq!(shortcut(KeyModifiers::SHIFT), None);
+            assert_eq!(shortcut(KeyModifiers::CTRL), None);
+        }
+        for vk in [0x23, 0x24, 0x25, 0x27] {
+            assert_eq!(
+                field.shortcut(FocusedField::Primary, vk, KeyModifiers::NONE),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn remote_session_search_keeps_native_input_local_and_submits_only_from_its_text_field() {
         let _window = WindowScope::default().enter();
         window::activated(true);
@@ -4940,7 +5185,7 @@ mod tests {
         assert!(!state.handle(&key(WM_CHAR, 0x0d, 0x1c, false)));
         assert_eq!(
             &*actions.borrow(),
-            &[Shortcut::SubmitSessionSearch(17, 3, 5)]
+            &[Shortcut::SessionSearch(17, 3, 5, SessionSearchKey::Attach)]
         );
         assert!(input.try_recv().is_err());
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false))); // a fresh terminal Enter

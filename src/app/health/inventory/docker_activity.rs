@@ -101,6 +101,21 @@ impl History {
         self.scope.as_ref()
     }
 
+    pub(super) fn active_follow(&self) -> Option<&LogFollow> {
+        self.follow.as_ref().map(|live| live.stream.stream())
+    }
+
+    pub(super) fn prepare_for_sibling(&mut self) -> bool {
+        if self.requested
+            || self.error.is_some()
+            || (self.snapshot.is_none() && self.follow.is_none())
+        {
+            return false;
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
     pub fn title(&self) -> &'static str {
         if self.scope.is_some() {
             "Compose container activity"
@@ -486,6 +501,61 @@ mod tests {
             lines: lines.iter().map(|&line| Arc::<str>::from(line)).collect(),
             shortened,
         }
+    }
+
+    #[test]
+    fn sibling_activity_keeps_the_project_location_but_reloads_the_listing_on_back() {
+        let mut browser = Browser::new(Kind::Docker);
+        let mut projects = compose_projects::Projects::default();
+        projects.select("edge-prod".into(), "state:running".into(), 1);
+        browser.compose_projects = Some(projects);
+        browser.query = "name:web".into();
+        browser.page = 2;
+        browser.list_loaded = true;
+        browser.started = true;
+        let scope = ComposeActivityScope::new("edge-prod", None).unwrap();
+        let mut history = History::new(Some(scope.clone()));
+        let request = history.next_request().unwrap();
+        history.finish(&request, Ok(Data::DockerActivity(vec![])));
+        let visit = history.visit.clone();
+        history.edit(&visit, Edit::Filter("restart".into()), false);
+        browser.docker_activity = Some(history);
+        for _ in 0..2 {
+            let view = browser.take_shared_view().unwrap();
+            browser.reset(Some(&Preferences::default()));
+            browser.restore_shared_view(view);
+            assert!(browser.next_request().is_none());
+            let activity = browser.docker_activity.as_mut().unwrap();
+            assert_eq!(activity.scope(), Some(&scope));
+            activity.edit(&visit, Edit::Filter("stale".into()), false);
+            assert_eq!(activity.filter, "restart");
+        }
+        browser.docker_activity = None;
+        assert_eq!(browser.compose_project(), Some("edge-prod"));
+        assert_eq!(browser.query, "name:web");
+        assert_eq!(browser.page, 2);
+        assert!(matches!(
+            browser.next_request(),
+            Some(Request::Inventory(Kind::Docker))
+        ));
+        browser.set_rows(vec![]);
+        assert_eq!(browser.page, 0);
+        browser.leave_compose_view();
+        assert_eq!(browser.query, "state:running");
+    }
+
+    #[test]
+    fn pending_and_mismatched_activity_cannot_move_between_shells() {
+        let mut browser = Browser::new(Kind::Docker);
+        let mut history = History::new(None);
+        history.snapshot = Some(Snapshot::live(ContainerEventsWindow::Hour));
+        browser.docker_activity = Some(history);
+        assert!(browser.take_shared_view().is_none());
+        let activity = browser.docker_activity.as_mut().unwrap();
+        activity.requested = false;
+        activity.scope = ComposeActivityScope::new("other-project", None);
+        assert!(browser.take_shared_view().is_none());
+        assert!(browser.docker_activity.is_some());
     }
 
     #[test]

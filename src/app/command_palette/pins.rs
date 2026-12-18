@@ -11,7 +11,9 @@ impl Row {
     pub(super) fn toggle_identity(&self) -> Option<(Kind, &'static str)> {
         match &self.id {
             CommandId::Menu(label) => menu_toggle_identity(label),
-            CommandId::LongCommands(..) => Some((Kind::Menu, attention::LONG_COMMANDS)),
+            CommandId::CommandNotification(_, rule, _) => {
+                Some((Kind::Menu, attention::command_rule_label(*rule)))
+            }
             CommandId::SshDisconnects(..) => Some((Kind::Menu, attention::SSH_DISCONNECTS)),
             CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
             CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
@@ -551,13 +553,13 @@ mod tests {
             (
                 "Mute: On",
                 "Notify for long commands: Off",
-                CommandId::LongCommands(None, true),
+                CommandId::CommandNotification(None, attention::CommandNotification::Long, true),
                 true,
             ),
             (
                 "Mute: Off",
                 "Notify for long commands: On",
-                CommandId::LongCommands(None, false),
+                CommandId::CommandNotification(None, attention::CommandNotification::Long, false),
                 true,
             ),
             (
@@ -592,6 +594,25 @@ mod tests {
             assert_eq!(rows[1].label, long_label);
             assert_eq!(rows[1].enabled, enabled);
             assert_eq!(pins.selected_state(&rows[1]), Some(true));
+        }
+    }
+
+    #[test]
+    fn automatic_command_pins_keep_distinct_rules_across_state_changes() {
+        for (rule, _) in attention::COMMAND_RULES {
+            let label = attention::command_rule_label(rule);
+            for (state, desired) in [("Off", true), ("On", false)] {
+                let text = format!("{label}: {state}");
+                assert_eq!(attention::command_toggle(&text), Some((rule, desired)));
+                assert_eq!(menu_toggle_identity(&text), Some((Kind::Menu, label)));
+                let row = Row {
+                    label: text,
+                    id: CommandId::CommandNotification(None, rule, desired),
+                    enabled: true,
+                    chord: String::new(),
+                };
+                assert_eq!(row.toggle_identity(), Some((Kind::Menu, label)));
+            }
         }
     }
 

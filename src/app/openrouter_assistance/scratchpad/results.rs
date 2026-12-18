@@ -36,7 +36,7 @@ pub(super) struct Entry {
     original: Option<std::ops::Range<usize>>,
     // Only the summary generated at collection time is eligible. Never
     // search SSH text for a heading that a remote command could imitate.
-    interval: Option<std::ops::Range<usize>>,
+    summary_span: Option<std::ops::Range<usize>>,
     // Only the newest unedited Health entry can supply a future baseline.
     health_counters: Option<Box<ActivityCounters>>,
 }
@@ -137,7 +137,7 @@ impl Entry {
             truncated,
             // A terminal can report arbitrary text as a command.
             original: None,
-            interval: None,
+            summary_span: None,
             health_counters: None,
         })
     }
@@ -155,6 +155,9 @@ impl Entry {
         }
         let label = format!("Original report · {} · {status}", sample.id);
         let mut text = label.clone();
+        if let Some(source) = sample.fallback_source() {
+            text.push_str(&format!("\n{}", crate::app::triage::fallback_label(source)));
+        }
         stream(
             &mut text,
             "stdout",
@@ -195,7 +198,7 @@ impl Entry {
                         | TriageSampleStatus::TimedOut
                 ),
             original: None,
-            interval: None,
+            summary_span: None,
             health_counters: None,
         })
     }
@@ -215,7 +218,7 @@ impl Entry {
             status: "SSH Health".into(),
             truncated: false,
             original: None,
-            interval: None,
+            summary_span: None,
             health_counters: None,
         }
     }
@@ -405,7 +408,7 @@ impl Results {
         entry
             .text
             .push_str(&super::reading::interval_label(interval));
-        entry.interval = Some(start..entry.text.len());
+        entry.summary_span = Some(start..entry.text.len());
         true
     }
 
@@ -440,11 +443,11 @@ impl Results {
         };
         // Summarize once so edits and redactions cannot be reconstructed
         // when the user selects, excerpts or sends this reading later.
-        let interval = super::intervals::summarize(command, &check).map(|summary| {
+        let observation = super::intervals::summarize(command, &check);
+        let summary_span = observation.as_ref().map(|summary| {
             text.push('\n');
             let start = text.len();
-            text.push_str("Local interval · ");
-            text.push_str(&summary);
+            text.push_str(&summary.text);
             start..text.len()
         });
         stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
@@ -461,7 +464,10 @@ impl Results {
         .then_some(range);
         self.entries.push(Entry {
             ticket: Arc::new(()),
-            label: Entry::label(&text, &status),
+            label: observation.and_then(|item| item.label).map_or_else(
+                || Entry::label(&text, &status),
+                |label| format!("{label} · {status}"),
+            ),
             local_name: String::new(),
             timing: format!(
                 "Collected {} · Elapsed {}",
@@ -478,7 +484,7 @@ impl Results {
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
-            interval,
+            summary_span,
             health_counters: None,
         });
         Ok(())
@@ -514,7 +520,7 @@ impl Results {
         }
         // A change to the source or summary can invalidate the original
         // measurement. Only the user's edited result can be staged now.
-        entry.interval = None;
+        entry.summary_span = None;
         entry.health_counters = None;
         entry.shared_lines.clear();
         entry.text = text;
@@ -684,12 +690,12 @@ impl Results {
         }
     }
 
-    pub(super) fn stage_intervals(&mut self) {
+    pub(super) fn stage_summaries(&mut self) {
         self.stage_selection();
         for entry in self.entries.iter_mut().filter(|e| e.included) {
             // Use the exact generated span, never a heading from remote output.
             // A summary can be masked independently of its raw counters.
-            if let Some(span) = entry.interval.clone()
+            if let Some(span) = entry.summary_span.clone()
                 && let Some(summary) = entry.text.get(span.clone())
             {
                 let first = 1 + super::search::breaks(&entry.text[..span.start]);
@@ -768,14 +774,24 @@ impl Results {
         Ok(selected)
     }
 
-    pub(super) fn intervals(&self, limit: usize) -> Option<String> {
+    pub(super) fn mixed_summaries(&self) -> Option<(usize, usize)> {
+        let mut selected = 0;
+        let mut ready = 0;
+        for entry in self.entries.iter().filter(|entry| entry.included) {
+            selected += 1;
+            ready += usize::from(entry.summary_span.is_some());
+        }
+        (ready > 0 && ready < selected).then_some((ready, selected))
+    }
+
+    pub(super) fn summaries(&self, limit: usize) -> Option<String> {
         let mut text = String::new();
         for (i, entry) in self.entries.iter().enumerate().filter(|(_, e)| e.included) {
-            let summary = entry.text.get(entry.interval.clone()?)?;
+            let summary = entry.text.get(entry.summary_span.clone()?)?;
             if !text.is_empty() {
                 text.push_str(SEPARATOR);
             }
-            write!(text, "Result {} · {summary}", i + 1).ok()?;
+            write!(text, "Result {} · {}", i + 1, visible(summary)).ok()?;
             if text.len() > limit {
                 return None;
             }
@@ -931,20 +947,48 @@ mod tests {
     }
 
     #[test]
-    fn intervals_require_every_selected_result_and_never_recover_a_removed_summary() {
+    fn mixed_local_summaries_keep_raw_snapshot_lines_private_and_respect_edits() {
+        use super::super::intervals::{LOADAVG, MEMINFO, TCP};
+        let mut results = Results::default();
+        let tcp = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 9654 3245 81 26\n".repeat(2);
+        let mem =
+            "MemTotal: 8192 kB\nMemAvailable: 5120 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n";
+        let load = "0.11 0.20 0.33 2/458 126\n";
+        for (command, stdout) in [(MEMINFO, mem), (TCP, &tcp[..]), (LOADAVG, load)] {
+            results.push(command, check(stdout, "", Some(0))).unwrap();
+        }
+        let draft = results.summaries(16384).unwrap();
+        assert!(draft.contains("Result 1 · Local snapshot · 5.0 MiB available of 8.0 MiB"));
+        assert!(draft.contains("Swap 1.0 of 2.0 MiB used (lines 3, 4) (stdout line 2)"));
+        assert!(draft.contains("Result 2 · Local interval · TCP"));
+        assert!(draft.contains(
+            "Result 3 · Local snapshot · Load averages (1, 5, 15 min) · 0.11, 0.20, 0.33"
+        ));
+        for private in ["/proc", "MemAvailable", "2/458", "9654", "Tcp:"] {
+            assert!(!draft.contains(private));
+        }
+        let first = results.entries[0].ticket.clone();
+        results.edit(&first, "Local snapshot · [edited]".into());
+        assert!(results.summaries(16384).is_none());
+        results.include(&first, false);
+        assert!(!results.summaries(16384).unwrap().contains("5.0 MiB"));
+    }
+
+    #[test]
+    fn summaries_require_every_selected_result_and_never_recover_a_removed_summary() {
         let mut results = Results::default();
         let output = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 9654 3245 81 26\n".repeat(2);
         let tcp = super::super::intervals::TCP;
         results.push(tcp, check(&output, "", Some(0))).unwrap();
-        assert!(results.intervals(16).is_none());
+        assert!(results.summaries(16).is_none());
         results
             .push("uptime", check("Local interval · spoofed", "", Some(0)))
             .unwrap();
         let foreign = results.entries[1].ticket.clone();
         results.push(tcp, check(&output, "", Some(0))).unwrap();
-        assert!(results.intervals(16384).is_none());
+        assert!(results.summaries(16384).is_none());
         results.include(&foreign, false);
-        let attachment = results.intervals(16384).unwrap();
+        let attachment = results.summaries(16384).unwrap();
         assert!(attachment.starts_with("Result 1 · Local interval · TCP"));
         assert!(attachment.contains("Result 3 · Local interval · TCP"));
         for private in ["spoofed", "Tcp:", "9654", "grep", "Result 2"] {
@@ -952,9 +996,9 @@ mod tests {
         }
         let ticket = results.entries[0].ticket.clone();
         results.edit(&ticket, "Local interval · [edited]".into());
-        assert!(results.intervals(16384).is_none());
+        assert!(results.summaries(16384).is_none());
         results.include(&ticket, false);
-        assert!(results.intervals(16384).unwrap().starts_with("Result 3 · "));
+        assert!(results.summaries(16384).unwrap().starts_with("Result 3 · "));
     }
 
     #[test]

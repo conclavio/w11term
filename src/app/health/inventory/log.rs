@@ -43,6 +43,15 @@ enum Lines {
 }
 
 impl Snapshot {
+    fn tail(snapshot: w11term::ssh::health::LogFollowSnapshot) -> Self {
+        Self {
+            lines: Lines::InMemory(snapshot.lines),
+            first: snapshot.first,
+            shortened: snapshot.shortened,
+            from_follow: true,
+        }
+    }
+
     pub(super) fn new(output: &str) -> Self {
         Self {
             lines: Lines::InMemory(if output.trim().is_empty() {
@@ -59,13 +68,6 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn from_compose(output: &str, shortened: bool) -> Self {
-        Self {
-            shortened,
-            ..Self::new(output)
-        }
-    }
-
     pub(super) fn from_recent(snapshot: RecentLogSnapshot) -> Self {
         Self {
             first: snapshot.dropped,
@@ -74,16 +76,9 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn from_file(
-        file: std::fs::File,
-        cancel: &mut oneshot::Receiver<()>,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
-            lines: Lines::Indexed(Arc::new(disk::Snapshot::build(file, cancel)?)),
-            first: 0,
-            shortened: false,
-            from_follow: false,
-        })
+    #[cfg(test)]
+    fn from_file(file: std::fs::File, cancel: &mut oneshot::Receiver<()>) -> anyhow::Result<Self> {
+        Ok(Capture::from_file(file, cancel, None)?.snapshot)
     }
 
     fn len(&self) -> usize {
@@ -101,6 +96,78 @@ impl Snapshot {
     }
 }
 
+/// Resolve the initial position on the capture worker so the viewer can
+/// present the right page immediately, without a synthetic navigation step.
+pub struct Capture {
+    snapshot: Snapshot,
+    event: Option<EventPosition>,
+}
+
+#[derive(Clone, Copy)]
+struct EventPosition {
+    at: DateTime<Utc>,
+    nearest: Option<usize>,
+}
+
+impl Capture {
+    pub(super) fn recent(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot,
+            event: None,
+        }
+    }
+
+    pub(super) fn compose(output: &str, shortened: bool, event: Option<DateTime<Utc>>) -> Self {
+        let snapshot = Snapshot {
+            shortened,
+            ..Snapshot::new(output)
+        };
+        let event = event.map(|at| {
+            let mut nearest =
+                w11term::ssh::health::log_snapshot::time_lookup::NearestEntry::new(at);
+            nearest.push(output.as_bytes());
+            EventPosition {
+                at,
+                nearest: nearest.finish(),
+            }
+        });
+        Self { snapshot, event }
+    }
+
+    pub(super) fn from_file(
+        file: std::fs::File,
+        cancel: &mut oneshot::Receiver<()>,
+        event: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<Self> {
+        let (index, nearest) = disk::Snapshot::build(file, cancel, event)?;
+        let snapshot = Snapshot {
+            lines: Lines::Indexed(Arc::new(index)),
+            first: 0,
+            shortened: false,
+            from_follow: false,
+        };
+        Ok(Self {
+            snapshot,
+            event: event.map(|at| EventPosition { at, nearest }),
+        })
+    }
+
+    pub(super) fn install(self, slot: &mut Option<Document>) {
+        let log = match slot {
+            Some(log) => {
+                log.replace(self.snapshot);
+                log
+            }
+            None => slot.insert(Document::new(self.snapshot)),
+        };
+        log.event = self.event;
+        if let Some(line) = self.event.and_then(|event| event.nearest) {
+            log.first = line.saturating_sub(MATCH_CONTEXT);
+            log.selected_line = Some(line);
+        }
+    }
+}
+
 impl Lines {
     fn find(
         &self,
@@ -109,16 +176,8 @@ impl Lines {
         cancel: &TransferCancel,
     ) -> anyhow::Result<SearchHits> {
         match self {
-            Self::InMemory(lines) => {
-                let hits = find(lines, query, timestamps, cancel)?;
-                let mut tracker = crate::app::log_results::Gaps::tracker();
-                for hit in &hits {
-                    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
-                    tracker.record(hit.line + 1, lines[hit.line].as_bytes());
-                }
-                let gaps = crate::app::log_results::Gaps::finish(tracker, |index| hits[index].byte);
-                Ok(SearchHits::InMemory(hits.into(), gaps))
-            }
+            Self::InMemory(lines) => find(lines, query, timestamps, cancel)
+                .map(|hits| SearchHits::InMemory(Arc::new(hits))),
             Self::Indexed(snapshot) => snapshot
                 .find(query, timestamps, cancel)
                 .map(|hits| SearchHits::Indexed(Arc::new(hits))),
@@ -224,23 +283,36 @@ struct Matches {
     selected: Option<results::Cursor>,
 }
 
+pub struct MemoryMatches {
+    rows: Vec<Hit>,
+    pattern: regex::Regex,
+    gaps: Arc<crate::app::log_results::Gaps>,
+}
+
 #[derive(Clone)]
 pub enum SearchHits {
-    InMemory(Arc<[Hit]>, Arc<crate::app::log_results::Gaps>),
+    InMemory(Arc<MemoryMatches>),
     Indexed(Arc<disk::Matches>),
 }
 
 impl SearchHits {
+    fn gaps(&self) -> &Arc<crate::app::log_results::Gaps> {
+        match self {
+            Self::InMemory(hits) => &hits.gaps,
+            Self::Indexed(hits) => &hits.gaps,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
-            Self::InMemory(hits, _) => hits.len(),
+            Self::InMemory(hits) => hits.rows.len(),
             Self::Indexed(hits) => hits.lines.len(),
         }
     }
 
     fn first(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits, _) => hits.first().copied(),
+            Self::InMemory(hits) => hits.rows.first().copied(),
             Self::Indexed(hits) => hits.lines.first().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -252,7 +324,7 @@ impl SearchHits {
 
     fn last(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits, _) => hits.last().copied(),
+            Self::InMemory(hits) => hits.rows.last().copied(),
             Self::Indexed(hits) => hits.lines.last().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -264,7 +336,7 @@ impl SearchHits {
 
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
         current.adjacent(forward, |index| match self {
-            Self::InMemory(hits, _) => hits.get(index).map(|hit| (hit.line, hit.byte)),
+            Self::InMemory(hits) => hits.rows.get(index).map(|hit| (hit.line, hit.byte)),
             Self::Indexed(hits) => hits
                 .lines
                 .adjacent(current.line, forward)
@@ -275,6 +347,9 @@ impl SearchHits {
 
 pub(super) struct Follow {
     stream: LogFollow,
+    // Each follow owns its own channel. Readers only see the last tail
+    // accepted by the sidebar, including its precise pause-on-match cutoff.
+    readers: tokio::sync::watch::Sender<Option<w11term::ssh::health::LogFollowSnapshot>>,
     query_ticket: Arc<()>,
     received: bool,
     filter: Option<Box<live_filter::Filter>>,
@@ -282,6 +357,10 @@ pub(super) struct Follow {
 }
 
 impl Follow {
+    pub(super) fn stream(&self) -> &LogFollow {
+        &self.stream
+    }
+
     pub(super) fn new(stream: LogFollow, ctx: &ComponentContext<TerminalApp>) -> Self {
         let sender = ctx.sender();
         let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
@@ -291,6 +370,7 @@ impl Follow {
         .ok();
         Self {
             stream,
+            readers: tokio::sync::watch::channel(None).0,
             query_ticket: Arc::new(()),
             received: false,
             filter: None,
@@ -356,6 +436,7 @@ impl Hit {
 pub(super) struct Document {
     search_id: u64,
     snapshot: Snapshot,
+    event: Option<EventPosition>,
     visit: Arc<()>,
     query: Query,
     search: Option<Pending>,
@@ -393,6 +474,7 @@ impl Document {
         Self {
             search_id: log_text::next_view_id(),
             snapshot,
+            event: None,
             visit: Arc::new(()),
             query: Query::default(),
             search: None,
@@ -444,8 +526,42 @@ impl Document {
         self.matches_visit(visit) && self.follow.is_none()
     }
 
+    pub(super) fn active_follow(&self) -> Option<&LogFollow> {
+        self.follow.as_ref().map(Follow::stream)
+    }
+
+    pub(super) fn reading_snapshot(&self) -> bool {
+        self.search.is_some() || self.results.request.is_some() || self.page_request.is_some()
+    }
+
+    pub(super) fn prepare_for_sibling(&mut self, range: Option<LogRange>) -> bool {
+        // Indexed captures keep their local file handle. Only the UI bindings
+        // change, and only once the last page or search worker has finished.
+        if self.reading_snapshot()
+            || (range.is_none() && self.snapshot.index().is_some())
+            || (range.is_some() && self.follow.is_some())
+        {
+            return false;
+        }
+        self.visit = Arc::new(());
+        self.search_id = log_text::next_view_id();
+        self.page_view.take();
+        self.end = ElementRef::new();
+        if let Some(follow) = &mut self.follow {
+            // Keep the original stream, pause rule, and popout subscriptions.
+            // A filter completion for the old visit can no longer be accepted.
+            follow.query_ticket = Arc::new(());
+            if let Some(filter) = &mut follow.filter {
+                filter.cancel_pending();
+            }
+            self.scroll_to_end = true;
+        }
+        true
+    }
+
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         // The stream replaces the buffer and can reuse its original line numbers.
+        self.event = None;
         self.search_id = log_text::next_view_id();
         self.invalidate_search();
         self.history = History::default();
@@ -472,12 +588,10 @@ impl Document {
 
     fn install_tail(&mut self, snapshot: w11term::ssh::health::LogFollowSnapshot) {
         self.disk_page = None;
-        self.snapshot = Snapshot {
-            lines: Lines::InMemory(snapshot.lines),
-            first: snapshot.first,
-            shortened: snapshot.shortened,
-            from_follow: true,
-        };
+        if let Some(follow) = &self.follow {
+            follow.readers.send_replace(Some(snapshot.clone()));
+        }
+        self.snapshot = Snapshot::tail(snapshot);
         if self.live_filter().is_none() {
             self.page_view.take();
         }
@@ -495,12 +609,12 @@ impl Document {
         // the next tick. Dropping Follow retires only its tool channels.
         if let Some((capture, byte)) = follow.stream.take_pause() {
             let line = capture.lines.len() - 1;
-            self.follow = None;
             self.follow_status = Some(format!(
                 "Paused on match · line {}",
                 capture.first + line + 1
             ));
             self.install_tail(capture);
+            self.follow = None;
             self.first = line.saturating_sub(log_text::LINE_CONTEXT);
             self.selected_line = Some(line);
             self.paused_hit = Some(Hit { line, byte });
@@ -508,6 +622,8 @@ impl Document {
             return;
         }
         let Some(update) = update else {
+            // A sibling may need to finish a canceled scan even on a quiet log.
+            self.scan_live_tail(ctx);
             return;
         };
         self.follow_sources = update.sources;
@@ -682,6 +798,25 @@ impl Document {
             && (self.first..self.first + PAGE_LINES).contains(&line)
             && self.line(line).is_some())
         .then_some(line)
+    }
+
+    pub(super) fn selected_timestamp(&self) -> Option<DateTime<Utc>> {
+        let line = self.line(self.copyable_line()?)?;
+        w11term::ssh::health::log_snapshot::text::leading_timestamp(line.as_bytes())
+            .map(|stamp| stamp.to_utc())
+    }
+
+    pub(super) fn related_time(&self) -> Option<DateTime<Utc>> {
+        // The first journal may have no entry at the requested instant. Keep
+        // that instant until the reader chooses a different timestamped row.
+        if let Some(event) = self.event
+            && event.nearest.is_some()
+            && self.selected_line == event.nearest
+        {
+            return Some(event.at);
+        }
+        self.selected_timestamp()
+            .or_else(|| self.event.map(|event| event.at))
     }
 
     fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
@@ -1036,12 +1171,7 @@ impl Document {
                     Err(error) => self.page_error = Some(error),
                 }
             }
-            Action::Back | Action::Forward
-                if self.search.is_none()
-                    && self.page_request.is_none()
-                    && self.follow.is_none()
-                    && !self.results.visible =>
-            {
+            Action::Back | Action::Forward if self.can_travel() => {
                 let travel = if matches!(action, Action::Back) {
                     Travel::Back
                 } else {
@@ -1555,7 +1685,10 @@ impl Document {
                 "log-page-status",
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
-            if let Some(offset) = times.and_then(|times| self.sample_offset(line, times)) {
+            if let Some(offset) = times
+                .and_then(|times| self.sample_offset(line, times))
+                .or_else(|| self.event_offset(line))
+            {
                 body.push(KeyedView::new("log-sample-offset", caption(&offset)));
             }
         }
@@ -1601,8 +1734,7 @@ impl Document {
         body.push(self.log_page(name, last));
         let mut controls = Vec::new();
         if self.history.can_back() || self.history.can_forward() {
-            let idle =
-                self.page_request.is_none() && self.search.is_none() && self.follow.is_none();
+            let idle = self.can_travel();
             controls.extend([
                 KeyedView::new(
                     "back",
@@ -1706,14 +1838,25 @@ impl Document {
 }
 
 impl crate::app::health::Panel {
-    fn searchable_log(&self) -> Option<&Document> {
+    fn visible_log(&self) -> Option<&Document> {
+        if !self.open || self.trace_draft.is_some() {
+            return None;
+        }
         let document = match (&self.saved, &self.sftp_review) {
             (Some(saved::ViewState::Log(state)), _) => state.document()?,
             (Some(_), _) => return None,
             (None, Some(source)) => &source.document,
             (None, None) => self.inventory.as_ref()?.log.as_ref()?,
         };
-        (self.open && document.can_search()).then_some(document)
+        Some(document)
+    }
+
+    fn searchable_log(&self) -> Option<&Document> {
+        self.visible_log().filter(|log| log.can_search())
+    }
+
+    pub(in crate::app) fn log_buttons(&self) -> Option<crate::input::NavigationButtons> {
+        self.visible_log().map(Document::navigation_buttons)
     }
 
     pub(in crate::app::health) fn log_search_id(&self) -> Option<u64> {
@@ -1729,6 +1872,14 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         use crate::input::LogNavigation;
+        if matches!(navigation, LogNavigation::Back | LogNavigation::Forward)
+            && (self.active_drawer() != Some(ActiveDrawer::Health)
+                || self.picker.is_some()
+                || self.switcher.is_some()
+                || !self.can_open_window_dialog())
+        {
+            return;
+        }
         let Some(document) = self
             .health
             .searchable_log()
@@ -1737,6 +1888,8 @@ impl TerminalApp {
             return;
         };
         let action = match navigation {
+            LogNavigation::Back => Action::Back,
+            LogNavigation::Forward => Action::Forward,
             LogNavigation::Find { previous } if document.selected().is_some() => {
                 Action::Match(!previous)
             }
@@ -1758,9 +1911,21 @@ fn find(
     query: &Query,
     timestamps: TimestampFormat,
     cancel: &TransferCancel,
-) -> anyhow::Result<Vec<Hit>> {
+) -> anyhow::Result<MemoryMatches> {
     let pattern = query.compile().context("Invalid log search")?;
-    Ok(scan(lines, 0, &pattern, timestamps, cancel))
+    let rows = scan(lines, 0, &pattern, timestamps, cancel);
+    let mut tracker = crate::app::log_results::Gaps::tracker();
+    for hit in &rows {
+        anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+        tracker.record(hit.line + 1, lines[hit.line].as_bytes());
+    }
+    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+    let gaps = crate::app::log_results::Gaps::finish(tracker, |index| rows[index].byte);
+    Ok(MemoryMatches {
+        rows,
+        pattern,
+        gaps,
+    })
 }
 
 fn scan(
@@ -1790,11 +1955,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keyboard_match_navigation_wraps_in_both_directions() {
-        let mut matches = Matches::new(SearchHits::InMemory(
-            Arc::from([Hit { line: 3, byte: 1 }, Hit { line: 11, byte: 7 }]),
-            Default::default(),
+    fn related_journals_keep_the_requested_time_until_another_line_is_chosen() {
+        let at = "2026-11-01T09:00:00Z".parse().unwrap();
+        let rows = "2026-11-01T08:59:59Z before\n2026-11-01T09:00:00.120Z after";
+        let mut slot = None;
+        Capture::compose(rows, false, Some(at)).install(&mut slot);
+        let log = slot.as_mut().unwrap();
+        assert_eq!(log.event_offset(1).as_deref(), Some("120 ms after event"));
+        assert_eq!(log.related_time(), Some(at));
+        log.selected_line = Some(0);
+        assert_eq!(log.related_time(), Some(at - chrono::Duration::seconds(1)));
+        assert_eq!(log.event_offset(0).as_deref(), Some("1 s before event"));
+        Capture::compose("no timestamp", false, Some(at)).install(&mut slot);
+        assert_eq!(slot.as_ref().unwrap().related_time(), Some(at));
+        Capture::compose(rows, false, None).install(&mut slot);
+        let log = slot.as_mut().unwrap();
+        assert_eq!(log.related_time(), None);
+        log.selected_line = Some(0);
+        assert_eq!(log.related_time(), Some(at - chrono::Duration::seconds(1)));
+        assert_eq!(log.event_offset(0), None);
+    }
+
+    #[test]
+    fn event_ranges_open_at_the_closest_line_on_disk_and_in_compose_logs() -> anyhow::Result<()> {
+        use std::io::Write;
+        let event = "2026-11-01T09:00:00.800Z".parse().unwrap();
+        let rows = format!(
+            "{}2026-11-01T09:00:00.100Z first\n2026-11-01T09:00:00.810Z closest\n{}",
+            "before\n".repeat(80),
+            "2026-11-01T09:00:01Z after\n".repeat(100)
+        );
+        let mut file = tempfile::tempfile()?;
+        file.write_all(rows.as_bytes())?;
+        let (_tx, mut cancel) = oneshot::channel();
+        let mut slot = None;
+        for capture in [
+            Capture::from_file(file, &mut cancel, Some(event))?,
+            Capture::compose(&rows, false, Some(event)),
+        ] {
+            capture.install(&mut slot);
+            let log = slot.as_ref().unwrap();
+            assert_eq!(log.first, 81 - MATCH_CONTEXT);
+            assert_eq!(log.copyable_line(), Some(81));
+            assert!(log.line(81).unwrap().ends_with("closest"));
+            assert!(!log.history.can_back());
+        }
+        for capture in [
+            Capture::compose(&rows, false, None),
+            Capture::compose(&"no timestamp\n".repeat(80), false, Some(event)),
+        ] {
+            capture.install(&mut slot);
+            let log = slot.as_ref().unwrap();
+            assert_eq!(log.first, log.snapshot.len() - PAGE_LINES);
+            assert_eq!(log.selected_line, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn range_anchor_uses_only_a_visible_highlight_with_a_leading_timestamp() {
+        let mut log = Document::new(Snapshot::new(
+            "2026-11-01T01:30:00.123456-07:00 first\nsecond at 2026-11-01T01:30:00-08:00",
         ));
+        assert_eq!(log.selected_timestamp(), None);
+        log.selected_line = Some(1);
+        assert_eq!(log.selected_timestamp(), None);
+        log.selected_line = Some(0);
+        let expected = "2026-11-01T08:30:00.123456Z".parse().unwrap();
+        for format in [TimestampFormat::Windows, TimestampFormat::Server] {
+            log.timestamps = format;
+            assert_eq!(log.selected_timestamp(), Some(expected));
+        }
+        log.results.visible = true;
+        assert_eq!(log.selected_timestamp(), None);
+        log.results.visible = false;
+        log.first = 1;
+        assert_eq!(log.selected_timestamp(), None);
+    }
+
+    #[test]
+    fn keyboard_match_navigation_wraps_in_both_directions() {
+        let snapshot = Snapshot::new("a\nb\nc\n-x\nd\ne\nf\ng\nh\ni\nj\n-------x");
+        let query = Query {
+            text: "x".into(),
+            ..Default::default()
+        };
+        let mut matches = Matches::new(
+            snapshot
+                .lines
+                .find(&query, TimestampFormat::Server, &TransferCancel::default())
+                .unwrap(),
+        );
         assert_eq!(matches.selected.unwrap().line, 3);
         matches.move_to_adjacent(false);
         assert_eq!(matches.selected.unwrap().line, 11);
@@ -1831,14 +2082,14 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            let SearchHits::InMemory(hits, _) = snapshot
+            let SearchHits::InMemory(hits) = snapshot
                 .lines
                 .find(query, TimestampFormat::Windows, &cancel)
                 .unwrap()
             else {
                 panic!("expected a short in-memory log");
             };
-            hits.iter().map(|hit| hit.line).collect::<Vec<_>>()
+            hits.rows.iter().map(|hit| hit.line).collect::<Vec<_>>()
         };
         assert_eq!(matching_lines(&query), [0, 2]);
         query.match_case = true;
@@ -1868,12 +2119,14 @@ mod tests {
         assert_eq!(
             find(&lines, &query, TimestampFormat::Server, &cancel)
                 .unwrap()
+                .rows
                 .len(),
             1
         );
         assert!(
             find(&lines, &query, TimestampFormat::Windows, &cancel)
                 .unwrap()
+                .rows
                 .is_empty()
         );
     }

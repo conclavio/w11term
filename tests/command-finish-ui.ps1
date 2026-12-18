@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'running-command.txt'
 $profiles = Join-Path $State 'profiles.json'
 $packets = Get-Content -Raw -LiteralPath (Join-Path $State 'commands.json') | ConvertFrom-Json
 $arm = 'Notify when command finishes'
@@ -69,6 +70,39 @@ try {
     $null = Wait-Until 'the running command started in this folder on this SSH login' {
         Find-Element 'Show recent command output'
     }
+    # Derive boundaries from the live capture so startup time is irrelevant.
+    $now = (Control @('inspect','--pane',"$remote")).running_command
+    $floor = [int64]$now.elapsed_ms + 5000
+    $query.SetValue("cwd:here ssh:here duration:>=${floor}ms build")
+    $null = Wait-Until 'a short command is below the duration filter' {
+        (Find-Element 'No matching running commands started in the current folder') -and
+            !(Find-Element 'Notify when selected command finishes')
+    }
+    $null = Wait-Until 'the same command enters the time range without typing' {
+        Find-Element 'Show recent command output'
+    }
+    $now = (Control @('inspect','--pane',"$remote")).running_command
+    $ceiling = [int64]$now.elapsed_ms + 7000
+    $query.SetValue("ssh:here duration:>=${floor}ms duration:<${ceiling}ms build")
+    Press-Key 0x79 # F10
+    $button = [System.Windows.Automation.ControlType]::Button
+    $null = Wait-Until 'a command within the range can be reviewed' {
+        $item = Find-Element 'Send Ctrl+C' $button
+        $item -and $item.Current.IsEnabled
+    }
+    if (Find-Element 'Copy selected running command' $button) {
+        throw 'Copy was offered while reviewing a possible interrupt'
+    }
+    $null = Wait-Until 'a command outside the range cannot be interrupted' {
+        $item = Find-Element 'Send Ctrl+C' $button
+        $item -and !$item.Current.IsEnabled
+    }
+    Press-Key 0x1b
+    Wait-PickerEditor 'Search running commands' 'return from the expired interrupt review'
+    $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('cwd:here ssh:here duration:>=0ms build')
+    $null = Wait-Until 'widening the time range restores the match' { Find-Element 'Show recent command output' }
     Send-PeerOutput 'changed-folder'
     $null = Wait-Until 'changing folder hides the running command and its actions' {
         (Find-Element 'No matching running commands started in the current folder') -and
@@ -76,7 +110,7 @@ try {
     }
     $query.SetValue('ssh:here build')
     $null = Wait-Until 'the command still belongs to this login' { Find-Element 'Show recent command output' }
-    $query.SetValue('ssh:here cwd:here bld ^test@')
+    $query.SetValue('ssh:here cwd:here duration:>=0ms bld ^test@')
     Press-Key 0x75
     $null = Wait-CheckBox 'Fuzzy running command search' On
     $null = Wait-Until 'fuzzy terms still require the start folder' {
@@ -126,12 +160,27 @@ try {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowType) |
             Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -cmatch $pattern } | Select-Object -First 1
     }
+    $copyLabel = 'Copy selected running command'
+    Invoke-Button (Wait-Until 'copy the background SSH command' {
+        $item = Find-Element $copyLabel $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Until 'copy preserves the exact original text and focus in the filtered picker' {
+        [string]::Equals((Read-ClipboardFixture), $buildCommand, [StringComparison]::Ordinal) -and
+            (Find-Element 'Copied command') -and $field.Current.HasKeyboardFocus -and
+            $query.Current.Value -ceq 'bld ^palette-ssh$ ^test@ !archive'
+    }
     $query.SetValue('bld ^palette-ssh$ !^test@')
-    $null = Wait-Until 'the excluded SSH user has no match' { Find-Element 'No matching running commands' }
+    $null = Wait-Until 'no matching command disables copy and removes its confirmation' {
+        $item = Find-Element $copyLabel $button
+        (Find-Element 'No matching running commands') -and $item -and !$item.Current.IsEnabled -and
+            !(Find-Element 'Copied command')
+    }
     $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
     $preview = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'recent-command-output')
     $null = Wait-Until 'output preview action' { Find-Element 'Show recent command output' }
+    if (Find-Element 'Copied command') { throw 'The old copy notice returned with the result' }
     Press-Key 0x78 # F9 opens the running output preview
     $null = Wait-Until 'preview is open' { Find-Element 'Hide recent command output' }
     try {
@@ -166,13 +215,24 @@ try {
     }
     (Wait-CheckBox $fuzzy On).Toggle()
     $null = Wait-Until 'returning to literal matching hides the abbreviation result' { Find-Element 'No matching running commands' }
-    $query.SetValue('build')
+    $query.SetValue('duration:>=0ms is:unwatched build')
     $armSelected = 'Notify when selected command finishes'
     $cancelSelected = 'Cancel selected command notification'
     Invoke-Button (Wait-Until 'arm the selected SSH command' { Find-Element $armSelected })
+    $null = Wait-Until 'armed command leaves the unwatched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:watched duration:>=0ms build')
+    $null = Wait-Until 'watched status beside elapsed time' {
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowType) |
+            Where-Object { $_.Current.Name.StartsWith("$runningRow    Watched $dot ", [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
     Invoke-Button (Wait-Until 'cancel the selected SSH command notification' { Find-Element $cancelSelected })
+    $null = Wait-Until 'disarmed command leaves the watched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:unwatched build')
     $null = Wait-Until 'can rearm the same SSH command' { Find-Element $armSelected }
     Press-Key 0x77 # F8 arms the highlighted command
+    $null = Wait-Until 'F8 also updates the unwatched list' { Find-Element 'No matching running commands' }
+    $query.SetValue('is:watched build')
     $null = Wait-Until 'the SSH notification is armed again' { Find-Element $cancelSelected }
     Press-Key 0x1b
     $null = Wait-Until 'close the notification picker' { !(Find-Element 'Search running commands') }
@@ -185,15 +245,82 @@ try {
     Send-PeerOutput 'not-rearmed'
     Assert-CompletionCodes @(17)
     if ((Read-ActiveShellPid 'shell-during') -ne $shellPid) { throw 'The notification interrupted PowerShell' }
-    $first = (Control @('list-commands','--pane',"$remote")).commands | Where-Object exit_code -eq 17
+    $history = Control @('list-commands','--pane',"$remote")
+    $first = $history.commands | Where-Object exit_code -eq 17
     if ($first.command -cne $buildCommand) { throw 'Completion did not preserve the original SSH command' }
-    Invoke-Button (Wait-Until 'one unread command notification' { Find-Element 'Attention inbox, 1 unread' })
-    $view = "View command $($first.id) for palette-ssh, pane $remote"
-    Invoke-Button (Wait-Until $view { Find-Element $view })
+    $owner = (Control @('list-windows')).windows[0].window_id
+    $failures = (Control @('list-alerts','--window',"$owner",'--pane',"$remote",'--filter','exit:failed','--unread')).alerts
+    if ($failures.Count -ne 1 -or $failures[0].exit_code -ne 17 -or $failures[0].PSObject.Properties['message']) {
+        throw 'Expected exactly one failed command with its numeric exit code and no message text'
+    }
+    $alert = $failures[0]
+    if ($alert.command_id -ne $first.id -or $alert.connection_generation -ne $history.connection_generation) {
+        throw 'The alert did not retain the original command identity'
+    }
+    $linked = Control @('get-command','--pane',"$($alert.pane)",'--id',"$($alert.command_id)",
+        '--connection-generation',"$($alert.connection_generation)")
+    if ($linked.command -cne $buildCommand -or $linked.exit_code -ne 17 -or
+        !$linked.output.Contains('preview-update') -or $linked.output.Contains('not-rearmed')) {
+        throw 'The alert must retrieve the original failed command even after a later success'
+    }
+    Wait-Focus $local
+    Run-Palette 'Find alert'
+    $editor = Wait-PickerEditor 'Search alerts' 'search failed commands while PowerShell is active'
+    $filter = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filter.SetValue("is:unread exit:failed pane:$remote")
+    $output = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'alert-command-output')
+    $null = Wait-Until 'the linked command offers an output preview' { Find-Element 'Preview alert command output' }
+    if ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)) { throw 'Command output should be hidden by default' }
+    Press-Key 0x78
+    $null = Wait-Until 'F9 shows the original failed command even after a later success' {
+        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+        $text -and $text.Current.Name.Contains('preview-update') -and
+            !$text.Current.Name.Contains('not-rearmed') -and (Find-Element "exit 17 $dot $buildPreview")
+    }
+    Wait-Focus $local
+    $filter.SetValue("exit:0 pane:$remote")
+    $null = Wait-Until 'a missing result clears the previous preview' {
+        (Find-Element 'No matching alerts') -and !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+    }
+    $filter.SetValue("exit:17 pane:$remote")
+    $null = Wait-Until 'preview follows the selected alert' { $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
     $selected = "Selected, $buildCommand $dot exit 17"
+    Invoke-Button (Wait-Until 'open full command history from alert search' { Find-Element 'Open full command output' })
+    $null = Wait-Until 'the full command is selected without marking the alert read' {
+        (Find-Element $selected) -and (Find-Element 'Attention inbox, 1 unread')
+    }
+    Invoke-Button (Wait-Until 'return from history to Find alert' { Find-Element 'Go back in active view' })
+    $editor = Wait-PickerEditor 'Search alerts' 'restore the original alert search'
+    $filter = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $null = Wait-Until 'Back restores the same filter and preview' {
+        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output)
+        $filter.Current.Value -ceq "exit:17 pane:$remote" -and $text -and $text.Current.Name.Contains('preview-update')
+    }
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'hide the alert preview' { Find-Element 'Hide alert command output' })
+    $null = Wait-Until 'preview hidden again' { !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $output) }
+    Press-Key 0x1b
+    $null = Wait-Until 'exit alert search without acknowledgement' { !(Find-Element 'Search alerts') }
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'one unread command notification' { Find-Element 'Attention inbox, 1 unread' })
+    $field = Wait-Until 'command inbox filter' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $alertQuery = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $alertQuery.SetValue('exit:1')
+    $null = Wait-Until 'an exact status excludes exit 17' { Find-Element 'No matching alerts' }
+    $alertQuery.SetValue('is:unread exit:failed exit:17')
+    $view = "View command $($first.id) for palette-ssh, pane $remote"
+    $null = Wait-Until 'the failed command matches in the inbox' { Find-Element $view }
+    $alertQuery.SetValue('exit:17')
+    Invoke-Button (Wait-Until $view { Find-Element $view })
     $null = Wait-Until 'older failed command selected' { Find-Element $selected }
     $null = Wait-Until 'newer success shown beside the selected command' { Find-Element "build $dot exit 0" }
     $null = Wait-Until 'command notification acknowledged' { Find-Element 'Attention inbox, 0 unread' }
+    Invoke-Button (Wait-Until 'return to the filtered inbox' { Find-Element 'Go back in active view' })
+    $field = Wait-Until 'inbox restored' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $alertQuery = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($alertQuery.Current.Value -cne 'exit:17') { throw 'Back lost the inbox filter' }
+    Invoke-Button (Wait-Until 'reopen command after returning to the inbox' { Find-Element $view })
     Invoke-Button (Wait-Until 'return from command history' { Find-Element 'Return to pane' })
     Wait-Focus $remote
 
@@ -215,12 +342,17 @@ try {
     $null = Wait-Until 'rearmed notification badge' { Find-Element 'Attention inbox, 1 unread' }
     Assert-CompletionCodes @(17, $null)
     Wait-Focus $local
+    $unknown = (Control @('list-alerts','--window',"$owner",'--pane',"$remote",'--filter','exit:unknown')).alerts
+    if ($unknown.Count -ne 1 -or !$unknown[0].PSObject.Properties['exit_code'] -or $null -ne $unknown[0].exit_code) {
+        throw 'Expected the command with an unavailable status to carry a null exit code'
+    }
     if ((Read-ActiveShellPid 'shell-after') -ne $shellPid) { throw 'The second alert interrupted PowerShell' }
     Visit-Notification 'exit status unavailable'
 
     Run-Palette 'Notify for long commands: Off'
     Send-PeerOutput 'short-automatic-command'
     Assert-CompletionCodes @(17, $null)
+    Run-Palette 'Notify for failed commands: Off'
     Send-PeerOutput 'long-command-started'
     $running = [Diagnostics.Stopwatch]::StartNew()
     # The manual notification case above already exercises Find pane and Enter.
@@ -242,6 +374,18 @@ try {
     }
     Visit-Notification 'exit code 23'
     Run-Palette 'Notify for long commands: On'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Send-PeerOutput 'failure-rule-success'
+    Send-PeerOutput 'failure-rule-unknown'
+    Assert-CompletionCodes @(17, $null, 23)
+    Send-PeerOutput 'failure-rule-hit'
+    Assert-CompletionCodes @(17, $null, 23, 42)
+    Wait-Focus $local
+    Visit-Notification 'exit code 42'
+    Run-Palette 'Notify for failed commands: On'
+    Send-PeerOutput 'failure-rule-disabled'
+    Assert-CompletionCodes @(17, $null, 23, 42)
 
     foreach ($c in 'ssh-resumed'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','ssh-resumed')

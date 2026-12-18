@@ -479,7 +479,7 @@ fn parse_process_service(bytes: &[u8]) -> Result<ServiceUnit> {
         .is_some_and(|uid| uid.parse::<u32>().is_ok());
     ensure!(
         name.ends_with(".service") && !user_manager,
-        "This process has no system service journal"
+        "This process does not belong to a system service"
     );
     let unit = ServiceUnit::parse(&name)?;
     ensure!(unit.has_journal(), "Select a specific service instance");

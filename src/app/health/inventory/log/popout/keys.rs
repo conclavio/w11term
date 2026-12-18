@@ -1,10 +1,15 @@
 //! Window-local accelerators. Detached readers have no terminal input target.
 use super::*;
+use crate::input::{BrowserButton, ReaderBinding};
+use std::rc::Rc;
 use windows_reactor::{AcceleratorKey as Key, AcceleratorModifiers as Mods};
 
 #[derive(Default)]
 pub(super) struct Bindings {
+    pub(super) bootstrap: Option<String>,
+    pub(super) navigation: Option<Rc<ReaderBinding>>,
     pub(super) filter: ElementRef<TextBox>,
+    pub(super) entry_filter: ElementRef<TextBox>,
     pub(super) destination: ElementRef<TextBox>,
     accelerators: OnceCell<KeyAccelerators>,
 }
@@ -29,6 +34,19 @@ const SHORTCUTS: [(Key, Mods, Action); 6] = [
 ];
 
 impl Bindings {
+    pub(super) fn bind_navigation(&mut self, ctx: &ComponentContext<Reader>) {
+        let Some(title) = self.bootstrap.take() else {
+            return;
+        };
+        let sender = ctx.sender();
+        self.navigation = ReaderBinding::bind(&title, move |button| {
+            sender.send(Edit::Restore(match button {
+                BrowserButton::Back => Travel::Back,
+                BrowserButton::Forward => Travel::Forward,
+            }));
+        });
+    }
+
     pub(super) fn accelerators(&self, ctx: &ViewContext<Reader>) -> KeyAccelerators {
         self.accelerators
             .get_or_init(|| {

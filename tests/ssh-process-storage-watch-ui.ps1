@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -18,7 +20,9 @@ function Write-Counters([int]$Uptime, [int]$Read, [int]$Write) {
 }
 
 function Watch-Requests {
-    @([IO.File]::ReadAllLines($trace)).Count
+    # The SSH fixture can be appending a channel ID during this poll.
+    # Share the file with the writer and count only newline-terminated IDs.
+    @(Read-LiveLogTrace $trace).Count
 }
 
 function Click-Inspector([string]$Name, [string]$Next) {
@@ -42,6 +46,61 @@ function Click-Inspector([string]$Name, [string]$Next) {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+}
+
+function Save-StorageHistory([string]$Path) {
+    Click-Inspector ('Save storage history' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save process storage I/O history'
+    $null = Wait-Until 'enter the storage history destination' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-process-storage-42.json')
+    }
+    $null = Wait-Until 'save the history' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the history file is published' { [IO.File]::Exists($Path) }
+    [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+}
+
+function Test-StorageInspection {
+    Click-Inspector 'Inspect storage history' 'Return to SSH Health'
+    $paused = Watch-Requests
+    $menu = 'Journal around storage peak' + [char]0x2026
+    $null = Wait-Until 'recent I/O shows the measured intervals and their gaps' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element 'Recent process storage I/O') -and (Find-Element 'Storage history paused') -and
+            (Find-Element "PID 42${dot}Start time 7 ticks") -and (Find-Element $menu $button) -and
+            ($labels -clike "*$firstRate") -and ($labels -clike "*$recoveredRate") -and
+            ($labels -clike "*$resumedRate") -and ($labels -ceq 'No measured interval')
+    }
+    if (Find-OwnedDialog 'Save process storage I/O history') { throw 'Inspect opened a save dialog' }
+    $snapshot = Save-StorageHistory (Join-Path $State 'inspected-process-storage.json')
+    $samples = @($snapshot.buckets | Where-Object { $null -ne $_ })
+    if ($snapshot.status -cne 'paused' -or $snapshot.process.pid -ne 42 -or
+        $snapshot.process.start_time_ticks -ne 7 -or $samples.Count -ne 3 -or
+        $samples[0].read_bytes_per_second -ne 1024 -or $samples[-1].write_bytes_per_second -ne 3072) {
+        throw 'The inspection did not export the paused watch'
+    }
+    # Only accept a five-minute window centered on the earlier read peak.
+    $peak = [DateTimeOffset]::Parse($samples[0].sampled_at, [cultureinfo]::InvariantCulture).ToUnixTimeSeconds()
+    $range = "--since=@$($peak - 150) --until=@$($peak + 149).999999 --system"
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'journal-windows')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-trace'), '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $range)
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "read peak event`n")
+    Invoke-Button (Get-NativeMenuAction $menu "Read peak${dot}System journal" -VisibleItem)
+    $null = Wait-Until 'journal around the measured read peak' {
+        (Find-Element "System journal${dot}historical range") -and
+            ((Read-DisplayedHealthLog $window) -like '*read peak event*')
+    }
+    Click-Inspector 'Back to storage history' 'Return to SSH Health'
+    $null = Wait-Until 'the original I/O inspection and its peaks return' {
+        (Find-Element $readPeak) -and (Find-Element $writePeak) -and (Find-Element $menu $button)
+    }
+    Click-Inspector 'Go back in active view' 'Resume storage history'
+    $null = Wait-Until 'the paused watch and original manual snapshot return' {
+        (Find-Element $manual) -and (Find-Element $readPeak) -and (Find-Element $writePeak) -and
+            (Find-Element "Latest${dot}$resumedRate")
+    }
+    if ((Watch-Requests) -ne $paused) { throw 'Journal inspection restarted the storage watch' }
 }
 
 Write-Counters 100 4096 8192
@@ -113,23 +172,36 @@ try {
         (Find-Element $readPeak) -and (Find-Element $writePeak) -and
             (Find-Element "Latest${dot}$resumedRate")
     }
+    Test-StorageInspection
+    $prior = Watch-Requests
+    Click-Inspector 'Trace file I/O' 'Review syscall capture'
+    $null = Wait-Until 'the I/O trace targets this PID and starts with Files and descriptors' {
+        $preset = Find-Element 'Syscall preset' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$preset) { return }
+        $selected = @($preset.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Files and descriptors' -and
+            (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Syscall capture SSH pane') -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-Inspector 'Go back in active view' 'Resume storage history'
+    $null = Wait-Until 'Back keeps the manually sampled rates and paused watch' {
+        (Find-Element $manual) -and (Find-Element $readPeak) -and (Find-Element $writePeak) -and
+            (Find-Element "Latest${dot}$resumedRate") -and (Find-Element 'Trace file I/O' $button)
+    }
+    if ((Watch-Requests) -ne $prior -or (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started'))) {
+        throw 'The file I/O trace draft reactivated the watch or began tracing before approval'
+    }
     [IO.File]::WriteAllText($counters, 'changed')
+    Click-Inspector 'Resume storage history'
     $null = Wait-Until 'a reused PID stops collection and leaves the chart visible' {
+        !(Find-Element 'Trace file I/O' $button) -and
         (Find-Element 'Resume storage history' $button) -and (Find-Element $writePeak) -and
             (Get-NativeTextLabels | Where-Object {
                 $_.StartsWith("Storage history stopped${dot}") -and $_.Contains('different process')
             })
     }
     $reportFile = Join-Path $State 'saved-process-storage.json'
-    Click-Inspector ('Save storage history' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save process storage I/O history'
-    $null = Wait-Until 'enter the storage history destination' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $reportFile) -or
-            [FixtureDialog]::SetFilename($dialog, $reportFile, 'ssh-process-storage-42.json')
-    }
-    $null = Wait-Until 'save the history' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the history file is published' { [IO.File]::Exists($reportFile) }
-    $report = [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
+    $report = Save-StorageHistory $reportFile
     $last = $report.buckets[-1]
     $slots = @(0..($report.buckets.Count - 1) | Where-Object { $null -ne $report.buckets[$_] })
     if ($slots.Count -ne 3 -or ($slots[1] - $slots[0]) -lt 3 -or ($slots[2] - $slots[1]) -lt 2) {
@@ -169,6 +241,14 @@ try {
             @($labels -ceq 'No measured interval').Count -eq 21 -and
             ($labels -clike "*$firstRate") -and ($labels -clike "*$recoveredRate") -and
             ($labels -clike "*$localSampleTime*$resumedRate")
+    }
+    Click-Inspector ('Review storage history with OpenRouter' + [char]0x2026)
+    $text = Read-AnalysisField 'OpenRouter request preview'
+    if (!$text.Contains('Read peak 1024 B/s') -or !$text.Contains('Write peak 3072 B/s') -or
+        !$text.Contains('Measured read intervals 3 of 24') -or !$text.Contains('No measured interval') -or
+        !$text.Contains('| 5 | 0 | 3072') -or $text -match '127\.0\.0\.1|\.json|PID 42|\d{4}-\d\d-\d\d' -or
+        (Find-Element 'Send reviewed request' $button)) {
+        throw 'The offline evidence lost measured rates or gaps, exposed local identifiers, or skipped review'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

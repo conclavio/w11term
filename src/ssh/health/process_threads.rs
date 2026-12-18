@@ -29,6 +29,8 @@ pub struct ThreadSnapshot {
 
 pub struct ThreadReading {
     pub tid: NonZeroU32,
+    /// Linux task start ticks. A recycled TID starts a different history.
+    pub started: u64,
     pub name: String,
     pub cpu_tenths_percent: Option<u64>,
     pub last_cpu: Option<u32>,
@@ -54,19 +56,55 @@ impl Target {
         self,
         pid: NonZeroU32,
         started: u64,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<ThreadSnapshot> {
+        super::super::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH thread inspection was canceled"),
+                result = self.process_threads_sample(pid, started) => result,
+            }
+        })
+    }
+
+    /// Waiting for the Health channel and taking both CPU readings must fit
+    /// in this slot. A timeout leaves a gap in the thread history.
+    pub fn process_threads_watch_slot_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        deadline: std::time::Instant,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Option<ThreadSnapshot>> {
+        super::super::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH process thread watch was canceled"),
+                result = super::record::sample_recording_slot(
+                    deadline.into(), self.process_threads_sample(pid, started)
+                ) => result,
+            }
+        })
+    }
+
+    pub(crate) async fn process_threads_sample(
+        &self,
+        pid: NonZeroU32,
+        started: u64,
     ) -> Result<ThreadSnapshot> {
         let command = format!(
             "/bin/sh -c {} w11term-health-process-threads {pid} {started} {LIMIT}",
             triage::quote(PROBE),
         );
-        let bytes = self.read_blocking(
-            "SSH process threads",
-            command,
-            Duration::from_secs(10),
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        let bytes = self
+            .read_on_connection(
+                "SSH process threads",
+                command,
+                Duration::from_secs(10),
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
         parse(&bytes)
     }
 }
@@ -108,6 +146,7 @@ fn parse(bytes: &[u8]) -> Result<ThreadSnapshot> {
                 .and_then(|ticks| cpu_tenths(ticks, denominator));
             ThreadReading {
                 tid,
+                started: task.started,
                 name: task.name,
                 cpu_tenths_percent,
                 last_cpu: task.last_cpu,
@@ -206,6 +245,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identical_thread_names_keep_distinct_identities_across_samples() -> Result<()> {
+        let sample = |before: u64, after: u64| -> Result<_> {
+            let response = format!(
+                "w11term-health-process-threads-v1\t100\n\
+                 sample\tbefore\t12\nthread\t44\t{before}\t1\t0\tR\t1\tworker\ncoverage\tcomplete\n\
+                 sample\tafter\t13\nthread\t44\t{after}\t11\t0\tR\t1\tworker\ncoverage\tcomplete\nend\n"
+            );
+            let row = parse(response.as_bytes())?.threads.pop().unwrap();
+            Ok((row.tid.get(), row.started, row.cpu_tenths_percent))
+        };
+        assert_eq!(sample(4, 4)?, (44, 4, Some(100)));
+        assert_eq!(sample(4, 10)?, (44, 10, None));
+        assert_eq!(sample(10, 10)?, (44, 10, Some(100)));
+        Ok(())
+    }
+
+    #[test]
     fn ranks_cpu_and_keeps_new_reused_and_rolled_back_threads_unmeasured() -> Result<()> {
         let response = b"w11term-health-process-threads-v1\t100\n\
             sample\tbefore\t12.50\nthread\t42\t3\t50\t4\tR\t3\tworker\n\
@@ -221,14 +277,14 @@ mod tests {
             snapshot
                 .threads
                 .iter()
-                .map(|row| (row.tid.get(), row.cpu_tenths_percent))
+                .map(|row| (row.tid.get(), row.started, row.cpu_tenths_percent))
                 .collect::<Vec<_>>(),
             [
-                (42, Some(500)),
-                (43, Some(0)),
-                (44, None),
-                (45, None),
-                (46, None)
+                (42, 3, Some(500)),
+                (43, 4, Some(0)),
+                (44, 10, None),
+                (45, 12, None),
+                (46, 6, None)
             ]
         );
         assert_eq!(snapshot.threads[0].last_cpu, Some(4));

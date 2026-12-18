@@ -32,7 +32,9 @@ impl Reader {
             return "Restoring location…".into();
         }
         if matches!(self.travel, Some(Travel::Visit)) {
-            return if self.time_input() {
+            return if self.match_input().is_some() {
+                "Finding match…"
+            } else if self.time_input() {
                 "Finding timestamp…"
             } else {
                 "Finding line…"
@@ -86,10 +88,14 @@ impl Reader {
         }
     }
 
-    fn log_view(&self) -> View {
+    fn log_view(&self, ctx: &ViewContext<Self>) -> View {
         if self.error.is_some() || self.page.rows.is_empty() {
             return TextBlock::new()
-                .text(self.error.as_deref().unwrap_or("No matching lines"))
+                .text(self.error.as_deref().unwrap_or(if self.live.following() {
+                    "Waiting for live log entries…"
+                } else {
+                    "No matching lines"
+                }))
                 .foreground(if self.error.is_some() {
                     Color::rgb(255, 157, 161)
                 } else {
@@ -106,7 +112,11 @@ impl Reader {
             .rows
             .iter()
             .map(|row| (dropped + row.line, &row.text, row.highlight.clone()));
-        let text = log_text::numbered_matches_view(
+        let times = self
+            .reference
+            .map(|r| r.column(&self.page.rows))
+            .unwrap_or_default();
+        let text = log_text::numbered_lines(
             &self.source.title,
             "ssh-inventory-log",
             rows,
@@ -116,6 +126,8 @@ impl Reader {
                 .map(|c| c.line)
                 .or(self.focus)
                 .map(|line| dropped + line),
+            Some(ctx.callback(Edit::OpenLine)),
+            &times,
         )
         .font_size(14.0)
         .text_wrapping(if self.wrap {
@@ -123,6 +135,22 @@ impl Reader {
         } else {
             TextWrapping::NoWrap
         });
+        let content = if self.live.available() || self.live.ended() {
+            // Keep the text in the same scroll container when pausing.
+            let end = if self.live.following() || self.live.ended() {
+                Grid::new()
+                    .element_ref(&self.live.end)
+                    .height(1.0)
+                    .width(1.0)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .into()
+            } else {
+                View::empty()
+            };
+            StackPanel::new().children((text, end))
+        } else {
+            text.into()
+        };
         ScrollViewer::new()
             .horizontal_scroll_bar_visibility(if self.wrap {
                 ScrollBarVisibility::Disabled
@@ -130,11 +158,28 @@ impl Reader {
                 ScrollBarVisibility::Auto
             })
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(text)
+            .content(content)
     }
 
     pub(super) fn reader_view(&self, ctx: &mut ViewContext<Self>) -> View {
-        ctx.window_title(format!("w11term · {} · Snapshot", self.source.title));
+        let following = self.live.following();
+        let mode = if following { "Live" } else { "Snapshot" };
+        if let Some(title) = &self.keys.bootstrap {
+            ctx.window_title(title.as_str());
+            let sender = ctx.sender();
+            ctx.use_effect("bind log reader", (), move || {
+                sender.send(Edit::BindNavigation);
+                None
+            });
+        } else {
+            ctx.window_title(format!("w11term · {} · {mode}", self.source.title));
+        }
+        if let Some(binding) = &self.keys.navigation {
+            binding.enable(
+                self.detail.is_some() || (self.pending.is_none() && self.history.can_back()),
+                self.pending.is_none() && self.history.can_forward(),
+            );
+        }
         ctx.window_visuals(
             WindowVisuals::new()
                 .client_size(1000.0, 640.0)
@@ -145,6 +190,9 @@ impl Reader {
                     ..Default::default()
                 }),
         );
+        if let Some(entry) = &self.detail {
+            return entry.view(&self.keys, self.reference, ctx);
+        }
         let context = self.page.context.is_some();
         let toggle =
             if self.page.filter.is_some() && !self.page.rows.is_empty() && self.error.is_none() {
@@ -185,6 +233,30 @@ impl Reader {
                         .tooltip_with(title_tools::below(label)),
                 )
         };
+        let follow = if self.live.available() {
+            let (name, glyph, tip) = if following {
+                (
+                    "Pause reader",
+                    "\u{e769}",
+                    "Pause reader and keep the sidebar following",
+                )
+            } else {
+                (
+                    "Follow sidebar",
+                    "\u{e768}",
+                    "Follow all lines from this sidebar stream · Clears search and navigation history and jumps to the latest line",
+                )
+            };
+            title_tools::button(name)
+                .on_click(ctx.callback(move |_| Edit::SetFollow(!following)))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(tip)),
+                )
+        } else {
+            View::empty()
+        };
         let header = Grid::new()
             .columns([
                 GridLength::Auto,
@@ -210,6 +282,7 @@ impl Reader {
                             Travel::Forward,
                             self.history.can_forward(),
                         ),
+                        follow,
                     )),
                 StackPanel::new().grid_column(1).spacing(2.0).children((
                     TextBlock::new()
@@ -219,25 +292,14 @@ impl Reader {
                         .text_trimming(TextTrimming::CharacterEllipsis)
                         .tooltip_with(title_tools::below(self.source.title.clone())),
                     caption(&self.summary()),
+                    if self.live.ended() {
+                        caption("Sidebar follow ended").into()
+                    } else {
+                        View::empty()
+                    },
                 )),
                 toggle,
-                Button::new()
-                    .grid_column(3)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .is_enabled(self.ready() && !self.page.rows.is_empty())
-                    .automation_name("Copy displayed log page")
-                    .on_click(ctx.callback(|_| Edit::Copy))
-                    .content(
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(7.0)
-                            .children((
-                                FontIcon::new().glyph("\u{e8c8}"),
-                                TextBlock::new().text("Copy page").tooltip_with(
-                                    title_tools::below("Copy displayed text without line numbers"),
-                                ),
-                            )),
-                    ),
+                self.copy_controls(ctx),
             ));
         let filter = Grid::new()
             .grid_row(1)
@@ -256,6 +318,7 @@ impl Reader {
                     .orientation(Orientation::Horizontal)
                     .spacing(14.0)
                     .children((
+                        self.gap_menu(ctx),
                         CheckBox::new()
                             .min_width(0.0)
                             .is_checked(self.query.match_case)
@@ -283,7 +346,7 @@ impl Reader {
             // A fresh scroll viewport on a page change, even for equal-sized pages.
             .content(Grid::new().keyed_children([KeyedView::new(
                 format!("page-{}", self.revision),
-                self.log_view(),
+                self.log_view(ctx),
             )]));
         let first = self.page.first;
         let total = self.total();
@@ -312,7 +375,7 @@ impl Reader {
         };
         let footer = Grid::new()
             .grid_row(3)
-            .rows([GridLength::Auto, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
@@ -339,16 +402,20 @@ impl Reader {
                         TextBox::new()
                             .element_ref(&self.keys.destination)
                             .automation_name("Log line number or timestamp")
-                            .placeholder_text("Line or time (Ctrl+G)")
+                            .placeholder_text(if self.page.filter.is_some() {
+                                "Line, time or #match"
+                            } else {
+                                "Line or time (Ctrl+G)"
+                            })
                             .min_width(0.0)
                             .width(192.0)
                             .text(&self.jump)
                             .on_text_changed(ctx.callback(Edit::Destination))
-                            .tooltip_with(title_tools::below("Enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset. Ctrl+Enter jumps.")),
+                            .tooltip_with(title_tools::below("Ctrl+G to enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset. Use #25 for the 25th matching line. Ctrl+Enter jumps.")),
                         Button::new()
                             .is_enabled(self.pending.is_none() && !self.jump.trim().is_empty())
                             .on_click(ctx.callback(|_| Edit::Jump))
-                            .content(if self.time_input() { "Go to time" } else { "Go to line" }),
+                            .content(if self.match_input().is_some() { "Go to match" } else if self.time_input() { "Go to time" } else { "Go to line" }),
                     )),
                 if let Some(notice) = &self.notice {
                     TextBlock::new()
@@ -359,6 +426,11 @@ impl Reader {
                         .foreground(Color::rgb(189, 201, 215))
                         .text_wrapping(TextWrapping::Wrap)
                         .into()
+                } else {
+                    View::empty()
+                },
+                if let Some(reference) = self.reference {
+                    reference.controls(self, ctx)
                 } else {
                     View::empty()
                 },

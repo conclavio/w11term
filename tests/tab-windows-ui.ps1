@@ -874,7 +874,7 @@ function Test-ManageWorkspace {
     Invoke-WorkspaceButton $manager $export
     $dialog = Wait-OwnedDialog 'Export workspace'
     $null = Wait-Until 'enter a workspace export path' {
-        [FixtureDialog]::SetFilename($dialog, $portable, 'workspace.json') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $portable, 'workspace.json') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
     }
     $null = Wait-Until 'confirm the workspace export' { [FixtureDialog]::ClickButton($dialog, 1) }

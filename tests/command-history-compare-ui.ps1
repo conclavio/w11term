@@ -115,6 +115,7 @@ try {
     }
     Click "Save results as JSON$ellipsis"
     $dialog = Wait-Until 'owned history JSON dialog' { Find-OwnedDialog 'Save command history results as JSON' }
+    Set-ExportFixtureName $dialog 'w11term-command-history.json'
     $null = Wait-Until 'publish the ordered history report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $historyPath = Join-Path $State 'w11term-command-history.json'
     $null = Wait-Until 'history report is published' { [IO.File]::Exists($historyPath) }
@@ -138,6 +139,17 @@ try {
     $field.GetCurrentPattern($valuePattern).SetValue('old result')
     Wait-ForHistoryText 'only the earlier SSH capture matches' {
         (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
+    }
+    Invoke-NativeMenuAction 'Command output options' "Save output as text$ellipsis"
+    $dialog = Wait-Until 'owned selected capture save dialog' { Find-OwnedDialog 'Save command output as text' }
+    $name = "pane-$before-command-$beforeCommand.txt"
+    Set-ExportFixtureName $dialog $name
+    $null = Wait-Until 'save only the selected capture' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $saved = Join-Path $State $name
+    Wait-ForHistoryText 'complete original output from the inactive pane and the original filter' {
+        [IO.File]::Exists($saved) -and [IO.File]::ReadAllText($saved) -ceq "unchanged`r`nold result`r`n" -and
+            (Find-Element 'Search commands across panes' $edit).GetCurrentPattern($valuePattern).Current.Value -ceq 'old result' -and
+            (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
     }
     Click 'Use output as reference'
     Wait-ForHistoryText 'the picker keeps the reference and refuses a self-comparison' {
@@ -179,8 +191,9 @@ try {
     }
     Click "Save full differences$ellipsis"
     $dialog = Wait-Until 'owned command differences save dialog' { Find-OwnedDialog 'Save command output differences' }
-    $null = Wait-Until 'publish the full diff' { [FixtureDialog]::ClickButton($dialog, 1) }
     $path = Join-Path $State "command-diff-$before-$beforeCommand-to-$after-$afterCommand.txt"
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($path))
+    $null = Wait-Until 'publish the full diff' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'published diff file' { [IO.File]::Exists($path) }
     $lines = [IO.File]::ReadAllLines($path)
     if ($lines.Count -ne 4 -or $lines[0] -cne $referenceHeading -or $lines[1] -cne $selectedHeading -or
@@ -190,6 +203,7 @@ try {
 
     Click "Save both command outputs$ellipsis"
     $dialog = Wait-Until 'owned command archive save dialog' { Find-OwnedDialog 'Save both command outputs' }
+    Set-ExportFixtureName $dialog 'command-output.w11diff'
     $null = Wait-Until 'save the complete pair of outputs' { [FixtureDialog]::ClickButton($dialog, 1) }
     $guiPair = Join-Path $State 'command-output.w11diff'
     $null = Wait-Until 'GUI archive is published' { [IO.File]::Exists($guiPair) }

@@ -49,11 +49,24 @@ impl Gaps {
         })
     }
 
-    pub(super) fn cursor(&self, index: usize) -> Option<Cursor> {
+    pub(in crate::app) fn cursor(&self, index: usize) -> Option<Cursor> {
         self.rows
             .iter()
             .flat_map(|row| [row.start, row.end])
             .find(|cursor| cursor.index == index)
+    }
+
+    pub(in crate::app) fn summary(&self) -> String {
+        format!(
+            "Timed intervals · {} measured · {} excluded",
+            self.measured, self.excluded
+        )
+    }
+
+    pub(in crate::app) fn intervals(&self) -> impl Iterator<Item = (String, Cursor, Cursor)> + '_ {
+        self.rows
+            .iter()
+            .map(|row| (duration(row.elapsed_ms), row.start, row.end))
     }
 
     pub(super) fn view(
@@ -124,10 +137,7 @@ impl Gaps {
                             TextBlock::new()
                                 .text_wrapping(TextWrapping::Wrap)
                                 .font_size(12.0)
-                                .text(format!(
-                                    "Timed intervals · {} measured · {} excluded",
-                                    self.measured, self.excluded
-                                )),
+                                .text(self.summary()),
                             StackPanel::new().keyed_children(rows),
                         ))
                     } else {

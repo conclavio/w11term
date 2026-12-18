@@ -76,10 +76,7 @@ try {
         (Find-Element 'Capture from SSH' $button) -and !(Find-Element 'Linux process ID' $edit)
     }
     $null = Wait-ToolbarBack $true
-    # WM_APPCOMMAND with FAPPCOMMAND_MOUSE and APPCOMMAND_BROWSER_BACKWARD.
-    if (![FixtureMessages]::PostMessage($window, 0x319, [UIntPtr]::Zero, [IntPtr](0x8001 -shl 16))) {
-        throw 'Could not post mouse Back to the fixture window'
-    }
+    Send-NavigationButton Back
     $null = Wait-Until 'Back to diagnostics' { Find-Element 'Diagnostics overview panel' }
     Invoke-Button (Wait-ToolbarBack $true)
     $null = Wait-ToolbarBack $false

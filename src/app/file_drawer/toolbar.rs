@@ -174,17 +174,13 @@ impl FileDrawer {
                     "Up",
                     "\u{e74a}",
                     writable && folder != "/",
-                    Browse(
-                        pane,
-                        generation,
-                        format!("{}/..", folder.trim_end_matches('/')),
-                    ),
+                    Browse(pane, generation, revision, FolderNavigation::Up),
                 ),
                 button(
                     "Refresh",
                     "\u{e72c}",
                     ready,
-                    Browse(pane, generation, folder.into()),
+                    Browse(pane, generation, revision, FolderNavigation::Refresh),
                 ),
             ));
         let download = match &selected {
@@ -274,11 +270,7 @@ impl FileDrawer {
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                     .children((
-                        TextBlock::new()
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text(folder)
-                            .text_trimming(TextTrimming::CharacterEllipsis)
-                            .tooltip_with(title_tools::below(folder)),
+                        self.folder_path_view(pane, selected.as_ref(), context),
                         Border::new().grid_column(1).content(match selected {
                             Some(entry) => button(
                                 "Open folder",
@@ -341,7 +333,7 @@ impl FileDrawer {
                 "copy-path",
                 "Copy directory path",
                 writable,
-                CopyPath(pane, generation, revision, None),
+                CopyPath(pane, generation, revision, None, PathFormat::Plain),
             ),
             item(
                 "saved-working-copies",

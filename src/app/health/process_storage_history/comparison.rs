@@ -7,6 +7,7 @@ pub(super) fn view(
     after: &Arc<Report>,
     after_label: Option<&str>,
     export_idle: bool,
+    heading: &impl Fn(usize) -> View,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let before = &baseline.report;
@@ -81,7 +82,7 @@ pub(super) fn view(
         KeyedView::new(
             format!("bucket-{index}"),
             StackPanel::new().spacing(2.0).children((
-                TextBlock::new().text(bucket_age(index)),
+                heading(index),
                 pair(caption(&before).into(), caption(&after).into()),
             )),
         )
@@ -97,10 +98,11 @@ fn side(label: &str, source: Option<&str>, report: &Report) -> View {
     let recording = source
         .is_none()
         .then(|| KeyedView::new("source", caption("Current recording")));
+    let view = source.map_or(ReportView::Recording(None), ReportView::File);
     StackPanel::new().spacing(4.0).keyed_children(
         std::iter::once(heading)
             .chain(recording)
-            .chain(metadata(source, report)),
+            .chain(metadata(report, view)),
     )
 }
 

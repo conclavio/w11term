@@ -33,6 +33,26 @@ function Wait-Disabled([string]$Name) {
     }
 }
 
+function Return-ProfileSource([string]$Action) {
+    $name = "Return to CPU profile source pane $remotePane"
+    $null = Control @('focus-pane','--pane',"$localPane")
+    Wait-Focus $localPane
+    Wait-Disabled $Action
+    Invoke-Button (Wait-Until 'link to the SSH pane that supplied the PID' {
+        $link = Find-Element $name
+        if ($link -and $link.Current.IsEnabled) { $link }
+    })
+    Wait-Focus $remotePane
+    $null = Wait-Until "return restores '$Action' on the original PID" {
+        $item = Find-Element $Action $button
+        $target = Find-Element 'Linux process ID' $editType
+        $item -and $item.Current.IsEnabled -and $target -and
+            $target.GetCurrentPattern($valuePattern).Current.Value -eq '42' -and
+            !(Find-Element $name)
+    }
+    if ([IO.File]::Exists($marker)) { throw 'Returning to the PID started recording' }
+}
+
 function Assert-TraceReviewOnly {
     if ([IO.File]::Exists($traceMarker)) { throw 'Review started a syscall trace without approval' }
     if (Find-Element 'Syscall trace viewer' $tabItem) { throw 'Review opened a separate syscall viewer' }
@@ -113,6 +133,11 @@ try {
     Click-CaptureButton $profileWorker
     $duration = Wait-Until 'CPU capture duration field' { Find-Element 'Duration in seconds' $editType }
     $duration.GetCurrentPattern($valuePattern).SetValue('2')
+    Return-ProfileSource 'Review CPU profile'
+    $null = Wait-Until 'the triage draft kept the duration without reviewing automatically' {
+        (Find-Element 'Duration in seconds' $editType).GetCurrentPattern($valuePattern).Current.Value -eq '2' -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'live process identity and recording approval' {
         (Find-Element ('PID 42' + $dot + 'worker') -Visible) -and (Find-Element 'Record CPU profile' $button -Visible)
@@ -120,7 +145,7 @@ try {
     Click-CaptureButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
     $null = Wait-Until 'choose the process settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $savedSettings, 'cpu-capture-settings.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $savedSettings, 'cpu-capture-settings.json')
     }
     $null = Wait-Until 'save the process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'process settings saved' { Find-Element 'Saved CPU capture settings' }
@@ -178,15 +203,14 @@ try {
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'recording approval after reviewing again' { Find-Element 'Record CPU profile' $button }
     if ([IO.File]::Exists($marker)) { throw 'Review started recording before approval' }
-    $null = Control @('focus-pane','--pane',"$localPane")
-    Wait-Focus $localPane
-    Wait-Disabled 'Record CPU profile'
-    $null = Control @('focus-pane','--pane',"$remotePane")
-    Wait-Focus $remotePane
+    Return-ProfileSource 'Record CPU profile'
+    $autoReport = 'Save JSON report alongside capture'
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     Click-CaptureButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile save dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter the folded stack destination' {
-        [FixtureDialog]::SetFilename($dialog, $output, 'cpu-profile.folded')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $output, 'cpu-profile.folded')
     }
     if ([IO.File]::Exists($marker)) { throw 'Recording started before choosing a destination' }
     $null = Wait-Until 'confirm the new profile file' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -219,13 +243,9 @@ try {
         throw 'The saved profile does not contain the reviewed stack'
     }
     $reportPath = "$output.json"
-    Click-CaptureButton ('Save capture report' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save CPU profile report'
-    $null = Wait-Until 'choose the PID capture report destination' {
-        [FixtureDialog]::SetFilename($dialog, $reportPath, [IO.Path]::GetFileName($reportPath))
+    $null = Wait-Until 'stopped PID capture saved the companion without a second dialog' {
+        [IO.File]::Exists($reportPath)
     }
-    $null = Wait-Until 'confirm the PID capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'PID capture report is saved' { Find-Element 'Saved CPU profile report' }
     $proof = & $Cli verify-cpu-profile-report $output $reportPath | ConvertFrom-Json
     $report = $proof.result.report
     if ($LASTEXITCODE -ne 0 -or !$proof.ok -or $report.reviewed.target.mode -ne 'process' -or
@@ -282,7 +302,8 @@ try {
         $review = Find-Element 'Review CPU profile' $button
         $pidField -and !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
             $seconds -and $seconds.GetCurrentPattern($valuePattern).Current.Value -eq '2' -and
-            $review -and !$review.Current.IsEnabled
+            $review -and !$review.Current.IsEnabled -and
+            !(Find-Element "Return to CPU profile source pane $remotePane")
     }
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)

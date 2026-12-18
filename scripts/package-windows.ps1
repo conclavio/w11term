@@ -55,6 +55,39 @@ try {
         foreach ($name in 'LICENSE', 'NOTICE', 'README.md', 'CONTROL.md') {
             Add-File (Join-Path $repo $name) $name
         }
+        # Keep the topic guides beside the two indexes, including their offline examples.
+        # Use named inputs so local notes and review documents stay out of the ZIP.
+        foreach ($name in @(
+            'docs/README.md', 'docs/analysis-pricing.md', 'docs/durable-linux-trial.md',
+            'docs/game-client-protocol.md', 'docs/game-resume.md', 'docs/graphics-audit.md',
+            'docs/ime.md', 'docs/terminal-workspaces-roadmap.md', 'vendor/wezterm-term/PATCHES.md',
+            'examples/tool-bundles/essentials.json', 'examples/tool-bundles/admin-additions.json',
+            'examples/tool-bundles/admin-additions-provenance.json'
+        )) {
+            Add-File (Join-Path $repo $name) $name
+        }
+        foreach ($page in @(
+            'alerts', 'analysis', 'appearance', 'architecture', 'capture', 'commands',
+            'compare', 'controls', 'docker', 'edit', 'files', 'group-files',
+            'group-health', 'groups', 'health', 'history', 'install', 'integration',
+            'logs', 'players', 'processes', 'profiles', 'remote-sessions', 'runs',
+            'search', 'services', 'shares', 'snapshots', 'tabs', 'testing',
+            'transfers', 'workspaces'
+        )) {
+            $name = "docs/guide/$page.md"
+            Add-File (Join-Path $repo $name) $name
+        }
+        foreach ($page in @(
+            'analysis', 'commands', 'costs', 'cpu', 'deployment', 'diagnostics',
+            'docker', 'dotfiles', 'events', 'evidence', 'group-files', 'group-health',
+            'groups', 'health', 'history', 'inspect', 'instances', 'logs',
+            'packets', 'panes', 'protocol', 'providers', 'recording', 'scratchpad',
+            'services', 'sftp', 'syscalls', 'system', 'text', 'tools',
+            'triage', 'windows', 'workspaces'
+        )) {
+            $name = "docs/control/$page.md"
+            Add-File (Join-Path $repo $name) $name
+        }
         foreach ($name in 'wezterm-term', 'wezterm-cell', 'wezterm-escape-parser', 'vtparse') {
             $license = "vendor/$name/LICENSE.md"
             Add-File (Join-Path $repo $license) $license

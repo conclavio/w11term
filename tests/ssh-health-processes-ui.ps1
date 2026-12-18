@@ -87,7 +87,7 @@ function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]
     $path = Join-Path $State $Name
     $null = Wait-Until "enter the $Kind destination" {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
-            [FixtureDialog]::SetFilename($dialog, $path, "ssh-handles-$Kind-42.json")
+            [FixtureDialog]::SetTimestampedFilename($dialog, $path, "ssh-handles-$Kind-42.json")
     }
     $null = Wait-Until "save the $Kind" { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until "the $Kind file was committed" { [IO.File]::Exists($path) }
@@ -100,7 +100,7 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     & $WhileOpen
     $null = Wait-Until 'enter the process memory report filename' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-process-memory-42.json')
     }
     $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
@@ -114,7 +114,7 @@ function Assert-MemoryHistoryMarkdown([string]$Archive, [string]$Before, [string
     $dialog = Wait-OwnedDialog 'Export SSH process memory history comparison as Markdown'
     $null = Wait-Until 'name the Markdown export without an extension' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $stem) -or
-            [FixtureDialog]::SetFilename($dialog, $stem, 'ssh-process-memory-history-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $stem, 'ssh-process-memory-history-comparison.md')
     }
     $null = Wait-Until 'export the Markdown comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the Markdown export has the default extension' { [IO.File]::Exists($guiFile) }
@@ -133,18 +133,18 @@ function Assert-MemoryHistoryMarkdown([string]$Archive, [string]$Before, [string
     }
 }
 
-function Open-MemoryPeakJournal([string]$Peak, [string]$Source, [DateTimeOffset]$Time, [string]$Event) {
-    $menuName = 'Journal around memory peak' + [char]0x2026
+function Open-MemoryJournal([string]$Reading, [string]$Source, [DateTimeOffset]$Time, [string]$Event,
+                            [string]$MenuName = ('Journal around memory peak' + [char]0x2026)) {
     $scroll = @{ scroll = $null }
     $reveal = {
         $trigger = Find-Element $menuName $button
         if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
     }.GetNewClosure()
-    Invoke-Button (Get-NativeMenuAction $menuName "$Peak${dot}$Source" -VisibleItem -Reveal $reveal)
+    Invoke-Button (Get-NativeMenuAction $MenuName "$Reading${dot}$Source" -VisibleItem -Reveal $reveal)
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
     $start = $Time.AddSeconds(-150).ToLocalTime().ToString($format)
     $end = $Time.AddSeconds(150).ToLocalTime().ToString($format)
-    $null = Wait-Until "$Source at the recorded $Peak" {
+    $null = Wait-Until "$Source at the recorded $Reading" {
         (Find-Element "From $start${dot}Before $end") -and
             (Find-Element "$Source${dot}historical range") -and
             ((Read-DisplayedHealthLog $window) -like "*$Event*")
@@ -208,7 +208,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     ))
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "2026-11-01T08:20:00+0000 memory PSS peak event`n")
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "2026-11-01T08:20:05+0000 memory RSS peak event`n")
-    Open-MemoryPeakJournal 'Before PSS peak' 'System journal' $pssPeak 'memory PSS peak event'
+    Open-MemoryJournal 'Before PSS peak' 'System journal' $pssPeak 'memory PSS peak event'
     $null = Wait-Until 'journal Back restores the live comparison budget' {
         (Find-Element 'Memory budget exceeded') -and (Find-Element 'Current recording')
     }
@@ -218,7 +218,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 6.0 MiB") -and
             (Find-Element 'Memory budgets passed')
     }
-    Open-MemoryPeakJournal 'After RSS peak' 'Kernel journal' $rssPeak 'memory RSS peak event'
+    Open-MemoryJournal 'After RSS peak' 'Kernel journal' $rssPeak 'memory RSS peak event'
     $null = Wait-Until 'journal Back preserves the swapped order and budget' {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element 'Memory budgets passed')
     }
@@ -234,7 +234,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     $dialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
     $null = Wait-Until 'name the live memory comparison archive' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-process-memory-history-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-process-memory-history-comparison.json')
     }
     $null = Wait-Until 'save the live memory comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the live memory comparison archive was written' { [IO.File]::Exists($archive) }
@@ -268,16 +268,25 @@ function Test-MemorySampleJournal([string]$Path) {
     [IO.File]::WriteAllText($journalMode, 'journal-windows')
     [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-journal-windows'), @(
         "--since=@$from --until=@${to}.999999 --system -- _TRANSPORT=kernel",
-        "--since=@$from --until=@${to}.999999 --system"
+        "--since=@$from --until=@${to}.999999 --system",
+        "--since=@$($from - 150) --until=@$($from + 149).999999 --system"
     ))
     $stamp = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "${stamp}+0000 sample kernel event`n")
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "${stamp}+0000 sample system event`n")
+    $selectedStamp = $first.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-2'), "${selectedStamp}+0000 selected memory event`n")
 
     Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
     Click-ProcessView 'Use memory sample as baseline'
     $null = Wait-Until 'later memory sample pinned' { Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB" }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the earlier sample is selected' { Find-Element '1.5 MiB' }
+    Open-MemoryJournal 'Selected sample' 'System journal' $first 'selected memory event' 'Journal around selected memory sample'
+    $null = Wait-Until 'Back preserves the selected reading and the later baseline' {
+        (Find-Element '1.5 MiB') -and (Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB") -and
+            (Find-Element 'Compare memory samples' $button)
+    }
     Click-ProcessView 'Compare memory samples'
     $menuName = 'Journal between memory samples' + [char]0x2026
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
@@ -307,8 +316,8 @@ function Test-MemorySampleJournal([string]$Path) {
     }
     $journalCalls = @(Read-LiveLogTrace $journalTrace)
     $interactiveChannel = [IO.File]::ReadAllText((Join-Path $fixture 'pty-trace')).Trim()
-    if ($journalCalls.Count -ne 2 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
-        throw 'Expected a separate channel for each journal range'
+    if ($journalCalls.Count -ne 3 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
+        throw 'Expected three tool requests for the selected memory sample and the two comparison ranges'
     }
     [IO.File]::Delete($journalMode)
     Click-ProcessView 'Back to memory samples'
@@ -388,20 +397,17 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $dialog = Wait-OwnedDialog 'Save SSH process memory history'
     $null = Wait-Until 'enter the process memory recording filename' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
     }
     $null = Wait-Until 'save the process memory recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
     $catalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'saving registers the process memory recording in Recent files' {
-        try {
-            $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
-            $catalog.entries | Where-Object {
-                $_.kind -ceq 'health-process-memory-history' -and
-                    $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
-            }
-        } catch [IO.IOException] {
-            # The background catalog writer may be replacing the file.
+        $catalog = Read-AtomicFixtureJson $catalogPath
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object {
+            $_.kind -ceq 'health-process-memory-history' -and
+                $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
         }
     }
     $summary = & $Cli summarize-ssh-process-memory-history $Path | ConvertFrom-Json
@@ -458,7 +464,7 @@ function Test-MemoryHistoryBudgets([string]$Archive, [uint64]$WindowId) {
     $budgetDialog = Wait-OwnedDialog 'Save SSH process memory budget report'
     $null = Wait-Until 'choose the memory budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($budgetDialog, $guiBudget) -or
-            [FixtureDialog]::SetFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
+            [FixtureDialog]::SetTimestampedFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
     }
     $null = Wait-Until 'save the memory budget report' { [FixtureDialog]::ClickButton($budgetDialog, 1) }
     $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($guiBudget) }
@@ -776,8 +782,11 @@ try {
 
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
-    $null = Wait-Until 'the process sample is back on the focused SSH pane' {
-        (Find-Element '28 of 28 processes') -and (Find-Element 'Filter processes' $editType)
+    $null = Wait-Until 'the SSH process filter and matching row return after PowerShell' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '444' -and
+            (Find-Element '1 of 28 processes') -and (Find-Element 'replacement process') -and
+            (Find-Element 'Inspect PID 444' $button)
     }
     Filter-Processes '42'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
@@ -884,7 +893,8 @@ try {
         (Find-Element 'Real UID') -and (Find-Element '1000') -and
             (Find-Element 'Parent PID') -and (Find-Element '10') -and
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
-            (Find-Element '["worker", "--label", "two words", ""]')
+            (Find-Element 'worker') -and (Find-Element '--label') -and (Find-Element 'two words') -and
+            (Find-Element 'Empty argument') -and (Find-Element 'Copy argument 3' $button)
     }
     [IO.File]::WriteAllText((Join-Path $State 'process-toolbar-dpi'), [string](Assert-ProcessToolRow))
     $memoryMode = Join-Path $fixture 'process-memory-mode'
@@ -1022,7 +1032,8 @@ try {
         Click-ProcessView 'Open files and handles'
         $null = Wait-Until 'the open files request is waiting on the fixture reply' {
             (@(Get-Content -LiteralPath $handleTrace).Count -gt $priorRequests) -and
-                (Find-Element ('Reading open files and handles' + [char]0x2026))
+                (Find-Element ('Reading open files and handles' + [char]0x2026)) -and
+                !(Find-Element 'Trace this process' $button)
         }
         Click-ProcessView 'Inspect process memory recording'
         $null = Wait-Until 'the saved memory recording overlays the live open files view' {
@@ -1141,6 +1152,7 @@ try {
     Click-ProcessView 'Refresh open files and handles'
     $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
         (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Trace this process' $button) -and
             (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
             (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
     }
@@ -1195,41 +1207,115 @@ try {
     $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
         (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
     }
+    Click-ProcessView 'Close files'
+    $null = Wait-Until 'closing Files returns directly to the inspected process' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+    }
     [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($rebootedId, $bootId).Replace('/var/log/worker.log (deleted)', '/work area/working-note.txt'))
     $pathMode = Join-Path $fixture 'process-handle-path-mode'
     [IO.File]::WriteAllText($pathMode, 'stale')
-    Run-Palette 'SSH Health'
-    Click-ProcessView 'Processes'
-    Filter-Processes '42'
-    Click-ProcessView 'Inspect PID 42'
     Click-ProcessView 'Open files and handles'
     Click-ProcessView 'Show FD 3 in SSH Files'
     $null = Wait-Until 'a stale descriptor leaves the Health snapshot visible' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('Could not show FD 3 in SSH Files') -and $_.Contains('no longer resolves to the captured path') }) -and
             (Find-Element '4 of 4 handles')
     }
+    Click-ProcessView 'Follow FD 3 in SSH Files'
+    $null = Wait-Until 'a stale descriptor cannot start a log follow' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('Could not follow FD 3') -and $_.Contains('no longer resolves to the captured path') }) -and
+            (Find-Element '4 of 4 handles') -and !(Find-Element 'Log lines')
+    }
     [IO.File]::WriteAllText($pathMode, 'valid')
+    Click-ProcessView 'Set baseline'
+    $handles = Wait-Until 'filter the new baseline' {
+        if (Find-Element 'Clear baseline' $button) { Find-Element 'Filter open files and handles' $editType }
+    }
+    $handles.GetCurrentPattern($value).SetValue('working-note')
+    $null = Wait-Until 'one file matches the pinned baseline' { Find-Element '1 of 4 descriptor numbers' }
+    $priorRequests = @(Get-Content -LiteralPath $handleTrace).Count
     Click-ProcessView 'Show FD 3 in SSH Files'
     $null = Wait-Until 'a verified descriptor selects the captured file in its directory' {
         $actions = Find-Element 'Selected entry actions' $button
         (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
             $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
     }
-    Run-Palette 'SSH Health'
-    Click-ProcessView 'Processes'
-    Filter-Processes '42'
+    function Wait-DescriptorBaseline {
+        $null = Wait-Until 'the descriptor baseline and filter are intact' {
+            $field = Find-Element 'Filter open files and handles' $editType
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'working-note' -and
+                (Find-Element '1 of 4 descriptor numbers') -and (Find-Element 'Clear baseline' $button) -and
+                (Find-Element "0 added${dot}0 removed${dot}0 changed target") -and (Find-Element 'Show FD 3 in SSH Files' $button)
+        }
+    }
+    function Close-DescriptorFiles {
+        Click-ProcessView 'Close files'
+        Wait-DescriptorBaseline
+    }
+    Close-DescriptorFiles
+    Click-ProcessView 'Follow FD 3 in SSH Files'
+    $null = Wait-Until 'following a verified file opens its log at the current end' {
+        $text = Read-NativeDocumentText (Find-Element 'Log lines')
+        $text -and $text.Contains('process directory fixture') -and (Find-Element 'Pause follow' $button)
+    }
+    [IO.File]::AppendAllText((Join-Path $fixture 'work area/working-note.txt'), "`nworker event after follow`n")
+    $null = Wait-Until 'the log receives a live append without a manual refresh' {
+        $text = Read-NativeDocumentText (Find-Element 'Log lines')
+        $text -and $text.Contains('worker event after follow')
+    }
+    Click-ProcessView 'Pause follow'
+    $null = Wait-Until 'following the descriptor can be paused' { Find-Element 'Follow log' $button }
+    Click-ProcessView 'Close log'
+    $null = Wait-Until 'closing the log returns to its directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and !(Find-Element 'Close log' $button)
+    }
+    Close-DescriptorFiles
+    if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests) {
+        throw 'Returning from Files read the descriptor snapshot again'
+    }
+    Click-ProcessView 'Watch descriptor count'
+    $null = Wait-Until 'the filtered comparison has a count sample' { Find-Element "Latest watched count${dot}9" }
+    Click-ProcessView 'Pause descriptor history'
+    $null = Wait-Until 'pause the watch before tracing' { Find-Element 'Resume descriptor history' $button }
+    $watchTrace = Join-Path $fixture 'descriptor-watch-trace'
+    $priorCounts = @(Get-Content -LiteralPath $watchTrace).Count
+    Click-ProcessView 'Trace this process'
+    $null = Wait-Until 'open handles pins the process for syscall review without starting a trace' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-ProcessView 'Go back in active view'
+    Wait-Focus $remote
+    Wait-DescriptorBaseline
+    $null = Wait-Until 'Back restores the paused watch and its count' {
+        (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}9")
+    }
+    if (@(Get-Content -LiteralPath $handleTrace).Count -ne $priorRequests -or
+        @(Get-Content -LiteralPath $watchTrace).Count -ne $priorCounts -or
+        [IO.File]::Exists((Join-Path $fixture 'syscall-started'))) {
+        throw 'Opening the trace draft started a capture or reread the handles or descriptor count'
+    }
+    Click-ProcessView 'Back to process details'
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'all Files visits preserve the original process filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and (Find-Element 'Inspect PID 42' $button)
+    }
     $captureScroll = @{ scroll = $null }
     $revealCapture = {
         $trigger = Find-Element 'Capture for PID 42' $button
         if ($trigger) { Move-NativeControlIntoView $trigger $captureScroll }
     }
     $traceItem = Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -VisibleItem -Reveal $revealCapture
+    # Allow a delayed process probe to recover while the original menu stays open.
+    # One poll (5s), two probe deadlines (7s each) and a retry (15s) can take 34s.
+    $sampleTimeout = 40
     $sample = Wait-Until 'timestamp underneath the process menu' {
         Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1
-    }
+    } $sampleTimeout
     $null = Wait-Until 'a live sample arrives while the capture menu stays open' {
         Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' -and $_ -ne $sample }
-    }
+    } $sampleTimeout
     Invoke-Button $traceItem
     $null = Wait-Until 'the row opens a pinned syscall draft without starting it' {
         (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
@@ -1291,7 +1377,8 @@ try {
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
             !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button) -and
-            !(Find-Element 'Show FD 3 in SSH Files' $button)
+            !(Find-Element 'Trace this process' $button) -and
+            !(Find-Element 'Show FD 3 in SSH Files' $button) -and !(Find-Element 'Follow FD 3 in SSH Files' $button)
     }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $offlineFilter = Find-Element 'Filter open files and handles' $editType
@@ -1310,6 +1397,7 @@ try {
     }
     $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
         (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            !(Find-Element 'Trace this process' $button) -and
             (Find-Element "Descriptor count history${dot}Peak 7") -and !(Find-Element 'Watch descriptor count' $button) -and
             (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
     }
@@ -1416,7 +1504,7 @@ try {
     $memoryArchive = Join-Path $State 'archived-memory.json'
     $null = Wait-Until 'enter the memory comparison archive filename' {
         [FixtureDialog]::SetCommonDialogFilename($archiveDialog, $memoryArchive) -or
-            [FixtureDialog]::SetFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
     }
     $null = Wait-Until 'save the process memory comparison archive' { [FixtureDialog]::ClickButton($archiveDialog, 1) }
     $null = Wait-Until 'memory comparison archive was committed' { [IO.File]::Exists($memoryArchive) }
@@ -1457,11 +1545,13 @@ try {
         (Find-Element 'Saved SSH process memory history') -and
             (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
             (Find-Element "RSS history${dot}Peak 8.0 MiB") -and (Find-Element "Sampled${dot}$lastLocal") -and
-            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button)
+            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button) -and
+            !(Find-Element 'Journal around selected memory sample' $button)
     }
     Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
     $null = Wait-Until 'selecting a gap clears the previous sample counters' {
-        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB')
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB') -and
+            !(Find-Element 'Journal around selected memory sample' $button)
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
     $null = Wait-Until 'the initial sample retains its time and proportional memory' {
@@ -1489,16 +1579,13 @@ try {
     $waitForRecentHistory = {
         param([string]$Expected)
         $null = Wait-Until "one recent entry for $([IO.Path]::GetFileName($Expected)) at the top" {
-            try {
-                $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
-                $matching = @($catalog.entries | Where-Object {
-                    $_.kind -ceq 'health-process-memory-history' -and [FixtureDialog]::SameFile($Expected, $_.paths[0])
-                })
-                $recent = $catalog.entries | Where-Object { !$_.pinned } | Select-Object -First 1
-                $matching.Count -eq 1 -and $recent.paths[0] -ceq $matching[0].paths[0]
-            } catch [IO.IOException] {
-                # The catalog writer may be replacing the file.
-            }
+            $catalog = Read-AtomicFixtureJson $catalogPath
+            if (!$catalog) { return }
+            $matching = @($catalog.entries | Where-Object {
+                $_.kind -ceq 'health-process-memory-history' -and [FixtureDialog]::SameFile($Expected, $_.paths[0])
+            })
+            $recent = $catalog.entries | Where-Object { !$_.pinned } | Select-Object -First 1
+            $matching.Count -eq 1 -and $recent.paths[0] -ceq $matching[0].paths[0]
         }
     }
     & $waitForRecentHistory $recordedMemory
@@ -1571,7 +1658,7 @@ try {
     $historyArchiveDialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
     $null = Wait-Until 'choose the history comparison archive path' {
         [FixtureDialog]::SetCommonDialogFilename($historyArchiveDialog, $historyArchive) -or
-            [FixtureDialog]::SetFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
     }
     $null = Wait-Until 'save the history comparison archive' { [FixtureDialog]::ClickButton($historyArchiveDialog, 1) }
     $null = Wait-Until 'the portable history comparison exists' { [IO.File]::Exists($historyArchive) }

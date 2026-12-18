@@ -1,3 +1,4 @@
+use super::super::process_arguments::Listing as ArgumentListing;
 use super::*;
 use chrono::{DateTime, Local, Utc};
 
@@ -34,6 +35,7 @@ enum Section {
 
 struct MainProcess {
     visit: Arc<()>,
+    arguments: ArgumentListing,
     target: ServiceMainProcess,
     requested: bool,
     result: Option<Result<Box<ProcessDetails>, String>>,
@@ -117,6 +119,10 @@ impl Inspection {
             Section::ContainerVolume(panel) => panel.refresh(),
             Section::ContainerImage(panel) => panel.refresh(),
             Section::Process(process) => {
+                // A queued action from an older command line cannot target
+                // the new snapshot, even if the service kept the same PID.
+                process.visit = Arc::new(());
+                process.arguments = ArgumentListing::default();
                 process.requested = true;
                 process.result = None;
             }
@@ -127,6 +133,57 @@ impl Inspection {
 
     pub fn showing_details(&self) -> bool {
         matches!(self.view, Section::Details)
+    }
+
+    // Only completed read-only views can move. The panel checks a process
+    // tool against both the previous owner and the new visit.
+    pub(super) fn prepare_service_for_sibling(&mut self) -> bool {
+        let (InventoryTarget::Service(_), Some(Details::Service(details))) =
+            (&self.target, &self.details)
+        else {
+            return false;
+        };
+        if self.requested || self.error.is_some() {
+            return false;
+        }
+        match &mut self.view {
+            Section::Details => {}
+            Section::Process(process)
+                if !process.requested
+                    && matches!(process.result, Some(Ok(_)))
+                    && details.main_process().as_ref() == Some(&process.target) =>
+            {
+                process.visit = Arc::new(());
+            }
+            Section::Dependencies(picker) => {
+                if !picker.prepare_for_sibling(&details.unit) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
+    pub(super) fn prepare_for_sibling(&mut self, pending: Option<&Request>) -> bool {
+        let (InventoryTarget::Container(id), Some(Details::Container(_))) =
+            (&self.target, &self.details)
+        else {
+            return false;
+        };
+        if !self.showing_details() || self.requested {
+            return false;
+        }
+        match pending {
+            None => {}
+            Some(Request::ContainerUsage(current)) if current == id => self.usage.cancel_poll(),
+            _ => return false,
+        }
+        // Retire even actions on the same full ID, including shell launch
+        // and restart policy changes from the previous pane.
+        self.visit = Arc::new(());
+        true
     }
 
     pub fn editing_container_restart_policy(&self) -> bool {
@@ -226,7 +283,8 @@ impl Inspection {
     }
 
     pub fn has_search_field(&self, app: &TerminalApp) -> bool {
-        matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
+        matches!(&self.view, Section::Process(process) if matches!(&process.result, Some(Ok(details)) if super::super::process_arguments::has_filter(details)))
+            || matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
             || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerFilesystemChanges(_))
@@ -239,6 +297,7 @@ impl Inspection {
         if self.service_main_process().as_ref() == Some(&target) {
             self.view = Section::Process(MainProcess {
                 visit: Arc::new(()),
+                arguments: ArgumentListing::default(),
                 target,
                 requested: true,
                 result: None,
@@ -246,7 +305,7 @@ impl Inspection {
         }
     }
 
-    fn current_service(&self) -> Option<&ServiceDetails> {
+    pub(super) fn current_service(&self) -> Option<&ServiceDetails> {
         if self.requested || self.error.is_some() || !self.showing_details() {
             return None;
         }
@@ -473,7 +532,7 @@ impl Inspection {
         Some((id, details, details.editable_restart_policy()?))
     }
 
-    fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
+    pub(super) fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
         if self.requested || self.error.is_some() {
             return None;
         }
@@ -542,6 +601,11 @@ impl Inspection {
         self.current_service()?.main_process()
     }
 
+    pub(super) fn recent_journal_unit(&self) -> Option<&ServiceUnit> {
+        let details = self.current_service()?;
+        (details.invocation_id.is_none() && details.unit.has_journal()).then_some(&details.unit)
+    }
+
     pub fn invocation_unit(&self, id: &InvocationId) -> Option<&ServiceUnit> {
         if let Section::Runs(runs) = &self.view {
             return runs.contains(id).then_some(&runs.unit);
@@ -550,14 +614,37 @@ impl Inspection {
         (details.invocation_id.as_ref() == Some(id)).then_some(&details.unit)
     }
 
-    pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+    pub fn main_process_details(&self, visit: &Arc<()>) -> Option<&ProcessDetails> {
         let Section::Process(process) = &self.view else {
             return None;
         };
         if !Arc::ptr_eq(&process.visit, visit) {
             return None;
         }
-        process.result.as_ref()?.as_ref().ok()?.files_directory()
+        process.result.as_ref()?.as_deref().ok()
+    }
+
+    pub(super) fn main_process_arguments(
+        &mut self,
+        visit: &Arc<()>,
+    ) -> Option<(&ProcessDetails, &mut ArgumentListing)> {
+        let Section::Process(process) = &mut self.view else {
+            return None;
+        };
+        if !Arc::ptr_eq(&process.visit, visit) {
+            return None;
+        }
+        Some((
+            process.result.as_ref()?.as_deref().ok()?,
+            &mut process.arguments,
+        ))
+    }
+
+    pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
+        let Section::Process(process) = &self.view else {
+            return None;
+        };
+        Some(process.visit.clone())
     }
 
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
@@ -637,7 +724,7 @@ impl Inspection {
         &self,
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
-    ) -> Option<(ContainerId, String, LogRange)> {
+    ) -> Option<(ContainerId, String, LogEvent)> {
         let InventoryTarget::Container(id) = &self.target else {
             return None;
         };
@@ -645,8 +732,12 @@ impl Inspection {
         Some((
             id.clone(),
             self.name.clone(),
-            self.usage.peak_log_range(metric)?,
+            self.usage.peak_log_event(metric)?,
         ))
+    }
+
+    pub fn configured_directory(&self) -> Option<&str> {
+        self.current_service()?.configured_directory()
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
@@ -945,38 +1036,59 @@ impl Inspection {
                             .content("Inspect main process"),
                     ));
                 }
-                if let Some(id) = self
+                let journal = self
                     .current_service()
                     .and_then(|details| details.invocation_id.as_ref())
-                {
+                    .map(|id| {
+                        (
+                            "Journal for this invocation",
+                            ServiceJournal::Invocation(id.clone()),
+                        )
+                    })
+                    .or_else(|| {
+                        let unit = self.recent_journal_unit()?;
+                        app.health
+                            .inventory
+                            .as_ref()?
+                            .offers_recent_journal()
+                            .then(|| {
+                                (
+                                    "Recent service journal",
+                                    ServiceJournal::Recent(unit.clone()),
+                                )
+                            })
+                    });
+                if let Some((label, journal)) = journal {
                     let visit = self.visit.clone();
-                    let id = id.clone();
                     fields.push(KeyedView::new(
-                        "invocation-journal",
+                        "service-journal",
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .horizontal_alignment(HorizontalAlignment::Left)
                             .is_enabled(pending.is_none())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::OpenInvocation(visit.clone(), id.clone()))
+                                message(Action::OpenServiceJournal(visit.clone(), journal.clone()))
                             }))
-                            .content("Journal for this invocation"),
+                            .content(label),
                     ));
                 }
-                if self.current_service().is_some() {
+                if let Some(current) = self.current_service() {
                     let visit = self.visit.clone();
+                    let runs = Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .is_enabled(pending.is_none())
+                        .on_click(
+                            ctx.callback(move |_| message(Action::OpenServiceRuns(visit.clone()))),
+                        )
+                        .content("Recent service runs");
+                    let logs =
+                        service_events::menu(current, &self.visit, pending.is_none(), ctx.sender());
                     fields.push(KeyedView::new(
                         "service-runs",
-                        Button::new()
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .is_enabled(pending.is_none())
-                            .on_click(
-                                ctx.callback(move |_| {
-                                    message(Action::OpenServiceRuns(visit.clone()))
-                                }),
-                            )
-                            .content("Recent service runs"),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
+                            .children((runs, logs)),
                     ));
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(
@@ -1001,6 +1113,16 @@ impl Inspection {
                                 message(Action::OpenServiceTimers(visit.clone()))
                             }))
                             .content("Activating timers"),
+                    ));
+                }
+                if let Some(value) = &details.working_directory {
+                    fields.push(service_details::working_directory(
+                        app,
+                        &self.visit,
+                        value,
+                        self.configured_directory(),
+                        can_open_files,
+                        ctx,
                     ));
                 }
                 fields.extend(configuration_actions(
@@ -1066,10 +1188,15 @@ impl MainProcess {
                 fields.extend(super::super::process_list::details::ready_fields(
                     details,
                     &self.visit,
-                    files_allowed,
-                    ctx.callback(move |_| {
-                        message(Action::BrowseMainProcessDirectory(visit.clone()))
-                    }),
+                    &self.arguments,
+                    None,
+                    (
+                        files_allowed,
+                        ctx.callback(move |_| {
+                            message(Action::BrowseMainProcessDirectory(visit.clone()))
+                        }),
+                    ),
+                    app,
                     ctx,
                 ));
             }

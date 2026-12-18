@@ -38,6 +38,7 @@ mod find_command_output;
 pub use find::FindResults;
 mod group_files;
 mod local_forwards;
+mod notifications;
 mod pane_text;
 pub use pane_text::{PaneTextComparison, PaneTextReference};
 mod registry;
@@ -321,6 +322,31 @@ impl AlertList {
     }
 }
 
+/// Identity from an SSH Health sample. A reviewed process selection and
+/// a reviewed thread selection are different scopes, even when PID == TID.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyscallSelection {
+    pub connection_generation: std::num::NonZeroU64,
+    pub process_start_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
+}
+
+impl SyscallSelection {
+    pub fn validate(&self, options: &SyscallOptions) -> Result<()> {
+        ensure!(
+            options.target_pid.is_some(),
+            "A sampled process requires --attach-pid"
+        );
+        ensure!(
+            self.thread_start_ticks.is_some() == options.target_tid.is_some(),
+            "For a sampled thread, supply both --attach-tid and --thread-start-ticks"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
@@ -481,6 +507,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshProcessThreads {
+        pane: u64,
+        process_pid: std::num::NonZeroU32,
+        process_start_ticks: u64,
+        connection_generation: std::num::NonZeroU64,
+    },
     SshProcessMemorySnapshot {
         pane: u64,
         process_pid: std::num::NonZeroU32,
@@ -558,12 +590,17 @@ pub enum Request {
         pane: u64,
         options: PacketCaptureOptions,
     },
+    CheckDiagnosticTools {
+        pane: u64,
+    },
     ListPacketInterfaces {
         pane: u64,
     },
     PreviewSyscallCapture {
         pane: u64,
         options: SyscallOptions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<SyscallSelection>,
     },
     CaptureSyscalls {
         pane: u64,
@@ -2885,6 +2922,19 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshProcessThreads {
+                pane,
+                process_pid,
+                process_start_ticks,
+                connection_generation,
+            } => {
+                self.ssh_process_threads(
+                    pane,
+                    connection_generation,
+                    (process_pid, process_start_ticks),
+                )
+                .await
+            }
             Request::SshProcessMemorySnapshot {
                 pane,
                 process_pid,
@@ -2941,10 +2991,13 @@ impl Registry {
             Request::PreviewPacketCapture { pane, options } => {
                 self.preview_packet_capture(pane, options).await
             }
+            Request::CheckDiagnosticTools { pane } => self.check_diagnostic_tools(pane).await,
             Request::ListPacketInterfaces { pane } => self.list_packet_interfaces(pane).await,
-            Request::PreviewSyscallCapture { pane, options } => {
-                self.preview_syscall_capture(pane, options).await
-            }
+            Request::PreviewSyscallCapture {
+                pane,
+                options,
+                selection,
+            } => self.preview_syscall_capture(pane, options, selection).await,
             Request::CaptureSyscalls {
                 pane,
                 options,
@@ -3748,6 +3801,7 @@ impl Registry {
                         Ok(PaneDescription {
                             frame,
                             activity,
+                            watches,
                             connection,
                             ssh_transport_id,
                         }) => {
@@ -3760,6 +3814,7 @@ impl Registry {
                                 "connection_generation": frame.connection_generation,
                             });
                             session["activity_id"] = activity.id.into();
+                            notifications::add_to(&mut session, watches);
                             if let Some(report) = activity.report {
                                 session["activity"] = json!(report);
                             }
@@ -4004,6 +4059,7 @@ impl Registry {
                     .context("pane inspection timed out")?
                     .context("pane closed before inspection")?;
                 let mut report = inspection.modes.as_json();
+                notifications::add_to(&mut report, inspection.watches);
                 report["pane"] = pane.into();
                 report["connection_generation"] = inspection.connection_generation.into();
                 if let Some(directory) = inspection.reported_directory {
@@ -4280,6 +4336,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::PreviewCpuCommand { .. }
             | Request::CaptureCpuCommand { .. }
             | Request::PreviewPacketCapture { .. }
+            | Request::CheckDiagnosticTools { .. }
             | Request::ListPacketInterfaces { .. }
             | Request::PreviewSyscallCapture { .. }
             | Request::CaptureSyscalls { .. }
@@ -4309,6 +4366,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::SshHealthRecord { .. }
             | Request::SshDescriptorRecord { .. }
             | Request::SshProcessStorageRecord { .. }
+            | Request::SshProcessThreads { .. }
             | Request::SshProcessMemorySnapshot { .. }
             | Request::SshProcessMemoryRecord { .. }
             | Request::WaitForText { .. }

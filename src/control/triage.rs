@@ -1418,6 +1418,39 @@ impl Registry {
         Ok(receipt)
     }
 
+    pub(super) async fn ssh_process_threads(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+    ) -> Result<Value> {
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let sample = target.process_threads_sample(pid, started).await?;
+        let threads: Vec<_> = sample
+            .threads
+            .iter()
+            .map(|thread| {
+                json!({
+                    "tid": thread.tid,
+                    "thread_start_ticks": thread.started,
+                    "name": thread.name,
+                    "state": thread.state,
+                    "cpu_tenths_percent": thread.cpu_tenths_percent,
+                    "last_cpu": thread.last_cpu,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "process_pid": pid,
+            "process_start_ticks": started,
+            "interval_ms": sample.interval.as_millis(),
+            "partial": sample.partial,
+            "threads": threads,
+        }))
+    }
+
     pub(super) async fn ssh_process_memory_snapshot(
         &self,
         pane: u64,
@@ -1719,6 +1752,19 @@ impl Registry {
         Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options, None).await? }))
     }
 
+    pub(super) async fn check_diagnostic_tools(&self, pane: u64) -> Result<Value> {
+        let mut target = self.diagnostic_target(pane, None).await?;
+        let tools = target.check_diagnostic_tools().await?;
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "available": tools.available,
+            "missing": tools.missing,
+            "install_commands": tools.install_commands,
+            "distribution": tools.distribution,
+        }))
+    }
+
     pub(super) async fn list_packet_interfaces(&self, pane: u64) -> Result<Value> {
         let mut target = self.diagnostic_target(pane, None).await?;
         let list = target.list_packet_interfaces().await?;
@@ -1734,9 +1780,28 @@ impl Registry {
         &self,
         pane: u64,
         options: SyscallOptions,
+        selection: Option<SyscallSelection>,
     ) -> Result<Value> {
-        let mut target = self.diagnostic_target(pane, None).await?;
-        Ok(json!({ "pane": pane, "plan": target.preview_syscall_capture(options).await? }))
+        if let Some(sample) = selection {
+            sample.validate(&options)?;
+        }
+        let mut target = self
+            .diagnostic_target(pane, selection.map(|s| s.connection_generation))
+            .await?;
+        let plan = target.preview_syscall_capture(options).await?;
+        if let Some(sample) = selection {
+            ensure!(
+                plan.options
+                    .target_pid
+                    .is_some_and(|pid| plan.matches_process(pid, sample.process_start_ticks)),
+                "The sampled process has changed. Refresh the SSH Health snapshot before tracing."
+            );
+            ensure!(
+                sample.thread_start_ticks == plan.thread_start_ticks,
+                "The sampled thread has changed. Refresh the process thread list before tracing."
+            );
+        }
+        Ok(json!({ "pane": pane, "plan": plan }))
     }
 
     pub(super) async fn capture_syscalls(

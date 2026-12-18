@@ -25,6 +25,32 @@ function Wait-TriageLimit([int]$KiB) {
     }
 }
 
+function Test-ReviewReturn([int]$KiB, [switch]$Repeat) {
+    $label = "Return to triage review source pane $remote"
+    $action = if ($Repeat) { 'Run and compare' } else { 'Run triage' }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Invoke-Button (Wait-Until 'inactive triage review can return but cannot change limits or run' {
+        $run = Find-Element $action $button
+        $picker = Find-Element $streamLimit $combo
+        if ($run -and !$run.Current.IsEnabled -and $picker -and !$picker.Current.IsEnabled) {
+            Find-Element $label
+        }
+    })
+    Wait-Focus $remote
+    Wait-TriageLimit $KiB
+    $null = Wait-Until 'return restores the reviewed plan and its original baseline' {
+        $run = Find-Element $action $button
+        $run -and $run.Current.IsEnabled -and !(Find-Element $label) -and
+            (!$Repeat -or ((Find-Element "Before${dot}captured.json") -and (Find-Element 'Cancel repeat' $button)))
+    }
+    if ($Repeat) {
+        if ([IO.File]::ReadAllText($command) -cne 'waiting for repeat approval') { throw 'Returning to review started the repeat' }
+    } elseif ([IO.File]::Exists($command)) {
+        throw 'Returning to review started triage'
+    }
+}
+
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
@@ -105,16 +131,7 @@ try {
     Click 'Review selected SSH pane'
     Wait-TriageLimit 256
     if ([IO.File]::Exists($command)) { throw 'Review opened an exec channel before confirmation' }
-    $null = Control @('focus-pane','--pane',"$local")
-    Wait-Focus $local
-    $null = Wait-Until 'cannot run from a different pane' {
-        $run = Find-Element 'Run triage' $button
-        $picker = Find-Element $streamLimit $combo
-        $run -and !$run.Current.IsEnabled -and $picker -and !$picker.Current.IsEnabled
-    }
-    $null = Control @('focus-pane','--pane',"$remote")
-    Wait-Focus $remote
-    Wait-TriageLimit 256
+    Test-ReviewReturn 256
     Click 'Run triage'
     $null = Wait-Until 'remote probes started' { [IO.File]::Exists($command) }
     $null = Wait-Until 'finished probes appear while the final report is pending' {
@@ -150,7 +167,7 @@ try {
     Show-KernelCheck
     Click 'Save report'
     $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
-    $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetFilename($save, $report, 'linux-triage.json') }
+    $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetTimestampedFilename($save, $report, 'linux-triage.json') }
     $null = Wait-Until 'save through native dialog' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'saved report published' { (Find-Element 'Saved Linux triage report') -and [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report) | ConvertFrom-Json
@@ -215,7 +232,7 @@ try {
     Click ('Export comparison' + [char]0x2026)
     $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
     $null = Wait-Until 'enter the triage comparison export path' {
-        [FixtureDialog]::SetFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
+        [FixtureDialog]::SetTimestampedFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
     }
     $null = Wait-Until 'save the comparison as text' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'triage comparison export published' { [IO.File]::Exists($comparisonReport) }
@@ -453,7 +470,7 @@ try {
     Click ('Save bundle' + [char]0x2026)
     $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
     $null = Wait-Until 'enter the triage bundle path' {
-        [FixtureDialog]::SetFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
+        [FixtureDialog]::SetTimestampedFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
             [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
     }
     $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }
@@ -544,6 +561,13 @@ try {
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    # A new connection to the same endpoint does not own the saved report.
+    $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
+    Click 'Show evidence for Peak interface traffic'
+    $null = Wait-Until 'the saved network finding remains evidence only after reconnect' {
+        $capture = Find-Element 'Review packet capture on eth0' $button
+        (Find-Element "Evidence${dot}sar-dev output line 3") -and (!$capture -or !$capture.Current.IsEnabled)
+    }
     $fixtureRoot = Split-Path -Parent $command
     [IO.File]::Copy((Join-Path $State 'triage-repeat-response'), (Join-Path $fixtureRoot 'triage-response'), $true)
     [IO.File]::Delete((Join-Path $fixtureRoot 'triage-wait-for-stop'))
@@ -569,6 +593,7 @@ try {
     }
     $null = Select-NativeComboItem $streamLimit '16 KiB' -Close
     Wait-TriageLimit 16
+    Test-ReviewReturn 16 -Repeat
     Click 'Cancel repeat'
     $null = Wait-Until 'cancel preserves the original saved report' {
         (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request') -and
@@ -578,15 +603,7 @@ try {
     Wait-TriageLimit 256
     $null = Select-NativeComboItem $streamLimit '64 KiB' -Close
     Wait-TriageLimit 64
-    $null = Control @('focus-pane','--pane',"$local")
-    Wait-Focus $local
-    $null = Wait-Until 'repeat is disabled on a different pane' {
-        $run = Find-Element 'Run and compare' $button
-        $run -and !$run.Current.IsEnabled
-    }
-    if ([IO.File]::ReadAllText($command) -cne 'waiting for repeat approval') { throw 'Repeat started during review' }
-    $null = Control @('focus-pane','--pane',"$remote")
-    Wait-Focus $remote
+    Test-ReviewReturn 64 -Repeat
     Click 'Run and compare'
     $null = Wait-Until 'run opens a comparison with the saved baseline and live observation' {
         (Find-Element "Before${dot}captured.json") -and

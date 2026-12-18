@@ -93,10 +93,13 @@ function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" { $b = Find-Element $Name $button; if ($b -and $b.Current.IsEnabled) { $b } })
 }
 function Start-Paste([string]$Route) {
-    if ($realClipboard) {
-        $null = Wait-Until "the fixture window to own foreground before $Route paste" {
-            [FixtureMessages]::GetForegroundWindow() -eq $window
-        }
+    # A hosted runner can leave another window in front during a menu
+    # transition. Request focus before dispatch, never retry a sent paste.
+    if ($realClipboard -and [FixtureMessages]::GetForegroundWindow() -ne $window) {
+        $null = [FixtureMessages]::SetForegroundWindow($window)
+    }
+    $null = Wait-Until "the fixture window to own foreground before $Route paste" {
+        [FixtureMessages]::GetForegroundWindow() -eq $window
     }
     if ($realClipboard -and $Route -eq 'Right') { [PastePointer]::RightClick($window); return }
     if ($realClipboard -and $Route -in 'CtrlV','CtrlAltV') {
@@ -125,7 +128,10 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
         $warnings = @($pasteNotices.Keys | Sort-Object | Where-Object {
             Find-Element $pasteNotices[$_] -Visible
         }) -join ', '
-        throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$([FixtureMessages]::GetForegroundWindow()) Fixture=$window"
+        $foreground = [FixtureMessages]::GetForegroundWindow()
+        $root = [FixtureMessages]::WindowRoot($foreground)
+        $focus = [FixtureMessages]::ForegroundFocus()
+        throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$foreground Root=$root Focus=$focus Fixture=$window Expected bytes=$($expected.Count)"
     }
 }
 function Wait-ClipboardPreview([string]$Display, [int]$Lines, [int]$Bytes) {
@@ -198,6 +204,7 @@ function Back-ToSsh {
     $tab = Wait-Until 'SSH terminal tab' { Find-Element 'palette-ssh' ([System.Windows.Automation.ControlType]::TabItem) }
     $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Focus $remote
+    Wait-TerminalInput
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
@@ -207,6 +214,16 @@ try {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
+    # Both real and file-backed clipboards use the foreground-only prompt.
+    $null = Wait-Until 'terminal toolbar mounted' { Find-Element 'New tab' $button -Visible }
+    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
+        ![FixtureMessages]::SetForegroundWindow($window)) {
+        # As in the OSC 52 fixture, let the test window restore itself
+        # on its own UI thread if Windows declines startup activation.
+        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
+        $null = Wait-Until 'paste fixture to minimize' { [FixtureMessages]::IsIconic($window) }
+        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
+    }
     Set-FixtureClipboard 'first/'
     Start-Paste 'Right'
     Expect-Bytes 'first/'
@@ -270,6 +287,10 @@ try {
     Set-FixtureClipboard $atLimit
     Start-Paste 'Raw'
     Expect-Bytes $atLimit
+    # The SSH peer can receive the first payload while the Clipboard
+    # submenu still has focus. Prove terminal input is back before opening
+    # the same flyout again. Never retry either paste.
+    Wait-TerminalInput
     Set-FixtureClipboard ($atLimit + '!')
     Start-Paste 'Raw'
     Wait-Prompt 'Paste raw' '5,120'
@@ -341,7 +362,8 @@ try {
     Expect-Bytes $unprompted
     Fence 'ssh-still-live/'
 } catch {
-    throw "$_ at $($_.ScriptStackTrace). Peer received $((Get-Item -LiteralPath $trace).Length) bytes."
+    $foreground = [FixtureMessages]::GetForegroundWindow()
+    throw "$_ at $($_.ScriptStackTrace). Peer received $((Get-Item -LiteralPath $trace).Length) bytes. Foreground=$foreground Fixture=$window"
 } finally {
     if ($traceReader) { $traceReader.Dispose() }
     Close-FixtureApp $app

@@ -1,9 +1,10 @@
 use super::*;
+use crate::app::diagnostics::install::{Location, Offer};
 use crate::app::flame_graph::Connection;
 use std::{num::NonZeroU32, path::PathBuf};
 use w11term::{
     control::{SyscallFilter, SyscallOptions},
-    ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, TriageTarget},
+    ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, ToolUnavailable, TriageTarget},
 };
 
 pub(in crate::app) struct Candidate {
@@ -39,23 +40,35 @@ pub enum Action {
     Preset(TabId, usize),
     SettingsFile(TabId, SettingsFile),
     Review(TabId),
-    Choose(TabId),
+    Companion(TabId, Connection, Arc<()>, bool),
+    Choose(TabId, Arc<()>),
     Stop(TabId),
     Ready(TabId, Arc<()>, Result<Option<Outcome>, String>),
 }
 
 pub enum Outcome {
     Processes(capture_process::Picker),
-    Reviewed(Connection, Box<SyscallCapturePlan>),
+    Reviewed(Review),
     Destination(PathBuf),
-    Saved(SyscallCapture, Result<Arc<Trace>, String>),
+    Saved(Box<Saved>),
     SettingsLoaded(PathBuf, SyscallOptions),
     SettingsSaved(PathBuf),
 }
 
-struct Review {
-    source: Connection,
-    plan: SyscallCapturePlan,
+pub enum Review {
+    Ready {
+        source: Connection,
+        plan: Box<SyscallCapturePlan>,
+        ticket: Arc<()>,
+        companion: bool,
+    },
+    MissingStrace(Offer),
+}
+
+pub struct Saved {
+    capture: SyscallCapture,
+    trace: Result<Arc<Trace>, String>,
+    companion: Option<Result<PathBuf, String>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -89,6 +102,10 @@ impl Default for Inputs {
 
 impl Inputs {
     fn from_options(options: SyscallOptions) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            options.target_tid.is_none(),
+            "Select a current thread in SSH Health before tracing it again."
+        );
         Ok(Self {
             attach: options.target_pid.is_some(),
             pid: String::new(), // PIDs are local to one host and short-lived.
@@ -113,6 +130,7 @@ impl Inputs {
                 .context("Arguments must be a JSON array of strings")?
         };
         SyscallOptions {
+            target_tid: None,
             target_pid: if self.attach {
                 Some(
                     self.pid
@@ -174,6 +192,7 @@ pub(super) struct ViewState {
     inputs: Inputs,
     source: Option<Connection>,
     health_process: Option<(NonZeroU32, u64)>,
+    health_thread: Option<(NonZeroU32, u64)>,
     picked_process: Option<(NonZeroU32, u64)>,
     picker: Option<capture_process::Picker>,
     scroll_revision: u64,
@@ -200,16 +219,39 @@ fn message(action: Action) -> Message {
 pub(in crate::app) struct ProcessDraft {
     id: TabId,
     page: Box<PageState>,
+    initial_preset: usize,
 }
 
 impl ProcessDraft {
+    pub(in crate::app) fn thread(
+        source: Connection,
+        (pid, started): (NonZeroU32, u64),
+        thread: (NonZeroU32, u64),
+    ) -> Self {
+        let mut draft = Self::new(source, pid, started);
+        draft.page.capture.health_thread = Some(thread);
+        draft
+    }
+
     pub(in crate::app) fn new(source: Connection, pid: NonZeroU32, started: u64) -> Self {
         let mut page = Box::<PageState>::default();
         page.capture.pin_process(source, pid, started);
         Self {
             id: w11term::tabs::next_id(),
+            initial_preset: page.capture.inputs.preset,
             page,
         }
+    }
+
+    pub(in crate::app) fn files(source: Connection, pid: NonZeroU32, started: u64) -> Self {
+        let mut draft = Self::new(source, pid, started);
+        let preset = SyscallFilter::CHOICES
+            .iter()
+            .position(|&filter| filter == SyscallFilter::Files)
+            .expect("Files is a supported syscall preset");
+        draft.page.capture.inputs.preset = preset;
+        draft.initial_preset = preset;
+        draft
     }
 
     pub(in crate::app) fn back_message(&self) -> Option<Message> {
@@ -228,6 +270,7 @@ impl ProcessDraft {
                 == (Inputs {
                     attach: true,
                     pid: pid.to_string(),
+                    preset: self.initial_preset,
                     ..Default::default()
                 })
     }
@@ -263,13 +306,25 @@ impl ProcessDraft {
                 ),
             ));
         }
-        self.page
-            .capture
-            .view(id, app.syscall_capture_targets(), header, idle, ctx)
+        self.page.capture.view(id, app, header, idle, ctx)
     }
 }
 
 impl TerminalApp {
+    // A promoted capture can outlive a tab switch. Keeping its parent
+    // suspended is separate from offering Back on the active viewer.
+    pub(in crate::app) fn live_trace_return(
+        &self,
+        viewer: TabId,
+        pane: u64,
+        generation: u64,
+    ) -> bool {
+        matches!(
+            self.tabs.get(viewer).map(|tab| &tab.page),
+            Some(Page::SyscallTrace(_))
+        ) && self.history_log_session(pane, generation).is_some()
+    }
+
     pub(in crate::app) fn syscall_capture_targets(&self) -> Vec<Candidate> {
         self.tabs
             .entries()
@@ -406,7 +461,22 @@ impl TerminalApp {
             }
             Action::Review(tab) => self.review_syscall_capture(tab, ctx),
             Action::SettingsFile(tab, choice) => self.syscall_settings_file(tab, choice, ctx),
-            Action::Choose(tab) => self.choose_syscall_destination(tab, ctx),
+            Action::Companion(tab, source, ticket, checked) => {
+                if self.active_syscall_capture(tab)
+                    && self.target_for_syscall_capture(source).is_ok()
+                    && let Some(page) = self.syscall_capture_input(tab)
+                    && page.capture.source == Some(source)
+                    && let Some(Review::Ready {
+                        ticket: current,
+                        companion,
+                        ..
+                    }) = &mut page.capture.review
+                    && Arc::ptr_eq(current, &ticket)
+                {
+                    *companion = checked;
+                }
+            }
+            Action::Choose(tab, ticket) => self.choose_syscall_destination(tab, &ticket, ctx),
             Action::Stop(tab) => {
                 if let Some(page) = self.syscall_page(tab)
                     && let Some(stop) = &page.capture.stop
@@ -429,7 +499,7 @@ impl TerminalApp {
                 page.capture.stop = None;
                 if let Some(activity) = &mut page.capture.activity {
                     activity.finish(&ticket, &result, |outcome| match outcome {
-                        Outcome::Saved(capture, trace) => Some(capture_summary(capture, trace)),
+                        Outcome::Saved(saved) => Some(saved.summary()),
                         _ => None,
                     });
                 }
@@ -437,19 +507,21 @@ impl TerminalApp {
                     Ok(Some(Outcome::Processes(picker))) => {
                         page.capture.picker = Some(picker);
                     }
-                    Ok(Some(Outcome::Reviewed(source, plan))) => {
+                    Ok(Some(Outcome::Reviewed(review))) => {
                         page.capture.scroll_revision = page.capture.scroll_revision.wrapping_add(1);
-                        page.capture.review = Some(Review {
-                            source,
-                            plan: *plan,
-                        });
+                        page.capture.review = Some(review);
                     }
                     Ok(Some(Outcome::Destination(path))) => {
                         self.start_syscall_capture(tab, path, ctx)
                     }
-                    Ok(Some(Outcome::Saved(capture, trace))) => {
+                    Ok(Some(Outcome::Saved(saved))) => {
                         page.capture.review = None;
-                        let summary = capture_summary(&capture, &trace);
+                        let summary = saved.summary();
+                        let Saved {
+                            capture,
+                            trace,
+                            companion,
+                        } = *saved;
                         let path = capture.path.clone();
                         if let Ok(trace) = trace {
                             let repeat_source = page.capture.repeat_source.take();
@@ -461,6 +533,7 @@ impl TerminalApp {
                         self.remember_diagnostic_capture(
                             w11term::diagnostic_history::Kind::SyscallTrace,
                             path,
+                            companion.and_then(Result::ok),
                             ctx,
                         );
                     }
@@ -536,6 +609,26 @@ impl TerminalApp {
     fn syscall_capture_input(&mut self, tab: TabId) -> Option<&mut PageState> {
         self.syscall_capture_page(tab)
             .filter(|page| page.capture.open && page.pending.is_none())
+    }
+
+    pub(in crate::app) fn strace_install_offer(
+        &mut self,
+        tab: TabId,
+        source: Connection,
+    ) -> Option<&mut Offer> {
+        if !self.active_syscall_capture(tab) {
+            return None;
+        }
+        self.target_for_syscall_capture(source).ok()?;
+        let capture = &mut self.syscall_capture_input(tab)?.capture;
+        match capture.review.as_mut()? {
+            Review::MissingStrace(offer)
+                if offer.source == source && capture.source == Some(source) =>
+            {
+                Some(offer)
+            }
+            _ => None,
+        }
     }
 
     fn syscall_settings_file(
@@ -655,7 +748,7 @@ impl TerminalApp {
             page.capture.review = None;
             page.capture
                 .source
-                .map(|source| (source, page.capture.inputs.options()))
+                .map(|source| (source, page.capture.review_options()))
         });
         let Some((source, options)) = draft else {
             return;
@@ -674,10 +767,20 @@ impl TerminalApp {
         };
         let from_health = page.capture.health_process.is_some();
         let expected = page.capture.health_process.or(page.capture.picked_process);
+        let expected_thread = page.capture.health_thread;
         page.capture.picker = None;
         let ticket = page.begin("Reviewing the target and Linux tracing tools…");
+        let review_ticket = ticket.clone();
         run(ctx, tab, ticket, move || {
-            let plan = target.preview_syscall_capture_blocking(options)?;
+            let plan = match target.preview_syscall_capture_blocking(options) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    let help = error.downcast::<ToolUnavailable>()?;
+                    return Ok(Some(Outcome::Reviewed(Review::MissingStrace(
+                        Offer::capture(source, help),
+                    ))));
+                }
+            };
             if let Some((pid, started)) = expected {
                 anyhow::ensure!(
                     plan.matches_process(pid.get(), started),
@@ -689,24 +792,44 @@ impl TerminalApp {
                     }
                 );
             }
-            Ok(Some(Outcome::Reviewed(source, Box::new(plan))))
+            if let Some((tid, started)) = expected_thread {
+                anyhow::ensure!(
+                    plan.options.target_tid == Some(tid.get())
+                        && plan.thread_start_ticks == Some(started),
+                    "This TID now belongs to a different thread. Select a current thread in SSH Health."
+                );
+            }
+            Ok(Some(Outcome::Reviewed(Review::Ready {
+                source,
+                plan: Box::new(plan),
+                ticket: review_ticket,
+                companion: false,
+            })))
         });
     }
 
-    fn choose_syscall_destination(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
-        if self.tabs.active_id() != Some(tab)
-            && !self
+    fn active_syscall_capture(&self, tab: TabId) -> bool {
+        self.tabs.active_id() == Some(tab)
+            || self
                 .triage
                 .trace
                 .draft
                 .as_ref()
                 .is_some_and(|draft| draft.id == tab)
-            && !self
+            || self
                 .health
                 .trace_draft
                 .as_ref()
                 .is_some_and(|draft| draft.id == tab)
-        {
+    }
+
+    fn choose_syscall_destination(
+        &mut self,
+        tab: TabId,
+        review_ticket: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.active_syscall_capture(tab) {
             return;
         }
         let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
@@ -716,10 +839,13 @@ impl TerminalApp {
         let Some(page) = self.syscall_capture_input(tab) else {
             return;
         };
-        let Some(review) = &page.capture.review else {
+        let Some(Review::Ready { source, ticket, .. }) = &page.capture.review else {
             return;
         };
-        let source = review.source;
+        if !Arc::ptr_eq(ticket, review_ticket) || page.capture.source != Some(*source) {
+            return;
+        }
+        let source = *source;
         let initial = page
             .loaded
             .as_ref()
@@ -743,13 +869,18 @@ impl TerminalApp {
     }
 
     fn start_syscall_capture(&mut self, tab: TabId, path: PathBuf, ctx: &ComponentContext<Self>) {
-        let Some((source, plan)) = self
+        let Some(Review::Ready {
+            source,
+            plan,
+            companion,
+            ..
+        }) = self
             .syscall_capture_input(tab)
             .and_then(|page| page.capture.review.as_ref())
-            .map(|review| (review.source, review.plan.clone()))
         else {
             return;
         };
+        let (source, plan, companion) = (*source, plan.as_ref().clone(), *companion);
         let target = self.target_for_syscall_capture(source);
         let Some(page) = self.syscall_capture_input(tab) else {
             return;
@@ -790,10 +921,16 @@ impl TerminalApp {
         ));
         run(ctx, tab, ticket, move || {
             let capture = target.save_syscall_capture_blocking(source.pane, plan, path, stop)?;
-            let trace = Trace::open_capture(&capture)
+            let mut trace = Trace::open_capture(&capture)
                 .map(Arc::new)
                 .map_err(|error| format!("{error:#}"));
-            Ok(Some(Outcome::Saved(capture, trace)))
+            let companion =
+                companion.then(|| report::save_companion(&capture, trace.as_mut().ok()));
+            Ok(Some(Outcome::Saved(Box::new(Saved {
+                capture,
+                trace,
+                companion,
+            }))))
         });
     }
 }
@@ -823,17 +960,29 @@ fn run(
     );
 }
 
-fn capture_summary(capture: &SyscallCapture, trace: &Result<Arc<Trace>, String>) -> String {
-    let reason = outcome_label(capture.stop_reason, capture.command_exit_status);
-    let mut summary = format!(
-        "Saved syscall trace\n{reason}\n{} bytes\n{}",
-        capture.bytes,
-        safe_text(&capture.path.display().to_string())
-    );
-    if let Err(error) = trace {
-        summary.push_str(&format!("\nOpening the saved trace: {error}"));
+impl Saved {
+    fn summary(&self) -> String {
+        let capture = &self.capture;
+        let reason = outcome_label(capture.stop_reason, capture.command_exit_status);
+        let mut summary = String::from("Saved syscall trace");
+        match &self.companion {
+            Some(Ok(path)) => summary.push_str(&format!(
+                "\nVerified report · {}",
+                safe_text(&path.display().to_string())
+            )),
+            Some(Err(warning)) => summary.push_str(&format!("\n{}", safe_text(warning))),
+            None => {}
+        }
+        summary.push_str(&format!(
+            "\n{reason}\n{} bytes\n{}",
+            capture.bytes,
+            safe_text(&capture.path.display().to_string())
+        ));
+        if let Err(error) = &self.trace {
+            summary.push_str(&format!("\nOpening the saved trace: {error}"));
+        }
+        summary
     }
-    summary
 }
 
 pub(super) fn outcome_label(stop_reason: &str, exit_status: Option<u8>) -> String {
@@ -854,9 +1003,24 @@ impl ViewState {
         self.open = true;
         self.source = Some(source);
         self.health_process = Some((pid, started));
+        self.health_thread = None;
         self.inputs.attach = true;
         self.inputs.pid = pid.to_string();
         self.review = None;
+    }
+
+    fn review_options(&self) -> anyhow::Result<SyscallOptions> {
+        let mut options = self.inputs.options()?;
+        if let Some((tid, _)) = self.health_thread {
+            anyhow::ensure!(
+                self.health_process
+                    .is_some_and(|(pid, _)| Some(pid.get()) == options.target_pid),
+                "Select a current process and thread in SSH Health."
+            );
+            options.target_tid = Some(tid.get());
+            return options.validate();
+        }
+        Ok(options)
     }
 
     fn open(&mut self, targets: &[Candidate]) {
@@ -898,6 +1062,7 @@ impl ViewState {
 
     fn back(&mut self) {
         self.health_process = None;
+        self.health_thread = None;
         self.clear_pid();
         self.open = false;
         self.review = None;
@@ -912,11 +1077,12 @@ impl ViewState {
     pub(super) fn view(
         &self,
         tab: TabId,
-        targets: Vec<Candidate>,
+        app: &TerminalApp,
         mut header: Vec<KeyedView>,
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let targets = app.syscall_capture_targets();
         let selected = targets
             .iter()
             .position(|target| Some(target.source) == self.source);
@@ -933,6 +1099,9 @@ impl ViewState {
         let mut fields = Vec::new();
         if let Some((pid, _)) = self.health_process {
             fields.push(text("pid", format!("Linux process ID: {pid}")));
+            if let Some((tid, _)) = self.health_thread {
+                fields.push(text("tid", format!("Only thread ID {tid}")));
+            }
             if let Some(index) = selected {
                 fields.push(text("ssh-target", targets[index].label.clone()));
             } else {
@@ -1128,13 +1297,16 @@ impl ViewState {
                     "Review syscall capture"
                 });
             let mut actions = vec![KeyedView::new("review", review)];
-            if let Some(review) = &self.review {
-                let valid = selected.is_some() && Some(review.source) == self.source;
+            if let Some(Review::Ready { source, ticket, .. }) = &self.review {
+                let valid = selected.is_some() && Some(*source) == self.source;
+                let ticket = ticket.clone();
                 actions.push(KeyedView::new(
                     "save",
                     Button::new()
                         .is_enabled(idle && valid)
-                        .on_click(ctx.callback(move |_| message(Action::Choose(tab))))
+                        .on_click(
+                            ctx.callback(move |_| message(Action::Choose(tab, ticket.clone()))),
+                        )
                         .content("Trace and save…"),
                 ));
             }
@@ -1161,14 +1333,31 @@ impl ViewState {
         // Bring the reviewed target into view once. Editing any field must
         // invalidate the review without replacing the editor under the caret.
         let mut body = Vec::new();
-        if let Some(review) = &self.review {
-            let plan = &review.plan;
+        if idle
+            && selected.is_some()
+            && let Some(Review::MissingStrace(offer)) = &self.review
+            && self.source == Some(offer.source)
+        {
+            body.push(KeyedView::new(
+                "strace-install",
+                offer.view(Location::Strace(tab), app, ctx),
+            ));
+        }
+        if let Some(Review::Ready {
+            source,
+            plan,
+            ticket,
+            companion,
+        }) = &self.review
+        {
+            let source = *source;
+            let ticket = ticket.clone();
             body.extend([
                 text(
                     "endpoint",
                     safe_text(&format!(
                         "{}@{}:{} · Pane {}",
-                        plan.user, plan.host, plan.port, review.source.pane
+                        plan.user, plan.host, plan.port, source.pane
                     )),
                 ),
                 text(
@@ -1178,9 +1367,26 @@ impl ViewState {
                 text(
                     "program-reviewed",
                     safe_text(&match plan.options.target_pid {
-                        Some(pid) => format!("PID {pid} · {}", plan.program),
+                        Some(pid) => match plan.options.target_tid {
+                            Some(tid) => format!("PID {pid} · TID {tid} only · {}", plan.program),
+                            None => format!("PID {pid} · {}", plan.program),
+                        },
                         None => format!("Executable {}", plan.program),
                     }),
+                ),
+                KeyedView::new(
+                    "companion",
+                    diagnostics::companion_checkbox(
+                        *companion,
+                        idle && selected.is_some() && self.source == Some(source),
+                        ctx.callback(move |checked| {
+                            message(Action::Companion(tab, source, ticket.clone(), checked))
+                        }),
+                    ),
+                ),
+                text(
+                    "companion-details",
+                    "Includes the SSH endpoint, process or thread details, working directory, command arguments and SHA-256. Arguments can contain secrets.",
                 ),
                 text(
                     "directory-reviewed",
@@ -1243,6 +1449,69 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_inspector_opens_a_process_wide_files_draft_without_approval() {
+        let source = Connection {
+            pane: 10,
+            generation: 2,
+        };
+        let pid = NonZeroU32::new(42).unwrap();
+        let mut draft = ProcessDraft::files(source, pid, 7);
+        assert!(draft.is_pristine());
+        let state = &draft.page.capture;
+        assert!(state.source == Some(source));
+        assert_eq!(state.health_process, Some((pid, 7)));
+        let options = state.review_options().unwrap();
+        assert_eq!((options.target_pid, options.target_tid), (Some(42), None));
+        assert_eq!(options.filter, SyscallFilter::Files);
+        draft.page.capture.inputs.preset = Inputs::default().preset;
+        assert!(!draft.is_pristine());
+        assert_eq!(
+            ProcessDraft::new(source, pid, 7)
+                .page
+                .capture
+                .review_options()
+                .unwrap()
+                .filter,
+            SyscallFilter::All
+        );
+    }
+
+    #[test]
+    fn thread_draft_pins_both_identities_and_never_broadens_scope() {
+        let source = Connection {
+            pane: 10,
+            generation: 2,
+        };
+        let pid = NonZeroU32::new(42).unwrap();
+        let tid = NonZeroU32::new(43).unwrap();
+        let mut draft = ProcessDraft::thread(source, (pid, 7), (tid, 8));
+        assert!(draft.is_pristine());
+        let state = &mut draft.page.capture;
+        assert_eq!(state.health_process, Some((pid, 7)));
+        assert_eq!(state.health_thread, Some((tid, 8)));
+        let saved = state.review_options().unwrap();
+        assert_eq!((saved.target_pid, saved.target_tid), (Some(42), Some(43)));
+        state.inputs.pid = "77".into();
+        assert!(state.review_options().is_err());
+        state.back();
+        assert!(state.health_thread.is_none());
+        state.pin_process(source, pid, 11);
+        assert!(state.review_options().unwrap().target_tid.is_none());
+    }
+
+    #[test]
+    fn repeating_a_thread_report_cannot_create_a_process_wide_draft() {
+        let inputs = Inputs {
+            attach: true,
+            pid: "42".into(),
+            ..Inputs::default()
+        };
+        let mut options = inputs.options().unwrap();
+        options.target_tid = Some(43);
+        assert!(Inputs::from_options(options).is_err());
+    }
 
     #[test]
     fn leaving_a_trace_draft_discards_the_selected_process_and_keeps_the_duration() {

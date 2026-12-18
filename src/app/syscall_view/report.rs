@@ -1,6 +1,6 @@
 use super::capture::text;
 use super::*;
-use trace::CaptureReportAttachment;
+use trace::{CaptureReportAttachment, CapturedThread};
 use w11term::control::SyscallOptions;
 use w11term::ssh::{SyscallCapture, SyscallCaptureReport};
 
@@ -14,7 +14,7 @@ pub enum Action {
 
 pub enum Outcome {
     Saved(PathBuf),
-    Verified(CaptureReportAttachment),
+    Verified(CaptureReportAttachment, Option<Vec<usize>>),
 }
 
 #[derive(Default)]
@@ -22,6 +22,48 @@ pub(super) struct ViewState {
     pub(super) capture: Option<Arc<SyscallCapture>>,
     pub(super) repeat_source: Option<Arc<Trace>>,
     expanded: bool,
+}
+
+pub(super) fn save_companion(
+    capture: &SyscallCapture,
+    trace: Option<&mut Arc<Trace>>,
+) -> Result<PathBuf, String> {
+    let path = file_picker::save_companion(&capture.path, |file| capture.save_report(file))
+        .map_err(|error| {
+            format!(
+                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
+            )
+        })?;
+    verify_companion(trace, &capture.path, capture.sha256(), &path).map_err(|error| {
+        format!(
+            "Saved the report but could not verify it · {} · {error:#}",
+            path.display()
+        )
+    })
+}
+
+fn verify_companion(
+    trace: Option<&mut Arc<Trace>>,
+    capture_path: &Path,
+    capture_sha256: &str,
+    path: &Path,
+) -> anyhow::Result<PathBuf> {
+    if let Some(trace) = trace {
+        // open_capture already checked the snapshot against the live capture.
+        // Only attach after verifying the disk files and the same snapshot.
+        let attachment = trace.prepare_capture_report(path.to_owned())?;
+        *trace = attachment.attach().0;
+        return trace
+            .take_report_path_to_remember()
+            .context("The verified report path is missing");
+    }
+    // Even a trace the viewer could not parse can have a valid receipt.
+    let verified = w11term::ssh::verify_syscall_capture_report(capture_path, path)?;
+    anyhow::ensure!(
+        verified.sha256 == capture_sha256,
+        "The trace changed before the report could be verified."
+    );
+    Ok(path.to_owned())
 }
 
 impl TerminalApp {
@@ -43,7 +85,8 @@ impl TerminalApp {
                     .filter(|page| page.pending.is_none() && !page.capture.open)
                     .and_then(|page| {
                         let trace = page.loaded.clone()?;
-                        let options = page.report.options(&trace)?;
+                        let verified = trace.verified_capture_report();
+                        let options = page.report.repeat_options(verified.as_ref())?.clone();
                         Some((trace, options))
                     });
                 if let Some((original, options)) = source
@@ -70,14 +113,23 @@ impl TerminalApp {
                             self.remember_syscall_trace(&trace, Some(path), ctx);
                         }
                     }
-                    Ok(Some(Outcome::Verified(report))) => {
-                        page.status = Some(format!(
-                            "Trace file matches report · {} bytes verified",
-                            report.attach()
-                        ));
-                        if let Some(trace) = page.loaded.clone() {
-                            self.remember_syscall_trace(&trace, None, ctx);
+                    Ok(Some(Outcome::Verified(report, visible))) => {
+                        let (trace, bytes) = report.attach();
+                        if let Some(visible) = visible {
+                            // All indices, including a previously closed comparison,
+                            // belong to the old grouping and task identities.
+                            page.loaded = Some(trace.clone());
+                            page.visible = visible;
+                            page.descriptors = Default::default();
+                            page.timing = Default::default();
+                            page.comparison = Default::default();
+                            page.evidence_event = None;
+                            page.reset_position();
                         }
+                        page.status = Some(format!(
+                            "Trace file matches report · {bytes} bytes verified"
+                        ));
+                        self.remember_syscall_trace(&trace, None, ctx);
                     }
                     Ok(None) => {}
                     Err(error) => page.status = Some(error),
@@ -112,6 +164,7 @@ impl TerminalApp {
             None
         };
         let purpose = report_picker(&trace, save);
+        let (filter, query) = page.applied_filter.clone();
         let ticket = page.begin("Choosing a syscall capture report file…");
         let rejected = send(super::Action::Report(Action::Finished(
             id,
@@ -131,7 +184,10 @@ impl TerminalApp {
                         capture.save_report(&file.path)?;
                         Outcome::Saved(file.path)
                     } else {
-                        Outcome::Verified(trace.prepare_capture_report(file.path)?)
+                        let report = trace.prepare_capture_report(file.path)?;
+                        let visible = (!Arc::ptr_eq(report.trace(), &trace))
+                            .then(|| report.trace().filtered(filter, &query));
+                        Outcome::Verified(report, visible)
                     }))
                 })()
                 .map_err(|error| format!("{error:#}"));
@@ -143,15 +199,21 @@ impl TerminalApp {
 }
 
 impl ViewState {
-    fn options(&self, trace: &Trace) -> Option<SyscallOptions> {
+    fn repeat_options<'a>(
+        &'a self,
+        verified: Option<&'a (PathBuf, Arc<SyscallCaptureReport>)>,
+    ) -> Option<&'a SyscallOptions> {
+        // Repeat clears process identities. Never silently turn a thread-only
+        // recording into a draft for an entire process.
+        let saved = verified.map(|(_, report)| &report.reviewed.options);
+        if saved.is_some_and(|options| options.target_tid.is_some()) {
+            return None;
+        }
         self.capture
             .as_deref()
-            .map(|capture| capture.options().clone())
-            .or_else(|| {
-                trace
-                    .verified_capture_report()
-                    .map(|(_, report)| report.reviewed.options.clone())
-            })
+            .map(SyscallCapture::options)
+            .or(saved)
+            .filter(|options| options.target_tid.is_none())
     }
 
     pub(super) fn view(
@@ -179,7 +241,8 @@ impl ViewState {
                 .on_click(ctx.callback(move |_| send(super::Action::Report(Action::Verify(id)))))
                 .content("Verify capture report…"),
         ));
-        if self.capture.is_some() || verified.is_some() {
+        let repeatable = self.repeat_options(verified.as_ref()).is_some();
+        if repeatable {
             buttons.push(KeyedView::new(
                 "repeat",
                 Button::new()
@@ -197,6 +260,12 @@ impl ViewState {
                 .spacing(8.0)
                 .keyed_children(buttons),
         )];
+        if !repeatable && (self.capture.is_some() || verified.is_some()) {
+            fields.push(text(
+                "thread-scope",
+                "To trace one thread again, select its current PID and TID for a fresh review.",
+            ));
+        }
         if let Some((path, verified)) = &verified {
             fields.push(KeyedView::new(
                 "details",
@@ -252,7 +321,15 @@ pub(super) fn coverage_label(trace: &Trace, label: &str) -> Option<String> {
         "Partial"
     };
     let reason = capture::outcome_label(&outcome.stop_reason, outcome.command_exit_status);
-    Some(format!("{label} · {coverage} · {reason}"))
+    let mut summary = format!("{label} · {coverage} · {reason}");
+    if let Some(thread) = outcome.thread_only {
+        summary.push_str(&format!(" · {}", thread_label(thread)));
+    }
+    Some(summary)
+}
+
+fn thread_label(thread: CapturedThread) -> String {
+    format!("PID {} · TID {} only", thread.pid, thread.tid)
 }
 
 fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
@@ -279,9 +356,16 @@ fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
         ),
         text(
             "program",
-            match options.target_pid {
-                Some(pid) => format!("PID {pid} · {}", preview(&reviewed.program, 512)),
-                None => format!("Executable {}", preview(&reviewed.program, 512)),
+            match (CapturedThread::from_report(report), options.target_pid) {
+                (Some(thread), _) => format!(
+                    "{} · {}\nStart ticks · Process {} · Thread {}",
+                    thread_label(thread),
+                    preview(&reviewed.program, 512),
+                    thread.process_start_ticks,
+                    thread.thread_start_ticks,
+                ),
+                (_, Some(pid)) => format!("PID {pid} · {}", preview(&reviewed.program, 512)),
+                (_, None) => format!("Executable {}", preview(&reviewed.program, 512)),
             },
         ),
         text(
@@ -315,4 +399,76 @@ fn preview(value: &str, limit: usize) -> String {
         text.push('…');
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread_report() -> SyscallCaptureReport {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "kind": "syscall-capture", "file_name": "trace.strace",
+            "bytes": 42, "sha256": "a".repeat(64), "stop_reason": "detached",
+            "reviewed": {
+                "host": "example.test", "user": "test", "port": 22, "host_key_fingerprint": "fixture",
+                "program": "/bin/worker", "directory": "/tmp",
+                "strace_arguments": ["-I", "1", "-ttt", "-T", "-yy", "-s", "128", "-e",
+                                     "trace=all", "-o", "<private trace stream>", "-p", "43"],
+                "process_start_ticks": 700, "thread_start_ticks": 710,
+                "options": {"target_pid": 42, "target_tid": 43, "seconds": 15,
+                            "max_mib": 1, "string_size": 128, "filter": "all"}
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn companion_verification_retains_thread_context_and_consumes_the_history_link_once() {
+        use sha2::{Digest, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let capture = directory.path().join("trace.strace");
+        let path = directory.path().join("report.json");
+        let raw = b"1700000000.123456 getpid() = 42 <0.000002>\n";
+        let mut report = thread_report();
+        report.bytes = raw.len() as u64;
+        report.sha256 = format!("{:x}", bytes::Bytes::copy_from_slice(&Sha256::digest(raw)));
+        std::fs::write(&capture, raw).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+
+        let mut trace = Arc::new(Trace::open(vec![capture.clone()]).unwrap());
+        assert_eq!(
+            verify_companion(Some(&mut trace), &capture, &report.sha256, &path).unwrap(),
+            path
+        );
+        assert_eq!(trace.captured_thread().unwrap().tid, 43);
+        assert_eq!(trace.verified_capture_report().unwrap().0, path);
+        assert!(trace.take_report_path_to_remember().is_none());
+        assert_eq!(
+            verify_companion(None, &capture, &report.sha256, &path).unwrap(),
+            path
+        );
+        assert!(verify_companion(None, &capture, &"b".repeat(64), &path).is_err());
+
+        let original = trace.clone();
+        std::fs::write(&capture, b"different bytes").unwrap();
+        assert!(verify_companion(Some(&mut trace), &capture, &report.sha256, &path).is_err());
+        assert!(Arc::ptr_eq(&original, &trace));
+        assert_eq!(trace.captured_thread().unwrap().tid, 43);
+        assert!(trace.take_report_path_to_remember().is_none());
+    }
+
+    #[test]
+    fn a_reopened_thread_report_cannot_repeat_as_a_whole_process() {
+        let report = thread_report();
+        let thread = CapturedThread::from_report(&report).unwrap();
+        assert_eq!(thread_label(thread), "PID 42 · TID 43 only");
+        let state = ViewState::default();
+        let mut saved = (PathBuf::from("trace.json"), Arc::new(report));
+        assert!(state.repeat_options(Some(&saved)).is_none());
+        let review = &mut Arc::get_mut(&mut saved.1).unwrap().reviewed;
+        review.options.target_tid = None;
+        review.process_start_ticks = None;
+        review.thread_start_ticks = None;
+        assert!(state.repeat_options(Some(&saved)).is_some());
+    }
 }

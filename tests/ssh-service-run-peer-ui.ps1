@@ -163,12 +163,23 @@ try {
             (Find-Element "Since window start${dot}Before 1.000 s${dot}After 7.000 s${dot}Shift +6.000 s")
     }
     Set-NativeExpansion 'dependencies ready' $true
-    $null = Wait-Until 'timing rows retain both original entry links' {
-        (Find-Element 'Open Before log entry' $button) -and (Find-Element 'Open After log entry' $button)
+    Invoke-Button (Wait-Until 'timing rows retain both original entry links' {
+        $entry = Find-Element 'Open Before log entry' $button
+        if ($entry -and $entry.Current.IsEnabled -and (Find-Element 'Open After log entry' $button)) { $entry }
+    })
+    $null = Wait-Until 'the original entry offers a return to its comparison' {
+        Find-Element 'Return to SSH log comparison' $button
     }
-    Click-Ready 'Back to service runs'
-    $null = Wait-Until 'Back restores both preset windows' {
-        (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel)
+    Click-Ready 'Go back in active view'
+    $null = Wait-Until 'toolbar Back restores the timing comparison and expanded row' {
+        (Find-Element 'Back to service runs' $button) -and
+            (Find-Element 'Open Before log entry' $button) -and
+            (Find-Element "Since window start${dot}Before 1.000 s${dot}After 7.000 s${dot}Shift +6.000 s")
+    }
+    Click-Ready 'Go back in active view'
+    $null = Wait-Until 'toolbar Back restores both preset windows and the peer run' {
+        (Can-Compare) -and (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel) -and
+            (Get-Selection 'After service run') -ceq $earlierChoice
     }
     Edit-Window 'Before' $beforeFrom $beforeUntil
     Click-Ready 'Apply Before window'

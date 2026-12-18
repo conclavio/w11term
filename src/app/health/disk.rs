@@ -1,6 +1,13 @@
 use super::*;
 use std::collections::BTreeMap;
-use w11term::ssh::health::{BlockIoSample, DiskUsage, FilesystemScan, Mount, RemotePath};
+use w11term::ssh::health::{
+    BlockIoSample, DiskFiles, DiskUsage, FilesystemScan, Mount, RemotePath,
+};
+
+pub enum Listing {
+    Directories(Arc<DiskUsage>),
+    Files(Arc<DiskFiles>),
+}
 
 pub enum Action {
     DeviceMounts {
@@ -17,12 +24,14 @@ pub enum Action {
         path: RemotePath,
     },
     Child(Arc<()>, RemotePath),
-    Browse(Arc<()>),
+    LargestFiles(Arc<()>),
+    Directories(Arc<()>),
+    Browse(Arc<()>, Option<usize>),
     Up(Arc<()>),
     Retry(Arc<()>),
     Stop(Arc<()>),
     Mounts(Arc<()>),
-    Finished(Arc<()>, Result<Box<DiskUsage>, String>),
+    Finished(Arc<()>, Result<Listing, String>),
 }
 
 pub use w11term::ssh::health::saved::history::DeviceId as Device;
@@ -65,6 +74,41 @@ pub(super) fn with_coverage(snapshot: &Snapshot, body: View) -> View {
 pub(super) struct DeviceMounts {
     device: Device,
     visit: Arc<()>,
+}
+
+// Keep the selected device and its directory scan together, including
+// the cancellation sender while a sibling shell is being authenticated.
+pub(super) struct SharedDisk {
+    device: Option<Device>,
+    scan: Option<Navigation>,
+}
+
+impl Panel {
+    pub(super) fn take_shared_disk(&mut self) -> Option<Box<SharedDisk>> {
+        (self.device_mounts.is_some() || self.disk.is_some()).then(|| {
+            Box::new(SharedDisk {
+                device: self.device_mounts.take().map(|mounts| mounts.device),
+                scan: self.disk.take(),
+            })
+        })
+    }
+
+    pub(super) fn restore_shared_disk(&mut self, view: SharedDisk) {
+        self.device_mounts = view.device.map(|device| DeviceMounts {
+            device,
+            visit: Arc::new(()),
+        });
+        self.disk = view.scan;
+    }
+
+    fn disk_job(&mut self, job: &Arc<()>) -> Option<&mut Navigation> {
+        let scan = match self.suspended_view.as_mut() {
+            Some(SharedView::Disk(view)) => view.scan.as_mut(),
+            _ => self.disk.as_mut(),
+        }?;
+        matches!(&scan.phase, Phase::Scanning { job: current, .. } if Arc::ptr_eq(current, job))
+            .then_some(scan)
+    }
 }
 
 impl DeviceMounts {
@@ -129,10 +173,14 @@ pub(super) struct Navigation {
     ticket: Arc<()>,
     revision: u64,
     phase: Phase,
+    // Present during the optional file scan, including retries and failures.
+    // Back restores the directory listing without another recursive du.
+    directories: Option<Arc<DiskUsage>>,
 }
 
 enum Phase {
     Scanning {
+        job: Arc<()>,
         _cancel: oneshot::Sender<()>,
     },
     Stopped,
@@ -141,6 +189,7 @@ enum Phase {
         usage: Arc<DiskUsage>,
         rows: VirtualSource,
     },
+    Files(Arc<DiskFiles>),
 }
 
 fn message(action: Action) -> Message {
@@ -156,6 +205,12 @@ fn path_label(path: &str) -> String {
 fn files_path(raw: &[u8]) -> Option<&str> {
     let path = str::from_utf8(raw).ok()?;
     (!path.contains('\\') && w11term::profiles::bookmark_directory(path)? == path).then_some(path)
+}
+
+fn files_name<'a>(directory: &str, raw: &'a [u8]) -> Option<&'a str> {
+    let (parent, name) = files_path(raw)?.rsplit_once('/')?;
+    let parent = if parent.is_empty() { "/" } else { parent };
+    (parent == directory && !name.is_empty()).then_some(name)
 }
 
 pub(super) struct MountRows {
@@ -277,7 +332,9 @@ fn disk_row(name: &str, label: &str, value: &str, action: Callback<()>) -> View 
 
 impl Navigation {
     pub(super) fn back_action(&self) -> Action {
-        if self.location.directory == self.location.root {
+        if self.directories.is_some() {
+            Action::Directories(self.ticket.clone())
+        } else if self.location.directory == self.location.root {
             Action::Mounts(self.ticket.clone())
         } else {
             Action::Up(self.ticket.clone())
@@ -308,42 +365,97 @@ impl Navigation {
             && previous.is_some_and(|before| snapshot.can_compare_counters(before))
     }
 
-    fn apply(&mut self, result: Result<Box<DiskUsage>, String>, sender: LocalSender<Message>) {
-        self.phase = match result {
-            Ok(usage) => {
-                let usage: Arc<DiskUsage> = Arc::from(usage);
-                let data = usage.clone();
-                let ticket = self.ticket.clone();
-                let rows = VirtualSource::new(
-                    self.revision,
-                    usage.directories.len(),
-                    |index| index.to_string(),
-                    move |index| {
-                        let directory = &data.directories[index];
-                        let path = directory.path.clone();
-                        let label = path_label(&path.name());
-                        let ticket = ticket.clone();
-                        disk_row(
-                            &format!("Scan directory {label}"),
-                            &label,
-                            &bytes(directory.allocated_bytes),
-                            sender.callback(move |_| {
-                                message(Action::Child(ticket.clone(), path.clone()))
-                            }),
-                        )
-                    },
-                );
-                Phase::Ready { usage, rows }
-            }
-            Err(error) => Phase::Failed(error),
-        };
+    // A worker may outlive the initiating visit. Retire UI callbacks
+    // separately so an old click cannot open Files or start a new scan.
+    pub(super) fn bind_visit(&mut self, sender: LocalSender<Message>) {
+        self.ticket = Arc::new(());
+        if let Phase::Ready { usage, .. } = &self.phase {
+            self.phase = self.ready(usage.clone(), sender);
+        }
+    }
+
+    fn ready(&self, usage: Arc<DiskUsage>, sender: LocalSender<Message>) -> Phase {
+        let data = usage.clone();
+        let ticket = self.ticket.clone();
+        let rows = VirtualSource::new(
+            self.revision,
+            usage.directories.len(),
+            |index| index.to_string(),
+            move |index| {
+                let directory = &data.directories[index];
+                let path = directory.path.clone();
+                let label = path_label(&path.name());
+                let ticket = ticket.clone();
+                disk_row(
+                    &format!("Scan directory {label}"),
+                    &label,
+                    &bytes(directory.allocated_bytes),
+                    sender.callback(move |_| message(Action::Child(ticket.clone(), path.clone()))),
+                )
+            },
+        );
+        Phase::Ready { usage, rows }
     }
 
     fn files_directory(&self) -> Option<&str> {
-        if !matches!(self.phase, Phase::Ready { .. }) {
+        if !matches!(self.phase, Phase::Ready { .. } | Phase::Files(_)) {
             return None;
         }
         files_path(self.location.directory.as_bytes())
+    }
+
+    fn file_rows(
+        &self,
+        data: Arc<DiskFiles>,
+        files_allowed: bool,
+        sender: LocalSender<Message>,
+    ) -> VirtualSource {
+        let ticket = self.ticket.clone();
+        let directory = self.files_directory().map(str::to_owned);
+        VirtualSource::new(
+            self.revision,
+            data.files.len(),
+            |index| format!("file-{index}"),
+            move |index| {
+                let file = &data.files[index];
+                let label = path_label(&file.path.name());
+                let info = detail(
+                    &label,
+                    &format!(
+                        "{} allocated · {} logical",
+                        bytes(file.allocated_bytes),
+                        bytes(file.size)
+                    ),
+                );
+                if directory
+                    .as_deref()
+                    .and_then(|dir| files_name(dir, file.path.as_bytes()))
+                    .is_none()
+                {
+                    return info;
+                }
+                let action = format!("Show {label} in SSH Files");
+                let ticket = ticket.clone();
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        info,
+                        title_tools::button(&action)
+                            .grid_column(1)
+                            .width(30.0)
+                            .height(28.0)
+                            .is_enabled(files_allowed)
+                            .on_click(sender.callback(move |_| {
+                                message(Action::Browse(ticket.clone(), Some(index)))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e8b7}")
+                                    .tooltip_with(title_tools::below(action)),
+                            ),
+                    ))
+            },
+        )
     }
 
     pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -375,15 +487,62 @@ impl Navigation {
                 "Open scanned directory in Files",
                 "\u{e838}",
                 files_allowed,
-                ctx.callback(move |_| message(Action::Browse(ticket.clone()))),
+                ctx.callback(move |_| message(Action::Browse(ticket.clone(), None))),
             )
         } else {
             View::empty()
         };
+        let file_view = self.directories.is_some();
+        let switch = if file_view || matches!(self.phase, Phase::Ready { .. }) {
+            let tab = |column, files, label: &'static str| {
+                let ticket = self.ticket.clone();
+                Button::new()
+                    .grid_column(column)
+                    .style(if files == file_view {
+                        ButtonStyle::Default
+                    } else {
+                        ButtonStyle::Subtle
+                    })
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(2.0, 3.0))
+                    .on_click(ctx.callback(move |_| {
+                        message(if files {
+                            Action::LargestFiles(ticket.clone())
+                        } else {
+                            Action::Directories(ticket.clone())
+                        })
+                    }))
+                    .content(TextBlock::new().font_size(12.0).text(label))
+            };
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .children((tab(0, false, "Directories"), tab(1, true, "Largest files")))
+        } else {
+            View::empty()
+        };
         let body: View = match &self.phase {
+            Phase::Scanning { .. } if file_view => {
+                caption("Checking files in this directory…").into()
+            }
             Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
             Phase::Stopped => caption("Disk scan stopped").into(),
             Phase::Failed(error) => caption(&triage::display_output(error)).into(),
+            Phase::Files(usage) => {
+                let summary = match (usage.partial, usage.files.is_empty()) {
+                    (true, true) => "Partial file scan · no files could be ranked",
+                    (true, _) => "Partial file scan · ranked only among reported files",
+                    (false, true) => "No regular files in this directory",
+                    (false, false) => "Files in this directory · largest allocation first",
+                };
+                StackPanel::new().spacing(3.0).children((
+                    caption(summary),
+                    ItemsRepeater::new().virtual_source(self.file_rows(
+                        usage.clone(),
+                        files_allowed,
+                        ctx.sender(),
+                    )),
+                ))
+            }
             Phase::Ready { usage, rows } => {
                 let coverage = if usage.partial {
                     "Partial disk scan"
@@ -393,14 +552,13 @@ impl Navigation {
                 let summary = usage.total.map_or(coverage.to_owned(), |total| {
                     format!("{coverage} · {} allocated", bytes(total))
                 });
-                let description = if usage.directories.is_empty() {
-                    "No directories reported"
-                } else {
-                    "Largest directories"
-                };
                 StackPanel::new().spacing(3.0).children((
                     caption(&summary),
-                    TextBlock::new().text(description),
+                    if usage.directories.is_empty() {
+                        caption("No directories reported").into()
+                    } else {
+                        View::empty()
+                    },
                     ItemsRepeater::new().virtual_source(rows.clone()),
                 ))
             }
@@ -413,6 +571,7 @@ impl Navigation {
             TextBlock::new()
                 .text(path_label(&self.location.directory.display()))
                 .text_wrapping(TextWrapping::Wrap),
+            switch,
             body,
         ))
     }
@@ -422,6 +581,18 @@ impl TerminalApp {
     pub(super) fn health_disk_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let health = &self.health;
         if !health.open {
+            return;
+        }
+        // The shell can still be connecting when a scan finishes. Keep
+        // that result hidden until select_live verifies the transport.
+        if let Action::Finished(job, result) = action {
+            if let Some(scan) = self.health.disk_job(&job) {
+                scan.phase = match result {
+                    Ok(Listing::Directories(usage)) => scan.ready(usage, ctx.sender()),
+                    Ok(Listing::Files(usage)) => Phase::Files(usage),
+                    Err(error) => Phase::Failed(error),
+                };
+            }
             return;
         }
         let Some(connection) = health.connection else {
@@ -478,19 +649,35 @@ impl TerminalApp {
         } else {
             return;
         };
+        let mut directories = None;
         let location = match action {
-            Action::Browse(ticket) => {
+            Action::Browse(ticket, file) => {
                 if let Some(disk) = &health.disk
                     && Arc::ptr_eq(&ticket, &disk.ticket)
                     && disk.location.device_number == scope
                     && let Some(directory) = disk.files_directory()
                     && self.can_reveal_health_path(connection)
                 {
+                    let name = if let Some(index) = file {
+                        let Phase::Files(usage) = &disk.phase else {
+                            return;
+                        };
+                        let Some(name) = usage
+                            .files
+                            .get(index)
+                            .and_then(|entry| files_name(directory, entry.path.as_bytes()))
+                        else {
+                            return;
+                        };
+                        Some(name.to_owned())
+                    } else {
+                        None
+                    };
                     let action = FileAction::Reveal(
                         connection.pane,
                         connection.generation,
                         directory.into(),
-                        None,
+                        name,
                     );
                     self.show_files_from_health(connection, action, ctx);
                 }
@@ -525,6 +712,22 @@ impl TerminalApp {
                     return;
                 };
                 match action {
+                    Action::LargestFiles(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        let Phase::Ready { usage, .. } = &disk.phase else {
+                            return;
+                        };
+                        directories = Some(usage.clone());
+                        disk.location.clone()
+                    }
+                    Action::Directories(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        if let Some(usage) = disk.directories.take() {
+                            disk.ticket = Arc::new(());
+                            self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
+                            disk.revision = self.health.disk_revision;
+                            disk.phase = disk.ready(usage, ctx.sender());
+                        }
+                        return;
+                    }
                     Action::Child(ticket, path)
                         if Arc::ptr_eq(&ticket, &disk.ticket)
                             && matches!(&disk.phase, Phase::Ready { usage, .. } if usage.directories.iter().any(|entry| entry.path == path)) =>
@@ -549,6 +752,7 @@ impl TerminalApp {
                     Action::Retry(ticket)
                         if Arc::ptr_eq(&ticket, &disk.ticket) && !disk.scanning() =>
                     {
+                        directories = disk.directories.clone();
                         disk.location.clone()
                     }
                     Action::Stop(ticket)
@@ -559,12 +763,6 @@ impl TerminalApp {
                     }
                     Action::Mounts(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
                         self.health.disk = None;
-                        return;
-                    }
-                    Action::Finished(ticket, result)
-                        if Arc::ptr_eq(&ticket, &disk.ticket) && disk.scanning() =>
-                    {
-                        disk.apply(result, ctx.sender());
                         return;
                     }
                     _ => return,
@@ -586,12 +784,17 @@ impl TerminalApp {
             location.directory.clone(),
         );
         self.health.pending = None;
+        let files = directories.is_some();
         self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
         self.health.disk = Some(Navigation {
             location,
-            ticket: ticket.clone(),
+            directories,
+            ticket: Arc::new(()),
             revision: self.health.disk_revision,
-            phase: Phase::Scanning { _cancel: cancel },
+            phase: Phase::Scanning {
+                job: ticket.clone(),
+                _cancel: cancel,
+            },
         });
         let rejected = message(Action::Finished(
             ticket.clone(),
@@ -600,12 +803,20 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = target
-                    .and_then(|target| match device_number {
-                        Some(number) => target
-                            .disk_usage_on_device_blocking(mount_id, number, directory, canceled),
-                        None => target.disk_usage_blocking(mount_id, directory, canceled),
+                    .and_then(|target| {
+                        if files {
+                            return target
+                                .disk_files_blocking(device_number, mount_id, directory, canceled)
+                                .map(|files| Listing::Files(Arc::new(files)));
+                        }
+                        match device_number {
+                            Some(number) => target.disk_usage_on_device_blocking(
+                                mount_id, number, directory, canceled,
+                            ),
+                            None => target.disk_usage_blocking(mount_id, directory, canceled),
+                        }
+                        .map(|dirs| Listing::Directories(Arc::new(dirs)))
                     })
-                    .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
                 message(Action::Finished(ticket, result))
             },
@@ -617,6 +828,67 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_browser_is_private_while_connecting_and_retires_old_actions() {
+        let mut panel = Panel::default();
+        let focus = |panel: &mut Panel, pane, transport| {
+            panel.select_live(
+                Connection {
+                    pane,
+                    generation: 1,
+                },
+                "same@host:22".into(),
+                transport,
+            );
+        };
+        focus(&mut panel, 5, 10);
+        let device = Device {
+            number: (8, 3),
+            sequence: 23,
+            name: b"sda3".to_vec(),
+        };
+        let old = Arc::new(());
+        panel.device_mounts = Some(DeviceMounts {
+            device: device.clone(),
+            visit: old.clone(),
+        });
+        panel.suspend_live();
+        assert!(panel.device_mounts.is_none());
+        assert!(matches!(panel.suspended_view, Some(SharedView::Disk(_))));
+        focus(&mut panel, 6, 10);
+        let restored = panel.device_mounts.as_ref().unwrap();
+        assert_eq!(restored.device, device);
+        assert!(!Arc::ptr_eq(&old, &restored.visit));
+        focus(&mut panel, 5, 10);
+        assert_eq!(panel.device_mounts.as_ref().unwrap().device, device);
+        panel.suspend_live();
+        focus(&mut panel, 7, 11);
+        assert!(panel.device_mounts.is_none() && panel.suspended_view.is_none());
+        focus(&mut panel, 5, 10);
+        assert!(panel.device_mounts.is_none());
+    }
+
+    #[test]
+    fn file_reveal_is_limited_to_an_exact_direct_child() {
+        assert_eq!(files_name("/", b"/boot.log"), Some("boot.log"));
+        assert_eq!(
+            files_name("/log files", "/log files/雪 #1".as_bytes()),
+            Some("雪 #1")
+        );
+        for path in [
+            b"/logs/other/nested".as_slice(),
+            b"/logs2/name",
+            b"/logs/../name",
+            b"/logs/\xff",
+            b"/logs/one\ntwo",
+            b"/logs/a\\b",
+            b"/logs/",
+        ] {
+            assert_eq!(files_name("/logs", path), None);
+        }
+        assert_eq!(files_name("/", b"/"), None);
+    }
 
     #[test]
     fn sftp_requires_an_exact_unambiguous_scan_path() {

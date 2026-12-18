@@ -272,7 +272,17 @@ impl TerminalApp {
     ) -> Result<TabId, &'static str> {
         let changed = "The SSH session changed. Reopen setup from the connected pane.";
         let id = match profile {
-            Some(name) => self.saved_setup_editor(name, section, ctx)?,
+            Some(name) => {
+                let conflict = match section {
+                    Section::Dotfiles => {
+                        "This profile has unsaved changes. Finish editing it before starting shell setup."
+                    }
+                    Section::Tools => {
+                        "This profile has unsaved changes. Finish editing it before starting tool setup."
+                    }
+                };
+                self.open_clean_profile_editor(name, conflict, ctx)?
+            }
             None => {
                 let source = self
                     .tab_for_pane(target.pane)
@@ -315,66 +325,10 @@ impl TerminalApp {
         }
         Ok(id)
     }
-
-    fn saved_setup_editor(
-        &mut self,
-        name: &str,
-        section: Section,
-        ctx: &ComponentContext<Self>,
-    ) -> Result<TabId, &'static str> {
-        let (catalog, base) = self
-            .store
-            .inspect_catalog(name)
-            .map_err(|_| "Could not open the saved SSH profile. Check it in Settings.")?;
-        if self.catalog.profiles.get(name) != Some(&base.options) {
-            return Err("The saved profile changed. Review its SSH destination in Settings.");
-        }
-        let existing = if let Some((id, draft)) = self.profile_editor(name) {
-            if draft.has_changes()
-                || draft.save_blocker().is_some()
-                || !draft.dotfiles.can_open_setup()
-                || !draft.tool_bundle.can_open_setup()
-                || draft
-                    .origin
-                    .editing()
-                    .is_none_or(|original| original.options != base.options)
-            {
-                return Err(match section {
-                    Section::Dotfiles => {
-                        "This profile has unsaved changes. Finish editing it before starting shell setup."
-                    }
-                    Section::Tools => {
-                        "This profile has unsaved changes. Finish editing it before starting tool setup."
-                    }
-                });
-            }
-            Some(id)
-        } else {
-            None
-        };
-        self.catalog = catalog;
-        self.header.borrow_mut().take();
-        let id = if let Some(id) = existing {
-            self.tabs.select(id);
-            self.sync_selection(ctx);
-            self.activate(ctx);
-            id
-        } else {
-            self.insert_profile_editor(base, ctx)
-        };
-        Ok(id)
-    }
 }
 
 fn same_route(saved: &SshOptions, connected: &SshOptions) -> bool {
-    !saved.durable
-        && !saved.player.rustmush
-        && saved.host == connected.host
-        && saved.user == connected.user
-        && saved.port == connected.port
-        && saved.host_key_alias == connected.host_key_alias
-        && saved.host_key == connected.host_key
-        && saved.proxy_jump == connected.proxy_jump
+    !saved.durable && !saved.player.rustmush && live_profile::same_ssh_route(saved, connected)
 }
 
 #[cfg(test)]

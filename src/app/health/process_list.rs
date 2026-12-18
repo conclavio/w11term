@@ -1,20 +1,34 @@
 use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
-use w11term::ssh::health::{StorageRates, memory_activity::Metric};
+use w11term::ssh::health::{ProcessBaseline, StorageRates, memory_activity::Metric};
 
+mod copy;
+mod departed;
 pub(super) mod details;
+mod filter;
+mod match_watch;
+mod quick_filters;
+mod resident;
+pub(super) mod review;
 mod tree;
+
+use filter::ProcessFilter;
 
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 6] = [
+const ORDERS: [(Order, &str); 11] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
     (Order::Name, "Name"),
     (Order::Storage, "Storage I/O"),
     (Order::MajorFaults, "Major page faults"),
+    (Order::Threads, "Threads"),
+    (Order::Newest, "Newest first"),
+    (Order::Oldest, "Oldest first"),
+    (Order::RssChange, "RSS change"),
+    (Order::Changes, "Process changes"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -24,6 +38,11 @@ pub enum Order {
     Memory,
     Storage,
     MajorFaults,
+    Threads,
+    Newest,
+    Oldest,
+    RssChange,
+    Changes,
     Pid,
     Name,
 }
@@ -34,7 +53,14 @@ pub enum Action {
     OpenMajorFaults(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
+    QuickFilter(Arc<()>, String, String),
+    WatchMatch(Arc<()>, String, bool),
+    WatchEarlier(Arc<()>, String, bool),
+    CopyTable(Arc<()>, Arc<()>),
+    Earlier(Arc<()>, departed::Edit),
+    ReviewPage(Arc<()>, Arc<()>, usize, Option<(TabId, u64)>),
     Order(Arc<()>, Order),
+    MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
     Page(Arc<()>, usize),
     Tree(Arc<()>, bool),
     ExpandBranch(Arc<()>, (u32, u64), bool),
@@ -43,10 +69,50 @@ pub enum Action {
     Details(details::Action),
 }
 
+#[derive(Clone, Copy, Default)]
+struct Metrics {
+    order: Order,
+    previous: ProcessBaseline,
+    identities: bool,
+    rss_change: bool,
+    storage: bool,
+    threads: bool,
+    age: bool,
+}
+
+impl Metrics {
+    fn uses_baseline(self) -> bool {
+        self.identities || self.rss_change
+    }
+}
+
+fn age_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("Age {seconds}s"),
+        60..3600 => format!("Age {}m {}s", seconds / 60, seconds % 60),
+        3600..86400 => format!(
+            "Age {}h {}m {}s",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+        _ => format!(
+            "Age {}d {}h {}m {}s",
+            seconds / 86400,
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+    }
+}
+
 pub(super) struct Row {
     pid: u32,
     started: u64,
     parent_pid: Option<u32>,
+    state: Option<char>,
+    threads: Option<u32>,
+    age_seconds: Option<u64>,
     name: String,
     folded: String,
     cpu: Option<u64>,
@@ -67,6 +133,9 @@ impl Row {
             pid: process.pid,
             started: process.start_ticks(),
             parent_pid: process.parent_pid,
+            state: process.state,
+            threads: process.threads,
+            age_seconds: process.age_seconds,
             folded: name.to_lowercase(),
             name,
             cpu,
@@ -84,10 +153,10 @@ impl Row {
     fn view(
         &self,
         visit: &Arc<()>,
-        can_profile: bool,
+        app: &TerminalApp,
         position: Option<tree::Position>,
         can_toggle: bool,
-        order: Order,
+        metrics: Metrics,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let cpu = self.cpu.map_or_else(
@@ -108,6 +177,26 @@ impl Row {
         let started = self.started;
         let metrics_row = i32::from(position.is_some());
         let detail_visit = visit.clone();
+        let identity = format!("PID {pid}");
+        let subtitle = match self.state {
+            None => caption(&identity).into(),
+            Some(code) => {
+                let state = format!("{code} · {}", state_label(code));
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0)])
+                    .column_spacing(6.0)
+                    .children((
+                        caption(&identity),
+                        caption(&state)
+                            .grid_column(1)
+                            .text_wrapping(TextWrapping::NoWrap)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .tooltip_with(title_tools::below(format!(
+                                "Process state for {identity} · {state}"
+                            ))),
+                    ))
+            }
+        };
         let process = Button::new()
             .automation_name(format!("Inspect PID {pid}"))
             .style(ButtonStyle::Subtle)
@@ -121,12 +210,12 @@ impl Row {
                     started,
                 )))
             }))
-            .content(detail(name, &format!("PID {pid}")));
+            .content(detail_with_caption(name, subtitle));
         let capture = View::component::<CaptureMenu>(CaptureInput {
             visit: visit.clone(),
             pid,
             started,
-            can_profile,
+            can_profile: app.flame_graph.pending.is_none(),
             metrics_row,
             sender: ctx.sender(),
         });
@@ -147,13 +236,11 @@ impl Row {
                         .glyph("\u{e8a5}")
                         .tooltip_with(title_tools::below(label)),
                 );
-        let mut grid = table();
-        let row_count = 1
-            + usize::from(position.is_some())
-            + usize::from(matches!(order, Order::Storage | Order::MajorFaults));
-        if row_count > 1 {
-            grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
-        }
+        let mut grid = table(app.health.process_grid(
+            visit,
+            process_tools::Row::Process(pid, started),
+            ctx,
+        ));
         let name = if let Some(position) = position {
             let branch =
                 position
@@ -204,8 +291,26 @@ impl Row {
         } else {
             View::empty()
         };
-        let extra = match order {
-            Order::Storage => Some((
+        let mut extra = match metrics.order {
+            Order::MajorFaults => Some((
+                Metric::MajorFaults.label(),
+                self.major_millifaults_per_second.map_or_else(
+                    || "Major page fault rate unavailable".into(),
+                    |rate| Metric::MajorFaults.format(rate),
+                ),
+            )),
+            _ => None,
+        };
+        let mut append = |label: &'static str, value: String| {
+            if let Some((_, text)) = &mut extra {
+                text.push_str(" · ");
+                text.push_str(&value);
+            } else {
+                extra = Some((label, value));
+            }
+        };
+        if metrics.storage {
+            append(
                 "Storage I/O",
                 self.storage.map_or_else(
                     || "Storage I/O unavailable".into(),
@@ -217,16 +322,41 @@ impl Row {
                         )
                     },
                 ),
-            )),
-            Order::MajorFaults => Some((
-                Metric::MajorFaults.label(),
-                self.major_millifaults_per_second.map_or_else(
-                    || "Major page fault rate unavailable".into(),
-                    |rate| Metric::MajorFaults.format(rate),
-                ),
-            )),
-            _ => None,
-        };
+            );
+        }
+        if metrics.identities {
+            append(
+                "Process change",
+                resident::identity(metrics.previous).into(),
+            );
+        }
+        if metrics.rss_change {
+            append(
+                "RSS change",
+                resident::label(metrics.previous.resident_bytes(), self.resident),
+            );
+        }
+        if metrics.age {
+            append(
+                "Age",
+                self.age_seconds
+                    .map_or_else(|| "Age unavailable".into(), age_text),
+            );
+        }
+        if metrics.threads {
+            append(
+                "Threads",
+                match self.threads {
+                    None => "Thread count unavailable".into(),
+                    Some(1) => "1 thread".into(),
+                    Some(n) => format!("{n} threads"),
+                },
+            );
+        }
+        let row_count = 1 + usize::from(position.is_some()) + usize::from(extra.is_some());
+        if row_count > 1 {
+            grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
+        }
         let extra = extra.map_or_else(View::empty, |(label, text)| {
             caption(&text)
                 .automation_name(format!("{label} for PID {pid} · {text}"))
@@ -328,54 +458,91 @@ pub(super) struct StorageCoverage {
     pub(super) elapsed: Option<Duration>,
 }
 
-#[derive(Default)]
-struct ProcessFilter<'a> {
-    pid: Option<u32>,
-    parent: Option<u32>,
-    words: Vec<&'a str>,
+const STATES: &[(char, &str)] = &[
+    ('R', "Running"),
+    ('S', "Sleeping"),
+    ('D', "Blocked"),
+    ('Z', "Zombie"),
+    ('T', "Stopped"),
+    ('t', "Tracing"),
+    ('I', "Idle"),
+    ('X', "Dead"),
+    ('P', "Parked"),
+    ('W', "Waking"),
+    ('K', "Wakekill"),
+];
+
+fn state_label(code: char) -> &'static str {
+    STATES
+        .iter()
+        .find(|&&(key, _)| key == code)
+        .map_or("Unknown", |&(_, label)| label)
 }
 
-impl<'a> ProcessFilter<'a> {
-    // A numeric query on its own still looks up an exact process ID.
-    // Only a complete ppid: term can match a reported parent, including zero.
-    fn parse(query: &'a str) -> Option<Self> {
-        let mut filter = Self::default();
-        if let Ok(pid) = query.parse() {
-            filter.pid = Some(pid);
-            return Some(filter);
+fn state_code(value: &str) -> Option<char> {
+    match value.as_bytes() {
+        // Linux distinguishes T (stopped) from t (tracing stop).
+        [code] if code.is_ascii_alphabetic() => Some(char::from(*code)),
+        _ => STATES
+            .iter()
+            .find(|(_, label)| label.eq_ignore_ascii_case(value))
+            .map(|&(code, _)| code),
+    }
+}
+
+// Only list controls carry over. PIDs, samples, and inspection targets
+// must come from the current browser.
+#[derive(Default)]
+pub(super) struct Preferences {
+    query: String,
+    order: Order,
+    tree: bool,
+    page: usize,
+}
+
+impl Preferences {
+    pub(super) fn ranked(order: Order) -> Self {
+        Self {
+            order,
+            ..Self::default()
         }
-        for word in query.split_whitespace() {
-            if let Some(value) = word.strip_prefix("ppid:") {
-                if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                filter.parent = Some(value.parse().ok()?);
-            } else {
-                filter.words.push(word);
-            }
-        }
-        Some(filter)
     }
 
-    fn matches(&self, row: &Row) -> bool {
-        self.pid.is_none_or(|pid| row.pid == pid)
-            && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
-            && self.words.iter().all(|word| row.folded.contains(word))
+    pub(super) fn open(&self, reading: Option<&Reading>) -> Browser {
+        let mut browser = Browser {
+            query: self.query.clone(),
+            order: self.order,
+            page: self.page,
+            ..Browser::default()
+        };
+        browser.tree.enabled = self.tree;
+        browser.replace(reading);
+        browser
     }
 }
 
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) visit: Arc<()>,
+    revision: Arc<()>,
+    review: std::sync::Weak<review::ReviewedProcesses>,
+    copy_note: Option<String>,
     rows: Arc<[Row]>,
     partial: bool,
     status: Option<&'static str>,
     query: String,
     filter_note: Option<String>,
+    watch: match_watch::Watch,
+    metrics: Metrics,
+    memory: resident::Memory,
     order: Order,
     matches: Vec<usize>,
     page: usize,
     inspection: Option<details::Inspection>,
+    inspection_path: Vec<details::Inspection>,
+    inspection_forward: Vec<details::Inspection>,
+    ranking_origin: Option<RankedTarget>,
+    triage_return: Option<details::TriageReturn>,
     tree: tree::Tree,
     storage: Option<StorageCoverage>,
 }
@@ -391,10 +558,68 @@ impl Browser {
         self.inspection.as_ref()
     }
 
-    pub(super) fn new(reading: Option<&Reading>) -> Self {
-        let mut browser = Self::default();
-        browser.replace(reading);
-        browser
+    pub(super) fn edit(&mut self, action: Action, prefs: &mut Preferences) {
+        if self.inspection.is_some() {
+            return;
+        }
+        let action = match action {
+            Action::QuickFilter(visit, expected, query) if expected == self.query => {
+                Action::Filter(visit, query)
+            }
+            action => action,
+        };
+        let paging = matches!(&action, Action::Page(..) | Action::ExpandBranch(..));
+        // A terminal lookup or resource ranking can temporarily override
+        // other controls. Remember only the control the user changed.
+        match action {
+            Action::Filter(visit, query)
+                if Arc::ptr_eq(&visit, &self.visit) && query != self.query =>
+            {
+                self.filter(query);
+                prefs.query.clone_from(&self.query);
+            }
+            Action::Order(visit, order)
+                if Arc::ptr_eq(&visit, &self.visit) && order != self.order =>
+            {
+                self.order(order);
+                prefs.order = order;
+            }
+            Action::Earlier(visit, edit)
+                if self.metrics.identities && Arc::ptr_eq(&visit, &self.visit) =>
+            {
+                if self.memory.departed.changes_watch(&edit) {
+                    self.watch.clear_earlier();
+                }
+                self.memory.departed.edit(edit);
+                return;
+            }
+            Action::MemoryBaseline(visit, anchor)
+                if self.metrics.uses_baseline() && Arc::ptr_eq(&visit, &self.visit) =>
+            {
+                self.cancel_change_watch();
+                self.memory.set_baseline(anchor);
+                self.page = 0;
+                self.update_matches();
+            }
+            Action::Tree(visit, enabled)
+                if Arc::ptr_eq(&visit, &self.visit) && enabled != self.tree.enabled =>
+            {
+                self.set_tree(enabled);
+                prefs.tree = enabled;
+            }
+            Action::Page(visit, page) if Arc::ptr_eq(&visit, &self.visit) => self.page(page),
+            Action::ExpandBranch(visit, id, expanded) if Arc::ptr_eq(&visit, &self.visit) => {
+                self.set_branch(id, expanded);
+            }
+            _ => return,
+        }
+        if !paging
+            || (self.query == prefs.query
+                && self.order == prefs.order
+                && self.tree.enabled == prefs.tree)
+        {
+            prefs.page = self.page;
+        }
     }
 
     pub(super) fn replace(&mut self, reading: Option<&Reading>) {
@@ -405,6 +630,11 @@ impl Browser {
             .is_some_and(|inspection| inspection.from_overview)
         {
             return;
+        }
+        let was_pinned = self.memory.pinned();
+        self.memory.observe(reading);
+        if was_pinned && !self.memory.pinned() {
+            self.cancel_change_watch();
         }
         self.status = match reading.map(|reading| &reading.snapshot.processes) {
             Some(Processes::Unavailable) => Some("Process readings are unavailable"),
@@ -423,8 +653,18 @@ impl Browser {
         self.update_matches();
     }
 
+    fn cancel_change_watch(&mut self) {
+        self.watch.clear_earlier();
+        if ProcessFilter::parse(&self.query)
+            .is_ok_and(|filter| filter.includes_rss_change() || filter.includes_identity())
+        {
+            self.clear_watch();
+        }
+    }
+
     pub(super) fn filter(&mut self, query: String) {
         if self.query != query {
+            self.clear_watch();
             self.query = query;
             self.page = 0;
             self.update_matches();
@@ -440,7 +680,7 @@ impl Browser {
     }
 
     pub(super) fn wants_storage(&self) -> bool {
-        self.order == Order::Storage
+        self.metrics.storage
     }
 
     fn storage_coverage(&self) -> String {
@@ -461,7 +701,11 @@ impl Browser {
     }
 
     pub(super) fn page(&mut self, page: usize) {
-        self.page = page.min(self.pages() - 1);
+        let next = page.min(self.pages() - 1);
+        if next != self.page {
+            self.unlink_review();
+            self.page = next;
+        }
     }
 
     pub(super) fn set_tree(&mut self, enabled: bool) {
@@ -482,13 +726,32 @@ impl Browser {
         }) {
             self.tree.set_expanded(id, expanded);
             self.update_matches();
-            if let Some(index) = self.tree.visible.iter().position(|position| {
-                let row = &self.rows[position.index];
-                (row.pid, row.started) == id
-            }) {
-                self.page = index / PAGE;
+            if let Some(page) = self.page_of(id) {
+                self.page = page;
             }
         }
+    }
+
+    fn page_of(&self, id: (u32, u64)) -> Option<usize> {
+        let offset = (0..self.visible_count()).find(|&offset| {
+            let row = &self.rows[self.visible_row(offset).0];
+            (row.pid, row.started) == id
+        })?;
+        Some(offset / PAGE)
+    }
+
+    fn return_to_row(&mut self, id: (u32, u64)) -> Option<process_tools::ReturnRow> {
+        self.page(self.page_of(id)?);
+        Some(process_tools::ReturnRow::visit(
+            &self.visit,
+            process_tools::Row::Process(id.0, id.1),
+        ))
+    }
+
+    fn visible_row(&self, offset: usize) -> (usize, Option<tree::Position>) {
+        let position = self.tree.enabled.then(|| self.tree.visible[offset]);
+        let index = position.map_or_else(|| self.matches[offset], |position| position.index);
+        (index, position)
     }
 
     fn visible_count(&self) -> usize {
@@ -504,32 +767,50 @@ impl Browser {
     }
 
     fn update_matches(&mut self) {
-        let query = self.query.trim().to_lowercase();
-        let filter = ProcessFilter::parse(&query);
+        self.unlink_review();
+        self.revision = Arc::new(());
+        self.copy_note = None;
+        let query = self.query.trim();
+        let filter = ProcessFilter::parse(query);
+        let keep_pin = self.memory.pinned() && self.metrics.order == self.order;
+        self.metrics = Metrics {
+            order: self.order,
+            previous: ProcessBaseline::Unknown,
+            identities: self.order == Order::Changes
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_identity)
+                || (keep_pin && self.metrics.identities),
+            storage: self.order == Order::Storage
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_storage),
+            // Keep a pin when the user is midway through editing a threshold.
+            rss_change: self.order == Order::RssChange
+                || filter
+                    .as_ref()
+                    .is_ok_and(ProcessFilter::includes_rss_change)
+                || (keep_pin && self.metrics.rss_change),
+            threads: self.order == Order::Threads
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_threads),
+            age: matches!(self.order, Order::Newest | Order::Oldest)
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
+        };
+        if !self.metrics.identities {
+            self.watch.clear_earlier();
+        }
+        self.memory.measure(&self.rows, self.metrics);
         self.filter_note = match &filter {
-            None => Some("Use one parent PID, for example ppid:42 worker.".into()),
-            Some(filter) if self.tree.enabled || filter.parent.is_some() => {
-                let total = self.rows.len();
-                let known = self
-                    .rows
-                    .iter()
-                    .filter(|row| row.parent_pid.is_some())
-                    .count();
-                match known {
-                    n if n == total => None,
-                    0 => Some("Parent PIDs are unavailable in this sample".into()),
-                    _ => Some(format!(
-                        "Parent PIDs available for {known} of {total} processes"
-                    )),
-                }
-            }
-            _ => None,
+            Err(help) => Some((*help).into()),
+            Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
         };
         self.matches = self
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| filter.as_ref()?.matches(row).then_some(index))
+            .filter_map(|(index, row)| {
+                filter
+                    .as_ref()
+                    .ok()?
+                    .matches(row, self.memory.earlier(index))
+                    .then_some(index)
+            })
             .collect();
         let mut ordered: Vec<_> = if self.tree.enabled {
             (0..self.rows.len()).collect()
@@ -542,6 +823,17 @@ impl Browser {
             let order = match self.order {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
+                Order::Changes => resident::rank(self.memory.earlier(a))
+                    .cmp(&resident::rank(self.memory.earlier(b)))
+                    .then_with(|| right.started.cmp(&left.started)),
+                Order::RssChange => self
+                    .memory
+                    .change(b, right)
+                    .cmp(&self.memory.change(a, left)),
+                Order::Threads => right.threads.cmp(&left.threads),
+                // Keep tick precision even when two ages display the same whole second.
+                Order::Newest => right.started.cmp(&left.started),
+                Order::Oldest => left.started.cmp(&right.started),
                 Order::Storage => right.storage_activity().cmp(&left.storage_activity()),
                 Order::MajorFaults => right
                     .major_millifaults_per_second
@@ -557,36 +849,42 @@ impl Browser {
         } else {
             self.matches = ordered;
         }
-        self.page(self.page);
+        // A reopened list can be waiting for its first process sample.
+        // Clamp its page once actual rows arrive.
+        if self.status.is_none() {
+            self.page(self.page);
+        }
     }
 
-    pub(super) fn view(
-        &self,
-        eligible: bool,
-        can_profile: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> Vec<KeyedView> {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let mut body = Vec::new();
-        if !eligible {
+        if app.health.connection.is_none() {
             return body;
         }
+        let paused = app.health.sampling.paused();
         let filter = self.visit.clone();
         let order = self.visit.clone();
         let tree_visit = self.visit.clone();
         body.extend([
             KeyedView::new(
                 "filter",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
                 TextBox::new()
                     .automation_name("Filter processes")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Name, PID or ppid:42")
+                    .placeholder_text("Filter by name, PID or condition")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Enter a name or exact PID. Use ppid:42 for direct children of PID 42, or ppid:42 worker to also match a name.",
+                        "Combine filters like pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or rss-change:>=8MiB. Storage rates include read:>1MiB/s, write:0 and io:>512KiB/s. State codes are case sensitive.",
                     )),
+                    self.quick_filters(ctx),
+                )),
             ),
             KeyedView::new(
                 "order",
@@ -618,8 +916,16 @@ impl Browser {
                     )),
             ),
         ]);
+        if let Some(note) = self.watch.note() {
+            body.push(KeyedView::new("match-note", caption(&note)));
+        }
         if let Some(status) = self.status {
-            body.push(KeyedView::new("state", caption(status)));
+            let status = if paused {
+                "Sampling paused · Refresh to collect processes once or resume live readings."
+            } else {
+                status
+            };
+            body.push(KeyedView::new("state", self.count_row(status, app, ctx)));
             return body;
         }
         let visible = self.visible_count();
@@ -639,14 +945,35 @@ impl Browser {
         } else {
             format!("{visible} of {} processes", self.rows.len())
         };
-        body.push(KeyedView::new("count", caption(&count)));
+        body.push(KeyedView::new("count", self.count_row(&count, app, ctx)));
+        if let Some(note) = &self.copy_note {
+            body.push(KeyedView::new("copy-note", caption(note)));
+        }
+        if self.metrics.uses_baseline() {
+            body.push(KeyedView::new(
+                "rss-baseline",
+                self.memory.view(&self.visit, self.metrics.identities, ctx),
+            ));
+        }
+        if self.metrics.identities {
+            let watch = if paused {
+                None
+            } else {
+                self.earlier_button(ctx)
+            };
+            body.extend(self.memory.departed.view(&self.visit, watch, ctx));
+        }
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));
         }
         if self.wants_storage() {
             body.push(KeyedView::new(
                 "storage-coverage",
-                caption(&self.storage_coverage()),
+                caption(&if paused && self.storage.is_none() {
+                    "Sampling paused · Refresh twice to measure storage I/O or resume live readings.".into()
+                } else {
+                    self.storage_coverage()
+                }),
             ));
         }
         if let Some(note) = &self.filter_note {
@@ -683,7 +1010,7 @@ impl Browser {
         ));
         body.push(KeyedView::new(
             "columns",
-            table().children((
+            table(Grid::new()).children((
                 caption("Process"),
                 caption("CPU")
                     .grid_column(1)
@@ -695,17 +1022,19 @@ impl Browser {
         ));
         let start = self.page * PAGE;
         body.extend((start..(start + PAGE).min(visible)).map(|offset| {
-            let position = self.tree.enabled.then(|| self.tree.visible[offset]);
-            let index = position.map_or_else(|| self.matches[offset], |position| position.index);
+            let (index, position) = self.visible_row(offset);
             let row = &self.rows[index];
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
                 row.view(
                     &self.visit,
-                    can_profile,
+                    app,
                     position,
                     can_toggle,
-                    self.order,
+                    Metrics {
+                        previous: self.memory.earlier(index),
+                        ..self.metrics
+                    },
                     ctx,
                 ),
             )
@@ -738,6 +1067,7 @@ impl TerminalApp {
             self.open_health_inventory(inventory::Browser::for_process(
                 pid,
                 started,
+                inventory::ProcessDestination::Journal,
                 "Back to processes",
             ));
         }
@@ -748,23 +1078,22 @@ fn message(action: Action) -> Message {
     Message::Health(super::Action::Processes(action))
 }
 
-fn table() -> Grid {
-    Grid::new()
-        .columns([
-            GridLength::Star(1.0),
-            GridLength::Pixel(48.0),
-            GridLength::Pixel(64.0),
-            GridLength::Pixel(32.0),
-            GridLength::Pixel(32.0),
-        ])
-        .column_spacing(6.0)
+fn table(grid: Grid) -> Grid {
+    grid.columns([
+        GridLength::Star(1.0),
+        GridLength::Pixel(48.0),
+        GridLength::Pixel(64.0),
+        GridLength::Pixel(32.0),
+        GridLength::Pixel(32.0),
+    ])
+    .column_spacing(6.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(pid: u32, name: &str, resident: u64, cpu: Option<u64>) -> Row {
+    pub(super) fn row(pid: u32, name: &str, resident: u64, cpu: Option<u64>) -> Row {
         Row {
             pid,
             started: 0,
@@ -775,7 +1104,98 @@ mod tests {
             cpu,
             storage: None,
             major_millifaults_per_second: None,
+            state: None,
+            threads: None,
+            age_seconds: None,
         }
+    }
+
+    #[test]
+    fn returning_to_a_process_uses_visible_order_and_ignores_hidden_or_reused_pids() {
+        let mut rows = (1..=25)
+            .map(|pid| row(pid, "worker", pid as u64, None))
+            .collect::<Vec<_>>();
+        rows[24].parent_pid = Some(1);
+        rows[24].started = 7;
+        let mut browser = Browser {
+            rows: rows.into(),
+            ..Default::default()
+        };
+        browser.update_matches();
+        assert!(browser.return_to_row((25, 7)).is_some());
+        assert_eq!(browser.page, 1);
+        assert!(browser.return_to_row((1, 9)).is_none());
+        assert_eq!(browser.page, 1);
+        browser.order(Order::Memory);
+        assert_eq!(browser.page_of((25, 7)), Some(0));
+        browser.order(Order::Pid);
+        browser.set_tree(true);
+        assert_eq!(browser.page_of((25, 7)), Some(0));
+        browser.set_branch((1, 0), false);
+        assert!(browser.return_to_row((25, 7)).is_none());
+        browser.filter("pid:25".into());
+        assert!(browser.return_to_row((25, 7)).is_some());
+        assert!(browser.return_to_row((1, 0)).is_some());
+        assert!(browser.return_to_row((2, 0)).is_none());
+    }
+
+    #[test]
+    fn process_controls_survive_a_connecting_split_but_not_a_new_login() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        let sibling = Connection { pane: 2, ..first };
+        panel.select_live(first, "dev@host:22".into(), 17);
+        panel.process_action(Action::Open);
+        let visit = panel.processes.as_ref().unwrap().visit.clone();
+        panel.process_action(Action::Filter(visit.clone(), "worker".into()));
+        panel.process_action(Action::Order(visit.clone(), Order::Storage));
+        panel.process_action(Action::Tree(visit.clone(), true));
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        panel.suspend_live();
+        let waiting = panel.processes.as_ref().unwrap();
+        assert!(waiting.query.is_empty() && !waiting.tree.enabled);
+        panel.process_action(Action::Filter(waiting.visit.clone(), "stale".into()));
+        panel.select_live(sibling, "dev@host:22".into(), 17);
+        panel.process_action(Action::Filter(visit, "late".into()));
+        let restored = panel.processes.as_ref().unwrap();
+        assert!(restored.tree.enabled && restored.wants_storage());
+        assert_eq!(restored.query, "worker");
+        panel.process_action(Action::Back(restored.visit.clone()));
+        assert!(panel.processes.is_none());
+        panel.process_action(Action::Open);
+        assert_eq!(panel.processes.as_ref().unwrap().query, "worker");
+        panel.select_live(first, "dev@host:22".into(), 18);
+        let fresh = panel.processes.as_ref().unwrap();
+        assert!(fresh.order == Order::Cpu && !fresh.tree.enabled && fresh.query.is_empty());
+    }
+
+    #[test]
+    fn temporary_process_lookups_and_rankings_leave_the_saved_page_alone() {
+        let mut prefs = Preferences::default();
+        let mut list = Browser {
+            rows: (1..=35).map(|pid| row(pid, "worker", 0, None)).collect(),
+            ..Browser::default()
+        };
+        list.edit(
+            Action::Filter(list.visit.clone(), "worker".into()),
+            &mut prefs,
+        );
+        list.edit(Action::Page(list.visit.clone(), 1), &mut prefs);
+        list.filter("42".into());
+        list.edit(Action::Page(list.visit.clone(), 0), &mut prefs);
+        let mut ranked = Preferences::ranked(Order::MajorFaults).open(None);
+        ranked.edit(Action::Page(ranked.visit.clone(), 0), &mut prefs);
+        let mut reopened = prefs.open(None);
+        assert_eq!(reopened.query, "worker");
+        assert!(reopened.order == Order::Cpu);
+        assert_eq!(reopened.page, 1);
+        reopened.status = None;
+        reopened.rows = [row(1, "worker", 0, None)].into();
+        reopened.update_matches();
+        assert_eq!(reopened.page, 0);
     }
 
     #[test]
@@ -795,6 +1215,108 @@ mod tests {
         assert!(browser.process(pid, 23).is_some());
         browser.rows = Arc::default();
         assert!(browser.process(pid, 23).is_none());
+    }
+
+    #[test]
+    fn thread_order_uses_live_counts_then_pid_with_unavailable_counts_last() {
+        let mut browser = Browser {
+            rows: [
+                row(1, "unknown", 0, None),
+                Row {
+                    threads: Some(1),
+                    ..row(2, "single", 0, None)
+                },
+                Row {
+                    threads: Some(24),
+                    ..row(6, "worker", 0, None)
+                },
+                Row {
+                    threads: Some(24),
+                    ..row(5, "worker", 0, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.order(Order::Threads);
+        assert_eq!(browser.matches, [3, 2, 1, 0]);
+        assert!(!browser.wants_storage());
+        browser.filter("worker".into());
+        assert_eq!(browser.matches, [3, 2]);
+    }
+
+    #[test]
+    fn storage_terms_select_rates_under_any_sort_and_control_the_probe() {
+        let mut panel = Panel {
+            processes: Some(Browser {
+                rows: [
+                    Row {
+                        storage: Some(StorageRates {
+                            read: 1024,
+                            write: 4096,
+                        }),
+                        ..row(42, "worker", 1, None)
+                    },
+                    Row {
+                        storage: Some(StorageRates { read: 0, write: 0 }),
+                        ..row(43, "idle", 0, None)
+                    },
+                    row(44, "unknown", 1, None),
+                    Row {
+                        storage: Some(StorageRates {
+                            read: u64::MAX,
+                            write: 1,
+                        }),
+                        ..row(45, "large", 0, None)
+                    },
+                ]
+                .into(),
+                ..Browser::default()
+            }),
+            ..Panel::default()
+        };
+        let list = panel.processes.as_mut().unwrap();
+        list.filter("pid:42 read:>=1KiB/s WRITE:<=4KiB/s io:5KiB/s".into());
+        assert_eq!(list.matches, [0]);
+        assert!(list.order == Order::Cpu);
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        let list = panel.processes.as_mut().unwrap();
+        list.order(Order::MajorFaults);
+        assert!(list.wants_storage());
+        let table = list.table_text("now").unwrap();
+        assert!(table.contains("Read B/s\tWrite B/s\tInterval s\tMajor faults/s"));
+        assert!(table.contains("\t1024\t4096\t"));
+        list.filter("io:>18446744073709551615".into());
+        assert_eq!(list.matches, [3]);
+        list.filter("io:0".into());
+        assert_eq!(list.matches, [1]);
+        list.filter("read:0 write:0".into());
+        assert_eq!(list.matches, [1]);
+        list.filter("write:>1KB/s".into());
+        assert_eq!(list.matches, [0]);
+        list.filter("worker".into());
+        assert!(panel.process_scope() == ProcessScope::Basic);
+    }
+
+    #[test]
+    fn incomplete_storage_terms_do_not_start_probes_or_arm_a_watch() {
+        let mut list = Browser::default();
+        for query in [
+            "read:",
+            "io:-1",
+            "write:3MB/m",
+            "read:1MB read:1MB",
+            "io:1 IO:1",
+            "write:0 WRITE:3",
+            "io:18446744073709551615KiB/s",
+            "read:1 write:",
+        ] {
+            list.filter(query.into());
+            assert!(list.filter_note.is_some() && !list.can_watch(), "{query}");
+            assert!(!list.wants_storage(), "{query}");
+        }
+        list.order(Order::Storage);
+        assert!(list.wants_storage());
     }
 
     #[test]
@@ -820,6 +1342,63 @@ mod tests {
         };
         browser.order(Order::Storage);
         assert_eq!(browser.matches, [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn state_filters_distinguish_tracing_and_stopped_and_ignore_unknown_states() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    state: Some('T'),
+                    ..row(1, "Worker", 40, None)
+                },
+                Row {
+                    state: Some('t'),
+                    ..row(2, "Worker", 30, None)
+                },
+                Row {
+                    state: Some('D'),
+                    parent_pid: Some(42),
+                    ..row(3, "Worker", 0, None)
+                },
+                Row {
+                    state: Some('Z'),
+                    ..row(4, "Zombie", 10, None)
+                },
+                row(5, "Zombie", 0, None),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        for (query, expected) in [
+            ("state:T", 0),
+            ("state:stopped", 0),
+            ("state:t", 1),
+            ("PPID:42 woRK STATE:Blocked", 2),
+            ("state:D", 2),
+            ("state:zombie", 3),
+        ] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, [expected], "{query}");
+            assert!(
+                browser
+                    .filter_note
+                    .as_ref()
+                    .unwrap()
+                    .contains("without a reported state")
+            );
+        }
+        for query in ["state:", "state:bad", "state:Z state:S"] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty());
+            assert!(
+                browser
+                    .filter_note
+                    .as_ref()
+                    .unwrap()
+                    .contains("state:blocked")
+            );
+        }
     }
 
     #[test]
@@ -910,6 +1489,44 @@ mod tests {
     }
 
     #[test]
+    fn pid_terms_combine_with_thresholds_and_do_not_match_names_or_other_workers() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    parent_pid: Some(1),
+                    ..row(42, "worker 1", 512, Some(250))
+                },
+                row(142, "worker pid:42", 4096, Some(350)),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.filter("worker PID:42 cpu:>=25% ppid:1".into());
+        assert_eq!(browser.matches, [0]);
+        browser.filter("pid:42 rss:>512".into());
+        assert!(browser.matches.is_empty());
+        browser.filter("42".into());
+        assert_eq!(browser.matches, [0]);
+        browser.filter("worker 42".into());
+        assert_eq!(browser.matches, [1]);
+        for query in [
+            "pid:",
+            "pid:0",
+            "pid:+42",
+            "pid:-1",
+            "pid:4294967296",
+            "pid:42 PID:142",
+        ] {
+            browser.filter(query.into());
+            assert!(
+                browser.matches.is_empty() && browser.filter_note.is_some(),
+                "{query}"
+            );
+            assert!(!browser.can_watch());
+        }
+    }
+
+    #[test]
     fn malformed_parent_terms_never_fall_back_to_matching_names() {
         let mut browser = Browser {
             rows: [Row {
@@ -935,6 +1552,135 @@ mod tests {
                     .unwrap()
                     .contains("ppid:42 worker")
             );
+        }
+    }
+
+    #[test]
+    fn process_ages_use_start_ticks_for_order_and_elapsed_seconds_for_filters() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    started: 5,
+                    age_seconds: Some(86400),
+                    ..row(4, "old", 1, None)
+                },
+                Row {
+                    started: 12,
+                    age_seconds: Some(59),
+                    threads: Some(8),
+                    ..row(99, "worker", 0, None)
+                },
+                Row {
+                    started: 11,
+                    age_seconds: Some(59),
+                    ..row(2, "worker", 0, None)
+                },
+                Row {
+                    started: 10,
+                    age_seconds: Some(60),
+                    ..row(3, "worker", 0, None)
+                },
+                Row {
+                    started: 100,
+                    ..row(1, "worker", 0, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.order(Order::Newest);
+        assert_eq!(browser.matches, [4, 1, 2, 3, 0]);
+        browser.order(Order::Oldest);
+        assert_eq!(browser.matches, [0, 3, 2, 1, 4]);
+        browser.filter("worker AGE:<1M".into());
+        assert_eq!(browser.matches, [2, 1]);
+        assert!(
+            browser
+                .filter_note
+                .as_deref()
+                .unwrap()
+                .contains("timestamp")
+        );
+        browser.order(Order::Pid);
+        browser.filter("age:59s threads:>=2".into());
+        assert_eq!(browser.matches, [1]);
+        assert!(browser.metrics.age && browser.metrics.threads);
+        for query in ["age:>=1d", "age:24h", "age:>60s"] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, [0]);
+        }
+        for query in [
+            "age:",
+            "age:1",
+            "age:2ms",
+            "age:-5m",
+            "age:1m age:1m",
+            "age:18446744073709551615d",
+        ] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty());
+            assert!(browser.filter_note.as_deref().unwrap().contains("age:<5m"));
+        }
+        assert_eq!(age_text(0), "Age 0s");
+        assert_eq!(age_text(90061), "Age 1d 1h 1m 1s");
+    }
+
+    #[test]
+    fn resource_filters_combine_with_identity_and_exclude_unmeasured_values() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    state: Some('D'),
+                    threads: Some(8),
+                    ..row(1, "worker", 1 << 30, Some(250))
+                },
+                Row {
+                    state: Some('S'),
+                    threads: Some(1),
+                    ..row(2, "worker", 1 << 29, Some(0))
+                },
+                row(3, "unknown", 1 << 20, None),
+                Row {
+                    threads: Some(4),
+                    ..row(4, "worker", 1 << 30, Some(1245))
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        for (query, expected) in [
+            ("worker rss:>=1GiB threads:>=8 cpu:>=25% state:D", vec![0]),
+            ("CPU:>25 rss:>=1024MiB", vec![3]),
+            ("cpu:124.5%", vec![3]),
+            ("cpu:<=0", vec![1]),
+            ("rss:<1GB", vec![1, 2]),
+            ("threads:1", vec![1]),
+            ("threads:<8", vec![3, 1]),
+            ("rss:=1048576", vec![2]),
+            ("rss:>1GiB", vec![]),
+        ] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, expected, "{query}");
+        }
+        browser.filter("cpu:0 threads:1".into());
+        assert_eq!(browser.matches, [1]);
+        let note = browser.filter_note.as_deref().unwrap();
+        assert!(note.contains("two comparable samples"));
+        assert!(note.contains("without a thread count"));
+        for query in [
+            "threads:1.5",
+            "threads:4294967296",
+            "cpu:>=1.22%",
+            "cpu:>=",
+            "rss:1Gi",
+            "rss:1GiB rss:2GiB",
+            "cpu:-1",
+            "rss:18446744073709551615TiB",
+            "cpu:18446744073709551615",
+        ] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty(), "{query}");
+            assert!(browser.filter_note.is_some(), "{query}");
         }
     }
 

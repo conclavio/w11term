@@ -87,7 +87,7 @@ fn reopening_a_stale_report_keeps_the_trace_and_records_a_warning() {
         capture_report(bytes, "command-exited", Some(0)).to_string(),
     )
     .unwrap();
-    failing
+    let (failing, _) = failing
         .prepare_capture_report(report.clone())
         .unwrap()
         .attach();
@@ -131,7 +131,8 @@ fn attaching_a_report_requires_the_bytes_already_loaded_in_the_viewer() {
     write_report(original);
     let attachment = loaded.prepare_capture_report(report.clone()).unwrap();
     assert!(loaded.capture_outcome().is_none());
-    assert_eq!(attachment.attach(), original.len() as u64);
+    let (loaded, bytes) = attachment.attach();
+    assert_eq!(bytes, original.len() as u64);
     assert_eq!(loaded.capture_outcome().unwrap().stop_reason, "time-limit");
     assert_eq!(loaded.verified_capture_report().unwrap().0, report);
 }
@@ -222,6 +223,276 @@ fn verifies_a_renamed_syscall_trace_and_rejects_mismatched_bytes() {
     reject(&[], "invalid capture outcome");
     fs::write(report, vec![b' '; 256 * 1024 + 1]).unwrap();
     reject(&[], "Syscall capture report exceeds 256 KiB");
+}
+
+const THREAD_TRACE: &[u8] = b"1700000000.000000 close(3) = 0 <0.000001>\n";
+
+fn thread_report() -> Value {
+    let mut report = capture_report(THREAD_TRACE, "detached", None);
+    let review = &mut report["reviewed"];
+    review["process_start_ticks"] = json!(700);
+    review["thread_start_ticks"] = json!(710);
+    review["options"] = json!({
+        "target_pid": 42, "target_tid": 43, "program": "", "arguments": [], "directory": "",
+        "seconds": 15, "max_mib": 1, "string_size": 128, "filter": "all"
+    });
+    review["strace_arguments"] = json!([
+        "-I",
+        "1",
+        "-ttt",
+        "-T",
+        "-yy",
+        "-s",
+        "128",
+        "-e",
+        "trace=all",
+        "-o",
+        "<private trace stream>",
+        "-p",
+        "43"
+    ]);
+    report
+}
+
+#[test]
+fn verified_thread_reports_require_both_start_times_and_single_thread_arguments() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("thread.strace"), THREAD_TRACE).unwrap();
+    let mut report = thread_report();
+    let verify = |document: &Value, flags: &[&str]| {
+        fs::write(root.join("thread.json"), document.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "verify-syscall-capture-report",
+                "thread.strace",
+                "thread.json",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let verified = verify(&report, &[]);
+    assert!(verified.status.success(), "{verified:?}");
+    let reply: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(reply["result"]["report"]["reviewed"], report["reviewed"]);
+    let saved = verify(&report, &["--save-settings", "settings.json"]);
+    assert!(!saved.status.success());
+    assert!(!root.join("settings.json").exists());
+    for field in ["process_start_ticks", "thread_start_ticks"] {
+        let mut missing = report.clone();
+        missing["reviewed"].as_object_mut().unwrap().remove(field);
+        assert!(!verify(&missing, &[]).status.success(), "missing {field}");
+    }
+    let args = report["reviewed"]["strace_arguments"]
+        .as_array_mut()
+        .unwrap();
+    args.insert(0, json!("-f"));
+    assert!(!verify(&report, &[]).status.success());
+}
+
+#[test]
+fn inspection_reports_thread_scope_only_for_one_matching_trace() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join("thread.strace");
+    fs::write(&path, THREAD_TRACE).unwrap();
+    fs::write(root.join("thread.json"), thread_report().to_string()).unwrap();
+    let inspect = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .args(["inspect-syscall-trace", "--trace", "thread.strace"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let plain: Value = serde_json::from_slice(&inspect(&[]).stdout).unwrap();
+    assert!(plain.get("capture_outcome").is_none());
+    let flags = ["--report", "thread.json"];
+    let result = inspect(&flags);
+    assert!(result.status.success(), "{result:?}");
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(summary["calls"], 1);
+    assert_eq!(summary["capture_outcome"]["stop_reason"], "detached");
+    assert_eq!(
+        summary["capture_outcome"]["thread_only"],
+        json!({"pid": 42, "tid": 43, "process_start_ticks": 700, "thread_start_ticks": 710})
+    );
+    for extra in [flags, ["--trace", "thread.strace"]] {
+        let output = inspect(&[flags, extra].concat());
+        assert!(!output.status.success() && output.stdout.is_empty());
+    }
+    fs::write(&path, b"1700000000.000000 close(4) = 0 <0.000001>\n").unwrap();
+    let mismatch = inspect(&flags);
+    assert!(!mismatch.status.success() && mismatch.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("SHA-256 differs"));
+}
+
+#[test]
+fn late_thread_verification_rebuilds_call_pairs_and_descriptors_from_the_loaded_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("thread.strace");
+    let report = directory.path().join("thread.json");
+    let bytes = concat!(
+        "1700000000.000001 openat(AT_FDCWD, \"/tmp/test\", O_RDONLY) = 3 <0.000002>\n",
+        "1700000000.000100 read(3,  <unfinished ...>\n",
+        "43 1700000000.000200 <... read resumed>\"x\", 1) = 1 <0.000100>\n",
+        "43 1700000000.000300 close(3) = 0 <0.000010>\n",
+    )
+    .as_bytes();
+    fs::write(&path, bytes).unwrap();
+    let mut doc = thread_report();
+    doc["bytes"] = json!(bytes.len());
+    doc["sha256"] = json!(checksum(bytes));
+    fs::write(&report, doc.to_string()).unwrap();
+    let plain = Arc::new(Trace::open(vec![path.clone()]).unwrap());
+    let pending = plain.prepare_capture_report(report.clone()).unwrap();
+    assert_eq!(plain.events().len(), 4);
+    assert!(plain.captured_thread().is_none());
+    assert_eq!(pending.trace().events().len(), 3);
+    let (indexed, _) = pending.attach();
+    assert_eq!(indexed.captured_thread().unwrap().tid, 43);
+    assert_eq!(indexed.summarize(Some(43)).calls, 3);
+    assert_eq!(indexed.events()[1].originals().count(), 2);
+    let descriptors = indexed.descriptor_report();
+    assert_eq!(descriptors.lifetimes().len(), 1);
+    assert_eq!(descriptors.lifetimes()[0].pid, Some(43));
+    let comparison = Comparison::build(indexed.clone(), indexed.clone());
+    comparison
+        .validate_pids([std::num::NonZeroU32::new(43); 2])
+        .unwrap();
+    // Replacing the sidecar and clearing it must not alter an existing
+    // comparison, or reload a changed file from disk.
+    doc["reviewed"]["options"]["target_tid"] = json!(44);
+    *doc["reviewed"]["strace_arguments"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap() = json!("44");
+    fs::write(&report, doc.to_string()).unwrap();
+    let (other, _) = indexed.prepare_capture_report(report).unwrap().attach();
+    assert_eq!(other.events()[0].pid, Some(44));
+    assert_eq!(other.events().len(), 4);
+    fs::write(&path, b"changed").unwrap();
+    let cleared = other.clear_verified_capture_report().unwrap();
+    assert!(cleared.capture_outcome().is_none());
+    assert_eq!(cleared.events()[0].pid, None);
+    assert_eq!(cleared.events().len(), 4);
+    assert_eq!(comparison.traces()[0].events()[0].pid, Some(43));
+    assert!(plain.verified_capture_report().is_none());
+}
+
+#[test]
+fn verified_thread_identity_fills_only_missing_ids_and_preserves_raw_records() {
+    use w11term::syscall_trace::Filter;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("thread.strace");
+    let report = directory.path().join("thread.json");
+    fs::write(&path, THREAD_TRACE).unwrap();
+    fs::write(&report, thread_report().to_string()).unwrap();
+    let plain = Trace::open(vec![path.clone()]).unwrap();
+    assert_eq!(plain.events()[0].pid, None);
+    assert_eq!(plain.summarize(Some(43)).calls, 0);
+
+    let remembered = || {
+        TraceInput::remembered(vec![path.clone()], Some(report.clone()))
+            .open()
+            .unwrap()
+    };
+    for trace in [
+        Trace::open_with_capture_report(path.clone(), &report).unwrap(),
+        remembered(),
+    ] {
+        let event = &trace.events()[0];
+        assert_eq!(event.pid, Some(43));
+        let raw = event.originals().next().unwrap();
+        assert_eq!(trace.original(raw).1, THREAD_TRACE);
+        assert_eq!(trace.filtered(Filter::All, "43"), [0]);
+        let summary = trace.summarize(Some(43));
+        assert_eq!(summary.calls, 1);
+        assert_eq!(trace.calls_at_or_above_p95(&summary, 0), [0]);
+        assert_eq!(trace.summarize(Some(99)).calls, 0);
+    }
+
+    // A remembered report that no longer matches the bytes cannot supply a TID.
+    let prefixed = [b"77 ".as_slice(), THREAD_TRACE].concat();
+    let mixed = [THREAD_TRACE, &prefixed].concat();
+    fs::write(&path, &mixed).unwrap();
+    let stale = remembered();
+    assert!(stale.capture_report_warning().is_some());
+    assert_eq!(stale.events()[0].pid, None);
+    assert_eq!(stale.events()[1].pid, Some(77));
+
+    let mut matching = thread_report();
+    matching["bytes"] = json!(mixed.len());
+    matching["sha256"] = json!(checksum(&mixed));
+    fs::write(&report, matching.to_string()).unwrap();
+    let trace = TraceInput::new(vec![path.clone()], Some(report))
+        .open()
+        .unwrap();
+    assert_eq!(trace.events()[0].pid, Some(43));
+    assert_eq!(trace.events()[1].pid, Some(77));
+    assert_eq!(trace.filtered(Filter::All, "77"), [1]);
+    assert_eq!(trace.summarize(Some(43)).calls, 1);
+    assert_eq!(fs::read(path).unwrap(), mixed);
+}
+
+#[test]
+fn cli_pid_filters_use_the_verified_thread_id_for_inspection_and_comparison() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("thread.strace"), THREAD_TRACE).unwrap();
+    fs::write(root.join("thread.json"), thread_report().to_string()).unwrap();
+    fs::write(root.join("other.77"), THREAD_TRACE).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let inspect = |pid| {
+        run(&[
+            "inspect-syscall-trace",
+            "--trace",
+            "thread.strace",
+            "--report",
+            "thread.json",
+            "--pid",
+            pid,
+        ])
+    };
+    let summary = inspect("43");
+    assert_eq!(summary["calls"], 1);
+    assert_eq!(summary["syscalls"][0]["slowest"]["pid"], 43);
+    assert_eq!(summary["capture_outcome"]["thread_only"]["pid"], 42);
+    assert_eq!(inspect("99")["calls"], 0);
+
+    let comparison = run(&[
+        "compare-syscall-summaries",
+        "--working",
+        "thread.strace",
+        "--working-report",
+        "thread.json",
+        "--working-pid",
+        "43",
+        "--failing",
+        "other.77",
+        "--failing-pid",
+        "77",
+    ]);
+    let row = &comparison["syscalls"][0];
+    assert_eq!(row["syscall"], "close");
+    assert_eq!(row["call_delta"], 0);
+    assert_eq!(row["working"]["slowest"]["pid"], 43);
+    assert_eq!(row["failing"]["slowest"]["pid"], 77);
 }
 
 #[test]
@@ -494,6 +765,7 @@ fn loads_only_bounded_versioned_syscall_options() {
     let path = directory.path().join("trace settings.json");
     let options = SyscallOptions {
         target_pid: None,
+        target_tid: None,
         program: "/bin/true".into(),
         arguments: vec!["\u{1}".repeat(8192 - "/bin/true".len())],
         directory: String::new(),
@@ -516,6 +788,13 @@ fn loads_only_bounded_versioned_syscall_options() {
     json["schema_version"] = json!(2);
     assert!(load(&json).unwrap_err().to_string().contains("version 2"));
     json["schema_version"] = json!(1);
+    let mut thread = json.clone();
+    thread["options"]["target_tid"] = json!(43);
+    assert!(load(&thread).is_err());
+    thread["options"]["program"] = json!("");
+    thread["options"]["arguments"] = json!([]);
+    thread["options"]["target_pid"] = json!(42);
+    assert!(load(&thread).is_err());
     json["options"]["connection_generation"] = json!(8);
     assert!(load(&json).is_err());
     json["options"]

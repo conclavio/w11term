@@ -256,6 +256,8 @@ async fn roundtrip(
         };
         let session = Session::start_configured(
             Source::Ssh(SshOptions {
+                command_notifications: Default::default(),
+                long_command_seconds: Default::default(),
                 scrollback_lines: Default::default(),
                 color_scheme: Default::default(),
                 connect_timeout_seconds: None,

@@ -1,0 +1,138 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$memory = Join-Path $fixture 'process-memory-trace'
+$handles = Join-Path $fixture 'process-handles-trace'
+$services = Join-Path $fixture 'services-trace'
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = ' ' + [char]0xb7 + ' '
+$canonical = "Canonical unit$($dot)worker@canonical.service"
+$main = "Main PID$($dot)42"
+$rss = "RSS history$($dot)Peak 4.0 MiB"
+$pss = "PSS history$($dot)Peak 1.5 MiB"
+
+function Wait-WorkerList {
+    $null = Wait-Until 'only the worker matches the service filter' {
+        $field = Find-Element 'Filter systemd services' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'worker' -and
+            (Find-Element '1 of 2 services') -and (Find-Element 'Inspect service worker@demo.service' $button)
+    }
+}
+
+function Wait-WorkerDetails {
+    $null = Wait-Until 'the service worker and its checked main process' {
+        (Find-Element $main) -and (Find-Element '/usr/bin/service-worker') -and
+            (Find-Element 'Inspect process memory' $button) -and (Find-Element 'Back to service details' $button)
+    }
+}
+
+function Wait-PausedMemory {
+    $null = Wait-Until 'paused service memory history and the original RSS and PSS readings' {
+        (Find-Element 'Resume memory history' $button) -and (Find-Element $rss) -and
+            (Find-Element $pss) -and (Find-Element '4.0 MiB') -and (Find-Element '1.5 MiB')
+    }
+}
+
+function Wait-WorkerSocket {
+    $null = Wait-Until 'the filtered service socket and its peer' {
+        $field = Find-Element 'Filter open files and handles' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '192.0.2.1' -and
+            (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and
+            (Find-Element "Local 127.0.0.1:8080$($dot)Peer 192.0.2.1:49153")
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $first = (Control @('list')).sessions[0].id
+    $generation = (Control @('wait-ssh-connected','--pane',"$first",'--timeout','15')).connection_generation
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click 'Systemd services'
+    $null = Wait-Until 'both services loaded' { Find-Element '2 of 2 services' }
+    Set-Field 'Filter systemd services' 'worker'
+    Wait-WorkerList
+    Click 'Inspect service worker@demo.service'
+    $null = Wait-Until 'the worker alias resolves to its canonical unit' { Find-Element $canonical }
+    Click 'Inspect main process'
+    Wait-WorkerDetails
+    Click 'Inspect process memory'
+    $null = Wait-Until 'the initial memory reading' { Find-Element '4.0 MiB' }
+    Click 'Watch process memory'
+    $null = Wait-Until 'the first live service memory sample' {
+        (Find-Element $rss) -and (Find-Element $pss) -and (Find-Element 'Pause memory history' $button)
+    }
+    Click 'Pause memory history'
+    Wait-PausedMemory
+    $paused = @(Read-LiveLogTrace $memory).Count
+    $checked = @(Read-LiveLogTrace $services).Count
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-memory-mode'), 'resident')
+
+    $peer = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    Wait-Focus $peer
+    Wait-PausedMemory
+    if (@(Read-LiveLogTrace $memory).Count -ne $paused -or @(Read-LiveLogTrace $services).Count -ne $checked) {
+        throw 'Opening a sibling shell reread the service, main process or paused memory snapshot'
+    }
+    Click 'Resume memory history'
+    $null = Wait-Until 'the sibling collects a fresh reading for the checked main process' {
+        (Find-Element "RSS history$($dot)Peak 8.0 MiB") -and (Find-Element '8.0 MiB') -and
+            (Find-Element 'Proportional memory unavailable') -and (@(Read-LiveLogTrace $memory) -contains 'resident')
+    }
+    Click 'Back to process details'
+    Wait-WorkerDetails
+    Click 'Open files and handles'
+    $null = Wait-Until 'the worker handle snapshot' { Find-Element '4 of 4 handles' }
+    Set-Field 'Filter open files and handles' '192.0.2.1'
+    Wait-WorkerSocket
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-WorkerSocket
+    if (@(Read-LiveLogTrace $handles).Count -ne 1 -or @(Read-LiveLogTrace $services).Count -ne $checked) {
+        throw 'Returning to the first shell reread the handle snapshot or its service process'
+    }
+    Click 'Back to process details'
+    Wait-WorkerDetails
+    Click 'Back to service details'
+    $null = Wait-Until 'the original service details' {
+        (Find-Element $canonical) -and (Find-Element 'Inspect main process' $button)
+    }
+    Click 'Back to services'
+    Wait-WorkerList
+
+    # A restarted unit no longer owns the process that was selected.
+    # The sibling should open the list instead of carrying an invalid lookup.
+    $mode = Join-Path $fixture 'service-main-process-mode'
+    [IO.File]::WriteAllText($mode, 'changed')
+    Click 'Inspect service worker@demo.service'
+    Click 'Inspect main process'
+    $null = Wait-Until 'the stale invocation is refused' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
+            !(Find-Element 'Inspect process memory' $button)
+    }
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    Wait-WorkerList
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click 'Inspect service worker@demo.service'
+    Click 'Inspect main process'
+    Wait-WorkerDetails
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    Wait-Focus $other
+    $null = Wait-Until 'a separate login starts with no service filter or main process selected' {
+        $field = Find-Element 'Filter systemd services' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '' -and
+            (Find-Element '2 of 2 services') -and !(Find-Element $main) -and
+            !(Find-Element $canonical) -and !(Find-Element 'Inspect process memory' $button)
+    }
+} finally {
+    Close-FixtureApp $app
+}

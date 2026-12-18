@@ -1,4 +1,5 @@
 # w11term-syscall-capture-v1
+# w11term-tool-probe
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 unset CDPATH
@@ -10,32 +11,75 @@ shift 2
 
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 [[ $(uname -s) == Linux ]] || fail 'Syscall capture requires Linux.'
+if [[ $mode == inspect || $mode == inspect-pid || $mode == inspect-thread ]] && ! command -v strace >/dev/null; then
+    report_unavailable strace
+fi
 for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail getent rm; do
     command -v "$tool" >/dev/null || fail "Syscall capture requires $tool."
 done
 # PID mode uses a separate argument vector. EXITKILL belongs exclusively
 # to programs we launch. An attached process stays in its own process group.
-pid=
+pid= tid=
 flags=(-f -I 1)
-process_identity() {
+start_ticks() {
     local line
     local -a fields
-    line=$(<"/proc/$pid/stat") || return 1
+    line=$(<"$1/stat") || return 1
     # comm can contain spaces and closing parentheses. Field 3 is index 0.
     read -ra fields <<< "${line##*) }"
     [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
-    printf '%s:' "${fields[19]}"
-    stat -Lc '%d:%i:%s:%y:%z:%f' -- "/proc/$pid/exe"
+    printf '%s' "${fields[19]}"
+}
+is_process_leader() {
+    local status field value
+    # A line-by-line read directly from procfs can seek back into a newly
+    # generated status. The preceding State line changes length as the task
+    # runs or sleeps, moving Tgid across that offset. Parse one snapshot.
+    status=$(<"/proc/$1/status") || return 1
+    while read -r field value; do
+        if [[ $field == Tgid: ]]; then
+            [[ $value == "$1" ]]
+            return
+        fi
+    done <<< "$status"
+    return 1
+}
+process_identity() {
+    local process thread
+    process=$(start_ticks "/proc/$pid") || return 1
+    if [[ -n $tid ]]; then
+        # Linux also exposes /proc/<non-leader-tid>/task. Require the
+        # selected process to be the thread-group leader.
+        is_process_leader "$pid" || return 1
+        thread=$(start_ticks "$task") || return 1
+        printf '%s:thread:%s:%s:' "$process" "$tid" "$thread"
+    else
+        printf '%s:' "$process"
+    fi
+    stat -Lc '%d:%i:%s:%y:%z:%f' -- "$task/exe"
 }
 case $mode in
-    inspect-pid|capture-pid)
+    inspect-pid|capture-pid|inspect-thread|capture-thread)
         pid=$program
+        task=/proc/$pid
+        if [[ $mode == *-thread ]]; then
+            [[ $# == 1 && $1 =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Invalid thread ID.'
+            tid=$1
+            # A worker can have a different working directory from its leader.
+            task=/proc/$pid/task/$tid
+            shift
+            # Following forks would also attach to every sibling thread.
+            flags=(-I 1)
+        fi
         [[ $pid =~ ^[1-9][0-9]{0,8}$ && $# == 0 && -z $directory ]] || fail 'Invalid attach target.'
-        current_id=$(process_identity) || fail 'Cannot inspect that process. Check the PID and tracing permissions.'
-        program=$(readlink -- "/proc/$pid/exe") || fail 'Cannot resolve the process executable.'
-        directory=$(readlink -- "/proc/$pid/cwd") || fail 'Cannot resolve the process directory.'
+        current_id=$(process_identity) || {
+            [[ -z $tid ]] || fail 'Cannot inspect that thread. Check the PID, TID and tracing permissions.'
+            fail 'Cannot inspect that process. Check the PID and tracing permissions.'
+        }
+        program=$(readlink -- "$task/exe") || fail 'Cannot resolve the process executable.'
+        directory=$(readlink -- "$task/cwd") || fail 'Cannot resolve the process directory.'
         [[ $(process_identity) == "$current_id" ]] || fail 'Process changed during review.'
-        target=(-p "$pid")
+        target=(-p "${tid:-$pid}")
         ;;
     inspect|capture)
         cd -P -- "${directory:-$HOME}" || fail 'The working directory is unavailable.'
@@ -68,7 +112,7 @@ if [[ -e $guard || -L $guard ]]; then
 else
     [[ -w $home ]] || fail 'The account home must be writable to create the syscall capture lock.'
 fi
-if [[ $mode == inspect || $mode == inspect-pid ]]; then
+if [[ $mode == inspect || $mode == inspect-pid || $mode == inspect-thread ]]; then
     # Never attach to a user process during preview.
     timeout -k 1s 3s strace "${flags[@]}" -o /dev/null -- /bin/true \
         || fail 'The requested strace options or Linux tracing permissions are unavailable.'
@@ -121,9 +165,14 @@ exec 5>&-
     exec 6<&- 7>&- 8<&- 9<&-
     umask "$workload_umask"
     ulimit -c 0
-    if [[ -n $pid && $(process_identity) != "$identity" ]]; then
-        : > "$work/changed"
-        exit 2
+    if [[ -n $pid ]]; then
+        if ! observed=$(process_identity); then
+            : > "$work/unavailable"
+            exit 2
+        elif [[ $observed != "$identity" ]]; then
+            : > "$work/changed"
+            exit 2
+        fi
     fi
     exec timeout -k 2s "${seconds}s" /bin/bash -c '
         work=$1; shift
@@ -178,7 +227,10 @@ wait "$sink"
 sink=
 [[ ! -e $work/disconnected ]] || exit 1
 exit_code=-
-if [[ -e $work/changed ]]; then
+if [[ -e $work/unavailable ]]; then
+    fail 'Could not recheck the reviewed process or thread before attach.'
+elif [[ -e $work/changed ]]; then
+    [[ -z $tid ]] || fail 'The reviewed process or thread changed before attach.'
     fail 'The reviewed process changed before attach.'
 elif [[ -s $work/excess ]]; then
     reason=bytes

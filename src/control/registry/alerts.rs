@@ -2,7 +2,7 @@
 //! routing IDs and optional display text, never the underlying actions.
 use super::*;
 use crate::diagnostic_text::approval_text_preview;
-use crate::events::NoticeTarget;
+use crate::events::{NoticeCategory, NoticeTarget};
 use crate::search::query::Query;
 
 impl State {
@@ -91,6 +91,15 @@ impl AlertList {
             let mut row = route(notice.target);
             row["arrival_id"] = notice.arrival_id().into();
             row["category"] = json!(notice.category);
+            if notice.category == NoticeCategory::Command {
+                row["exit_code"] = json!(notice.exit_code);
+                // Use the immutable pair captured at completion. The pane may
+                // have reconnected and reused a command ID since this alert.
+                if let Some(link) = notice.command {
+                    row["command_id"] = link.id.into();
+                    row["connection_generation"] = link.generation.into();
+                }
+            }
             row["timestamp_ms"] = notice.received_at.timestamp_millis().into();
             row["received_at"] = notice
                 .received_at

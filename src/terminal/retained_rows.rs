@@ -23,6 +23,7 @@ fn text_geometry(line: &Line, cols: usize, budget: &mut usize) -> Option<u64> {
         *budget = budget.checked_sub(cell.str().len())?;
         cell.cell_index().hash(&mut hash);
         cell.width().hash(&mut hash);
+        cell.attrs().invisible().hash(&mut hash);
         cell.str().hash(&mut hash);
     }
     Some(hash.finish())

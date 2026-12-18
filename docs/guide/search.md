@@ -1,0 +1,135 @@
+# Find panes and search terminal text
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Find a pane](#find-a-pane)
+- [Search across panes](#search-across-panes)
+- [Find text in one pane](#find-text-in-one-pane)
+- [Bookmark scrollback](#bookmark-scrollback)
+- [Save or clear scrollback](#save-or-clear-scrollback)
+
+## Find a pane
+
+Use **Ctrl+Shift+P** or **More → Find → Find pane…** to search terminal panes in every window in the same w11term instance, including panes in other tabs and hidden splits. Search by title, name, profile, position, or SSH `user@host`. Find pane supports the palette's search operators. For example, `Window 2 ^build !staging` searches only Window 2 for build panes and excludes staging. Press **F1** or choose **?** for syntax help. Use the arrow keys or hover over a match to preview its live viewport, including terminal graphics. The preview preserves each pane’s grid size and focus. Screen readers can read the last two nonblank preview lines. Press Enter or click a result to bring its window forward and focus that pane. Escape returns to the pane you were using.
+
+Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.
+
+Highlight a different pane in **Find pane** and press **Ctrl+Enter** or choose **Compare selected pane with active pane**. The comparison opens in your current window. It uses the active pane as the reference and the highlighted preview as the second capture. The other window can stay minimized. Closing the comparison returns you to the original pane, and any reference you previously pinned stays in place unless you pin a new one.
+
+Choose **Refresh both** to compare the same two panes again after their output changes. The dialog keeps your changed-line filter when differences remain. If either pane is empty, unavailable, prompting for credentials or on a new connection, you can still inspect and save the previous comparison. Refreshing leaves pinned snapshots unchanged.
+
+With an SSH pane highlighted, press **Ctrl+Shift+C** or use the copy icon to copy `user@host:port` for Quick Connect. The search stays open and the target window stays where it is. This also works when choosing a destination in **Move pane** or finding a host in a group. **Ctrl+C** still copies selected text in the search field.
+
+In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerShell or WSL shell. Try `ops@conclav.dev /srv/logs` or `C:\src\w11term`. Folder matches use literal text and ignore case. The path appears in the result when it explains the match. A directory report for a different SSH host is ignored.
+
+Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.
+
+Use `addr:here` in **Find pane**, **Move pane** or **Find tab** to include separate logins with the same SSH user, host and port, even across profiles. Try `addr:here is:unread` in **Find pane**. Hostnames ignore case. Usernames must match exactly. This works without a shell folder report. From a local shell the filter returns no matches. Use `'addr:here` to find the literal text.
+
+Start **Find pane**, **Move pane** or **Find tab** with `cwd:here` to find shells working in the same folder across windows. Try `cwd:here logs` or `cwd:here Window 2`. Both shells must report their current folder. SSH matches require the same user, host and port, even across separate logins. Use `ssh:here cwd:here` to limit results to one login. WSL matches stay within the same distribution. Local Windows paths ignore case, while Linux paths preserve it. Results follow folder changes while the search is open. Use `'cwd:here` to search for those words literally.
+
+Choose **Find panes with unread alerts** in the command palette or assign `find_unread_panes` under **Settings → Keyboard**. You can also start **Find pane** or **Move pane** with `is:unread` to see the unread alert count for each pane across windows, including panes hidden by zoom. Try `is:unread Window 2` or `ssh:here is:unread ssh:connected` to narrow the results. Counts update while you search. Searching and focusing a pane leave its alerts unread. SSH group notices stay with the group. Use `'is:unread` to find a literal title.
+
+<a id="recently-used-panes"></a>**Recently used panes…** opens **Find pane** with `is:recent` filled in. Assign `find_recent_panes` under **Settings → Keyboard** for quick access. Results stay in visit order as you type. Try `is:recent ssh:here` for other shells sharing your SSH login, `is:recent is:unread` for recent panes with alerts, or `is:recent Tab 2` for one tab. Clear the prefix to search all windows. To find a title containing the literal text, enter `'is:recent`.
+
+The list includes open shells previously focused in this window. Closing a pane or replacing its session removes that visit. From a utility tab such as Settings, the most recent shell appears first.
+
+Use `is:watched` to list panes waiting for a matching line, output, silence or command completion. The picker shows each one-shot watch and updates as watches fire or are canceled. Try `is:watched quiet`, `is:watched Tab 2` or `ssh:here is:watched`. To search for the literal text, use `'is:watched`.
+
+Use `notify:any` in **Find pane** or **Move pane** to see panes with [automatic alerts](alerts.md#watch-output-commands-and-disconnections). Use `notify:failed` for failed commands, `notify:long` for long commands or `notify:disconnect` for SSH disconnects and recoveries. Each result shows the enabled rules and the minimum duration in seconds where applicable. The list follows live overrides across windows. Command rules apply only while the shell is connected. The disconnect rule stays visible during a reconnect.
+
+Combine rules to require all of them. Try `ssh:here notify:failed notify:long` or `notify:disconnect ssh:offline`. Use `'notify:long` to search for that literal text.
+
+Start **Find pane** or **Move pane** with `has:status` to see live program reports across windows. Use `is:waiting` for requests for input, `is:working` for running jobs, `is:paused` for paused progress, `is:error` for errors or `is:done` for completed work. Try `is:waiting approval`, `is:error Tab 2` or `ssh:here is:working`. Results follow the status shown for each pane and update while the picker is open. These filters use reported states, so an ordinary shell prompt or a pane named “Error” does not count. Start with an apostrophe to search for a literal filter name.
+
+Use `ssh:all` in **Find pane** or **Move pane** to see SSH connections and their current states across windows. `ssh:offline` finds disconnected, stopped and failed sessions. `ssh:pending` shows queued connections, initial logins and reconnect attempts. Narrow it to an exact state with `ssh:connected`, `ssh:queued`, `ssh:connecting`, `ssh:reconnecting`, `ssh:disconnected`, `ssh:stopped` or `ssh:failed`. Add a host, profile or position, for example `ssh:offline prod` or `ssh:pending Window 2`. The list updates even when the remote shell is silent. Selecting an offline result takes you to the pane without starting another connection.
+
+Use **Find SSH prompts** or start **Find pane** with `ssh:prompt` to locate sessions waiting for host-key verification, sign-in or a key passphrase. Press Enter to focus the pane and review its dialog. The search never answers a prompt. Results use fixed labels and omit challenge text, fingerprints and key paths. `is:waiting` continues to search for input requested by running programs. You can assign `find_ssh_prompts` under **Settings → Keyboard**.
+
+Run **Show SSH connections** or **Find offline SSH panes** in the command palette to start one of these searches. Type a host or profile to narrow the results. Both actions accept optional shortcuts under **Settings → Keyboard** (`find_ssh_connections` and `find_offline_ssh`).
+
+Run **Show pane activity** or **Find panes waiting for input** from the command palette to open **Find pane** with `has:status` or `is:waiting` already filled in. Edit the query to narrow it. Press Enter to visit the highlighted pane or Escape to stay where you are. Both actions start unassigned in **Settings → Keyboard** (`find_pane_activity` and `find_waiting_panes`).
+
+Use **Focus next waiting pane** or **Focus previous waiting pane** to jump directly to another program asking for input in this window. Both commands follow tab and split order, wrap around, and skip the current pane. They leave approval requests unanswered. Paused progress alone does not count. Assign `focus_next_waiting` and `focus_previous_waiting` in **Settings → Keyboard** if you want shortcuts.
+
+## Search across panes
+
+Choose **More → Find → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
+
+Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.
+
+Press **F4** or select **Show surrounding lines** to preview the highlighted match. The **±2** menu sets how many lines to show on each side. Choose zero for the matching line alone, one, two (the default) or five. **Shift+F4** cycles these sizes for the current search. The preview joins soft wraps, masks concealed text, and highlights the matching line. Use **Up** and **Down** to change results or **F3** to step through hits in the same pane. **Esc** or **F4** returns to the list at the same hit. **Enter** opens the match. Use **F5** to refresh if the terminal rewrote the matching row.
+
+Choose **Copy surrounding lines** inside the preview to copy the match line and its neighbors as plain text. The copy includes complete lines even if the preview shortens them, preserves blank lines and omits line numbers. **Ctrl+Shift+C** still copies just the match.
+
+When a pane has several matches, press **Ctrl+Enter** or choose **List matches in this pane** to see a page of excerpts from it. Use **Up**, **Down**, **Page Up** and **Page Down** to browse. **Enter** opens the selected occurrence. **Escape** or the back arrow restores the original list of panes and the preview you left there. Editing the search or pressing **F5** returns to results for the selected scope. If the pane changes and the original match is no longer there, refresh the search.
+
+Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text. You get the original spelling from the displayed result, including for case-insensitive and regex searches. The search stays open. If the match itself exceeds the 16 KiB preview limit, copying is disabled. **Ctrl+C** still copies selected text in the search field.
+
+To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text and the **Match case**, **Regex** and **Whole word** settings. Edit it freely and press Escape to return to the original search.
+
+With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
+
+Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This SSH address**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.
+
+Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. For long logs, **Newest first** searches from the bottom and retains the latest 10,000 matches per pane. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
+
+**This folder** appears when the active shell reports a valid directory. It uses the same matching rules as `cwd:here` and searches the entire retained history of each matching pane, including output from before it entered that directory. If either shell changes folders, press **F5** to search again. Losing the active folder report leaves the scope selected and the search paused until you refresh or choose another scope.
+
+**This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
+
+**This SSH address** searches across windows for SSH panes with the same username, host and port. It includes separate logins, different named profiles and Quick Connect sessions. Hostnames ignore ASCII case. Usernames are case-sensitive. Press **F5** to pick up new panes at that address. If the starting session is replaced, choose the scope again to search from the new session.
+
+**This profile** searches panes opened from the same named local or SSH profile in any window. It includes independent SSH logins with the same username, host and port. Other profiles at that address stay out of the results. The profile scope appears in panes with a profile. Both SSH scopes appear in SSH panes.
+
+Press **F5** or choose **Refresh** to include later output. The same pane stays highlighted if it still matches, even if its position changes. Otherwise the first remaining result is selected. Refresh leaves the terminal views alone until you open a result.
+
+Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. **Whole word** excludes matches next to Unicode word characters such as letters, digits, combining marks and underscores. These settings carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
+
+## Find text in one pane
+
+Find searches the current pane’s retained history and visible screen. It starts with a case-insensitive literal search using Unicode lowercase matching. Turn on **Regex** for patterns such as `error\s+[0-9]+`, or **Match case** to distinguish uppercase and lowercase. Matches can span a line wrapped by the terminal and stop at a hard newline. Enter and Shift+Enter move between highlighted matches. Escape closes Find and restores terminal input.
+
+Find, search excerpts, `find-text`, **Notify on next matching line**, pane previews and Windows screen readers treat text concealed with SGR 8 as blanks. A selection that includes concealed text leaves the search field unchanged. Full scrollback exports and terminal recordings can still contain the original text.
+
+In the Find text box, press **Up** for an older search and **Down** for a newer one. Down past the newest search restores the draft you were editing. Each pane remembers up to 16 distinct queries with their **Match case**, **Regex** and **Whole word** settings. Navigate to a match or close Find after the results appear to keep a search. Invalid expressions and unedited selections stay out of the list. History lives in memory until the pane closes.
+
+Select a filename or error code and open **Find in scrollback** to search for it. Mouse, keyboard copy mode, and accessibility selections work. Find uses the selected text literally, including punctuation, and keeps the pane’s **Match case** setting. A single line can wrap across several displayed rows. With no eligible selection, Find restores the pane’s previous query and options. **Find next** and **Find previous** continue the previous search.
+
+Turn on **Whole word** to find `error` in `error: denied` while skipping `errors` and `error_count`. It also works with regular expressions, terms starting with punctuation like `--debug`, and **Notify on next matching line**. A soft wrap never creates a word break. Opening Find from a selection clears **Regex** and **Whole word** so you can find that exact text again.
+
+Under **Settings → Keyboard**, you can change or clear **Find in scrollback**, **Find next**, and **Find previous**. For example, clearing **Find next** gives the default F3 key back to the terminal application. The command palette shows the current assignments. Enter and Shift+Enter also navigate while the Find box is open.
+
+In the Find text box, press **Ctrl+Up** for the oldest match or **Ctrl+Down** for the newest. Both shortcuts reach the ends of retained scrollback even when the match count exceeds 10,000. Find keeps up to 10,000 matches at the chosen end for navigation. **Up** and **Down** alone still recall previous searches.
+
+Queries accept up to 4,096 UTF-8 bytes. The match count refreshes as output arrives, and `+` indicates more than 10,000 matches. If a pattern is invalid, the Find bar shows the reason as you edit. Regex search skips logical lines larger than 64 KiB and shows when the results are incomplete. Ordinary scrolling stays anchored to retained rows as new output arrives.
+
+When a pane has scrollback, drag the scrollbar at its right edge to browse history, or click the track above or below the thumb to move one page. While Find is open, marks on the scrollbar show matching rows throughout the retained history. The selected match has its own color and follows Find Next and Previous. Pink marks beside the track locate captured output from commands that exited with a nonzero status. Click one to jump to that output, or use **Previous failed command** and **Next failed command** in the command palette. The marks are on by default and can be hidden under **Settings → Interaction**. Drag to the bottom to follow new output. The scrollbar uses the pane's existing padding and preserves its column count. Assistive technology can use the focused terminal's UI Automation Scroll pattern to read the position, page through history or jump to a percentage.
+
+To browse matches in one pane, click the match count in **Find in scrollback** or press **Ctrl+Enter**. The list opens at the current occurrence and keeps your search options. Move with **Up**, **Down**, **Page Up** or **Page Down**. Press **Enter** to reveal the selected match or **Esc** to return to the original Find bar. You can edit the query in the list without changing the original search until you choose a result.
+
+In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
+
+Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
+
+Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
+
+## Bookmark scrollback
+
+While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.
+
+Use **Toggle scrollback bookmark** in the command palette to mark the current cursor row or, while viewing history, the top visible row. Click a blue mark at the outer edge of the scrollbar, or use **Previous bookmark** and **Next bookmark**. Run the toggle again at the row to remove the bookmark. Each pane holds up to 256 marks and keeps them with retained text as the window resizes. They expire when their rows are discarded or when the terminal connection resets.
+
+Choose **Find scrollback bookmark…** to search the focused pane’s bookmarks by their line previews or row positions. Try `^deploy dplalph !omega` to find a marked line beginning with Deploy that matches the abbreviation for Deploy Alpha and excludes Omega. Literal matches rank ahead of abbreviations, and equally ranked marks appear newest first. Concealed terminal text is omitted. Press **F1** or choose **?** for syntax help, **Enter** to jump to the highlighted result, or **Esc** to return at the current scroll position.
+
+Choose **Find bookmarks across panes…** in the command palette to search the current window’s tabs and split panes. Each result shows the marked line, pane number, SSH destination when available and row position. Combine words from the line with a profile, pane name or tab title. For example, `^deploy omega palette-ssh` narrows a list of deployment checkpoints to one profile. Search leaves your panes in place. **Enter** switches to the source pane and reveals the mark after the terminal confirms it still exists. **Esc** keeps your current view. Press **F5** or choose **Refresh bookmark search** in either picker to update the excerpts and positions after new output or a resize. Refresh keeps your query and stays on the original connection in a focused search.
+
+Give a marked line a name in either search with **F2** or the pencil button. Press **Enter** to save, **Esc** to discard the edit, or save an empty name to keep just the mark. The trash button removes just that bookmark, even if two marks share a row after resizing. The terminal text, active pane and current query stay in place. Names appear beside the original line and can be searched separately, so `^rollout palette-ssh` finds a mark named “Rollout gate” in that profile. Names stay local to the pane and expire with the marked text.
+
+Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmark**, **Previous bookmark**, **Next bookmark**, **Find scrollback bookmark**, **Find bookmarks across panes**, **Previous failed command** and **Next failed command**. These start unassigned. Window-wide search also works from a utility tab. The other shortcuts apply to the focused terminal. Holding the toggle key changes the bookmark once.
+
+## Save or clear scrollback
+
+Choose **Pane layout → Save scrollback as text…** to keep the output of a completed build or SSH session. The Save dialog writes a snapshot of the originating pane, including text that has scrolled out of view. The UTF-8 file joins soft wraps and preserves hard line breaks. On the alternate screen it contains the current application grid. Scripts can save the same text with `w11term-cli save-text --pane ID PATH`. [Control reference](../../CONTROL.md)
+
+Choose **Pane layout → Clear scrollback** to discard the rows above the current screen in that pane and return to its live output. The current screen, cursor and shell stay in place. The action is available when the primary screen has history, including in a read-only pane or after a shell exits. Find and text exports immediately use the remaining rows. You can assign the action a shortcut under **Settings → Keyboard**.

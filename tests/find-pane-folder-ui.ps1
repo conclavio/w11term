@@ -89,6 +89,10 @@ try {
     $peer = (Control @('open','--profile','palette-ssh')).pane
     Wait-Text $peer 'ready'
     Wait-Focus $ssh
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     Open-PickerQuery 'cwd:here'
     $field = Wait-PickerEditor 'Find pane' 'same-folder search'
@@ -101,6 +105,20 @@ try {
     $null = Wait-Until 'another login joins the same folder without retyping' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 2 -and ($rows -join ' ') -match 'Tab 3 / pane 1'
+    }
+    $field.GetCurrentPattern($value).SetValue('is:recent cwd:here')
+    $null = Wait-Until 'recent folder search excludes the current SSH pane' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 3 / pane 1'
+    }
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','report-foreign')
+    $null = Wait-Until 'the peer leaves the recent folder results without typing' {
+        (Find-Element 'No matching recent panes in this window') -and @(Get-PickerRows).Count -eq 0
+    }
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','report-current')
+    $null = Wait-Until 'the peer returns to the unchanged recent folder query' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 3 / pane 1'
     }
     $field.GetCurrentPattern($value).SetValue('cwd:here ssh:here')
     $null = Wait-Until 'combining filters excludes the separate login' {

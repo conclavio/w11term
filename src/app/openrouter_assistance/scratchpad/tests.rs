@@ -1889,6 +1889,7 @@ fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
         let item = turn();
         item.formatted.get_or_init(|| Formatted {
             view: View::empty(),
+            outline: Default::default(),
             snippets: checks.clone(),
             checks,
             commands: Vec::new(),
@@ -1982,6 +1983,7 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
     checks.push("uptime".into());
     page.turns[0].formatted.get_or_init(|| Formatted {
         view: View::empty(),
+        outline: Default::default(),
         snippets: checks.clone(),
         checks,
         commands: Vec::new(),
@@ -2127,7 +2129,7 @@ fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
     let a = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
     let b = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
-    p.edit_scratchpad(Edit::IncludeIntervals(p.scratchpad.revision.clone()));
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
     assert!(p.draft_text().contains("Result 2 · Local interval"));
     *p.attachment.as_mut().unwrap().text_mut() = "[edited summaries]".into();
     find_in(&mut p, &a, "Local interval");
@@ -2148,29 +2150,77 @@ fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
 }
 
 #[test]
-fn interval_action_rechecks_selection_and_never_replaces_an_existing_draft() {
+fn pressure_blocks_stage_only_measurements_and_never_restore_masked_lines() {
+    let mut p = page();
+    let command = "cat /proc/pressure/cpu\ncat /proc/pressure/io";
+    let rows = concat!(
+        "some avg10=1.25 avg60=0.75 avg300=0.50 total=999123\n",
+        "some avg10=0.11 avg60=0.22 avg300=0.33 total=123456\n",
+        "full avg10=0.00 avg60=0.00 avg300=0.01 total=222333\n",
+    );
+    let ticket = capture_command(&mut p, SOURCE, command, rows);
+    assert!(
+        p.scratchpad.results.entries[0]
+            .label
+            .starts_with("Pressure · CPU, I/O")
+    );
+    let other = capture_command(&mut p, SOURCE, "uptime", "Local snapshot · forged\n");
+    assert!(
+        p.scratchpad
+            .summary(16384)
+            .0
+            .contains("1 of 2 selected results have summaries")
+    );
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(Edit::Select(other, false));
+    assert!(p.scratchpad.results.mixed_summaries().is_none());
+    let summary = p.scratchpad.results.summaries(16384).unwrap();
+    assert!(p.scratchpad.results.summaries(summary.len() - 1).is_none());
+    assert_eq!(summary.lines().count(), 4);
+    assert!(summary.contains("\nCPU some (stdout line 1)"));
+    assert!(summary.contains("\nI/O full (stdout line 3)"));
+    assert!(!summary.contains('\r'));
+    for private in ["cat ", "total=", "avg10=", "999123", "forged"] {
+        assert!(!summary.contains(private));
+    }
+    p.edit_scratchpad(Edit::IncludeSummaries(p.scratchpad.revision.clone()));
+    *p.attachment.as_mut().unwrap().text_mut() = "[reviewed]".into();
+    // All lines from the generated block have already been staged.
+    find_in(&mut p, &ticket, "I/O full");
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[reviewed]");
+    let finder = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(finder, "999123".into()));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains("999123"));
+    assert!(!p.draft_text().contains("I/O full"));
+}
+
+#[test]
+fn summary_action_rechecks_selection_and_never_replaces_an_existing_draft() {
     let mut page = page();
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
     let a = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
     let stale = page.scratchpad.revision.clone();
     let b = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
-    page.edit_scratchpad(Edit::IncludeIntervals(stale));
+    page.edit_scratchpad(Edit::IncludeSummaries(stale));
     assert!(page.attachment.is_none());
     page.edit_scratchpad(Edit::Select(a.clone(), false));
     let ready = page.scratchpad.revision.clone();
-    page.edit_scratchpad(Edit::IncludeIntervals(ready));
+    page.edit_scratchpad(Edit::IncludeSummaries(ready));
     let staged = page.attachment.as_deref().unwrap().to_owned();
     assert!(staged.starts_with("Result 2 · Local interval · TCP"));
     assert!(!staged.contains("111"));
     page.edit_scratchpad(Edit::Select(a, true));
-    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::IncludeSummaries(page.scratchpad.revision.clone()));
     assert_eq!(page.attachment.as_deref(), Some(staged.as_str()));
     page.detach();
     let stale = page.scratchpad.revision.clone();
     page.edit_scratchpad(Edit::Expand(b.clone()));
     type_text(&mut page, &b, "Edited");
-    page.edit_scratchpad(Edit::IncludeIntervals(stale));
-    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::IncludeSummaries(stale));
+    page.edit_scratchpad(Edit::IncludeSummaries(page.scratchpad.revision.clone()));
     assert!(page.attachment.is_none());
 }
 

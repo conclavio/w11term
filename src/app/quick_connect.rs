@@ -243,8 +243,10 @@ impl TerminalApp {
         let Some(selection) = self.terminal_selection(tab, &frame) else {
             return;
         };
-        let Ok(text) = selection.text_bounded(&frame, true, MAX_ADDRESS_BYTES) else {
-            self.window_error = Some("The selected SSH address is too long".into());
+        let Some(text) = selection.visible_logical_line(&frame, MAX_ADDRESS_BYTES) else {
+            self.window_error = Some(format!(
+                "Select one fully visible SSH address of at most {MAX_ADDRESS_BYTES} bytes."
+            ));
             return;
         };
         let destination = text.trim();

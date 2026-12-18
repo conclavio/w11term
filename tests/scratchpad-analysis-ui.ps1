@@ -181,7 +181,7 @@ function Test-HealthScratchpad {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     $null = Wait-CheckBox 'Include scratchpad result 1' On
-    if (Find-Element 'Include interval summaries only' $button) {
+    if (Find-Element 'Include local summaries only' $button) {
         throw 'A single Health snapshot should not offer interval summaries'
     }
     Click 'Edit scratchpad result 1'
@@ -189,7 +189,7 @@ function Test-HealthScratchpad {
     foreach ($expected in 'SSH Health snapshot','Load average','7.25','RAM available','Swap','CPU some','14.5','Memory full','I/O full') {
         if (!$reading.Contains($expected)) { throw "Missing '$expected' in the Health snapshot" }
     }
-    if ($reading -match '0b95c6a7|health-private|127\.0\.0\.1|palette-ssh') {
+    if ($reading -match '0b95c6a7|health-private|127\.0\.0\.1|palette-ssh|private-disk|private-link|Busiest block|Highest traffic') {
         throw 'The snapshot included private host or filesystem information'
     }
     if (Find-Element 'Review scratchpad check 1 again' $button) {
@@ -212,18 +212,19 @@ function Test-HealthScratchpad {
     Invoke-ScratchpadPreset 'Select latest per check'
     $null = Wait-CheckBox 'Include scratchpad result 1' Off
     $null = Wait-Until 'only the new reading has a local interval' {
-        Find-Element 'Include interval summaries only' $button
+        Find-Element 'Include local summaries only' $button
     }
     Click 'Edit scratchpad result 2'
     $latest = Read-AnalysisField 'Scratchpad result 2'
     foreach ($expected in 'SSH Health over 5 s', 'CPU busy 50%', 'Busiest CPU 1 at 100%',
+                          'Busy 40%', 'Write 10240 B/s', 'RX 20 B/s', 'TX 20 B/s', 'RX drops 1',
                           'Swap in 0.000 pages/s', 'Swap out 20.000 pages/s', 'Major page faults 0.200 faults/s') {
         if (!$latest.Contains($expected)) { throw "Missing '$expected' in the measured interval" }
     }
     if ($latest.Contains('OOM kills')) { throw 'Missing OOM counts became a measured value' }
     Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]').Replace('Busiest CPU 1', 'Busiest CPU [masked]'))
     $null = Wait-Until 'editing retires the automatic interval excerpt' {
-        !(Find-Element 'Include interval summaries only' $button)
+        !(Find-Element 'Include local summaries only' $button)
     }
     $probes = Join-Path $peer 'health-trace'
     $sampleFile = Join-Path $peer 'health-sample'
@@ -249,6 +250,8 @@ function Test-HealthScratchpad {
     Click 'Edit scratchpad result 3'
     $timed = Read-AnalysisField 'Scratchpad result 3'
     if (!$timed.Contains('CPU busy 25%') -or !$timed.Contains('Swap out 6.000 pages/s') -or
+        !$timed.Contains('Busy 12%') -or !$timed.Contains('Write 9216 B/s') -or
+        !$timed.Contains('TX 18 B/s') -or !$timed.Contains('RX drops 3') -or
         !$timed.Contains('Major page faults 0.600 faults/s')) {
         throw 'Timed result did not use its own fresh baseline'
     }
@@ -266,6 +269,81 @@ function Test-HealthScratchpad {
     Send-Reviewed 1
     $null = Wait-Until 'the explicitly reviewed snapshot reached the fixture' {
         Find-Element 'Combined results reviewed'
+    }
+}
+
+function Test-SnapshotScratchpad {
+    $dot = ' ' + [char]0xb7 + ' '
+    $summaries = 'Include local summaries only'
+    $checks = @(
+        @{ Probe = 'free'; File = 'meminfo'; Raw = 'MemAvailable: 6144 kB'
+           Summary = "Local snapshot${dot}6.0 MiB available of 8.0 MiB (total on line 1)${dot}No swap configured (stdout line 3)" },
+        @{ Probe = 'uptime'; File = 'loadavg'; Raw = '1.25 0.50 0.20 2/50 123'
+           Summary = "Local snapshot${dot}Load averages (1, 5, 15 min)${dot}1.25, 0.50, 0.20${dot}Uptime and user count unavailable (stdout line 1)" }
+    )
+    for ($i = 0; $i -lt $checks.Count; $i++) {
+        $check = $checks[$i]
+        $path = '/proc/' + $check.File
+        if ($i -gt 0 -and !(Find-Element 'Triage samples')) { Click 'Show source report' }
+        $null = Select-NativeComboItem 'Triage samples' ($check.Probe + $dot + 'Utility missing') -Close
+        Click "Review $path alternative"
+        $null = Wait-Until "the exact $path check awaits approval" {
+            (Read-AnalysisField 'Scratchpad command') -ceq "cat $path" -and (Find-Element 'Run on SSH' $button)
+        }
+        if ([IO.File]::ReadAllLines($trace).Count -ne $i) { throw "Unexpected SSH command before approving $path" }
+        [IO.File]::WriteAllText((Join-Path $peer ('approve-' + $check.File)), '')
+        Click 'Run on SSH'
+        $n = $i + 1
+        $null = Wait-CheckBox "Include scratchpad result $n" On
+        Click "Edit scratchpad result $n"
+        $reading = Read-AnalysisField "Scratchpad result $n"
+        if (!$reading.Contains($check.Summary) -or !$reading.Contains($check.Raw) -or
+            (Find-Element 'Scratchpad results' $edit) -or (Find-Element $send $button)) {
+            throw "Expected a local summary and raw evidence for $path before provider setup"
+        }
+        Click "Edit scratchpad result $n"
+    }
+    Click $summaries
+    $expected = "Result 1$dot$($checks[0].Summary)`n`nResult 2$dot$($checks[1].Summary)"
+    $null = Wait-Until 'only the two local snapshots are staged, without commands or raw output' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $expected -and
+            !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Edit scratchpad result 1'
+    Set-Field 'Scratchpad result 1' '[private memory reading]'
+    $null = Wait-Until 'an edited reading cannot recreate its original summary' {
+        !(Find-Element $summaries $button) -and (Find-Element $include $button)
+    }
+    (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+    Click $summaries
+    $null = Wait-Until 'only the remaining unedited result is staged' {
+        (Read-AnalysisField 'Scratchpad results') -ceq "Result 2$dot$($checks[1].Summary)" -and
+            !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    (Wait-CheckBox 'Include scratchpad result 2' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    Click 'New SSH scratchpad check'
+    $pressure = "cat /proc/pressure/cpu`ncat /proc/pressure/memory`ncat /proc/pressure/io"
+    Set-Field 'Scratchpad command' ($pressure.Replace("`n", "`r"))
+    $null = Wait-Until 'all three pressure files are reviewed as one SSH check' {
+        $run = Find-Element 'Run on SSH' $button
+        $run -and $run.Current.IsEnabled -and
+            ((Read-AnalysisField 'Scratchpad command') -replace '\r\n?', "`n") -ceq $pressure
+    }
+    if ([IO.File]::ReadAllLines($trace).Count -ne 2) { throw 'Pressure check ran before SSH approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'approve-pressure'), '')
+    Click 'Run on SSH'
+    $null = Wait-CheckBox 'Include scratchpad result 3' On
+    Click $summaries
+    $null = Wait-Until 'one multiline pressure summary omits commands and raw counters' {
+        $draft = (Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n"
+        $draft.StartsWith("Result 3${dot}Local snapshot${dot}Pressure stalls (10 s, 1 min, 5 min)") -and
+            $draft.Contains("`n") -and [regex]::Matches($draft, '(?m)^Result \d+').Count -eq 1 -and
+            $draft.Contains("CPU some (stdout line 1)${dot}1.25% / 0.75% / 0.50%") -and
+            $draft.Contains('Memory full (stdout line 4)') -and $draft.Contains('I/O full (stdout line 6)') -and
+            $draft -notmatch 'total=|avg10=|\bcat\b|/proc/pressure/' -and !(Find-Element $send $button)
     }
 }
 
@@ -290,7 +368,7 @@ function Test-CounterScratchpad {
         (Find-Element '1 result') -and (Find-Element $include $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
-    $summaries = 'Include interval summaries only'
+    $summaries = 'Include local summaries only'
     Click $summaries
     $null = Wait-Until 'the summary draft omits commands and raw counters' {
         $draft = Read-AnalysisField 'Scratchpad results'
@@ -1036,6 +1114,10 @@ try {
     }
     Click 'Run triage'
     Click ('Review report with OpenRouter' + [char]0x2026)
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-snapshots'))) {
+        Test-SnapshotScratchpad
+        return
+    }
     if ([IO.File]::Exists((Join-Path $peer 'scratchpad-initial'))) {
         Test-InitialScratchpad
         return

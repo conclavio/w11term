@@ -2,14 +2,8 @@
 //! clipboard write, group broadcast or automatic Enter.
 use super::*;
 use command_reference::ManualShell;
-use w11term::{
-    diagnostic_text::{approval_multiline_text, ssh_endpoint},
-    events::{PromptToken, ShellPrompt},
-    session::ClipboardPaste,
-};
-
-type Delivery =
-    tokio::sync::oneshot::Receiver<Result<Option<w11term::session::PendingPaste>, String>>;
+pub use shell_insert::Target;
+use w11term::session::ClipboardPaste;
 
 pub enum Action {
     Review(Arc<str>),
@@ -23,15 +17,6 @@ pub enum Action {
     Prepare(Arc<()>, bool),
     Insert(Arc<()>, Arc<str>, bool),
     Cancel(Arc<()>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Target {
-    tab: TabId,
-    group: TabId,
-    pane: u64,
-    generation: u64,
-    pub(super) prompt: PromptToken,
 }
 
 pub(super) struct Draft {
@@ -165,73 +150,7 @@ pub(super) fn button(id: TabId, ctx: &ViewContext<TerminalApp>, code: Arc<str>) 
         .content("Review command")
 }
 
-const CHANGED: &str =
-    "The original SSH pane or prompt changed. Cancel and review again at a fresh shell prompt.";
-
 impl TerminalApp {
-    pub(super) fn suggestion_source(&self, pane: Option<(u64, u64)>) -> Option<(TabId, &LiveTab)> {
-        let (pane, generation) = pane?;
-        let tab = self.tab_for_pane(pane)?;
-        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
-            return None;
-        };
-        (live.session.is_direct_ssh_shell()
-            && live.session.ssh_connection_generation() == Some(generation))
-        .then_some((tab, live))
-    }
-
-    fn suggestion_target(
-        &self,
-        pane: u64,
-        generation: u64,
-    ) -> Result<(Target, String), &'static str> {
-        let (tab, live) = self
-            .suggestion_source(Some((pane, generation)))
-            .ok_or(CHANGED)?;
-        let Source::Ssh(options) = &live.source else {
-            return Err(CHANGED);
-        };
-        let group = self.tabs.group_id(tab).ok_or(CHANGED)?;
-        let frame = live.session.frames.load();
-        if frame.connection_generation != generation
-            || frame.prompt.is_some()
-            || live.session.prompts.current().is_some()
-            || live.device_busy
-            || live.browsing_sessions()
-            || self
-                .outgoing
-                .as_ref()
-                .is_some_and(|t| t.includes_group(group))
-        {
-            return Err(CHANGED);
-        }
-        if self.broadcast_typing.is_some() {
-            return Err("Turn off broadcast typing before inserting a suggested command.");
-        }
-        if live.read_only.get() {
-            return Err("The original SSH pane is read-only.");
-        }
-        if frame.alternate {
-            return Err("The original SSH pane is on the alternate screen.");
-        }
-        let Some(ShellPrompt::Ready(prompt)) = live.session.events.shell_prompt() else {
-            return Err(
-                "Return to a fresh SSH prompt with shell integration before reviewing a command.",
-            );
-        };
-        let endpoint = ssh_endpoint(&options.user, &options.host, options.port);
-        Ok((
-            Target {
-                tab,
-                group,
-                pane,
-                generation,
-                prompt,
-            },
-            format!("Pane {pane} · {}", approval_multiline_text(&endpoint)),
-        ))
-    }
-
     fn current_manual_review(&self, id: TabId) -> Option<&Draft> {
         if self.tabs.active_id() != Some(id) {
             return None;
@@ -249,7 +168,10 @@ impl TerminalApp {
         {
             return None;
         }
-        draft.check_destination(self).ok()?;
+        draft
+            .target
+            .check_destination(self, &draft.destination)
+            .ok()?;
         Some(draft)
     }
 
@@ -334,7 +256,7 @@ impl TerminalApp {
                     return;
                 }
                 page.review = None;
-                let target = self.suggestion_target(pane, generation);
+                let target = self.shell_insert_target(pane, generation);
                 let Some(page) = self.openrouter_page(id) else {
                     return;
                 };
@@ -385,7 +307,7 @@ impl TerminalApp {
                     return;
                 };
                 let target = draft.target;
-                let result = self.insert_suggestion(draft);
+                let result = self.insert_shell_line(target, &draft.destination, &text);
                 let Some(page) = self.openrouter_page(id) else {
                     return;
                 };
@@ -394,9 +316,7 @@ impl TerminalApp {
                     Ok(ack) => {
                         let (ticket, _) = page.begin("Waiting for the SSH pane…", false);
                         run(ctx, id, ticket, move |_| {
-                            let delivered = ack.blocking_recv().map_err(|_| anyhow::anyhow!("SSH input was not acknowledged. Check the original pane before trying again."))?
-                                .map_err(anyhow::Error::msg)?;
-                            anyhow::ensure!(delivered.is_none(), "SSH insertion was not confirmed");
+                            shell_insert::delivered(ack)?;
                             Ok(Outcome::Inserted(target, prepare))
                         });
                     }
@@ -404,27 +324,6 @@ impl TerminalApp {
             }
             _ => (),
         }
-    }
-
-    fn insert_suggestion(&self, draft: Draft) -> Result<Delivery, &'static str> {
-        let target = draft.target;
-        draft.check_destination(self)?;
-        if !self.paste_window_is_foreground() {
-            return Err(CHANGED);
-        }
-        let Page::Terminal(live) = &self.tabs.get(target.tab).ok_or(CHANGED)?.page else {
-            return Err(CHANGED);
-        };
-        let (reply, ack) = tokio::sync::oneshot::channel();
-        let request = ClipboardPaste::InsertReviewed {
-            text: draft.line.text.to_string(),
-            prompt: target.prompt,
-        };
-        live.session
-            .input
-            .send(Command::ClipboardPaste(request, reply))
-            .map_err(|_| CHANGED)?;
-        Ok(ack)
     }
 
     /// The user opted in for this insertion only. Never switch tabs from a
@@ -458,29 +357,6 @@ impl TerminalApp {
             );
         }
     }
-
-    pub(super) fn show_inserted_command(
-        &mut self,
-        id: TabId,
-        target: Target,
-        ctx: &ComponentContext<Self>,
-    ) {
-        // Do not switch the user back after they have navigated away.
-        if self.tabs.active_id() == Some(id)
-            && self.can_open_window_dialog()
-            && self.picker.is_none()
-            && self.switcher.is_none()
-            && self.paste_window_is_foreground()
-            && self.tabs.group_id(target.tab) == Some(target.group)
-            && self
-                .suggestion_source(Some((target.pane, target.generation)))
-                .is_some_and(|(tab, _)| tab == target.tab)
-        {
-            self.tabs.select(target.tab);
-            self.sync_selection(ctx);
-            self.activate(ctx);
-        }
-    }
 }
 
 impl PageState {
@@ -494,26 +370,15 @@ impl PageState {
 }
 
 impl Draft {
-    fn check_destination(&self, app: &TerminalApp) -> Result<(), &'static str> {
-        let (target, destination) =
-            app.suggestion_target(self.target.pane, self.target.generation)?;
-        if target != self.target || destination != self.destination {
-            return Err(CHANGED);
-        }
-        Ok(())
-    }
-
     pub(super) fn view(
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
-        let mut issue = self.check_destination(app).err();
+        let mut issue = self.target.check_destination(app, &self.destination).err();
         if !ClipboardPaste::reviewable_line(&self.line.text) {
-            issue = Some(
-                "Use one line of up to 4096 bytes without hidden formatting or control characters.",
-            );
+            issue = Some(shell_insert::INVALID_LINE);
         }
         let undo = if self.line.previous.is_some() {
             let ticket = self.line.ticket.clone();

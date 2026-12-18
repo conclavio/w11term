@@ -42,6 +42,36 @@ pub(super) fn interval_label(interval: ActivityInterval) -> String {
     if let Some(kills) = interval.oom_kills {
         let _ = write!(line, " · OOM kills {kills}");
     }
+    if let Some(disk) = interval.disk {
+        let usage = disk.usage;
+        let _ = write!(
+            line,
+            " · Busiest block device over {} s · Busy {}% · Read {} B/s · Write {} B/s",
+            disk.elapsed.as_secs_f64(),
+            usage.busy_percent,
+            usage.read_bytes_per_second,
+            usage.write_bytes_per_second,
+        );
+        if usage.timing.has_values() {
+            let _ = write!(line, " · {}", usage.timing.summary());
+        }
+    }
+    if let Some(link) = interval.network {
+        let _ = write!(
+            line,
+            " · Highest traffic interface over {} s · RX {} B/s · TX {} B/s",
+            link.elapsed.as_secs_f64(),
+            link.rx_bytes_per_second,
+            link.tx_bytes_per_second,
+        );
+        if let Some(p) = link.problems {
+            let _ = write!(
+                line,
+                " · RX errors {} · RX drops {} · TX errors {} · TX drops {}",
+                p.receive_errors, p.receive_drops, p.transmit_errors, p.transmit_drops,
+            );
+        }
+    }
     line
 }
 
@@ -327,11 +357,49 @@ mod tests {
                 ..Default::default()
             },
             oom_kills: Some(2),
+            disk: None,
+            network: None,
         });
         assert_eq!(
             text,
             "Local interval · SSH Health over 5.25 s · CPU busy 25% · Busiest CPU 7 at 100% · Swap out 0.000 pages/s · OOM kills 2"
         );
+    }
+
+    #[test]
+    fn device_activity_labels_use_their_own_windows_and_skip_unknown_counters() {
+        use w11term::ssh::health::{BlockIoTiming, BlockIoUsage, DiskActivity, InterfaceActivity};
+        let text = interval_label(ActivityInterval {
+            elapsed: std::time::Duration::from_secs(5),
+            cpu: None,
+            busiest: None,
+            memory: Default::default(),
+            oom_kills: None,
+            disk: Some(DiskActivity {
+                elapsed: std::time::Duration::from_secs(4),
+                usage: BlockIoUsage {
+                    busy_percent: 80,
+                    read_bytes_per_second: 0,
+                    write_bytes_per_second: 7500,
+                    timing: BlockIoTiming {
+                        write_wait_micros: Some(3456),
+                        ..Default::default()
+                    },
+                },
+            }),
+            network: Some(InterfaceActivity {
+                elapsed: std::time::Duration::from_millis(5050),
+                rx_bytes_per_second: 0,
+                tx_bytes_per_second: 12,
+                problems: None,
+            }),
+        });
+        assert!(
+            text.contains("Busiest block device over 4 s · Busy 80% · Read 0 B/s · Write 7500 B/s")
+        );
+        assert!(text.contains("Write wait 3.456 ms"));
+        assert!(text.contains("Highest traffic interface over 5.05 s · RX 0 B/s · TX 12 B/s"));
+        assert!(!text.contains("drops"));
     }
 
     #[test]

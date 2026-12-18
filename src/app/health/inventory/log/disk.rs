@@ -45,15 +45,27 @@ pub(super) struct ResolvedEntry {
 }
 
 impl Snapshot {
-    pub(super) fn build(file: File, cancel: &mut oneshot::Receiver<()>) -> Result<Self> {
+    pub(super) fn build(
+        file: File,
+        cancel: &mut oneshot::Receiver<()>,
+        event: Option<DateTime<Utc>>,
+    ) -> Result<(Self, Option<usize>)> {
         let mut check = || match cancel.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => Ok(()),
             _ => bail!("SSH log range was canceled"),
         };
-        let index = Index::build_log_range(Arc::new(file), 0, &mut check)?;
-        let snapshot = Self::prepare(index, None, &TransferCancel::default())?;
+        let mut nearest = event.map(time_lookup::NearestEntry::new);
+        let index = Index::build_log_range(Arc::new(file), 0, |bytes| {
+            check()?;
+            if let Some(nearest) = &mut nearest {
+                nearest.push(bytes);
+            }
+            Ok(())
+        })?;
+        let entry = nearest.and_then(time_lookup::NearestEntry::finish);
+        let snapshot = Self::prepare(index, entry, &TransferCancel::default())?;
         check()?;
-        Ok(snapshot)
+        Ok((snapshot, entry))
     }
 
     pub(super) fn reopen(
@@ -123,20 +135,24 @@ impl Snapshot {
     }
 
     pub(super) fn from_sftp(
-        capture: &crate::app::file_drawer::log_document::ReviewCapture,
+        index: &Arc<Mutex<Index>>,
+        stats: crate::app::log_index::Stats,
+        page: &crate::app::log_index::Page,
+        focus: Option<usize>,
     ) -> Self {
         // Fit the 48-row SFTP page into the 32-row sidebar. Keep all visible
         // neighbors of the highlighted line, even at either page boundary.
-        let page = &capture.page;
-        let offset = capture.number.get() - 1 - page.first;
-        let start = offset
-            .saturating_sub(MATCH_CONTEXT)
-            .min(page.lines.len().saturating_sub(PAGE_LINES));
+        let last = page.lines.len().saturating_sub(PAGE_LINES);
+        let start = match focus {
+            Some(line) => (line - page.first).saturating_sub(MATCH_CONTEXT).min(last),
+            None if page.first + page.lines.len() == stats.lines => last,
+            None => 0,
+        };
         let end = (start + PAGE_LINES).min(page.lines.len());
         Self {
-            index: capture.index.clone(),
-            len: capture.stats.lines,
-            long_lines: capture.stats.long_lines,
+            index: index.clone(),
+            len: stats.lines,
+            long_lines: stats.long_lines,
             initial: Page {
                 first: page.first + start,
                 lines: page.lines[start..end].into(),
@@ -150,6 +166,28 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         read_page(&index, first, cancel)
+    }
+
+    // Explicit inspection and copy share a larger limit than previews.
+    // Never present a truncated prefix as the full line.
+    pub(super) fn full_line(&self, line: usize, cancel: &TransferCancel) -> Result<String> {
+        ensure!(line < self.len, "The log entry is unavailable");
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        let mut entry = None;
+        index.visit_lines(
+            line..line + 1,
+            w11term::clipboard::MAX_TEXT,
+            cancel,
+            |_, bytes, clipped| {
+                ensure!(!clipped, "The log entry exceeds 1 MiB");
+                entry = Some(log_line(bytes).into_owned());
+                Ok(())
+            },
+        )?;
+        entry.context("The log entry is unavailable")
     }
 
     pub(super) fn visit_lines(
@@ -206,11 +244,15 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         let mut lines = MatchLines::new(self.len);
+        let mut anchors = Vec::new();
         let mut gaps = Gaps::tracker();
         index.visit_lines(0..self.len, LINE_LIMIT, cancel, |line, bytes, clipped| {
             if clipped {
                 gaps.interrupt();
             } else if pattern.is_match(&timestamps.for_line(&log_line(bytes))) {
+                if lines.len().is_multiple_of(MATCH_STRIDE) {
+                    anchors.push(line);
+                }
                 lines.insert(line);
                 gaps.record(line + 1, bytes);
             }
@@ -218,6 +260,7 @@ impl Snapshot {
         })?;
         Ok(Matches {
             lines,
+            anchors,
             pattern,
             gaps: Gaps::finish(gaps, |_| 0),
         })
@@ -363,10 +406,45 @@ impl Snapshot {
     }
 }
 
+// Collect ranks during the initial scan so a detached reader can share
+// this index and seek by match number without rebuilding it on the UI thread.
+pub(super) const MATCH_STRIDE: usize = 1024;
+
 pub struct Matches {
     pub(super) lines: MatchLines,
+    anchors: Vec<usize>,
     pub(super) pattern: Regex,
     pub(super) gaps: Arc<Gaps>,
+}
+
+impl Matches {
+    pub(super) fn rank_of(&self, line: usize) -> Option<usize> {
+        if !self.lines.contains(line) {
+            return None;
+        }
+        let anchor = self
+            .anchors
+            .partition_point(|&start| start <= line)
+            .checked_sub(1)?;
+        let mut current = self.anchors[anchor];
+        let mut rank = anchor * MATCH_STRIDE;
+        while current < line {
+            current = self.lines.adjacent(current, true)?;
+            rank += 1;
+        }
+        Some(rank)
+    }
+
+    pub(super) fn line_at(&self, rank: usize) -> Option<usize> {
+        if rank >= self.lines.len() {
+            return None;
+        }
+        let mut line = self.anchors[rank / MATCH_STRIDE];
+        for _ in 0..rank % MATCH_STRIDE {
+            line = self.lines.adjacent(line, true)?;
+        }
+        Some(line)
+    }
 }
 
 fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Page> {
@@ -414,7 +492,8 @@ mod tests {
         }
         assert!(expected.len() > 1024 * 1024);
         let (_complete, mut canceled) = oneshot::channel();
-        let snapshot = Snapshot::build(file, &mut canceled)?;
+        let (snapshot, entry) = Snapshot::build(file, &mut canceled, None)?;
+        assert_eq!(entry, None);
         assert_eq!(snapshot.len, LINES);
         assert_eq!(snapshot.initial.first, LINES - PAGE_LINES);
         assert_eq!(snapshot.initial.lines.last().unwrap(), "WARNING keep 雪");

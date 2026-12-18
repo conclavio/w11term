@@ -15,7 +15,7 @@ mod docker;
 mod follow;
 pub mod group;
 mod interval;
-pub use interval::{ActivityCounters, ActivityInterval};
+pub use interval::{ActivityCounters, ActivityInterval, DiskActivity, InterfaceActivity};
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
@@ -28,7 +28,7 @@ pub use block_io::{
     MAX_DEVICES as MAX_BLOCK_DEVICES,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
-pub use disk::{RemotePath, Usage as DiskUsage};
+pub use disk::{FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
     ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,
@@ -66,7 +66,9 @@ pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
-pub use processes::{Process, ProcessSample, ProcessScope, Processes, StorageRates};
+pub use processes::{
+    Process, ProcessBaseline, ProcessSample, ProcessScope, Processes, StorageRates,
+};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
 };

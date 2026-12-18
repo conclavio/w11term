@@ -705,6 +705,16 @@ struct ApplicationTitle {
     caption: String,
 }
 
+/// Use one blank per concealed cell for visible-text consumers. This keeps
+/// grapheme boundaries and separates the visible words on either side.
+pub fn visible_cell_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
+    if cell.attrs().invisible() {
+        " "
+    } else {
+        cell.str()
+    }
+}
+
 impl Snapshot {
     pub fn has_command(&self, link: crate::events::CommandLink) -> bool {
         self.command_for_link(link).is_some()
@@ -773,11 +783,7 @@ impl Snapshot {
                 .visible_cells()
                 .take_while(|cell| cell.cell_index() < self.cols)
             {
-                let value = if cell.attrs().invisible() {
-                    " "
-                } else {
-                    cell.str()
-                };
+                let value = visible_cell_text(&cell);
                 let value = if text.is_empty() {
                     value.trim_start()
                 } else {

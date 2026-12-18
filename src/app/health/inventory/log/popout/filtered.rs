@@ -1,21 +1,22 @@
 use super::*;
-use crate::app::log_index::MatchLines;
 use anyhow::{Context, Result, ensure};
-
-// One line number per 1,024 matches lets the reader jump to an arbitrary
-// result page without walking all earlier matches or storing their text.
-const STRIDE: usize = 1024;
 
 pub(super) struct Filtered {
     // History only records a validated search, even if the current draft failed.
     pub(super) query: Query,
-    hits: MatchLines,
-    anchors: Vec<usize>,
-    pattern: regex::Regex,
+    hits: SearchHits,
     timestamps: TimestampFormat,
 }
 
 impl Filtered {
+    pub(super) fn new(query: Query, hits: SearchHits, timestamps: TimestampFormat) -> Self {
+        Self {
+            query,
+            hits,
+            timestamps,
+        }
+    }
+
     pub(super) fn search(
         lines: &Lines,
         query: &Query,
@@ -23,60 +24,35 @@ impl Filtered {
         cancel: &TransferCancel,
     ) -> Result<Self> {
         ensure!(!cancel.is_cancelled(), "Log search cancelled");
-        let (hits, pattern) = match lines {
-            Lines::Indexed(snapshot) => {
-                let matches = snapshot.find(query, timestamps, cancel)?;
-                (matches.lines, matches.pattern)
-            }
-            Lines::InMemory(rows) => {
-                let pattern = query.compile().context("Invalid log search")?;
-                let mut hits = MatchLines::new(rows.len());
-                for (line, text) in rows.iter().enumerate() {
-                    ensure!(!cancel.is_cancelled(), "Log search cancelled");
-                    if pattern.is_match(&timestamps.for_line(text)) {
-                        hits.insert(line);
-                    }
-                }
-                (hits, pattern)
-            }
-        };
-        let mut anchors = Vec::with_capacity(hits.len().div_ceil(STRIDE));
-        for line in
-            std::iter::successors(hits.first(), |&line| hits.adjacent(line, true)).step_by(STRIDE)
-        {
-            ensure!(!cancel.is_cancelled(), "Log search cancelled");
-            anchors.push(line);
-        }
+        let hits = lines.find(query, timestamps, cancel)?;
         ensure!(!cancel.is_cancelled(), "Log search cancelled");
-        Ok(Self {
-            query: query.clone(),
-            hits,
-            anchors,
-            pattern,
-            timestamps,
-        })
+        Ok(Self::new(query.clone(), hits, timestamps))
     }
 
     pub(super) fn len(&self) -> usize {
         self.hits.len()
     }
 
+    pub(super) fn gaps(&self) -> &crate::app::log_results::Gaps {
+        self.hits.gaps()
+    }
+
     /// Resolve a zero-based match rank in the retained snapshot. Even for the
     /// last result, walk fewer than one stride from its nearest anchor.
     pub(super) fn line_at(&self, rank: usize) -> Option<usize> {
-        if rank >= self.len() {
-            return None;
+        match &self.hits {
+            SearchHits::InMemory(hits) => hits.rows.get(rank).map(|hit| hit.line),
+            SearchHits::Indexed(hits) => hits.line_at(rank),
         }
-        let mut line = self.anchors[rank / STRIDE];
-        for _ in 0..rank % STRIDE {
-            line = self.hits.adjacent(line, true)?;
-        }
-        Some(line)
     }
 
-    /// Resolve the first match on the worker, before clipping changes anchors.
+    /// Resolve the first match before clipping changes anchors.
     pub(super) fn match_range(&self, displayed: &str) -> Option<std::ops::Range<usize>> {
-        self.pattern.find(displayed).map(|hit| hit.range())
+        let pattern = match &self.hits {
+            SearchHits::InMemory(hits) => &hits.pattern,
+            SearchHits::Indexed(hits) => &hits.pattern,
+        };
+        pattern.find(displayed).map(|hit| hit.range())
     }
 
     /// The caller pages by match rank. Each returned line number remains
@@ -92,23 +68,40 @@ impl Filtered {
             return Ok(Vec::new());
         }
         let count = PAGE.min(self.len() - first);
-        let cursors =
-            std::iter::successors(self.line_at(first), |&line| self.hits.adjacent(line, true))
-                .take(count)
-                .enumerate()
-                .map(|(i, line)| results::Cursor {
-                    index: first + i,
-                    line,
-                    byte: 0,
-                });
         let mut rows = Vec::with_capacity(count);
-        let mut show = |cursor: results::Cursor, line: &str| -> Result<()> {
-            ensure!(!cancel.is_cancelled(), "Log search cancelled");
-            let text = self.timestamps.for_line(line);
+        self.visit(lines, first, count, cancel, |cursor, text| {
             let hit = self
                 .match_range(&text)
                 .context("The matching log line is unavailable")?;
             rows.push(Row::new(cursor.line, text, Some(hit)));
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    /// Walk the existing hit index in source order. The visitor receives each
+    /// complete matching line with its chosen clock, before preview clipping.
+    pub(super) fn visit(
+        &self,
+        lines: &Lines,
+        first: usize,
+        count: usize,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(results::Cursor, std::borrow::Cow<'_, str>) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!cancel.is_cancelled(), "Log search cancelled");
+        let start = self.line_at(first).map(|line| results::Cursor {
+            index: first,
+            line,
+            byte: 0,
+        });
+        let cursors =
+            std::iter::successors(start, |&cursor| self.hits.adjacent(cursor, true)).take(count);
+        let mut visited = 0;
+        let mut show = |cursor: results::Cursor, line: &str| -> Result<()> {
+            ensure!(!cancel.is_cancelled(), "Log search cancelled");
+            visit(cursor, self.timestamps.for_line(line))?;
+            visited += 1;
             Ok(())
         };
         match lines {
@@ -122,17 +115,16 @@ impl Filtered {
                 }
             }
         }
-        ensure!(
-            rows.len() == count,
-            "The matching log lines are unavailable"
-        );
-        Ok(rows)
+        ensure!(visited == count, "The matching log lines are unavailable");
+        ensure!(!cancel.is_cancelled(), "Log search cancelled");
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use disk::MATCH_STRIDE as STRIDE;
     use std::io::Write as _;
 
     fn sources(text: &str) -> Result<[Lines; 2]> {
@@ -226,6 +218,7 @@ mod tests {
                 search(&displayed)?.page(&lines, 0, &cancel)?,
                 vec![Row {
                     line: 0,
+                    time: timing::stamp(&displayed),
                     text: displayed.to_string(),
                     highlight: Some(0..displayed.len())
                 }]

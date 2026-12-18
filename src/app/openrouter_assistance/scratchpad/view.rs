@@ -189,7 +189,7 @@ impl PageState {
                     }))
                     .content(FontIcon::new().glyph("\u{e9d9}"))
                     .tooltip_with(title_tools::below(format!(
-                        "Collect SSH Health from pane {} · Load, RAM, swap and pressure. Collect twice within 30 seconds for CPU and paging activity.", source.0
+                        "Collect SSH Health from pane {} · Load, RAM, swap and pressure. Collect twice within 30 seconds for CPU, paging, disk and network activity.", source.0
                     ))),
                 title_tools::button("Collect shell output")
                     .is_enabled(idle && !self.redaction_pending())
@@ -425,7 +425,7 @@ impl PageState {
                                 }))
                                 .content("Measure 5 s")
                                 .tooltip_with(title_tools::below(
-                                    "Collect two fresh SSH Health readings five seconds apart into one new result.",
+                                    "Measure CPU, paging, disk and network activity over five seconds using two fresh SSH Health readings.",
                                 ))
                         } else {
                             View::empty()
@@ -593,7 +593,7 @@ impl PageState {
                         ctx.callback(move |_| event(id, Edit::Include(version.clone(), excerpt))),
                     )
                     .content(label);
-                let buttons = if pad.results.intervals(self.input_limit.bytes()).is_some() {
+                let buttons = if pad.results.summaries(self.input_limit.bytes()).is_some() {
                     let revision = pad.revision.clone();
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -601,14 +601,14 @@ impl PageState {
                         .children((
                             include,
                             Button::new()
-                                .automation_name("Include interval summaries only")
+                                .automation_name("Include local summaries only")
                                 .is_enabled(idle)
                                 .on_click(ctx.callback(move |_| {
-                                    event(id, Edit::IncludeIntervals(revision.clone()))
+                                    event(id, Edit::IncludeSummaries(revision.clone()))
                                 }))
                                 .content("Summaries only")
                                 .tooltip_with(title_tools::below(
-                                    "Stage the selected interval summaries for review. Keep commands and raw counters local.",
+                                    "Stage the selected local summaries for review. Keep commands and raw output local.",
                                 )),
                         ))
                 } else {

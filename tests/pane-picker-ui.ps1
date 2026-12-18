@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--workspace', 'picker') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 
 function Assert-Input([int]$Pane, [string]$Marker, [int[]]$OtherPanes) {
@@ -19,7 +20,7 @@ function Assert-Input([int]$Pane, [string]$Marker, [int[]]$OtherPanes) {
     }
 }
 
-function Wait-Preview([string]$Profile, [string]$Text) {
+function Wait-Preview([string]$Profile, [string]$Text, [string]$Concealed) {
     $null = Wait-Until "preview of $Profile containing '$Text'" {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $textNodes = [System.Windows.Automation.PropertyCondition]::new(
@@ -27,7 +28,10 @@ function Wait-Preview([string]$Profile, [string]$Text) {
             [System.Windows.Automation.ControlType]::Text)
         foreach ($node in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textNodes)) {
             $name = $node.Current.Name
-            if ($name.StartsWith('Preview of ') -and $name.Contains($Profile) -and $name.Contains($Text)) { return $true }
+            if ($name.StartsWith('Preview of ') -and $name.Contains($Profile) -and $name.Contains($Text)) {
+                if ($Concealed -and $name.Contains($Concealed)) { throw 'The preview exposed concealed text' }
+                return $true
+            }
         }
     }
 }
@@ -76,7 +80,7 @@ try {
     $burst = ([string][char]7) * 19
     $notice = [Text.Encoding]::UTF8.GetBytes("$burst$([char]27)]9;compile finished$([char]27)\")
     $null = Control @('send-text','--pane',"$right",'--no-paste','--base64',[Convert]::ToBase64String($notice))
-    $inbox = Wait-Until 'two unread alerts from background dev2' { Find-Element 'Attention inbox, 2 unread' }
+    $inbox = Wait-Until 'two unread alerts from background dev2' { Find-Element 'Attention inbox, 2 unread' $button }
     Wait-Focus $left
     Assert-Input $left 'before-inbox' @($right,$local)
     Invoke-Button $inbox
@@ -88,25 +92,23 @@ try {
     if ($bells.lost -or @($bells.events).Count -ne 19) {
         throw 'The control journal must preserve every bell that was grouped in the inbox'
     }
-    Invoke-Button (Wait-Until 'unread background message' { Find-Element "Unread $dot $row compile finished" })
+    Invoke-Button (Wait-Until 'unread background message' { Find-Element "Unread $dot $row compile finished" $button })
     Wait-Focus $right
     Assert-Input $right 'after-inbox' @($left,$local)
-    Invoke-Button (Wait-Until 'one remaining unread alert' { Find-Element 'Attention inbox, 1 unread' })
+    Invoke-Button (Wait-Until 'one remaining unread alert' { Find-Element 'Attention inbox, 1 unread' $button })
     $null = Wait-Until 'the visited row to be read' { Find-Element "Read $dot $row compile finished" }
-    Invoke-Button (Wait-Until 'mark all read action' { Find-Element 'Mark all read' })
+    Invoke-Button (Wait-Until 'mark all read action' { Find-Element 'Mark all read' $button })
     $null = Wait-Until 'the bell to be read' { Find-Element "Read $dot $row $burstLabel" }
-    Invoke-Button (Wait-Until 'clear inbox action' { Find-Element 'Clear inbox' })
+    Invoke-Button (Wait-Until 'clear inbox action' { Find-Element 'Clear inbox' $button })
     $null = Wait-Until 'empty inbox' { Find-Element 'No bells or notifications' }
     $finished = [Text.Encoding]::UTF8.GetBytes("$([char]27)]9;build complete$([char]27)\")
     $null = Control @('send-text','--pane',"$left",'--no-paste','--base64',[Convert]::ToBase64String($finished))
     Invoke-Button (Wait-Until 'new notification while inbox is open' {
-        Find-Element "Unread $dot dev1 $dot Pane $left $dot build complete"
+        Find-Element "Unread $dot dev1 $dot Pane $left $dot build complete" $button
     })
     Wait-Focus $left
 
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-    Expand-TabCategory 'Terminal'
-    Invoke-Button (Wait-Until 'inspector menu item' { Find-Element 'Terminal inspector: Off' })
+    Invoke-TabMenuAction 'Terminal inspector: Off' -Submenu 'Terminal'
     $null = Wait-Until 'initial primary screen' { Find-Element 'Screen   Primary' }
     $paste = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)[?2004h"))
     $null = Control @('send-text','--pane',"$left",'--no-paste','--base64',$paste)
@@ -136,13 +138,17 @@ try {
     Wait-Focus $left
     $null = Control @('send-text','--pane',"$right",'--no-paste','-live')
     Wait-Preview 'dev2' 'hidden-marker-live'
+    $masked = [Text.Encoding]::ASCII.GetBytes("`r`n$([char]27)[8msecret$([char]27)[28mvisible-suffix")
+    $null = Control @('send-text','--pane',"$right",'--no-paste','--base64',[Convert]::ToBase64String($masked))
+    Wait-Preview 'dev2' 'visible-suffix' 'secret'
     $grid = Control @('get-text','--pane',"$right")
     if ($grid.cols -ne $original.cols -or $grid.rows -ne $original.rows) { throw 'Preview resized the hidden pane' }
-    $field = Find-Element 'Find pane'
+    $field = Wait-PickerEditor 'Find pane' 'live preview'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('dev')
     Wait-Preview 'dev1' 'source-marker'
     Press-Key 40
     Wait-Preview 'dev2' 'hidden-marker-live'
+    Wait-Preview 'dev2' 'visible-suffix' 'secret'
     Press-Key 27
     $null = Wait-Until 'preview dismissal' { -not (Find-Element 'Find pane') }
     Wait-Focus $left
@@ -170,11 +176,13 @@ try {
     Press-Key 13
     Wait-Focus $left
     $null = Wait-Until 'inspector returns to original pane modes' { Find-Element 'Bracketed paste   On' }
-    Invoke-Button (Wait-Until 'close inspector' { Find-Element 'Close terminal inspector' })
+    Invoke-Button (Wait-Until 'close inspector' { Find-Element 'Close terminal inspector' $button })
     $null = Wait-Until 'inspector dismissal' { -not (Find-Element 'Close terminal inspector') }
     Picker-Query 'navigator@127.0.0.1'
     Press-Key 13
     Wait-Focus $right
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

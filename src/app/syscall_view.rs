@@ -42,6 +42,7 @@ pub(super) struct PageState {
     status: Option<String>,
     query: String,
     filter: Filter,
+    applied_filter: (Filter, String),
     group_page: usize,
     raw_page: usize,
     selected: Option<usize>,
@@ -119,6 +120,7 @@ impl TerminalApp {
                     && page.finish(&ticket)
                 {
                     page.visible = visible;
+                    page.applied_filter = (page.filter, page.query.clone());
                     page.reset_position();
                 }
             }
@@ -355,15 +357,12 @@ impl PageState {
         self.capture.activity.as_ref()
     }
 
-    pub(super) fn capture_open(&self) -> bool {
-        self.capture.open
-    }
-
     fn load(&mut self, trace: Arc<Trace>) {
         self.visible = (0..trace.groups().len()).collect();
         self.loaded = Some(trace);
         self.query.clear();
         self.filter = Filter::default();
+        self.applied_filter = Default::default();
         self.descriptors = Default::default();
         self.timing = Default::default();
         self.comparison = Default::default();
@@ -417,7 +416,7 @@ impl PageState {
     pub(super) fn view(
         &self,
         id: TabId,
-        targets: Vec<capture::Candidate>,
+        app: &TerminalApp,
         attachment: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -476,7 +475,7 @@ impl PageState {
             ));
         }
         if self.capture.open {
-            return self.capture.view(id, targets, header, idle, ctx);
+            return self.capture.view(id, app, header, idle, ctx);
         }
         header.push(KeyedView::new(
             "syscall-capture",
@@ -746,12 +745,21 @@ fn append_raw(text: &mut String, trace: &Trace, raw: Raw) {
     text.push_str("\n\n");
 }
 
+fn actor_label(trace: &Trace, pid: Option<u32>) -> String {
+    let Some(pid) = pid else {
+        return "PID unknown".into();
+    };
+    if let Some(thread) = trace.captured_thread().filter(|t| t.tid == pid) {
+        format!("PID {} · TID {pid}", thread.pid)
+    } else {
+        format!("PID {pid}")
+    }
+}
+
 fn group_label(trace: &Trace, index: usize) -> String {
     let group = &trace.groups()[index];
     let event = &trace.events()[group.range.start];
-    let pid = event
-        .pid
-        .map_or_else(|| "PID unknown".into(), |pid| format!("PID {pid}"));
+    let pid = actor_label(trace, event.pid);
     let mut label = format!("{pid} · {}", event.name);
     if !event.resource.is_empty() {
         let shortened: String = event.resource.chars().take(150).collect();

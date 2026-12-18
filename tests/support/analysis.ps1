@@ -54,37 +54,5 @@ function Set-MaskedKey([string]$Name = 'OpenRouter API key', [string]$Key = $pro
 }
 
 function Wait-AnalysisWindow {
-    $window = Wait-InputWindow
-    # The HWND title can be set before WinUI finishes its first layout. Wait
-    # for the live toolbar instead of forcing a minimize during activation.
-    if ([FixtureMessages]::IsIconic($window)) {
-        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
-    }
-    $null = Wait-Until 'OpenRouter fixture toolbar to finish loading' {
-        Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
-    }
-    if (![FixtureMessages]::HasForegroundInput($window)) {
-        $null = [FixtureMessages]::SetForegroundWindow($window)
-    }
-    $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        if ([FixtureMessages]::IsIconic($window)) { return $false }
-        if ([FixtureMessages]::HasForegroundInput($window)) { return $true }
-        # Windows can decline background activation. Focus a real UIA child
-        # in this fixture, re-resolving it if startup remounts the toolbar.
-        try {
-            $control = Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
-            if ($control -and $control.Current.IsEnabled) { $control.SetFocus() }
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-            return $false
-        }
-        if ([FixtureMessages]::HasForegroundInput($window)) { return $true }
-        # A private test desktop can have no system foreground window. The
-        # fixture posts to its own HWND, so verify this input queue directly.
-        if ([FixtureMessages]::GetForegroundWindow() -eq [IntPtr]::Zero) {
-            $focused = [FixtureMessages]::FocusedWindow($window, $app.Id)
-            return $focused -ne [IntPtr]::Zero -and [FixtureMessages]::WindowRoot($focused) -eq $window
-        }
-        $false
-    }
-    return $window
+    Wait-InteractiveFixtureWindow
 }

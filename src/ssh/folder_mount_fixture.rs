@@ -237,6 +237,8 @@ fn options() -> Result<SshOptions> {
         host_key_alias: None,
         proxy_jump: vec![],
         local_forwards: vec![],
+        command_notifications: Default::default(),
+        long_command_seconds: Default::default(),
         scrollback_lines: Default::default(),
         color_scheme: Default::default(),
         connect_timeout_seconds: None,

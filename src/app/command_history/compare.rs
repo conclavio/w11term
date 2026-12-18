@@ -127,7 +127,11 @@ impl TerminalApp {
         &self,
         capture: OutputCapture,
     ) -> Option<Arc<CompletedCommand>> {
-        self.history_frame(capture.pane)?
+        self.review_history_frame(capture.pane)
+            .or_else(|| {
+                self.sibling_capture_source(capture)
+                    .map(|source| source.frame)
+            })?
             .command_for_link(capture.link)
             .filter(|command| command.output.is_ok())
             .cloned()
@@ -138,17 +142,22 @@ impl TerminalApp {
         capture: OutputCapture,
         entry: &CompletedCommand,
     ) -> String {
-        let label = self
+        let origin = self
             .tab_for_pane(capture.pane)
             .and_then(|id| self.tabs.get(id))
             .map(|tab| {
-                tab.pane_name()
-                    .map_or(tab.label.as_str(), |title| title.as_str())
+                let label = tab
+                    .pane_name()
+                    .map_or(tab.label.as_str(), |title| title.as_str());
+                format!("{label} · Pane {}", capture.pane)
             })
-            .unwrap_or_default();
+            .or_else(|| {
+                self.sibling_capture_source(capture)
+                    .map(|source| source.origin)
+            })
+            .unwrap_or_else(|| format!("Pane {}", capture.pane));
         format!(
-            "{label} · Pane {} · Capture {} · {} · {}",
-            capture.pane,
+            "{origin} · Capture {} · {} · {}",
             capture.link.id,
             command_status(entry),
             command_name(entry),
@@ -191,7 +200,7 @@ impl TerminalApp {
                 expected,
                 successful,
             } if history.shows_command(pane, link) => {
-                let Some(frame) = self.history_frame(pane) else {
+                let Some(frame) = self.review_history_frame(pane) else {
                     return;
                 };
                 let Some(previous) = frame

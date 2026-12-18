@@ -2931,13 +2931,34 @@ pub fn set_property(
                 for inline in &paragraph.inlines {
                     match inline {
                         crate::RichTextInline::Run(value) => append_run(&inlines, value)?,
-                        crate::RichTextInline::Hyperlink(value) => {
-                            let text = crate::RichTextRun::plain(&value.text);
-                            let hyperlink = Uri::CreateUri(&value.uri).and_then(|uri| {
-                                let hyperlink = Hyperlink::new()?;
-                                hyperlink.SetNavigateUri(&uri)?;
-                                Ok(hyperlink)
-                            });
+                        crate::RichTextInline::Hyperlink(_)
+                        | crate::RichTextInline::Action { .. } => {
+                            let (label, hyperlink) = match inline {
+                                crate::RichTextInline::Hyperlink(link) => {
+                                    let result = Uri::CreateUri(&link.uri).and_then(|uri| {
+                                        let hyperlink = Hyperlink::new()?;
+                                        hyperlink.SetNavigateUri(&uri)?;
+                                        Ok(hyperlink)
+                                    });
+                                    (&link.text, result)
+                                }
+                                crate::RichTextInline::Action { text, id } => {
+                                    let Some(callback) = value.on_action.clone() else {
+                                        append_run(&inlines, &crate::RichTextRun::plain(text))?;
+                                        continue;
+                                    };
+                                    let id = *id;
+                                    let result = Hyperlink::new().and_then(|hyperlink| {
+                                        hyperlink.on_click(move |_, _| {
+                                            let _ = callback.call(id);
+                                        })?;
+                                        Ok(hyperlink)
+                                    });
+                                    (text, result)
+                                }
+                                _ => unreachable!(),
+                            };
+                            let text = crate::RichTextRun::plain(label);
                             let Ok(hyperlink) = hyperlink else {
                                 append_run(&inlines, &text)?;
                                 continue;

@@ -490,7 +490,9 @@ impl TerminalApp {
                     && let Some(report) = self.health.recording.completed(&ticket)
                 {
                     match report {
-                        Completed::Health(report) => self.open_recorded_health_history(report, ctx),
+                        Completed::Health(report) => {
+                            self.open_recorded_health_history(report, None, ctx)
+                        }
                         Completed::Storage(report) => {
                             self.health.saved = Some(saved::ViewState::ProcessStorageHistory(
                                 process_storage_history::State::recording(ticket, report),
@@ -510,19 +512,20 @@ impl TerminalApp {
                 }
             }
             Action::ReturnFromInspection(visit) => {
-                let current = match &self.health.saved {
-                    Some(saved::ViewState::History(state)) => state.recording_visit(),
-                    Some(saved::ViewState::ProcessMemory(state)) => state.recording_visit(),
-                    Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
-                    Some(saved::ViewState::DockerUsage(state)) => state.captured_recording_visit(),
-                    _ => None,
-                };
+                let current = self
+                    .health
+                    .saved
+                    .as_ref()
+                    .and_then(saved::ViewState::inspection_visit);
                 if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
                     self.health.saved = None;
                     self.health.refresh_live_sample();
                 }
             }
             Action::SaveInspection(visit) => {
+                if !self.health.open {
+                    return;
+                }
                 if let Some(saved::ViewState::History(saved_view::State::Ready {
                     visit: current,
                     loaded,
@@ -533,22 +536,21 @@ impl TerminalApp {
                     && let Some(report) = loaded.recording().cloned()
                 {
                     self.save_recorded_health_history(report, ctx);
+                } else if let Some(saved::ViewState::ProcessMemory(state)) = &self.health.saved
+                    && let Some(history) = state.recording_for_save(&visit)
+                {
+                    self.save_recorded_process_memory(history, ctx);
+                } else if let Some(saved::ViewState::ProcessStorageHistory(state)) =
+                    &self.health.saved
+                    && let Some(report) = state.watch_for_save(&visit)
+                {
+                    self.save_storage_report(report, ctx);
                 }
             }
             Action::Save(ticket) => match self.health.recording.completed(&ticket) {
                 Some(Completed::Health(report)) => self.save_recorded_health_history(report, ctx),
-                Some(Completed::Storage(report)) => self.begin_text_export(
-                    text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
-                    move |file| report.write(file),
-                    ctx,
-                ),
-                Some(Completed::Memory(history)) => self.begin_text_export(
-                    text_export::Subject::SshProcessMemoryHistory(
-                        history.first_reading().identity().0.get(),
-                    ),
-                    move |file| history.write(file),
-                    ctx,
-                ),
+                Some(Completed::Storage(report)) => self.save_storage_report(report, ctx),
+                Some(Completed::Memory(history)) => self.save_recorded_process_memory(history, ctx),
                 Some(Completed::Docker(recording)) => {
                     self.save_docker_usage_recording(recording, ctx)
                 }
@@ -563,6 +565,18 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn save_storage_report(
+        &mut self,
+        report: Arc<StorageReport>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
+            move |file| report.write(file),
+            ctx,
+        );
+    }
+
     fn save_recorded_health_history(
         &mut self,
         report: Arc<RecordedHistory>,
@@ -571,6 +585,20 @@ impl TerminalApp {
         self.begin_text_export(
             text_export::Subject::SshHealthHistory,
             move |file| report.write(file),
+            ctx,
+        );
+    }
+
+    fn save_recorded_process_memory(
+        &mut self,
+        history: Arc<MemoryHistory>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::SshProcessMemoryHistory(
+                history.first_reading().identity().0.get(),
+            ),
+            move |file| history.write(file),
             ctx,
         );
     }
@@ -656,6 +684,12 @@ impl TerminalApp {
                 return;
             }
         };
+        if let Subject::Process(ProcessMetric::Memory, ..) = &subject
+            && let Some(inspection) = &mut self.health.process_inspection
+        {
+            // The recorder reads the same counters on its own five-second clock.
+            inspection.pause_memory_watch();
+        }
         let (cancel, canceled) = oneshot::channel();
         self.health.recording = State::Running {
             ticket: ticket.clone(),

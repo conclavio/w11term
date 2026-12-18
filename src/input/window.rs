@@ -6,6 +6,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod reader;
+pub(crate) use reader::ReaderBinding;
 mod summon;
 
 type Activation = Box<dyn Fn(bool)>;
@@ -166,10 +168,7 @@ impl KeyboardBridge {
     /// A published WinUI window has the exact initial caption supplied by its
     /// component. Only the initial bind enumerates, and a duplicate match fails
     /// closed. Routine input routing never consults a title or the foreground.
-    pub(crate) fn try_bind(&self) -> Option<HWND> {
-        if let Some(hwnd) = self.hwnd() {
-            return Some(hwnd);
-        }
+    fn unbound_root(title: &str) -> Option<HWND> {
         struct Search<'a> {
             title: &'a str,
             found: Option<HWND>,
@@ -198,7 +197,7 @@ impl KeyboardBridge {
             true.into()
         }
         let mut search = Search {
-            title: &self.bootstrap,
+            title,
             found: None,
             ambiguous: false,
         };
@@ -213,6 +212,14 @@ impl KeyboardBridge {
         if search.ambiguous || WindowScope::for_window(hwnd).is_some() {
             return None;
         }
+        Some(hwnd)
+    }
+
+    pub(crate) fn try_bind(&self) -> Option<HWND> {
+        if let Some(hwnd) = self.hwnd() {
+            return Some(hwnd);
+        }
+        let hwnd = Self::unbound_root(&self.bootstrap)?;
         if !unsafe { SetWindowSubclass(hwnd, Some(window_proc), 1, 0) }.as_bool() {
             return None;
         }
@@ -363,6 +370,48 @@ mod tests {
         assert_eq!(a.summon_chord(), second);
         a.set_summon_chord(None).unwrap();
         assert_eq!(a.summon_chord(), None);
+    }
+
+    #[test]
+    fn detached_readers_route_only_their_own_history_and_release_on_either_close_order() {
+        let wa = HiddenWindow::new("reader A", None);
+        let wb = HiddenWindow::new("reader B", None);
+        let duplicate = HiddenWindow::new("reader A", None);
+        assert!(ReaderBinding::bind("reader A", |_| {}).is_none());
+        drop(duplicate);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let observe = |name| {
+            let seen = seen.clone();
+            move |button| seen.borrow_mut().push((name, button))
+        };
+        let a = ReaderBinding::bind("reader A", observe("A")).unwrap();
+        let b = ReaderBinding::bind("reader B", observe("B")).unwrap();
+        assert!(ReaderBinding::bind("reader A", |_| {}).is_none());
+        assert!(WindowScope::for_window(wa.0).is_none());
+        let post = |hwnd, command: u32| unsafe {
+            SendMessageW(
+                hwnd,
+                WM_APPCOMMAND,
+                None,
+                Some(LPARAM(
+                    ((FAPPCOMMAND_MOUSE | command) << 16) as i32 as isize,
+                )),
+            )
+        };
+        a.enable(true, false);
+        b.enable(false, true);
+        assert_eq!(post(wa.0, 1), LRESULT(1));
+        assert_eq!(post(wb.0, 2), LRESULT(1));
+        post(wa.0, 2);
+        post(wb.0, 1);
+        drop(a);
+        post(wa.0, 1);
+        drop(wb);
+        drop(b);
+        assert_eq!(
+            *seen.borrow(),
+            [("A", BrowserButton::Back), ("B", BrowserButton::Forward)]
+        );
     }
 
     #[test]

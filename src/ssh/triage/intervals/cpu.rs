@@ -35,7 +35,7 @@ fn interval(first: [u64; 10], last: [u64; 10]) -> Option<Reading> {
     })
 }
 
-pub(super) fn summarize(text: &str) -> Option<String> {
+pub(super) fn summarize(text: &str) -> Option<super::Observation> {
     // Require two complete, equally sized tables in kernel order. Do not
     // silently compare unlike CPU sets after a hotplug or counter reset.
     let lines = text.lines().count();
@@ -72,14 +72,20 @@ pub(super) fn summarize(text: &str) -> Option<String> {
         }
     }
     let (id, peak, line) = busiest?;
-    Some(format!(
-        "CPU busy {:.1}% · Busiest CPU {id} at {peak:.1}% (stdout lines {line} and {}) · Overall I/O wait {:.1}% · Steal {:.1}% (stdout lines 1 and {})",
-        overall.busy,
-        line + rows,
-        overall.wait,
-        overall.steal,
-        rows + 1
-    ))
+    let busy = format!("CPU busy {:.1}%", overall.busy);
+    let wait = format!(
+        "Overall I/O wait {:.1}% · Steal {:.1}%",
+        overall.wait, overall.steal
+    );
+    Some(super::Observation::named(
+        None,
+        format!(
+            "{busy} · Busiest CPU {id} at {peak:.1}% (stdout lines {line} and {}) · {wait} (stdout lines 1 and {})",
+            line + rows,
+            rows + 1
+        ),
+        format!("{busy} · Busiest CPU at {peak:.1}% · {wait}"),
+    ).paired([[1, rows + 1], [line, line + rows]]))
 }
 
 #[cfg(test)]
@@ -96,8 +102,10 @@ mod tests {
             "cpu0 100 10 2 26 12 3 4 20 0 0\n",
             "cpu7 30 10 3 0 0 2 5 0 25 5\n",
         );
+        let observation = summarize(text).unwrap();
+        assert_eq!(observation.pairs, [[1, 4], [3, 6]]);
         assert_eq!(
-            summarize(text).unwrap(),
+            observation.value,
             "CPU busy 50.0% · Busiest CPU 7 at 100.0% (stdout lines 3 and 6) · Overall I/O wait 10.0% · Steal 15.0% (stdout lines 1 and 4)"
         );
         for invalid in [

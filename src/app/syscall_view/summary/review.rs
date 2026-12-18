@@ -34,7 +34,11 @@ impl TerminalApp {
             );
             return;
         }
-        if let Some(text) = page.timing.timing_review() {
+        let thread_only = page
+            .loaded
+            .as_ref()
+            .is_some_and(|trace| trace.captured_thread().is_some());
+        if let Some(text) = page.timing.timing_review(thread_only) {
             page.status = None;
             self.review_syscall_summary(tab, text, target.summary, target.sort, ctx);
         }
@@ -127,7 +131,7 @@ impl ViewState {
             .tooltip_with(title_tools::below("Preview counts and durations for this page and the applied scope. Raw calls, paths and process IDs stay local."))
     }
 
-    pub(super) fn timing_review(&self) -> Option<String> {
+    fn timing_review(&self, thread_only: bool) -> Option<String> {
         let ranked = self.ranked.as_ref()?;
         let start = self.page.checked_mul(ROWS)?;
         let remaining = ranked.order.get(start..)?;
@@ -139,11 +143,7 @@ impl ViewState {
         let (sort, _, _) = SummarySort::CHOICES
             .iter()
             .find(|(_, _, value)| *value == ranked.sort)?;
-        let scope = if summary.pid.is_some() {
-            "One process"
-        } else {
-            "All processes"
-        };
+        let scope = review_scope(summary, thread_only);
         let mut text = format!(
             "Linux syscall timing summary\n{scope} · {sort} · Page {} of {} · {} of {} syscall names shown\n\
              Entire scope · {} calls · {} timed · {} errors · {} incomplete · {} other events",
@@ -248,7 +248,7 @@ mod tests {
         );
         let mut state = view(records, Some(43872), SummarySort::P95);
         state.pid = "92467".into();
-        let text = state.timing_review().unwrap();
+        let text = state.timing_review(false).unwrap();
         assert!(text.starts_with(
             "Linux syscall timing summary\nOne process · 95th percentile · Page 1 of 1"
         ));
@@ -281,6 +281,17 @@ mod tests {
     }
 
     #[test]
+    fn thread_review_explains_scope_without_naming_the_task() {
+        let records = "43872 close(3) = 0 <0.000003>\n";
+        for filter in [None, Some(43872)] {
+            let state = view(records, filter, SummarySort::Calls);
+            let text = state.timing_review(true).unwrap();
+            assert!(text.starts_with("Linux syscall timing summary\nOne thread · Call count"));
+            assert!(!text.contains("43872") && !text.contains("PID") && !text.contains("TID"));
+        }
+    }
+
+    #[test]
     fn review_tags_only_the_displayed_page_and_preserves_rank_numbers() {
         let mut records = String::new();
         for index in 0..ROWS + 2 {
@@ -290,7 +301,7 @@ mod tests {
         state.pid = "56789".into();
         state.page = 1;
         state.selected = 1;
-        let text = state.timing_review().unwrap();
+        let text = state.timing_review(false).unwrap();
         assert!(
             text.contains("All processes · Call count · Page 2 of 2 · 2 of 50 syscall names shown")
         );
@@ -307,10 +318,10 @@ mod tests {
         assert!(text.ends_with(" · selected"));
         assert_eq!(text.matches(" · selected").count(), 1);
         state.selected = 2;
-        assert!(state.timing_review().is_none());
+        assert!(state.timing_review(false).is_none());
         assert!(
             view(&records, Some(56789), SummarySort::Calls)
-                .timing_review()
+                .timing_review(false)
                 .is_none()
         );
     }
@@ -322,7 +333,7 @@ mod tests {
             writeln!(records, "call{index:076}() = 0 <18446744073.709551615>").unwrap();
         }
         let state = view(&records, None, SummarySort::Total);
-        let text = state.timing_review().unwrap();
+        let text = state.timing_review(false).unwrap();
         assert_eq!(text.matches("[syscall:").count(), ROWS);
         assert_eq!(text.matches("p95 18446744073709.551615 ms").count(), ROWS);
         assert!(text.len() <= 16 * 1024);

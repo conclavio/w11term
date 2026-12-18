@@ -188,7 +188,11 @@ mod tests {
     fn changing_the_live_pattern_retires_only_fallback_evidence() {
         let (mut terminal, matcher, _) = fixture();
         let original = matcher.pattern.clone();
-        let events = Events::with_group_prompt_pattern(Some(original.clone()));
+        let events = Events::for_pane(
+            Some(original.clone()),
+            Default::default(),
+            Default::default(),
+        );
         let (notices, _) = mpsc::channel(1);
         terminal.set_notification_handler(Box::new(crate::sound::Alerts {
             events: events.clone(),

@@ -17,29 +17,84 @@ import threading
 import time
 import uuid
 
-SCRIPT = Path("src/ssh/triage/packet-capture.sh").read_text()
+SCRIPT = Path("src/ssh/triage/packet-capture.sh").read_text().replace(
+    "# w11term-tool-probe", Path("src/ssh/triage/tool-probe.sh").read_text()
+)
 RING = Path("src/ssh/triage/packet-ring.py").read_text()
 
 
 def run(mode, root, port, *, mount="", job="", count=3, seconds=8, script=SCRIPT,
-        slots=None, namespace=None, packet_filter=None):
+        slots=None, namespace=None, packet_filter=None, interface="lo", ifindex=None):
     if mode == "interfaces":
         return ["/bin/bash", "-c", script, "w11term-packet-capture", mode]
     args = [
-        "/bin/bash", "-c", script, "w11term-packet-capture", mode, "lo", "192",
+        "/bin/bash", "-c", script, "w11term-packet-capture", mode, interface, "192",
         str(count), str(seconds), "1024", "yes", str(root),
         packet_filter if packet_filter is not None else f"udp and dst port {port}",
         mount, job,
     ]
     if namespace is not None:
         args.extend(["w11term-netns-v1", str(namespace)])
+    if ifindex is not None:
+        args.extend(["w11term-ifindex-v1", str(ifindex)])
     if slots is not None:
         args.extend(["w11term-ring-v1", str(slots), RING])
     return args
 
 
+def verify_missing_tcpdump(root, port):
+    script = r"""
+command() {
+    if [[ $1 == -v && $2 == tcpdump ]]; then return 1; fi
+    builtin command "$@"
+}
+""" + SCRIPT
+    for mode in ("interfaces", "inspect", "capture"):
+        result = subprocess.run(run(mode, root, port, script=script), capture_output=True, timeout=8)
+        if mode == "capture":
+            assert result.returncode == 2 and not result.stdout, result
+            assert b"Packet capture requires tcpdump." in result.stderr, result
+        else:
+            assert result.returncode == 0 and not result.stderr, result
+            assert re.fullmatch(rb"w11term-tcpdump-unavailable-v1\t[^\t\n]+\t[^\t\n]+\t\d+\n", result.stdout), result
+    assert not list(root.glob("w11term-pcap-*"))
+
+
+def verify_listener_filter(root, namespace):
+    # Exercise both directions, including the false positives from a simpler
+    # "host A and port P" expression where the peer happens to use port P.
+    for family, local, peer in (("ip", "127.0.0.1", "192.0.2.1"), ("ip6", "::1", "2001:db8::1")):
+        expression = (f"{family} and tcp and ((src host {local} and src port 8443) or "
+                      f"(dst host {local} and dst port 8443))")
+        review = subprocess.run(
+            run("inspect", root, 8443, interface="any", namespace=namespace, packet_filter=expression),
+            capture_output=True, check=True, timeout=10,
+        )
+        assert review.stdout.startswith(b"w11term-packet-plan-v1\t")
+        capture = bytearray(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        for index, (src, sport, dst, dport) in enumerate((
+            (local, 8443, peer, 49153), (peer, 49153, local, 8443),
+            (local, 49153, peer, 8443), (peer, 8443, local, 49153),
+        )):
+            if family == "ip":
+                header = struct.pack("!HBBHHHBBH", 0x0800, 0x45, 0, 40, 0, 0, 64, 6, 0)
+                af = socket.AF_INET
+            else:
+                header = struct.pack("!HIHBB", 0x86dd, 6 << 28, 20, 6, 64)
+                af = socket.AF_INET6
+            tcp = struct.pack("!HHIIHHHH", sport, dport, 0, 0, 0x5002, 1024, 0, 0)
+            frame = bytes(12) + header + socket.inet_pton(af, src) + socket.inet_pton(af, dst) + tcp
+            capture += struct.pack("<IIII", index, 0, len(frame), len(frame)) + frame
+        # A standalone tcpdump binary may have no package-created service user.
+        drop = ["-Z", "nobody"] if os.geteuid() == 0 else []
+        decoded = subprocess.run(["tcpdump", *drop, "-tt", "-nn", "-r", "-", expression],
+                                 input=capture, capture_output=True, check=True, timeout=10)
+        assert [int(line.split(b".", 1)[0]) for line in decoded.stdout.splitlines()] == [0, 1], decoded
+
+
 def verify_scoped_review(root, port):
     namespace = int(os.readlink("/proc/self/ns/net")[5:-1])
+    verify_listener_filter(root, namespace)
     for family, protocol, local, peer, slots in (
         ("ip", "tcp", "127.0.0.1", "192.0.2.1", None),
         ("ip6", "udp", "::1", "2001:db8::1", 2),
@@ -60,6 +115,52 @@ def verify_scoped_review(root, port):
             assert mismatch.returncode != 0 and not mismatch.stdout, mismatch
             assert b"The socket network namespace changed" in mismatch.stderr, mismatch.stderr
     assert not list(root.glob("w11term-pcap-*"))
+
+
+def verify_interface_review(root, port, mount, index):
+    def reject(mode, expected, *, interface="lo", slots=None, worker=SCRIPT, invalid=False):
+        result = subprocess.run(
+            run(mode, root, port, mount=mount, job=uuid.uuid4().hex, interface=interface,
+                ifindex=expected, slots=slots, script=worker),
+            input=b"", capture_output=True, timeout=10,
+        )
+        reason = b"Invalid interface selection" if invalid else b"The network interface changed"
+        assert result.returncode == 2 and not result.stdout, result
+        assert reason in result.stderr and b"Select the interface again in SSH Health" in result.stderr, result
+        assert not list(root.glob("w11term-pcap-*"))
+
+    for name in ("any", "1", "-i", "./lo", "a" * 16):
+        reject("inspect", index, interface=name, invalid=True)
+    for bad in ("", "0", "-1", "1+0"):
+        reject("inspect", bad, invalid=True)
+
+    # Change a private copy of the index during setup, without touching Linux
+    # interfaces. Both dry-run and live tcpdump must recheck after setup.
+    device = root / "lo"
+    device.mkdir()
+    index_file = device / "ifindex"
+    changed = r"""
+getent() {
+    command getent "$@" || return
+    if [[ $mode == inspect ]]; then printf '0\n' > "$root/lo/ifindex"; fi
+}
+mkfifo() {
+    command mkfifo "$@" || return
+    printf '0\n' > "$root/lo/ifindex"
+}
+""" + SCRIPT.replace("/sys/class/net/", "$root/")
+    for slots in (None, 2):
+        result = subprocess.run(run("inspect", root, port, ifindex=index, slots=slots),
+                                capture_output=True, check=True, timeout=10)
+        assert result.stdout.startswith(b"w11term-packet-plan-v1\t")
+        for mode in ("inspect", "capture"):
+            reject(mode, index + 1, slots=slots)
+            index_file.unlink(missing_ok=True)
+            reject(mode, index, worker=changed, slots=slots)
+            assert not index_file.exists(), "a missing interface reached setup"
+            index_file.write_text(f"{index}\n")
+            reject(mode, index, worker=changed, slots=slots)
+            assert index_file.read_text() == "0\n", "the device was not replaced during setup"
 
 
 def line(process):
@@ -107,7 +208,7 @@ def first_ring_packet(path):
     return int(packet[1]) if packet else None
 
 
-def live_ring(root, port, mount, *, stop_early=False):
+def live_ring(root, port, mount, *, stop_early=False, ifindex=None):
     job = uuid.uuid4().hex
     work = root / f"w11term-pcap-{job}"
     done = threading.Event()
@@ -123,7 +224,7 @@ def live_ring(root, port, mount, *, stop_early=False):
     traffic = threading.Thread(target=send, daemon=True)
     limit = 0 if stop_early else 6500
     with subprocess.Popen(run("capture", root, port, mount=mount, job=job,
-                              slots=2, count=limit, seconds=30),
+                              slots=2, count=limit, seconds=30, ifindex=ifindex),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as capture:
         traffic.start()
@@ -216,6 +317,7 @@ def smoke():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
             receiver.bind(("127.0.0.1", 0))
             port = receiver.getsockname()[1]
+            verify_missing_tcpdump(root, port)
             # An existing lock with unsafe permissions must fail at review.
             home = root / "home"
             home.mkdir(mode=0o700)
@@ -236,6 +338,8 @@ def smoke():
             preflight = subprocess.run(run("inspect", root, port), capture_output=True, check=True, timeout=10)
             marker, kind, mount_id, resolved = preflight.stdout.decode().strip().split("\t")
             assert marker == "w11term-packet-plan-v1" and kind == "tmpfs" and resolved == str(root)
+            index = socket.if_nametoindex("lo")
+            verify_interface_review(root, port, mount_id, index)
             invalid = subprocess.run(run("capture", root, port, mount=mount_id, job="bad-job"),
                                      input=b"", capture_output=True, timeout=5)
             assert invalid.returncode == 2 and b"Invalid packet capture job" in invalid.stderr
@@ -249,7 +353,7 @@ def smoke():
                         sender.sendto(b"w11term pcap fixture", ("127.0.0.1", port))
 
             traffic = threading.Thread(target=send, daemon=True)
-            with subprocess.Popen(run("capture", root, port, mount=mount_id, job=job),
+            with subprocess.Popen(run("capture", root, port, mount=mount_id, job=job, ifindex=index),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as capture:
                 traffic.start()
@@ -349,7 +453,7 @@ def smoke():
                 low = subprocess.run(run("inspect", root, port, script=worker),
                                      capture_output=True, timeout=5)
                 assert low.returncode != 0 and b"cannot meet the capture budget" in low.stderr
-            live_ring(root, port, mount_id)
+            live_ring(root, port, mount_id, ifindex=index)
             live_ring(root, port, mount_id, stop_early=True)
             print("Real tcpdump rolled and reopened the retained packet files in capture order within 1 MiB.")
             print("Real tcpdump stopped and finalized a wrapped buffer without a packet limit.")

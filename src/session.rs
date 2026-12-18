@@ -374,6 +374,7 @@ impl Command {
 pub struct PaneDescription {
     pub(crate) frame: Arc<Snapshot>,
     pub(crate) activity: crate::events::activity::Snapshot,
+    pub(crate) watches: crate::events::PaneWatches,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
     pub(crate) ssh_transport_id: Option<u64>,
 }
@@ -381,6 +382,7 @@ pub struct PaneDescription {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneInspection {
     pub connection_generation: u64,
+    pub watches: crate::events::PaneWatches,
     pub modes: terminal::TerminalModes,
     /// Live parser hint. This can precede the displayed frame and is not a
     /// verified filesystem location or the running command's starting folder.
@@ -408,7 +410,12 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let (ssh_connection, ssh_interruption, ssh_setup) = events.ssh_inspection();
+        let crate::events::Inspection {
+            ssh_connection,
+            ssh_interruption,
+            ssh_setup,
+            watches,
+        } = events.inspection();
         let ssh_setup = ssh_setup.filter(|setup| {
             route.is_some() && setup.connection_generation == connection_generation
         });
@@ -429,6 +436,7 @@ impl PaneInspection {
             Self {
                 connection_generation,
                 modes: terminal::TerminalModes::read(terminal),
+                watches,
                 reported_directory,
                 running_command,
                 ssh: route,
@@ -876,7 +884,11 @@ impl Session {
             Source::Ssh(ssh) if direct_ssh_shell => ssh.group_prompt.clone(),
             _ => None,
         };
-        let events = crate::events::Events::with_group_prompt_pattern(group_prompt_pattern);
+        let events = crate::events::Events::for_pane(
+            group_prompt_pattern,
+            source.command_notifications(),
+            source.long_command_seconds(),
+        );
         if matches!(source, Source::Ssh(_) | Source::Local(_)) {
             events.track_pane_process();
         }
@@ -1610,15 +1622,17 @@ async fn run(
                                 continue;
                             }
                         }
-                        if let ClipboardPaste::InsertHistory { connection, command, text } = &request {
+                        if let ClipboardPaste::InsertHistory { connection, .. }
+                            | ClipboardPaste::RecallHistory { connection, .. } = &request {
                             if !events.idle_shell(*connection)
                                 || prompts.current().is_some()
                                 || terminal.is_alt_screen_active()
                             {
-                                let _ = reply.send(Err("The source pane needs an idle shell before it can insert a command.".into()));
+                                let _ = reply.send(Err("The receiving pane needs an idle shell before it can insert a command.".into()));
                                 continue;
                             }
-                            if !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
+                            if let ClipboardPaste::InsertHistory { command, text, .. } = &request
+                                && !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
                                 let _ = reply.send(Err("This command has left the source pane’s history.".into()));
                                 continue;
                             }
@@ -1730,6 +1744,7 @@ async fn run(
                         let _ = reply.send(PaneDescription {
                             frame,
                             activity: events.activity_snapshot(),
+                            watches: events.pane_watches(),
                             connection: events.connection_snapshot(),
                             ssh_transport_id,
                         });
@@ -2797,6 +2812,8 @@ mod failure_tests {
                 args: Vec::new(),
                 cwd: None,
                 powershell_integration: false,
+                command_notifications: Default::default(),
+                long_command_seconds: Default::default(),
                 scrollback_lines: Default::default(),
                 color_scheme: Default::default(),
                 font_size: None,

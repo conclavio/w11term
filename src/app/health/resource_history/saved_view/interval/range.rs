@@ -119,6 +119,24 @@ struct Column {
     age: u64,
     sampled: bool,
     time: Option<DateTime<FixedOffset>>,
+    oom: Option<OomIncrease>,
+}
+
+impl Column {
+    fn offset(&self) -> String {
+        if self.age == 0 {
+            "Latest".into()
+        } else {
+            format!("−{} s", self.age)
+        }
+    }
+}
+
+fn observed_kills(increase: OomIncrease) -> String {
+    match increase.kills.get() {
+        1 => "1 observed OOM kill".into(),
+        n => format!("{n} observed OOM kills"),
+    }
 }
 
 struct Row {
@@ -140,6 +158,7 @@ pub(super) struct Summary {
 fn value(n: u64, half: bool, measure: Measure) -> String {
     let fraction = if half { ".5" } else { "" };
     match measure {
+        Measure::Count => format!("{n}{fraction}"),
         Measure::Percent => format!("{n}{fraction}%"),
         // Inputs have two decimal places. Even-sized ranges can have a
         // median halfway between consecutive hundredths of one percent.
@@ -178,6 +197,7 @@ impl Summary {
                 age,
                 sampled: slot.is_some(),
                 time: slot.and_then(|s| s.last_sampled_at),
+                oom: slot.and_then(|s| s.oom_increase),
             });
             slots.push(slot.map(Arc::as_ref));
         }
@@ -237,6 +257,11 @@ impl Summary {
             add("TX", Measure::BytesPerSecond, &|s| {
                 Some(s.network.get(id)?.1)
             });
+            for (name, read) in PACKET_COUNTERS {
+                add(name, Measure::Count, &|s| {
+                    s.packet_problem_peaks.get(id).copied().map(read)
+                });
+            }
         }
         if let Some(id) = charted.disk {
             sources.push(disk_title(id, &display(&String::from_utf8_lossy(&id.name))));
@@ -254,8 +279,21 @@ impl Summary {
         })
     }
 
+    fn incidents(&self) -> impl Iterator<Item = (&Column, OomIncrease)> {
+        self.columns.iter().filter_map(|c| Some((c, c.oom?)))
+    }
+
+    fn largest_oom(&self) -> Option<(&Column, OomIncrease)> {
+        // Columns are chronological. Prefer the latest occurrence on ties.
+        self.incidents().max_by_key(|(_, increase)| increase.kills)
+    }
+
     fn has_pressure(&self) -> bool {
         self.rows.iter().any(|row| row.measure == Measure::Pressure)
+    }
+
+    fn has_packet_peaks(&self) -> bool {
+        self.rows.iter().any(|row| row.measure == Measure::Count)
     }
 
     fn title(&self) -> String {
@@ -283,9 +321,40 @@ impl Summary {
             ])
         };
         let title = self.title();
+        let oom = self
+            .largest_oom()
+            .map_or_else(View::empty, |(column, increase)| {
+                let visit = visit.clone();
+                let index = column.index;
+                let timing = interval_label(column.age, column.time);
+                let text = format!(
+                    "Largest OOM increase · {} · {}",
+                    increase.kills,
+                    column.offset()
+                );
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .padding(0.)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .automation_name("Inspect largest OOM increase in range")
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(Action::SavedHistoryRange(
+                            visit.clone(),
+                            RangeNavigation::Peak(review, index),
+                        ))
+                    }))
+                    .content(
+                        caption(&text)
+                            .foreground(Color::rgb(255, 207, 118))
+                            .tooltip_with(title_tools::below(timing)),
+                    )
+            });
         if self.rows.is_empty() {
-            return StackPanel::new()
-                .children((caption(&title), caption("No matching plotted readings.")));
+            return StackPanel::new().children((
+                caption(&title),
+                oom,
+                caption("No matching plotted readings."),
+            ));
         }
         let header = grid().children((
             caption("Metric"),
@@ -299,11 +368,7 @@ impl Summary {
             let peak = &self.columns[r.peak_column];
             let visit = visit.clone();
             let index = peak.index;
-            let offset = if peak.age == 0 {
-                "Latest".into()
-            } else {
-                format!("−{} s", peak.age)
-            };
+            let offset = peak.offset();
             let label = format!(
                 "{} · Median {} · Peak {} · {} · Seen {}",
                 r.name, r.median, r.peak, timing, count
@@ -339,6 +404,7 @@ impl Summary {
         });
         StackPanel::new().spacing(4.).children((
             caption(&title),
+            oom,
             header,
             StackPanel::new().spacing(3.).keyed_children(rows),
             caption("Select a peak to inspect its interval · Times relative to latest"),
@@ -349,20 +415,30 @@ impl Summary {
     // The local source labels and wall clock belong in the export alone.
     pub(super) fn append_review(&self, lines: &mut Vec<String>) {
         lines.push(self.title());
+        let has_oom = self.incidents().next().is_some();
+        if has_oom {
+            lines.push("Observed OOM kill increases can span a gap in sampling.".into());
+        }
         if self.rows.is_empty() {
             lines.push("No matching plotted readings.".into());
-            return;
+            if !has_oom {
+                return;
+            }
+        } else {
+            lines.push("Interval peaks in chronological order. A dash means unavailable. Each series tracks the same source across the range.".into());
         }
-        lines.push("Interval peaks in chronological order. A dash means unavailable. Each series tracks the same source across the range.".into());
         if self.has_pressure() {
             lines.push(PSI_NOTE.into());
+        }
+        if self.has_packet_peaks() {
+            lines.push(PACKET_NOTE.into());
         }
         for (i, column) in self.columns.iter().enumerate() {
             if !column.sampled {
                 lines.push(format!("Gap · {} s before latest", column.age));
                 continue;
             }
-            if self.rows.iter().all(|r| r.readings[i].is_none()) {
+            if column.oom.is_none() && self.rows.iter().all(|r| r.readings[i].is_none()) {
                 lines.push(format!(
                     "No matching values · {} s before latest",
                     column.age
@@ -380,6 +456,7 @@ impl Summary {
                     };
                     format!("{} {reading}", row.name)
                 })
+                .chain(column.oom.map(observed_kills))
                 .collect::<Vec<_>>();
             lines.push(format!(
                 "Range · {} · {}",
@@ -398,8 +475,29 @@ impl Summary {
         if self.has_pressure() {
             writeln!(output, "{PSI_NOTE}\n")?;
         }
+        if self.has_packet_peaks() {
+            writeln!(output, "{PACKET_NOTE}\n")?;
+        }
         for source in &self.sources {
             writeln!(output, "- {}", markdown_literal(source))?;
+        }
+        if self.incidents().next().is_some() {
+            writeln!(
+                output,
+                "\nObserved OOM kill increases can span a gap in sampling.\n"
+            )?;
+            for (column, increase) in self.incidents() {
+                write!(
+                    output,
+                    "- {} · {}",
+                    observed_kills(increase),
+                    interval_label(column.age, column.time)
+                )?;
+                if let Some(range) = increase.range() {
+                    write!(output, " · {}", inventory::range_label(range))?;
+                }
+                writeln!(output)?;
+            }
         }
         if self.rows.is_empty() {
             return writeln!(output, "\nNo matching plotted readings.\n");
@@ -436,6 +534,114 @@ mod tests {
             changes_only: true,
             full_range: true,
         }
+    }
+
+    #[test]
+    fn oom_events_stay_within_both_markers_even_when_all_curves_are_flat() {
+        let mut history = History::default();
+        let start = Instant::now();
+        let time = DateTime::parse_from_rfc3339("2026-01-01T00:07:00Z").unwrap();
+        // The largest increase in the file is beyond the markers. Two equal
+        // increases straddle a gap, with quiet endpoints in the selected range.
+        for (i, kills) in [(0, 0), (1, 3), (3, 3), (4, 0), (5, 99)] {
+            history.advance(start + POLL * i, 100 + u64::from(i) * 5);
+            history.add(Some(50), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            let at = time + chrono::Duration::seconds(i64::from(i) * 5);
+            let before = at - chrono::Duration::seconds(5);
+            slot.last_sampled_at = Some(at);
+            slot.oom_increase = OomIncrease::observe(Some(kills), [before; 2], [at; 2]);
+        }
+        let window = history.window();
+        let mut selection = inspect();
+        for (a, b) in [(SLOTS - 6, SLOTS - 2), (SLOTS - 2, SLOTS - 6)] {
+            selection.baseline = Some(a);
+            selection.selected = b;
+            let range = Summary::new(&window, selection, &Charted::default()).unwrap();
+            assert!(range.rows.is_empty());
+            let (column, largest) = range.largest_oom().unwrap();
+            assert_eq!(column.index, SLOTS - 3);
+            assert_eq!(largest.kills.get(), 3);
+            let review = review_evidence(&window, selection, false, Charted::default()).unwrap();
+            assert!(
+                review.contains("Range · 20 s before latest [interval:20] · 3 observed OOM kills")
+            );
+            assert!(review.contains("Gap · 15 s before latest"));
+            assert!(
+                review.contains("Range · 10 s before latest [interval:10] · 3 observed OOM kills")
+            );
+            assert!(!review.contains("99 observed") && !review.contains("2026"));
+            assert!(!review.contains(PACKET_NOTE));
+            let mut export = Vec::new();
+            range.write(&mut export).unwrap();
+            let markdown = String::from_utf8(export).unwrap();
+            assert_eq!(markdown.matches("3 observed OOM kills").count(), 2);
+            assert!(markdown.contains(&inventory::range_label(largest.range().unwrap())));
+            assert!(!markdown.contains("99 observed"));
+        }
+        selection.baseline = Some(SLOTS - 6);
+        selection.selected = SLOTS - 6;
+        let range = Summary::new(&window, selection, &Charted::default()).unwrap();
+        assert!(range.largest_oom().is_none());
+        let review = review_evidence(&window, selection, false, Charted::default()).unwrap();
+        assert!(!review.contains("OOM"));
+        selection.selected = SLOTS - 5;
+        let review = review_evidence(&window, selection, false, Charted::default()).unwrap();
+        assert_eq!(review.matches("3 observed OOM kills").count(), 1);
+    }
+
+    #[test]
+    fn packet_ranges_use_independent_peaks_and_skip_unmeasured_and_replaced_links() {
+        let mut history = History::default();
+        let start = Instant::now();
+        let id = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        for i in [0, 1, 3, 4] {
+            history.advance(start + POLL * i, 100 + u64::from(i) * 5);
+            history.add(Some(0), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            let mut key = id.clone();
+            if i == 4 {
+                key.index = 3;
+            }
+            slot.network.insert(key.clone(), (0, 0));
+            if i != 0 {
+                slot.packet_problem_peaks.insert(
+                    key,
+                    PacketProblems {
+                        receive_errors: match i {
+                            1 => 0,
+                            3 => 5,
+                            _ => 999,
+                        },
+                        transmit_drops: if i == 1 { 9 } else { 0 },
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let charted = Charted {
+            link: Some(&id),
+            ..Default::default()
+        };
+        let range = Summary::new(&history.window(), inspect(), &charted).unwrap();
+        let rx = range.rows.iter().find(|r| r.name == "RX errors").unwrap();
+        assert_eq!(rx.readings, [None, Some(0), None, Some(5), None]);
+        assert_eq!((&*rx.median, &*rx.peak, rx.peak_column), ("2.5", "5", 3));
+        let tx = range.rows.iter().find(|r| r.name == "TX drops").unwrap();
+        assert_eq!((&*tx.median, &*tx.peak, tx.peak_column), ("4.5", "9", 1));
+        let mut text = Vec::new();
+        range.write(&mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("| RX errors | 2.5 | 5 | 5 s before latest"));
+        assert!(text.contains(PACKET_NOTE));
+        let mut lines = Vec::new();
+        range.append_review(&mut lines);
+        let evidence = lines.join("\n");
+        assert!(evidence.contains("RX errors –") && evidence.contains("TX drops 9"));
+        assert!(!evidence.contains("eth0") && !evidence.contains("999"));
     }
 
     #[test]

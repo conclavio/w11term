@@ -105,7 +105,7 @@ impl Report {
         )?;
         let [before_oom, after_oom] = [&self.before, &self.after]
             .map(|interval| interval.slot.as_ref().and_then(|slot| slot.oom_increase));
-        if !self.changes_only || before_oom != after_oom {
+        if self.range.is_none() && (!self.changes_only || before_oom != after_oom) {
             wrote |= section(
                 &mut output,
                 "Observed kernel OOM kills",
@@ -146,6 +146,9 @@ impl Report {
                 (link_title(id, &name), mode.link(*pair))
             }),
         )?;
+        if data.links.iter().any(|(_, link)| mode.show_peaks(*link)) {
+            writeln!(output, "{PACKET_NOTE}\n")?;
+        }
         wrote |= section(
             &mut output,
             "Block devices",
@@ -161,8 +164,12 @@ impl Report {
                 .iter()
                 .map(|(id, pair)| (format!("CPU {id}"), mode.percent(*pair))),
         )?;
-        if !wrote {
-            writeln!(output, "No differences in the readings.")?;
+        if !wrote && (self.range.is_none() || before_oom == after_oom) {
+            if self.range.is_some() {
+                writeln!(output, "No differences in the endpoint readings.")?;
+            } else {
+                writeln!(output, "No differences in the readings.")?;
+            }
         }
         output.flush()
     }
@@ -204,7 +211,20 @@ mod tests {
             },
         );
         let time = DateTime::parse_from_rfc3339("2026-07-01T00:00:02-07:00").unwrap();
-        history.current_slot().unwrap().last_sampled_at = Some(time);
+        let slot = history.current_slot().unwrap();
+        slot.last_sampled_at = Some(time);
+        let id = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        slot.network.insert(id.clone(), (0, 0));
+        slot.packet_problem_peaks.insert(
+            id,
+            PacketProblems {
+                transmit_errors: 4,
+                ..Default::default()
+            },
+        );
         let window = history.window();
         let before = Interval::new(window.intervals().last().unwrap());
         let filename = "health `` ![x](https://example.invalid) <b>.json";
@@ -224,6 +244,8 @@ mod tests {
         assert!(text.contains("After · 5 s before latest interval · No sample"));
         assert!(text.contains("Before 0% · After Unavailable"));
         assert!(text.contains("Before 74% · After Unavailable"));
+        assert!(text.contains("TX errors Before 4 · After Unavailable"));
+        assert!(text.contains(PACKET_NOTE));
         assert!(!text.contains("Swap used"));
         assert!(!text.contains(" · Change "));
         let events: Vec<_> = Parser::new(&text).collect();
@@ -244,6 +266,7 @@ mod tests {
         report.write(&mut text).unwrap();
         let text = String::from_utf8(text).unwrap();
         assert!(text.contains("No differences in the readings."));
+        assert!(!text.contains(PACKET_NOTE));
         assert!(!text.contains("## Summary"));
     }
 }

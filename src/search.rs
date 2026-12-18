@@ -1,5 +1,6 @@
 //! Scrollback search with stable cell coordinates and text queries for pickers and saved reports.
 use crate::interaction::Point;
+use crate::terminal::visible_cell_text as visible_text;
 use regex::{Regex, RegexBuilder};
 use std::sync::Arc;
 use wezterm_term::{SemanticType, Terminal};
@@ -37,16 +38,6 @@ pub const MAX_QUERY_BYTES: usize = 4096;
 // Buffer one logical line and its cell offsets. Each stored cell contributes
 // at least one byte, so this bound also limits the coordinate map.
 const MAX_REGEX_LINE_BYTES: usize = 64 * 1024;
-
-// Mirror bookmark and activity previews. Keep a blank at each concealed
-// cell so visible text on its two sides cannot form a new word.
-fn visible_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
-    if cell.attrs().invisible() {
-        " "
-    } else {
-        cell.str()
-    }
-}
 
 /// Validate a one-based occurrence number for a retained search result.
 pub fn validate_occurrence(number: usize) -> Result<(), String> {

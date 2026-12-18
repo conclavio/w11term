@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 use w11term::{
-    control::{Reply, Request, SyscallFilter, SyscallOptions},
+    control::{Reply, Request, SyscallFilter, SyscallOptions, SyscallSelection},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
         ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonOptions,
@@ -19,11 +19,13 @@ use w11term::{
 };
 
 pub(super) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] preview-syscall-capture --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH)\n",
-    "w11term-cli [--pid PID] capture-syscalls --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH) ",
+    "w11term-cli [--pid PID] preview-syscall-capture --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH)\n",
+    "  For an SSH Health selection add --connection-generation N --process-start-ticks N [--thread-start-ticks N]\n",
+    "w11term-cli [--pid PID] capture-syscalls --pane ID (TARGET [TRACE OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-syscall-capture --pane ID --connection-generation N --job-id HEX\n",
-    "TRACE OPTIONS: [--arg ARG ...] [--directory PATH] [--seconds N] [--max-mib N] ",
+    "TARGET: --program PROGRAM [--arg ARG ...] [--directory PATH] | --attach-pid PID [--attach-tid TID]\n",
+    "TRACE OPTIONS: [--seconds N] [--max-mib N] ",
     "[--string-size N] [--filter all|files|processes|network]",
 );
 
@@ -60,6 +62,7 @@ pub(super) fn verify_report(args: &[String], stdout: &mut dyn Write) -> Result<(
 const TRACE_FLAGS: &[&str] = &[
     "--program",
     "--attach-pid",
+    "--attach-tid",
     "--arg",
     "--directory",
     "--seconds",
@@ -90,12 +93,13 @@ pub(super) fn save_settings(args: &[String], output: &mut dyn Write) -> Result<(
 pub(super) const INSPECT_VERB: &str = "inspect-syscall-trace";
 pub(super) const INSPECT_HELP: &str = concat!(
     "w11term-cli inspect-syscall-trace --trace PATH [--trace PATH ...] ",
-    "[--pid PID] [--sort total|slowest|calls|errors|p95] [--output-file PATH]",
+    "[--report PATH] [--pid PID] [--sort total|slowest|calls|errors|p95] [--output-file PATH]",
 );
 
 pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut args = args.iter();
     let mut traces = Vec::new();
+    let mut report = None;
     let mut pid = None;
     let mut sort = None;
     let mut output_file = None;
@@ -106,6 +110,10 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         };
         match flag.as_str() {
             "--trace" => traces.push(path::absolute(value()?)?),
+            "--report" => {
+                ensure!(report.is_none(), "specify {flag} only once");
+                report = Some(path::absolute(value()?)?);
+            }
             "--pid" => {
                 ensure!(pid.is_none(), "specify {flag} only once");
                 pid = Some(parse_pid(flag, value()?)?.get());
@@ -122,7 +130,9 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         }
     }
     ensure!(!traces.is_empty(), "provide at least one --trace file");
-    let trace = Trace::open(traces).context("Reading the syscall trace")?;
+    let trace = TraceInput::new(traces, report)
+        .open()
+        .context("Reading the syscall trace")?;
     let summary = trace.summarize(pid);
     offline::write_report(stdout, output_file, |dest| {
         summary.write_json(&trace, sort.unwrap_or_default(), dest)
@@ -501,8 +511,9 @@ pub(super) fn parse(
         mut flags,
         arguments,
     } = read_capture_flags(verb, args, |flag| {
-        flag == "--pane"
-            || !preview && matches!(flag, "--connection-generation" | "--job-id")
+        matches!(flag, "--pane" | "--connection-generation")
+            || preview && matches!(flag, "--process-start-ticks" | "--thread-start-ticks")
+            || !preview && flag == "--job-id"
             || !preview
                 && !stop
                 && matches!(flag, "--output-file" | "--report-file" | "--review-id")
@@ -541,7 +552,37 @@ pub(super) fn parse(
         capture_options(&mut flags, arguments)?
     };
     if preview {
-        return Ok(Request::PreviewSyscallCapture { pane, options });
+        let selection = if flags.contains_key("--connection-generation")
+            || flags.contains_key("--process-start-ticks")
+            || flags.contains_key("--thread-start-ticks")
+        {
+            let sample = SyscallSelection {
+                connection_generation: flags
+                    .remove("--connection-generation")
+                    .context("Provide --connection-generation from SSH Health")?
+                    .parse()
+                    .context("--connection-generation requires a positive integer")?,
+                process_start_ticks: flags
+                    .remove("--process-start-ticks")
+                    .context("Provide --process-start-ticks from SSH Health")?
+                    .parse()
+                    .context("Invalid --process-start-ticks")?,
+                thread_start_ticks: flags
+                    .remove("--thread-start-ticks")
+                    .map(|n| n.parse())
+                    .transpose()
+                    .context("Invalid --thread-start-ticks")?,
+            };
+            sample.validate(&options)?;
+            Some(sample)
+        } else {
+            None
+        };
+        return Ok(Request::PreviewSyscallCapture {
+            pane,
+            options,
+            selection,
+        });
     }
     Ok(Request::CaptureSyscalls {
         pane,
@@ -577,6 +618,15 @@ fn capture_options(
         .map(|pid| pid.parse())
         .transpose()
         .context("Invalid Linux process ID")?;
+    let target_tid = flags
+        .remove("--attach-tid")
+        .map(|tid| tid.parse())
+        .transpose()
+        .context("Invalid Linux thread ID")?;
+    ensure!(
+        target_tid.is_none() || target_pid.is_some(),
+        "--attach-tid requires --attach-pid"
+    );
     let program = if target_pid.is_some() {
         ensure!(
             !flags.contains_key("--program")
@@ -592,6 +642,7 @@ fn capture_options(
     };
     SyscallOptions {
         target_pid,
+        target_tid,
         program,
         arguments,
         directory: flags.remove("--directory").unwrap_or_default(),
@@ -643,14 +694,113 @@ mod tests {
             panic!()
         };
         assert_eq!(options.target_pid, Some(42));
+        assert_eq!(options.target_tid, None);
         assert_eq!(options.seconds, 7);
         assert!(options.settings_json().is_err());
         for invalid in ["0", "-1", "42,43", "42;exit", "99999999"] {
             assert!(review(&["--attach-pid", invalid]).is_err());
         }
+        for invalid in ["0", "-1", "43,44", "43;exit", "4194305", "4294967296"] {
+            assert!(review(&["--attach-pid", "42", "--attach-tid", invalid]).is_err());
+        }
+        assert!(review(&["--attach-tid", "43"]).is_err());
+        assert!(review(&["--program", "/bin/true", "--attach-tid", "43"]).is_err());
+        let thread =
+            |flag, value| review(&["--attach-pid", "42", "--attach-tid", "43", flag, value]);
+        assert!(thread("--attach-tid", "44").is_err());
         for flag in ["--program", "--directory", "--arg"] {
             assert!(review(&["--attach-pid", "42", flag, "/bin/true"]).is_err());
+            assert!(thread(flag, "/bin/true").is_err());
         }
+    }
+
+    #[test]
+    fn preview_and_capture_send_both_ids_for_a_single_thread() {
+        let args = ["--attach-tid", "4194304", "--attach-pid", "42"];
+        let Request::PreviewSyscallCapture { options, .. } = parse(
+            "preview-syscall-capture",
+            args.into_iter().map(String::from),
+            Some(7),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(options.target_pid, Some(42));
+        assert_eq!(options.target_tid, Some(4_194_304));
+        assert!(options.program.is_empty());
+        assert!(options.clone().settings_json().is_err());
+        let capture = parse(
+            "capture-syscalls",
+            args.into_iter()
+                .chain([
+                    "--connection-generation",
+                    "6",
+                    "--review-id",
+                    "fresh-review",
+                    "--job-id",
+                    "1234567890abcdef1234567890abcdef",
+                    "--output-file",
+                    "thread.strace",
+                ])
+                .map(String::from),
+            Some(7),
+        )
+        .unwrap();
+        let capture = serde_json::to_value(capture).unwrap();
+        assert_eq!(capture["options"]["target_pid"], 42);
+        assert_eq!(capture["options"]["target_tid"], 4_194_304);
+        assert_eq!(capture["options"], serde_json::to_value(options).unwrap());
+    }
+
+    #[test]
+    fn sampled_previews_require_a_complete_identity_and_match_the_target_scope() {
+        let parse_preview = |args: &[&str]| {
+            parse(
+                "preview-syscall-capture",
+                args.iter().map(|arg| arg.to_string()),
+                Some(3),
+            )
+        };
+        let args = [
+            "--attach-pid",
+            "42",
+            "--connection-generation",
+            "11",
+            "--process-start-ticks",
+            "700",
+            "--attach-tid",
+            "43",
+            "--thread-start-ticks",
+            "710",
+        ];
+        let wire = |args: &[&str]| serde_json::to_value(parse_preview(args).unwrap()).unwrap();
+        let request = wire(&args);
+        let expected = serde_json::json!({
+            "connection_generation": 11, "process_start_ticks": 700, "thread_start_ticks": 710,
+        });
+        assert_eq!(request["selection"], expected);
+        let decoded: Request = serde_json::from_value(request).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["selection"],
+            expected
+        );
+        assert!(wire(&args[..2]).get("selection").is_none());
+        assert_eq!(
+            wire(&args[..6])["selection"],
+            serde_json::json!({
+                "connection_generation": 11, "process_start_ticks": 700
+            })
+        );
+        for index in [2, 4, 6, 8] {
+            let mut missing = args.to_vec();
+            missing.drain(index..index + 2);
+            assert!(parse_preview(&missing).is_err());
+            let mut bad = args;
+            bad[index + 1] = if index == 2 { "0" } else { "-1" };
+            assert!(parse_preview(&bad).is_err());
+            assert!(parse_preview(&[&args[..], &args[index..index + 2]].concat()).is_err());
+        }
+        assert!(parse_preview(&[&["--program", "true"][..], &args[2..6]].concat()).is_err());
     }
 
     #[test]
@@ -672,7 +822,12 @@ mod tests {
             Some(7),
         )
         .unwrap();
-        let Request::PreviewSyscallCapture { pane: 7, options } = request else {
+        let Request::PreviewSyscallCapture {
+            pane: 7,
+            options,
+            selection: None,
+        } = request
+        else {
             panic!()
         };
         assert_eq!(options.arguments, ["--", "a 'file'\n$"]);
@@ -685,6 +840,7 @@ mod tests {
         let settings = directory.path().join("syscall settings.json");
         let options = SyscallOptions {
             target_pid: None,
+            target_tid: None,
             program: "/bin/cat".into(),
             arguments: vec!["--".into(), "a 'file'\n$".into(), String::new()],
             directory: "/var/tmp".into(),
@@ -701,6 +857,7 @@ mod tests {
         let Request::PreviewSyscallCapture {
             pane,
             options: preview,
+            selection: None,
         } = request
         else {
             panic!()

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_previous_pane":"F6","close_pane":"F9"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_previous_pane":"F6","close_pane":"F9","pane_picker":"F14","find_recent_panes":"F8"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $menu = [System.Windows.Automation.ControlType]::MenuItem
@@ -26,6 +26,24 @@ function Shell-Witness([int]$Pane, [string]$Role, [string]$Stage, [switch]$Initi
 function Previous([int]$Expected) {
     Press-Key 0x75 # F6
     Wait-Focus $Expected
+}
+function Get-RecentQuery {
+    $editor = Wait-PickerEditor 'Find pane' 'recent panes'
+    $field = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($field.Current.Value.Trim() -cne 'is:recent') { throw 'Recent pane search was not prefilled' }
+    return $field
+}
+function Wait-RecentPanes([string[]]$Expected) {
+    $null = Wait-Until "recent panes in order $($Expected -join ', ')" {
+        $positions = @(Get-PickerRows | ForEach-Object { [regex]::Match($_, 'Tab \d+ / pane \d+$').Value })
+        ($positions -join '|') -ceq ($Expected -join '|')
+    }
+}
+function Preview-SshSplit {
+    Press-Key 40 # Down to the older visit
+    $null = Wait-Until 'preview showing the live SSH output' {
+        (Get-NativeTextLabels) -like 'Preview of *Tab 1 / pane 1.*ssh-split;*'
+    }
 }
 function No-Previous {
     $field = Open-Palette 'Focus previous pane'
@@ -64,6 +82,18 @@ try {
     $tabProcess = Shell-Witness $tab 'tab' 'initial' -Initialize
     $other = ((Control @('list')).sessions | Where-Object id -eq $tab)
     if ($other.tab_id -eq $origin.tab_id -or $tabProcess -eq $splitProcess) { throw 'Expected two distinct PowerShell processes in different tabs' }
+
+    # The new tab is current. Its two predecessors are in reverse split order.
+    Press-Key 0x7d # F14 opens ordinary Find pane
+    $editor = Wait-PickerEditor 'Find pane' 'F14'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:recent')
+    Wait-RecentPanes @('Tab 1 / pane 2', 'Tab 1 / pane 1')
+    Preview-SshSplit
+    Wait-Focus $tab
+    Press-Key 27
+    $null = Wait-Until 'recent pane preview dismissed' { !(Find-Element 'Find pane') }
+    Wait-Focus $tab
+    # Preview and Escape must not change which pane F6 returns to.
     Previous $split
     if ((Shell-Witness $split 'split' 'again') -ne $splitProcess) { throw 'Split PowerShell process changed' }
     Previous $tab
@@ -75,6 +105,23 @@ try {
     Previous $tab
     Previous $split
 
+    # Settings leaves terminal visits unchanged. Choose the older SSH shell.
+    Press-Key 0x77 # F8
+    $null = Get-RecentQuery
+    Wait-RecentPanes @('Tab 2 / pane 1', 'Tab 1 / pane 1')
+    Preview-SshSplit
+    Wait-Focus $split
+    Press-Key 13
+    Wait-Focus $ssh
+
+    Run-Palette ('Recently used panes' + [char]0x2026 + '    F8') -Enter
+    $field = Get-RecentQuery
+    Wait-RecentPanes @('Tab 1 / pane 2', 'Tab 2 / pane 1')
+    $field.SetValue("is:recent Window $($origin.window_id) Tab 1")
+    Wait-RecentPanes @('Tab 1 / pane 2')
+    Press-Key 13
+    Wait-Focus $split
+
     # Closing the active split promotes its SSH neighbor. Its previous live
     # terminal was the PowerShell in the other tab after removing this split.
     Press-Key 0x78 # F9
@@ -83,6 +130,11 @@ try {
         $panes.Count -eq 2 -and !($panes | Where-Object id -eq $split)
     }
     Wait-Focus $ssh
+    Press-Key 0x77 # F8
+    $null = Get-RecentQuery
+    Wait-RecentPanes @('Tab 2 / pane 1')
+    Press-Key 27
+    $null = Wait-Until 'recent pane search dismissed after closing the split' { !(Find-Element 'Find pane') }
     Previous $tab
     if ((Shell-Witness $tab 'tab' 'survived') -ne $tabProcess) { throw 'Remaining PowerShell process changed' }
     Previous $ssh

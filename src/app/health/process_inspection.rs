@@ -57,10 +57,11 @@ impl Kind {
                 .map(Details::Memory),
             Self::Threads => target
                 .process_threads_blocking(pid, started, canceled)
+                .map(Arc::new)
                 .map(Details::Threads),
             Self::Io => target
                 .process_io_blocking(pid, started, canceled)
-                .map(Box::new)
+                .map(Arc::new)
                 .map(Details::Io),
         }
     }
@@ -79,12 +80,20 @@ pub enum Action {
     Refresh(Arc<()>),
     ExpandMemory(Arc<()>, MemorySection, bool),
     SaveMemory(Arc<()>),
+    InspectMemoryHistory(Arc<()>),
     ReviewMemory(Arc<()>, Arc<ProcessMemory>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
-    WatchStorage(Arc<()>, bool),
+    ThreadOrder(Arc<()>, threads::Order),
+    ThreadSelection(Arc<()>, Option<u64>),
+    ThreadCapture(threads::CaptureRequest),
+    TraceIo(Arc<()>, std::sync::Weak<IoSnapshot>),
+    Watch(Arc<()>, bool),
+    InspectStorageHistory(Arc<()>),
     SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
+    ThreadSample(Arc<()>, Result<Option<ThreadSnapshot>, String>),
+    MemorySample(Arc<()>, Result<Option<Box<MemoryReport>>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -95,8 +104,8 @@ pub struct Reading {
 
 enum Details {
     Memory(Arc<ProcessMemory>),
-    Threads(ThreadSnapshot),
-    Io(Box<IoSnapshot>),
+    Threads(Arc<ThreadSnapshot>),
+    Io(Arc<IoSnapshot>),
 }
 
 struct Pending {
@@ -115,6 +124,8 @@ pub(super) struct Browser {
     error: Option<String>,
     query: String,
     page: usize,
+    thread_order: threads::Order,
+    thread_selection: Option<u64>,
     memory_expanded: [bool; 3],
     watch: watch::State,
 }
@@ -142,6 +153,18 @@ fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn prepare_for_sibling(mut self) -> Option<Self> {
+        self.pending = None;
+        self.watch.cancel_pending();
+        self.reading.is_some().then_some(self)
+    }
+
+    pub(super) fn rebind(&mut self, source: Connection, owner: Arc<()>) {
+        self.visit = Arc::new(());
+        self.source = source;
+        self.owner = owner;
+    }
+
     pub(super) fn back_action(&self) -> super::Action {
         super::Action::ProcessInspection(Action::Back(self.visit.clone()))
     }
@@ -177,7 +200,29 @@ impl Browser {
     }
 
     fn can_refresh(&self) -> bool {
+        self.idle() && (matches!(self.kind, Kind::Io) || !self.watch.running())
+    }
+
+    fn idle(&self) -> bool {
         self.pending.is_none() && !self.watch.pending()
+    }
+
+    fn can_watch(&self, recording: &recording::State) -> bool {
+        if matches!(self.kind, Kind::Io) {
+            return true;
+        }
+        self.reading.is_some()
+            && self.pending.is_none()
+            && !(matches!(self.kind, Kind::Memory)
+                && matches!(recording, recording::State::Running {
+                    subject: recording::Subject::Process(recording::ProcessMetric::Memory, pid, started), ..
+                } if (*pid, *started) == self.identity))
+    }
+
+    pub(super) fn pause_memory_watch(&mut self) {
+        if matches!(self.kind, Kind::Memory) {
+            self.watch.set_running(false);
+        }
     }
 
     pub(super) fn recording_target(
@@ -207,7 +252,15 @@ impl Browser {
                     recording.process_button(recording::ProcessMetric::Storage, &self.visit, ctx);
                 self.watch.buttons(&self.visit, record, export_idle, ctx)
             }
+            Kind::Threads if self.can_watch(recording) => Border::new()
+                .grid_column(1)
+                .content(self.watch.toggle(&self.visit, self.kind, ctx)),
             Kind::Memory => {
+                let toggle = if self.can_watch(recording) {
+                    self.watch.toggle(&self.visit, self.kind, ctx)
+                } else {
+                    View::empty()
+                };
                 let record =
                     recording.process_button(recording::ProcessMetric::Memory, &self.visit, ctx);
                 let visit = self.visit.clone();
@@ -228,14 +281,29 @@ impl Browser {
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
-                    .children((record, save))
+                    .children((toggle, record, save))
             }
             _ => View::empty(),
         }
     }
 
-    pub(super) fn view(&self, can_review: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let visit = self.visit.clone();
+        let pid = caption(&format!("PID {}", self.identity.0));
+        let tool = match self.kind {
+            Kind::Threads => self.thread_profile_button(app, ctx),
+            Kind::Io => self.io_trace_button(app, ctx),
+            Kind::Memory => None,
+        };
+        let identity = match tool {
+            Some(button) => Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    pid.vertical_alignment(VerticalAlignment::Center),
+                    Border::new().grid_column(1).content(button),
+                )),
+            None => pid.into(),
+        };
         let mut views = vec![
             KeyedView::new(
                 "back",
@@ -244,7 +312,7 @@ impl Browser {
                     .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
                     .content("Back to process details"),
             ),
-            KeyedView::new("identity", caption(&format!("PID {}", self.identity.0))),
+            KeyedView::new("identity", identity),
         ];
         if self.pending.is_some() {
             views.push(KeyedView::new(
@@ -265,26 +333,24 @@ impl Browser {
             };
             views.push(KeyedView::new("error", caption(&message)));
         }
-        if matches!(self.kind, Kind::Io) {
-            views.extend(self.watch.view());
+        match self.kind {
+            Kind::Io => views.extend(self.watch.storage_rows(&self.visit, ctx)),
+            Kind::Threads => views.extend(self.watch.thread_caption()),
+            Kind::Memory => views.extend(self.watch.memory_rows(&self.visit, ctx)),
         }
         if let Some(reading) = &self.reading {
-            let review = if let Details::Memory(memory) = &reading.details {
-                let visit = self.visit.clone();
-                let memory = memory.clone();
-                let stale = self.error.is_some();
-                Some(review_memory_button(
-                    can_review && self.pending.is_none(),
-                    ctx.callback(move |_| {
-                        dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
-                    }),
-                ))
-            } else {
-                None
-            };
-            views.push(sample_time_with_action(reading.sampled_at, review));
             match &reading.details {
                 Details::Memory(counters) => {
+                    let visit = self.visit.clone();
+                    let memory = counters.clone();
+                    let stale = self.error.is_some();
+                    let review = review_memory_button(
+                        app.can_start_analysis() && self.pending.is_none(),
+                        ctx.callback(move |_| {
+                            dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
+                        }),
+                    );
+                    views.push(sample_time_with_action(reading.sampled_at, Some(review)));
                     views.extend(memory_rows(counters, self.memory_expanded, |section| {
                         let visit = self.visit.clone();
                         ctx.callback(move |expanded| {
@@ -292,8 +358,13 @@ impl Browser {
                         })
                     }));
                 }
-                Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
-                Details::Io(snapshot) => views.extend(io::rows(snapshot)),
+                Details::Threads(threads) => {
+                    views.extend(self.thread_rows(threads, reading.sampled_at, ctx))
+                }
+                Details::Io(snapshot) => {
+                    views.push(sample_time(reading.sampled_at));
+                    views.extend(io::rows(snapshot));
+                }
             }
         }
         views
@@ -565,11 +636,48 @@ fn section(
 }
 
 impl TerminalApp {
+    fn inspection_capture_source(&self, view: &Browser) -> Option<flame_graph::Connection> {
+        let panel = &self.health;
+        let source = self.profile_connection()?;
+        (panel.open
+            && panel.saved.is_none()
+            && panel.log_inspection.is_none()
+            && panel.trace_draft.is_none()
+            && view.matches_live(panel)
+            && source.pane == view.source.pane
+            && source.generation == view.source.generation)
+            .then_some(source)
+    }
+
+    fn prepare_inspection_capture(&mut self) -> Option<flame_graph::Connection> {
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
+            return None;
+        }
+        let source = self.inspection_capture_source(self.health.process_inspection.as_ref()?)?;
+        // Retire outstanding reads and clicks while preserving the schedule
+        // and the paused/running state for Back.
+        let view = self.health.process_inspection.as_mut()?;
+        view.watch.suspend_for_capture();
+        view.visit = Arc::new(());
+        Some(source)
+    }
+
     pub(super) fn process_inspection_action(
         &mut self,
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if self.health.trace_draft.is_some() {
+            return;
+        }
+        if let Action::ThreadCapture(request) = action {
+            self.capture_from_threads(request);
+            return;
+        }
+        if let Action::TraceIo(visit, snapshot) = action {
+            self.trace_io(&visit, &snapshot);
+            return;
+        }
         if let Action::Open(owner, kind) = action {
             if self.health.process_inspection.is_none()
                 && self.health.handles.is_none()
@@ -587,6 +695,8 @@ impl TerminalApp {
                     error: None,
                     query: String::new(),
                     page: 0,
+                    thread_order: threads::Order::default(),
+                    thread_selection: None,
                     memory_expanded: [false; 3],
                     watch: watch::State::default(),
                 });
@@ -618,6 +728,10 @@ impl TerminalApp {
             }
             return;
         }
+        if let Action::InspectMemoryHistory(visit) = action {
+            self.inspect_watched_memory(&visit);
+            return;
+        }
         let Some(inspection) = &mut self.health.process_inspection else {
             return;
         };
@@ -628,6 +742,7 @@ impl TerminalApp {
             Action::Refresh(visit)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.can_refresh() =>
             {
+                inspection.leave_thread_sample();
                 self.load_process_inspection(ctx);
             }
             Action::ExpandMemory(visit, section, expanded)
@@ -647,16 +762,55 @@ impl TerminalApp {
             Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 inspection.page = page;
             }
-            Action::WatchStorage(visit, enabled)
-                if matches!(inspection.kind, Kind::Io)
+            Action::ThreadSelection(visit, slot)
+                if Arc::ptr_eq(&inspection.visit, &visit)
+                    && matches!(inspection.kind, Kind::Threads)
+                    && inspection.pending.is_none() =>
+            {
+                inspection.select_thread_sample(slot);
+            }
+            Action::ThreadOrder(visit, order)
+                if Arc::ptr_eq(&inspection.visit, &visit)
+                    && matches!(inspection.kind, Kind::Threads)
+                    && inspection.thread_selection.is_none()
+                    && inspection.watch.thread_history().is_some()
+                    && inspection.thread_order != order =>
+            {
+                inspection.thread_order = order;
+                inspection.page = 0;
+            }
+            Action::Watch(visit, enabled)
+                if inspection.can_watch(&self.health.recording)
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
             {
+                if enabled {
+                    inspection.leave_thread_sample();
+                }
                 inspection.watch.set_running(enabled);
             }
-            Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
-                self.save_process_storage_history(ctx);
+            Action::InspectStorageHistory(visit) => self.inspect_watched_storage(&visit),
+            Action::SaveStorageHistory(visit) => {
+                self.save_process_storage_history(&visit, ctx);
             }
-            Action::StorageSample(ticket, result) => inspection.watch.finish(&ticket, result),
+            Action::StorageSample(ticket, result) if matches!(inspection.kind, Kind::Io) => {
+                inspection.watch.finish(&ticket, result)
+            }
+            Action::MemorySample(ticket, result) if matches!(inspection.kind, Kind::Memory) => {
+                match inspection.watch.finish_memory(&ticket, result) {
+                    Some(Ok(reading)) => {
+                        inspection.reading = Some(Box::new(reading));
+                        inspection.error = None;
+                    }
+                    Some(Err(error)) => inspection.error = Some(error),
+                    None => {}
+                }
+            }
+            Action::ThreadSample(ticket, result) if matches!(inspection.kind, Kind::Threads) => {
+                if let Some(reading) = inspection.watch.finish_threads(&ticket, result) {
+                    inspection.reading = Some(Box::new(reading));
+                    inspection.error = None;
+                }
+            }
             Action::Loaded(ticket, result)
                 if inspection
                     .pending

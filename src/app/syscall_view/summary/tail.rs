@@ -159,9 +159,7 @@ impl Calls {
         if indices.is_empty() {
             return None;
         }
-        let scope = summary
-            .pid
-            .map_or_else(|| "All processes".into(), |pid| format!("PID {pid}"));
+        let scope = summary_scope(trace, summary);
         let title = format!(
             "{} · {scope} · {} of {} timed calls at or above p95 · {} ms",
             stat.syscall,
@@ -188,11 +186,7 @@ impl Calls {
     fn excerpt(&self, trace: &Trace, summary: &Summary, row: usize, rank: usize) -> Option<String> {
         let stat = summary.rows.get(row)?;
         let timing = stat.timing.as_ref()?;
-        let scope = if summary.pid.is_some() {
-            "One process"
-        } else {
-            "All processes"
-        };
+        let scope = review_scope(summary, trace.captured_thread().is_some());
         let mut text = format!(
             "[syscall:{rank}] {} · {scope} · {} of {} timed calls at or above p95 ({} µs), including ties · Page {} of {}",
             stat.syscall,
@@ -278,9 +272,7 @@ impl Calls {
                 ListViewSlot::Items,
                 rows.iter().enumerate().map(|(i, &index)| {
                     let call = &trace.events()[index];
-                    let pid = call
-                        .pid
-                        .map_or_else(|| "PID unknown".into(), |pid| format!("PID {pid}"));
+                    let pid = actor_label(trace, call.pid);
                     let status = call.error.as_deref().unwrap_or(call.outcome.label());
                     let duration = millis(u128::from(
                         call.duration.expect("p95 includes timed calls only"),

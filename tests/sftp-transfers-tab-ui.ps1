@@ -237,12 +237,13 @@ try {
     $dialog = Wait-Until 'owned transfer history save dialog' {
         Find-OwnedDialog 'Save recent SFTP transfers as JSON'
     }
+    $suggested = Get-ExportSuggestion $dialog 'sftp-transfers.json'
     $null = Wait-Until 'cancel the export' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'export available after cancel' {
         $item = Find-Element $export $button
         $item -and $item.Current.IsEnabled
     }
-    if ([IO.File]::Exists($reportPath)) { throw 'Cancelled export created a history file' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancelled export created a history file' }
     $null = Control @('close-pane','--pane',"$beta")
     $closedCaption = "second-ssh${dot}Pane ${beta}${dot}$($profile.user)@$($profile.host):$($profile.port)${dot}Pane closed"
     $savedAction = "Show download in File Explorer for transfer $secondId"
@@ -256,6 +257,7 @@ try {
     $dialog = Wait-Until 'owned transfer history save dialog reopens' {
         Find-OwnedDialog 'Save recent SFTP transfers as JSON'
     }
+    Set-ExportFixtureName $dialog 'sftp-transfers.json'
     $null = Wait-Until 'confirm the export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the history report has been published' { [IO.File]::Exists($reportPath) }
 

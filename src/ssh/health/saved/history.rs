@@ -3,7 +3,7 @@ use crate::{
     diagnostic_text::ssh_endpoint,
     ssh::health::{
         BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS,
-        MAX_INTERFACES, OomIncrease, Snapshot, memory_activity,
+        MAX_INTERFACES, OomIncrease, PacketProblems, Snapshot, memory_activity,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -26,6 +26,7 @@ pub use compare::{
 };
 
 pub const HISTORY_VERSION: u8 = 1;
+pub const HISTORY_FILE_LIMIT: u64 = super::HISTORY_BYTES;
 
 pub struct SavedHistory {
     endpoint: Endpoint,
@@ -47,6 +48,9 @@ pub struct Reading {
     pub oom_increase: Option<OomIncrease>,
     pub pressure: [Option<u16>; 5],
     pub network: BTreeMap<InterfaceId, (u64, u64)>,
+    /// Largest individual increase for each counter in the interval.
+    /// Missing keys have no comparable samples. Measured zeros are retained.
+    pub packet_problem_peaks: BTreeMap<InterfaceId, PacketProblems>,
     pub block: BTreeMap<DeviceId, BlockIoUsage>,
 }
 
@@ -166,6 +170,7 @@ struct Interface {
     ifindex: u32,
     receive_bytes_per_second: u64,
     transmit_bytes_per_second: u64,
+    packet_problem_peaks: Option<PacketProblems>,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +196,10 @@ impl SavedHistory {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() as u64 <= HISTORY_FILE_LIMIT,
+            "SSH Health history exceeds 17 MiB"
+        );
         let doc: Document =
             serde_json::from_slice(bytes).context("Reading SSH Health history JSON")?;
         ensure!(
@@ -313,12 +322,16 @@ impl Peaks {
                 .into_iter()
                 .map(|core| Ok((core.id, percent(core.percent)?))),
         )?;
+        let mut packet_problem_peaks = BTreeMap::new();
         let network = unique(self.network.interfaces.into_iter().map(|link| {
             let name = name_bytes(link.name, link.name_bytes_base64, 15)?;
             let id = InterfaceId {
                 name: name.into(),
                 index: link.ifindex,
             };
+            if let Some(peaks) = link.packet_problem_peaks {
+                packet_problem_peaks.insert(id.clone(), peaks);
+            }
             Ok((
                 id,
                 (
@@ -362,6 +375,7 @@ impl Peaks {
             oom_increase: None,
             pressure,
             network,
+            packet_problem_peaks,
             block,
         })
     }

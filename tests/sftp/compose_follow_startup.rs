@@ -132,8 +132,26 @@ async fn wait_snapshot(
 }
 
 #[tokio::test]
-async fn compose_follow_retains_newer_startup_rows_before_appending_live_output() {
-    let (pane, _, remote, _, server) = fixture(false).await;
+async fn compose_follow_retains_newer_startup_rows_and_appends_live_output_after_handoff() {
+    let (pane, source, remote, opens, server) = fixture(false).await;
+    let sibling = Session::start_configured_with_connection(
+        source,
+        Default::default(),
+        false,
+        pane.ssh_connection(),
+    );
+    let mut ready = sibling.ssh_connection_changes();
+    let sibling_generation = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(generation) = sibling.health_connection_generation() {
+                break generation;
+            }
+            ready.changed().await.expect("sibling shell closed");
+        }
+    })
+    .await
+    .expect("sibling shell never became ready");
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
     let root = remote.path();
     fs::write(root.join(FIXTURE), []).unwrap();
     let trace = root.join(CHANNEL_TRACE);
@@ -190,6 +208,16 @@ async fn compose_follow_retains_newer_startup_rows_before_appending_live_output(
         assert_eq!(actual.as_ref(), expected.as_str(), "startup line {index}");
     }
 
+    // Hand off the live aggregate with one source already ended. Withhold new
+    // output until the original shell has actually retired its channel leases.
+    let older = fs::read_to_string(root.join(OLDER_CHANNEL)).unwrap();
+    let mut retired = pane.ssh_connection_changes();
+    assert!(follow.move_to_sibling(sibling.health_target(sibling_generation).unwrap()));
+    drop(pane);
+    timeout(Duration::from_secs(5), retired.changed())
+        .await
+        .expect("original shell did not retire")
+        .expect("original shell closed without retiring its lease");
     fs::write(root.join(RELEASE_LIVE), []).unwrap();
     let appended = wait_snapshot(&mut follow, |update| {
         update
@@ -198,15 +226,18 @@ async fn compose_follow_retains_newer_startup_rows_before_appending_live_output(
             .and_then(|snapshot| snapshot.lines.last())
             .is_some_and(|line| line.as_ref() == LIVE_LABEL)
     })
-    .await
-    .snapshot
-    .unwrap();
+    .await;
+    assert_eq!(appended.state, LogFollowState::Following);
+    assert_eq!(appended.sources, first.sources);
+    let appended = appended.snapshot.unwrap();
     assert_eq!(appended.first, startup.first);
     assert_eq!(appended.lines.len(), startup.lines.len() + 1);
     assert_eq!(
         &appended.lines[..startup.lines.len()],
         startup.lines.as_ref()
     );
+    assert_eq!(opens.load(Ordering::Relaxed), 4, "handoff reopened a tail");
     drop(follow);
+    cancellation::wait_for_packet(&trace, &format!("close {older}")).await;
     server.abort();
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::file_drawer::folder_report::saved::deployment_compare::Input as DeploymentComparisonInput;
 use std::{cell::RefCell, collections::VecDeque, path::Path};
-use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
+use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison};
 pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
@@ -10,8 +10,12 @@ mod capture_clock;
 mod deployment_package;
 pub(super) use capture_clock::progress as capture_progress;
 mod files;
+pub(super) mod install;
 mod search;
+mod source;
+mod tools;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
+pub(super) use source::SourceLink;
 
 pub(super) const LABEL: &str = "Diagnostics overview";
 
@@ -26,6 +30,8 @@ pub(super) enum Drawer {
 pub enum Action {
     Open,
     Close,
+    Tools(tools::Action),
+    Install(install::Action),
     ResumeScratchpad(TabId, u64, Arc<()>),
     Recent(Arc<Entry>, RecentAction),
     RecentReady(Result<Catalog, String>),
@@ -75,10 +81,11 @@ fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
 
 #[derive(Default)]
 pub(super) struct Recent {
+    tools: Option<tools::Check>,
     entries: Vec<RecentRow>,
     comparisons: Vec<ComparisonRow>,
     baseline: Option<Arc<Entry>>,
-    edits: VecDeque<Edit>,
+    receipts: VecDeque<crate::diagnostic_writer::Receipt>,
     pending: bool,
     status: Option<String>,
     catalog_error: Option<String>,
@@ -346,6 +353,14 @@ impl Activity {
             ActivityState::Finished(summary) => summary,
         }
     }
+}
+
+pub(super) fn companion_checkbox(checked: bool, enabled: bool, on_change: Callback<bool>) -> View {
+    CheckBox::new()
+        .is_checked(checked)
+        .is_enabled(enabled)
+        .on_is_checked_changed(on_change)
+        .content("Save JSON report alongside capture")
 }
 
 fn overview_action(label: &str, name: &str, glyph: &str, action: Callback<()>) -> View {
@@ -850,15 +865,17 @@ impl TerminalApp {
     pub(super) fn set_diagnostics_drawer(&mut self, drawer: Option<Drawer>) {
         self.diagnostics_open = drawer == Some(Drawer::Overview);
         if !self.diagnostics_open {
+            self.diagnostics_recent.tools = None;
             self.diagnostics_recent.file_picker = None;
             self.diagnostics_recent.bundle_job = None;
             self.close_deployment_package_preview();
         }
         self.triage.set_open(drawer == Some(Drawer::Triage));
-        self.triage.profile_return = None;
+        self.triage.drawer_return = None;
         self.flame_graph.divider.cancel();
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);
-        self.packet_capture.open = drawer == Some(Drawer::PacketCapture);
+        self.packet_capture
+            .set_open(drawer == Some(Drawer::PacketCapture));
     }
 
     pub(super) fn diagnostics_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
@@ -871,11 +888,14 @@ impl TerminalApp {
             }
             Action::Close => {
                 self.diagnostics_open = false;
+                self.diagnostics_recent.tools = None;
                 self.diagnostics_recent.file_picker = None;
                 self.diagnostics_recent.bundle_job = None;
                 self.close_deployment_package_preview();
                 self.close_empty_diagnostics_window(ctx);
             }
+            Action::Tools(action) => self.diagnostic_tool_action(action, ctx),
+            Action::Install(action) => self.diagnostic_install_action(action, ctx),
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
             Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
             Action::ResumeScratchpad(id, epoch, ticket)
@@ -959,7 +979,7 @@ impl TerminalApp {
             }
             Action::RecentReady(result) if self.diagnostics_recent.pending => {
                 self.diagnostics_recent.receive_catalog(result);
-                self.write_next_diagnostics_edit(ctx);
+                self.receive_next_diagnostics_edit(ctx);
                 self.refresh_saved_diagnostics_picker();
             }
             _ => (),
@@ -988,9 +1008,10 @@ impl TerminalApp {
         &mut self,
         kind: Kind,
         path: std::path::PathBuf,
+        report: Option<std::path::PathBuf>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path), ctx);
+        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path, report), ctx);
     }
 
     pub(super) fn remember_diagnostic_comparison(
@@ -1043,8 +1064,10 @@ impl TerminalApp {
     }
 
     fn edit_diagnostics_recent(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
-        self.diagnostics_recent.edits.push_back(edit);
-        self.write_next_diagnostics_edit(ctx);
+        self.diagnostics_recent
+            .receipts
+            .push_back(crate::diagnostic_writer::submit(edit));
+        self.receive_next_diagnostics_edit(ctx);
     }
 
     pub(super) fn reload_diagnostics_history(&mut self, ctx: &ComponentContext<Self>) {
@@ -1186,20 +1209,20 @@ impl TerminalApp {
         self.compare_history_entries(&before, &after, ctx);
     }
 
-    fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
+    fn receive_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
         let recent = &mut self.diagnostics_recent;
         if recent.pending {
             return;
         }
-        let Some(edit) = recent.edits.pop_front() else {
+        let Some(receipt) = recent.receipts.pop_front() else {
             return;
         };
         recent.pending = true;
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = Store::user()
-                    .and_then(|store| store.apply(edit))
-                    .map_err(|error: anyhow::Error| format!("{error:#}"));
+                let result = receipt
+                    .recv()
+                    .unwrap_or_else(|_| Err("Diagnostic history worker unavailable".into()));
                 Message::Diagnostics(Action::RecentReady(result))
             },
             Message::Diagnostics(Action::RecentReady(Err(
@@ -1563,10 +1586,7 @@ impl TerminalApp {
             )
         };
         let tools = [
-            KeyedView::new(
-                "diagnostic-tools-heading",
-                TextBlock::new().text("Tools").font_size(16.0),
-            ),
+            self.diagnostic_tool_header(ctx),
             tool(triage::LABEL, "\u{e9d9}", || {
                 Message::Triage(triage::Action::Open)
             }),

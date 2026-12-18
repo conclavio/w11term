@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/service-details.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -38,7 +39,7 @@ function Test-RankedRow([string]$ProcessId, [string]$Name, [string]$Metric, [str
     return $true
 }
 
-function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk, [switch]$QuietNetwork) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
@@ -67,7 +68,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
         $lines += @("mount-end${tick}partial", "space-end${tick}timed-out")
     }
     if (($Second -or $Cooled) -and !$Replaced) {
-        $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
+        # Seed a distinct peak near the missing-pressure check. The first
+        # burst can legitimately age out of the two-minute chart while we
+        # inspect processes, browse folders and exercise disk scans.
+        $cpuPressure = if ($PartialDisk) { '18.75' } elseif ($Cooled) { '1.25' } else { '15.25' }
         $lines += @(
             "pressure${tick}cpu${tick}some avg10=$cpuPressure avg60=5.00 avg300=3.00 total=550000",
             "pressure${tick}cpu${tick}full avg10=99.99 avg60=90.00 avg300=80.00 total=900000",
@@ -97,6 +101,12 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
             "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
             "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
             "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
+            "network-end${tick}${sampleTime}${tick}complete"
+        )
+    } elseif ($QuietNetwork) {
+        # Keep eth0's counters unchanged at a later uptime for a real zero delta.
+        $lines += @(
+            "network${tick}eth0${tick}2${tick}11776${tick}2048${tick}82${tick}14${tick}20${tick}33",
             "network-end${tick}${sampleTime}${tick}complete"
         )
     }
@@ -207,6 +217,14 @@ try {
     $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    # A folder from an earlier Files visit must not take precedence over
+    # the process that opened the new visit.
+    Run-Palette 'SFTP files'
+    $null = Wait-Until 'prior Files visit to the fixture root' {
+        (Find-Element 'data archive/' $button) -and (Find-Element 'work area/' $button)
+    }
+    Click-Health 'Close files'
+    $null = Wait-Until 'prior Files visit closed' { !(Find-Element 'Close files' $button) }
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     $first = Wait-Until 'the Health exec request reaches the fixture before its reply' {
         Get-Probes | Select-Object -First 1
@@ -264,13 +282,15 @@ try {
             (Find-Element "veth0${dot}$measuringProblems")
     }
     $rxHistory = "eth0 RX history${dot}Peak 2.0 KiB/s"
+    $packetPeak = "eth0${dot}Peak packet increases${dot}RX errors 2, drops 7${dot}TX errors 0, drops 3"
     $null = Wait-Until 'the open network histories distinguish traffic from known zero' {
-        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s")
+        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s") -and
+            (Find-Element $packetPeak)
     }
     Click-Health 'Show history for veth0'
     $null = Wait-Until 'the replacement interface opens without inheriting history' {
         (Find-Element $waitingForTraffic) -and (Find-Element 'Hide history for veth0' $button) -and
-            !(Find-Element $rxHistory)
+            !(Find-Element $rxHistory) -and !(Find-Element $packetPeak)
     }
     Set-NativeExpansion 'Network' $false
     Set-NativeExpansion 'Disk I/O' $true
@@ -332,7 +352,7 @@ try {
         Find-Element ('Waiting for a second process sample' + [char]0x2026)
     }
     Write-ProcessSnapshot -Second
-    Write-Snapshot -Cooled
+    Write-Snapshot -Cooled -QuietNetwork
     $null = Wait-Until 'the current CPU cools off while history retains the spike' {
         (Find-Element '0%') -and !(Find-Element '25%') -and
             (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
@@ -343,14 +363,97 @@ try {
             (Test-ChartEdges @("Total CPU history$($dot)Peak 25%","CPU 0 history$($dot)Peak 100%","CPU 7 history$($dot)Peak 0%")) -and
             (Find-Element 'Partial process sample')
     }
+    # A second read of the same fixture uptime would be incomparable.
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
+    # Check the earlier peaks immediately after the quiet sample. The process,
+    # Files and journal round trips can outlast the two-minute chart window.
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
+        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
+        (Find-Element $diskPeak) -and
+            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
+            (Find-Element "nvme0n1${dot}0% busy${dot}2 in flight")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
+    Set-NativeExpansion 'Network' $true
+    Click-Health 'Show history for eth0'
+    $null = Wait-Until 'a quiet eth0 interval keeps the earlier packet and throughput peaks' {
+        (Find-Element "eth0${dot}No errors or drops") -and
+            (Find-Element $packetPeak) -and (Find-Element $rxHistory)
+    }
+    Click-Health "Inspect network peak${dot}eth0${dot}RX drops 7"
+    $null = Wait-Until 'live network peak selects the older spike after a quiet refresh' {
+        (Find-Element 'Recent SSH Health history') -and
+            (Find-Element "Packet drops interval history${dot}RX 7${dot}TX 3") -and
+            (Find-Element "Network interval history${dot}eth0${dot}Interface index 2${dot}RX 2.0 KiB/s${dot}TX 0 B/s")
+    }
+    Click-Health 'Return to SSH Health'
+    $null = Wait-Until 'return keeps the live interface history open' {
+        (Find-Element 'Hide history for eth0' $button) -and (Find-Element $packetPeak)
+    }
+    Set-NativeExpansion 'Network' $false
+    # Returning requests a fresh sample. Hold it until the ranked row is
+    # selected so the repeated fixture timestamp cannot clear its CPU rate.
     Click-Health "Inspect CPU process checker busy${dot}PID 42"
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'CPU ranking opens the selected live process' {
         (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
             !(Find-Element 'Filter processes') -and !(Find-Element 'Back to processes')
     }
     Assert-LiveShell $remote 'shell-live-in-ranked-process/'
-    Click-Health 'Back to Health'
-    $null = Wait-Until 'CPU history is still expanded' { Find-Element "Total CPU history${dot}Peak 25%" }
+    Click-Health 'Open working directory in Files'
+    $null = Wait-Until 'Files lists the ranked process working directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and
+            !(Find-Element 'Back to Health' $button)
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'immediate toolbar Back restores the same ranked process without closing Health' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            (Find-Element 'Open working directory in Files' $button -Visible) -and
+            (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
+    }
+    # Reopening the same folder must start a new visit even if its path
+    # matches the last directory in Files history.
+    Click-Health 'Open working directory in Files'
+    $null = Wait-Until 'reopen the working directory from the restored process' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button) -and
+            !(Find-Element 'Back to Health' $button)
+    }
+    Click-Health 'reports/'
+    Click-Health 'Open folder'
+    $null = Wait-Until 'browse a child within this Files visit' { Find-Element 'run.txt' $button }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back first restores the process working directory' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button)
+    }
+    # The two arrows inside Files can cross the Health visit boundary.
+    # Going back and forward there must leave the window return point intact.
+    Click-Health 'Back'
+    $null = Wait-Until 'Files Back can still reach an older visit' {
+        (Find-Element 'data archive/' $button) -and (Find-Element 'work area/' $button)
+    }
+    Click-Health 'Forward'
+    $null = Wait-Until 'Files Forward revisits the process folder' {
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt' $button)
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back returns to the selected CPU process instead of older Files history' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back reveals the CPU ranking even if a new sample removed the CPU rate' {
+        (Find-Element "Total CPU history${dot}Peak 25%") -and
+            ((Find-Element "Inspect CPU process checker busy${dot}PID 42" $button -Visible) -or
+             (Find-Element 'Top CPU processes' -Visible))
+    }
     Set-NativeExpansion 'CPU' $false
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
@@ -397,6 +500,42 @@ try {
     $serviceTrace = Join-Path $fixture 'services-trace'
     [IO.File]::WriteAllText($serviceTrace, '')
     [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), "Journal for the ranked process`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-details-mode'), 'ok')
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-details-output'),
+        "Id=worker@canonical.service`nNames=worker@canonical.service worker@demo.service`nLoadState=loaded`nActiveState=active`nMainPID=65`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-dependencies-output'),
+        "Id=worker@canonical.service`nLoadState=loaded`nRequires=cache.service`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'related-service-details-output'),
+        "Id=cache.service`nLoadState=loaded`nDescription=Worker cache`n")
+    $ownerName = "Canonical unit${dot}worker@canonical.service"
+    Click-Health 'Inspect owning service'
+    $null = Wait-Until 'the worker opens its service even when another PID is main' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $runtime -and $runtime.Contains("Main PID${dot}65") -and
+            (Find-Element $ownerName) -and (Find-Element 'From PID 42') -and
+            (Find-Element 'Back to process details' $button) -and !(Find-Element 'Service journal')
+    }
+    $events = @(Get-Content -LiteralPath $serviceTrace)
+    if ($events.Count -ne 2 -or $events[0] -notmatch '^process-service [0-9]+ 42 7$' -or
+        $events[1] -notmatch '^details [0-9]+$' -or $events[1] -eq "details $shell") {
+        throw "Expected one PID check and service inspection without reading the journal. Got $events"
+    }
+    Click-Health 'Dependencies'
+    Click-Health 'Inspect related service cache.service'
+    $null = Wait-Until 'a dependency has its own return path' {
+        (Find-Element 'Worker cache') -and (Find-Element 'Back to dependencies' $button) -and
+            !(Find-Element 'From PID 42')
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores dependencies' { Find-Element 'Inspect related service cache.service' $button }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores the owning unit' {
+        (Find-Element $ownerName) -and (Find-Element 'From PID 42')
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'the owning unit returns to the same ranked process' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element 'Open process service journal' $button)
+    }
     Click-Health 'Open process service journal'
     $null = Wait-Until 'exact service log from the inspected PID' {
         $log = Find-Element 'Service journal'
@@ -412,15 +551,23 @@ try {
         (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '8')
+    Click-Health 'Inspect owning service'
+    $null = Wait-Until 'a reused PID cannot open a different service' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element $ownerName)
+    }
+    Click-Health 'Back to process details'
+    $null = Wait-Until 'the journal shortcut is still available' { Find-Element 'Open process service journal' $button }
     Click-Health 'Open process service journal'
     $null = Wait-Until 'a changed process cannot read another service journal' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
             !(Find-Element 'Service journal')
     }
     $events = Get-Content -LiteralPath $serviceTrace
-    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 2 -or
+    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 4 -or
+        @($events -match '^details ').Count -ne 1 -or
         @($events -match '^journal ').Count -ne 1 -or ($events -contains "journal $shell")) {
-        throw "Expected two identity checks and one separate service journal channel. Got $events"
+        throw "Expected four identity checks, one unit inspection and one service journal. Got $events"
     }
     Click-Health 'Back to process details'
     $null = Wait-Until 'the second memory row opens its own process' {
@@ -430,14 +577,10 @@ try {
     if ($details.Count -ne 2 -or $details -contains $shell) { throw 'Unexpected process detail channels' }
     Click-Health 'Back to Health'
     $null = Wait-Until 'Memory is still expanded and CPU is still collapsed' {
-        (Find-Element "RAM used history${dot}Peak 75%") -and !(Find-Element 'Top CPU processes')
+        (Find-Element 'Cache and reclaimable memory') -and (Find-Element 'Top memory processes') -and
+            (Find-Element $inspectMemory $button -Visible) -and !(Find-Element 'Top CPU processes')
     }
     Set-NativeExpansion 'Memory' $false
-    Set-NativeExpansion 'Pressure stalls' $true
-    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
-        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
-    }
-    Set-NativeExpansion 'Pressure stalls' $false
     $processCount = @(Get-ProcessProbes).Count
     $probeCount = @(Get-Probes).Count
     Click-Health 'Refresh SSH Health'
@@ -451,10 +594,8 @@ try {
     }
     Set-NativeExpansion 'Disk' $false
     Set-NativeExpansion 'Disk I/O' $true
-    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
-        (Find-Element $diskPeak) -and
-            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
-            !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
+    $null = Wait-Until 'the previously selected disk still shows history after inspecting processes' {
+        Find-Element 'Hide history for nvme0n1' $button
     }
     Click-Health 'Browse mountpoints for nvme0n1'
     $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {
@@ -553,7 +694,8 @@ try {
     Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Pressure stalls' $true
     $null = Wait-Until 'recent pressure history stays available when the current sample omits it' {
-        (Find-Element 'This Linux host did not report pressure stall data.') -and (Find-Element $pressurePeak)
+        (Find-Element 'This Linux host did not report pressure stall data.') -and
+            (Find-Element "CPU some history${dot}Peak 18.75%")
     }
     Set-NativeExpansion 'Pressure stalls' $false
 
@@ -681,7 +823,7 @@ try {
     Click-Health $saveTrace
     $dialog = Wait-OwnedDialog 'Save syscall trace'
     $destination = Join-Path $State 'Health worker.strace'
-    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
+    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'syscall-trace.strace') }
     $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the viewer takes ownership of the approved job' {
         (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) -and

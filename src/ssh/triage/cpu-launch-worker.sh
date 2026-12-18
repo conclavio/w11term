@@ -45,7 +45,7 @@ emit_command() {
 }
 
 if [[ $mode == inspect ]]; then
-    perf --version >/dev/null
+    review_perf
     emit_command
     exit 0
 fi

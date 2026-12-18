@@ -70,14 +70,14 @@ fn alternative(command: &str) -> Option<Alternative> {
         "free" => (
             "free",
             "/proc/meminfo",
-            "Read current memory and swap counters.",
-            "cat /proc/meminfo",
+            "Show available memory and swap usage.",
+            intervals::MEMINFO,
         ),
         "uptime" => (
             "uptime",
             "/proc/loadavg",
             "Read the load averages only.",
-            "cat /proc/loadavg",
+            intervals::LOADAVG,
         ),
         "iostat" => (
             "iostat",
@@ -470,6 +470,7 @@ mod tests {
             assert!(
                 intervals::summarize(option.command, &reading)
                     .unwrap()
+                    .text
                     .contains(expected)
             );
         }

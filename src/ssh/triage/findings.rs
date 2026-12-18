@@ -1,4 +1,7 @@
-use super::{Collection, Sample, SampleStatus};
+use super::{
+    Collection, Sample, SampleStatus,
+    intervals::{Observation, Subject},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
@@ -43,6 +46,12 @@ pub struct Finding {
     pub stdout_line: Option<usize>,
     #[serde(skip)]
     measurement: Option<Measurement>,
+    // A procfs observation is separate from the missing utility's metrics.
+    #[serde(skip)]
+    subject: Option<Subject>,
+    /// Matched before/after stdout lines, derived again when opening a report.
+    #[serde(skip)]
+    pairs: Vec<[usize; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
@@ -196,7 +205,42 @@ impl Measurement {
 }
 
 impl Finding {
+    /// The measured interface, independent of the human-readable summary.
+    pub fn peak_traffic_interface(&self) -> Option<&str> {
+        if let Some(Subject::Interface(pair)) = &self.subject {
+            // Don't suggest an arbitrary device when all counters were idle.
+            return pair.has_traffic().then_some(&pair.name);
+        }
+        self.measurement(Metric::InterfaceTraffic)?
+            .subject
+            .as_deref()
+    }
+
+    pub fn evidence_pairs(&self) -> &[[usize; 2]] {
+        &self.pairs
+    }
+
+    /// Keep the sample view's single focus line stable across navigation.
+    pub fn evidence_anchor(&self) -> Option<usize> {
+        self.stdout_line
+            .or_else(|| self.pairs.last().map(|pair| pair[1]))
+    }
+
+    /// Include both readings when selecting evidence for a limited excerpt.
+    pub fn evidence_lines(&self) -> impl Iterator<Item = usize> {
+        self.pairs
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.stdout_line.filter(|_| self.pairs.is_empty()))
+    }
+
     pub(crate) fn anonymous_value(&self) -> String {
+        match &self.subject {
+            Some(Subject::Interface(pair)) => return pair.counts(),
+            Some(Subject::Withheld { measurement }) => return measurement.clone(),
+            None => {}
+        }
         let Some(m) = self.measurement.as_ref().filter(|m| m.subject.is_some()) else {
             return self.value.clone();
         };
@@ -276,6 +320,36 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
                     status,
                 );
             }
+            if let Some(source) = sample.fallback_source() {
+                let unavailable = || Observation::plain(None, "No comparable counter pair");
+                let observation = match source {
+                    "/proc/meminfo" | "/proc/loadavg" => sample
+                        .complete_fallback()
+                        .and_then(|text| super::snapshots::observation(source, text))
+                        .map(|(line, value)| Observation::plain(Some(line), value))
+                        .unwrap_or_else(|| Observation::plain(None, "No usable snapshot")),
+                    "/proc/PID/stat" => process_observation(sample).unwrap_or_else(unavailable),
+                    _ => sample
+                        .complete_fallback()
+                        .and_then(|text| super::intervals::observation(source, text))
+                        .unwrap_or_else(unavailable),
+                };
+                add(
+                    &mut summary,
+                    if sample.id == "vmstat" {
+                        Resource::Memory
+                    } else {
+                        resource
+                    },
+                    sample,
+                    observation.line,
+                    format!("{source} fallback"),
+                    observation.value,
+                );
+                let finding = summary.last_mut().expect("just added finding");
+                finding.subject = observation.subject;
+                finding.pairs = observation.pairs;
+            }
             continue;
         }
         match sample.id.as_str() {
@@ -290,6 +364,28 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
         }
     }
     summary
+}
+
+fn process_observation(sample: &Sample) -> Option<Observation> {
+    let interval = sample.process_interval()?;
+    let window = format!(
+        "{} matched over {:.2} s",
+        interval.matched, interval.elapsed_seconds
+    );
+    Some(match interval.processes.first() {
+        Some(process) => {
+            let measurement = format!("{:.1}% CPU · {window}", process.cpu);
+            Observation::named(
+                Some(process.line),
+                format!(
+                    "Busiest process · {} (PID {}) · {measurement}",
+                    process.command, process.pid,
+                ),
+                format!("Busiest process · {measurement}"),
+            )
+        }
+        None => Observation::plain(Some(1), format!("No CPU ticks recorded · {window}")),
+    })
 }
 
 fn add(
@@ -307,6 +403,8 @@ fn add(
         sample_id: sample.id.clone(),
         stdout_line,
         measurement: None,
+        subject: None,
+        pairs: Vec::new(),
     });
 }
 
@@ -389,6 +487,11 @@ pub(super) fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'
 }
 
 fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
+    // Comparison and budget views can query a named table directly even
+    // when the original utility is missing. Counter pairs use other units.
+    if sample.fallback_source().is_some() {
+        return Vec::new();
+    }
     let mut header = None::<Rc<[&str]>>;
     let mut result = Vec::new();
     for (line, text) in lines(sample) {
@@ -971,6 +1074,7 @@ mod tests {
             finished_unix_ms: None,
             exit_status: Some(0),
             status: SampleStatus::Ok,
+            fallback_source: None,
             stdout: Output {
                 text: text.into(),
                 at_byte_limit: false,
@@ -999,6 +1103,38 @@ mod tests {
             .iter()
             .find(|finding| finding.label == label)
             .unwrap_or_else(|| panic!("Missing {label}"))
+    }
+
+    #[test]
+    fn idle_invalid_or_incomplete_proc_snapshots_never_offer_capture() {
+        let raw = concat!(
+            "Inter-| Receive | Transmit\n",
+            " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+            " eth0: 50 1 0 0 0 0 0 0 10 1 0 0 0 0 0 0\n"
+        );
+        let observe = |after: &str, clipped| {
+            let mut pair = sample("sar-dev", &format!("{raw}{after}"));
+            pair.started_unix_ms = Some(1000);
+            pair.finished_unix_ms = Some(3000);
+            pair.status = SampleStatus::Missing;
+            pair.exit_status = Some(127);
+            pair.fallback_source = Some("/proc/net/dev".into());
+            pair.stdout.at_byte_limit = clipped;
+            collect(vec![pair])
+        };
+        let observations = observe(raw, false);
+        let idle = finding(&observations, "/proc/net/dev fallback");
+        assert_eq!(idle.stdout_line, Some(6));
+        assert!(idle.peak_traffic_interface().is_none());
+        for (after, clipped) in [
+            (raw.replace("50", "9"), false),
+            (raw.replace("50", "90"), true),
+        ] {
+            let observations = observe(&after, clipped);
+            let invalid = finding(&observations, "/proc/net/dev fallback");
+            assert_eq!(invalid.stdout_line, None);
+            assert!(invalid.peak_traffic_interface().is_none());
+        }
     }
 
     #[test]
@@ -1171,6 +1307,10 @@ mod tests {
             assert_eq!(result.value, value, "{label}");
             assert_eq!(result.sample_id, id);
             assert_eq!(result.stdout_line, Some(line));
+            assert_eq!(
+                result.peak_traffic_interface(),
+                (label == "Peak interface traffic").then_some("eth0")
+            );
         }
     }
 

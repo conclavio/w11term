@@ -40,7 +40,7 @@ function Recording-Dialog([string]$Title, [switch]$Menu) {
 }
 function Set-RecordingPath([IntPtr]$Dialog, [string]$Destination) {
     $null = Wait-Until 'save picker filename initialized' {
-        [FixtureDialog]::SetFilename($Dialog, $Destination, 'session.vt')
+        [FixtureDialog]::SetTimestampedFilename($Dialog, $Destination, 'session.vt')
     }
 }
 function Close-Picker([IntPtr]$Dialog, [string]$Title, [int]$Button) {

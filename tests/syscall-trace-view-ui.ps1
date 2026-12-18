@@ -565,7 +565,9 @@ try {
     Choose-DiagnosticFileAction ($openRecentLabel.Substring('Reopen '.Length)) 'Copy paths'
     $paths = Wait-Until 'clipboard has the split trace paths' { Read-ClipboardFixture }
     $paths = $paths -split '\r\n'
-    $catalog = [IO.File]::ReadAllText((Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json')) | ConvertFrom-Json
+    $catalog = Wait-Until 'recent diagnostics for the split trace' {
+        Read-AtomicFixtureJson (Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json')
+    }
     $recorded = $catalog.entries | Where-Object {
         $_.paths.Count -eq 2 -and ('Reopen ' + [IO.Path]::GetFileName($_.paths[0])) -ceq $openRecentLabel
     }
@@ -746,7 +748,7 @@ try {
     Click ('Export summary comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
     $null = Wait-Until 'choose the summary comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
     }
     $null = Wait-Until 'confirm summary comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'summary comparison export completed' {

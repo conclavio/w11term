@@ -134,6 +134,24 @@ impl State {
         self.recording_review().map(|(visit, _)| visit)
     }
 
+    pub(in crate::app::health) fn comparison_back(&self) -> Option<Message> {
+        let Self::Ready { visit, loaded } = self else {
+            return None;
+        };
+        loaded.return_recording()?;
+        Some(recording_baseline::message(
+            recording_baseline::Action::Back(visit.clone()),
+        ))
+    }
+
+    pub(in crate::app::health) fn recording_for_save(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<Arc<History>> {
+        let (visit, review) = self.recording_review()?;
+        (Arc::ptr_eq(visit, expected) && review.baseline.idle()).then(|| review.history.clone())
+    }
+
     fn recording_review(&self) -> Option<(&Arc<()>, &history::Review)> {
         let Self::Ready { visit, loaded } = self else {
             return None;
@@ -196,7 +214,7 @@ impl State {
                             "\u{e74e}",
                             enabled,
                             ctx.callback(move |_| {
-                                recording::message(recording::Action::Save(save.clone()))
+                                recording::message(recording::Action::SaveInspection(save.clone()))
                             }),
                         ),
                     )),
@@ -256,7 +274,21 @@ impl State {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, export_idle && can_review, ctx)
                 }
-                Loaded::History(history) => history.view(visit, export_idle, can_review, ctx),
+                Loaded::History(history) => {
+                    let index = history.selected;
+                    let journal = session
+                        .and_then(|session| self.sample_journal(session, index))
+                        .and_then(|(visit, targets)| {
+                            saved_logs::journal_button(
+                                saved_logs::JournalMenu::MemorySample(index),
+                                visit,
+                                targets,
+                                export_idle,
+                                ctx,
+                            )
+                        });
+                    history.view(visit, export_idle, can_review, journal, ctx)
+                }
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, export_idle, ctx)
@@ -266,7 +298,13 @@ impl State {
         let body = if let Some(journal) = session
             .and_then(|session| self.journal_peaks(session))
             .and_then(|(visit, peaks)| {
-                saved_logs::peak_button(self.journal_menu(), visit, peaks, export_idle, ctx)
+                saved_logs::journal_button(
+                    saved_logs::JournalMenu::Summary(self.journal_menu()),
+                    visit,
+                    peaks,
+                    export_idle,
+                    ctx,
+                )
             }) {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {

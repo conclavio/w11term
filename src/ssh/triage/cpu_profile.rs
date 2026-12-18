@@ -18,6 +18,8 @@ use std::{
 
 const SUPERVISOR: &str = include_str!("cpu-profile-supervisor.sh");
 const WORKER: &str = concat!(
+    include_str!("tool-probe.sh"),
+    "\n",
     include_str!("cpu-perf-data.sh"),
     include_str!("cpu-profile-worker.sh")
 );
@@ -30,7 +32,10 @@ const PROCESS_WIRE_BYTES: usize = 4096;
 const ROOT_LABEL_BYTES: usize = 256;
 const EXTRA_WORK_SECONDS: u64 = 12;
 const SSH_MARGIN_SECONDS: u64 = 6;
-const PROBE_SECONDS: u64 = 4;
+// Review now starts perf on a disposable process. Give cold startup the
+// same allowance as the non-sampling work in an actual recording.
+const PROBE_SECONDS: u64 = EXTRA_WORK_SECONDS;
+const REVIEW_TIMEOUT_SECONDS: u64 = PROBE_SECONDS + SSH_MARGIN_SECONDS;
 const END_MARKER: &[u8] = b"\nw11term-cpu-profile-end\n";
 const STOP_MARKER: &[u8] = b"w11term-cpu-profile-stopped-v1\n";
 pub(crate) mod launch;
@@ -47,8 +52,23 @@ pub use report::{
 };
 pub use settings::CpuCaptureSettings;
 pub const PERF_DATA_TRANSFER_SECONDS: u64 = 60;
+// A command capture rechecks the plan before the recording. Allow both
+// SSH deadlines and keep the existing ten seconds for local processing.
 pub(crate) const CONTROL_TIMEOUT_SECONDS: u64 =
-    MAX_SECONDS as u64 + EXTRA_WORK_SECONDS + SSH_MARGIN_SECONDS + 20;
+    REVIEW_TIMEOUT_SECONDS + MAX_SECONDS as u64 + EXTRA_WORK_SECONDS + SSH_MARGIN_SECONDS + 10;
+
+fn review_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .downcast_ref::<super::RemoteDiagnosticExit>()
+        .is_some_and(|exit| exit.status == Some(124))
+    {
+        error.context(format!(
+            "CPU profile review timed out after {PROBE_SECONDS} seconds. Check whether perf starts on the SSH host and try again."
+        ))
+    } else {
+        error
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -186,10 +206,12 @@ impl Target {
             .run_diagnostic(
                 "Linux CPU profile preview",
                 command(options, None, false),
-                Duration::from_secs(PROBE_SECONDS + SSH_MARGIN_SECONDS),
+                Duration::from_secs(REVIEW_TIMEOUT_SECONDS),
                 PROCESS_WIRE_BYTES,
             )
-            .await?;
+            .await
+            .map_err(review_error)?;
+        super::tool_help::check_review(&bytes, super::tool_help::Tool::Perf)?;
         let (ticks, name, remainder) = process_header(&bytes)?;
         ensure!(
             remainder.is_empty(),
@@ -670,6 +692,26 @@ fn finish_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_deadline_is_reported_separately_from_a_permission_failure() {
+        let failed = |status| {
+            review_error(
+                super::super::RemoteDiagnosticExit {
+                    operation: "CPU profile".into(),
+                    status: Some(status),
+                    diagnostic: "access denied".into(),
+                }
+                .into(),
+            )
+        };
+        assert!(
+            failed(124)
+                .to_string()
+                .contains("timed out after 12 seconds")
+        );
+        assert!(failed(2).to_string().contains("access denied"));
+    }
 
     #[test]
     fn folds_callers_before_leaves_and_counts_identical_stacks() {

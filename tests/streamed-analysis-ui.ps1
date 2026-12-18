@@ -13,6 +13,86 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '-
 $command = 'Draft a Bash command with OpenRouter'
 $budgetStart = [DateTime]::Today
 
+function Get-StreamControl([string]$Id) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+    Find-NativeFixtureElement $condition
+}
+
+function Test-StreamViewport {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $viewport = Get-StreamControl 'openrouter-stream-viewport'
+    $frame = $root.Current.BoundingRectangle
+    $short = $viewport.Current.BoundingRectangle
+    $origin = (Get-StreamControl 'openrouter-preview').Current.BoundingRectangle.Left
+    if ($short.Width -lt $frame.Width * 0.88 -or $short.Height -lt $frame.Height * 0.55) {
+        throw "The streaming viewport does not fill the tab. Frame $frame, viewport $short"
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'short-visible'), '')
+    $scroll = $viewport.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    $null = Wait-Until 'long, wrapping preview retains its first line and follows the latest line' {
+        $text = (Get-StreamControl 'openrouter-preview').Current.Name
+        $text -like 'Discard this*Long reply marker*' -and $scroll.Current.VerticallyScrollable -and
+            $scroll.Current.VerticalScrollPercent -ge 97
+    }
+    $long = (Get-StreamControl 'openrouter-stream-viewport').Current.BoundingRectangle
+    $left = (Get-StreamControl 'openrouter-preview').Current.BoundingRectangle.Left
+    if ([Math]::Abs($long.Left - $short.Left) -gt 1 -or [Math]::Abs($left - $origin) -gt 1 -or
+        [Math]::Abs($long.Width - $short.Width) -gt 1 -or [Math]::Abs($long.Height - $short.Height) -gt 1 -or
+        [Math]::Abs($long.Top - $short.Top) -gt 1 -or $scroll.Current.HorizontallyScrollable) {
+        throw "Preview moved or overflowed horizontally. $short / $origin changed to $long / $left"
+    }
+    Click 'Pause scrolling'
+    $null = Wait-Until 'the reader is paused' { Find-Element 'Resume scrolling' $button }
+    $scroll.SetScrollPercent(-1, 0)
+    $null = Wait-Until 'reading the beginning while the reply is paused' { $scroll.Current.VerticalScrollPercent -le 1 }
+    [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
+    $null = Wait-Until 'an update arrived while the previous text stayed in place' {
+        Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
+    }
+    if ($scroll.Current.VerticalScrollPercent -gt 1 -or
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
+        throw 'Reading was interrupted by an incoming chunk'
+    }
+    Click 'Resume scrolling'
+    $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like 'Discard this*Long reply marker*Buffered marker*' -and
+            $scroll.Current.VerticalScrollPercent -ge 97 -and (Find-Element 'Stop waiting' $button -Visible)
+    }
+}
+
+function Test-ReplyJumps {
+    $menu = 'Jump in analysis'
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $start = (Find-Element $menu $button -Visible).Current.BoundingRectangle.Top
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction $menu "2${dot}Next steps"
+    $null = Wait-Until 'the selected Markdown heading and navigation button are visible' {
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $elements | Where-Object { !$_.Current.IsOffscreen -and ([string]$_.Current.Name).TrimEnd() -eq 'Next steps' } | Select-Object -First 1
+    }
+    Invoke-NativeMenuAction $menu 'Ask a follow-up'
+    $null = Wait-Until 'jumping to the follow-up focuses the editable question' {
+        $field = Find-Element 'Ask a follow-up' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    $end = (Find-Element $menu $button -Visible).Current.BoundingRectangle.Top
+    if ([Math]::Abs($start - $end) -gt 1) { throw 'Jump menu moved with the document' }
+    Set-Field 'Ask a follow-up' 'draft remains here'
+    Invoke-NativeMenuAction $menu 'Top of analysis'
+    $null = Wait-Until 'the original controls and jump button are reachable again' {
+        (Find-Element 'Model settings' $button -Visible) -and (Find-Element $menu $button -Visible)
+    }
+    Invoke-NativeMenuAction $menu 'Latest reply'
+    $null = Wait-Until 'latest response controls are in the viewport' {
+        Find-Element 'Find in analysis' $button -Visible
+    }
+    if ((Read-AnalysisField 'Ask a follow-up') -cne 'draft remains here') {
+        throw 'Local navigation changed the unsent follow-up'
+    }
+    Set-Field 'Ask a follow-up' ''
+}
+
 function Test-BudgetMonth {
     $today = [DateTime]::Today
     $today.Month -eq $budgetStart.Month -and $today.Year -eq $budgetStart.Year
@@ -255,6 +335,7 @@ try {
     if ((Find-Element 'Copy response' $button) -or (Find-Element 'private thoughts')) {
         throw 'Preview exposed private reasoning or a completed response action'
     }
+    Test-StreamViewport
     Click 'Stop waiting'
     $null = Wait-Until 'cancel drops the preview' {
         (Find-Element 'Stopped waiting for OpenRouter.') -and !(Find-Element 'Discard this')
@@ -262,10 +343,31 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
-    $null = Wait-Until 'only the second request is visible' {
-        (Find-Element '## New answer') -and !(Find-Element 'Discard this')
+    $prefix = "## New answer`n`n" + ("An early observation.`n" * 100) + "`n## Next steps"
+    $scroll = Wait-Until 'only the second request is visible and scrollable' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }
+        $viewer = Get-StreamControl 'openrouter-stream-viewport'
+        $pattern = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if ($pattern.Current.VerticallyScrollable) { $pattern }
+    }
+    Click 'Pause scrolling'
+    $null = Wait-Until 'the second reply is paused' { Find-Element 'Resume scrolling' $button }
+    $scroll.SetScrollPercent(-1, 35)
+    $position = Wait-Until 'reading in the middle of the reply' {
+        $at = $scroll.Current.VerticalScrollPercent
+        if ($at -ge 32 -and $at -le 38) { $at }
     }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
+    $null = Wait-Until 'the completed reply waits for the reader' {
+        (Find-Element 'Show formatted reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+    }
+    if ([Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -gt 1 -or
+        (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -cne $prefix -or
+        (Find-Element 'Copy response' $button)) {
+        throw 'Finishing the reply changed the paused text, position or controls'
+    }
+    Click 'Show formatted reply'
     $null = Wait-Until 'preview becomes Markdown with final usage' {
         $separator = [char]0xb7
         if (!(Find-Element "Tokens 60 input $separator 18 output $separator 78 total") -or !(Find-Element 'Copy response' $button)) { return $false }
@@ -279,10 +381,11 @@ try {
     }
     $sep = [char]0xb7
     $label = "Context with original input $sep 1 of 12 prior replies $sep"
-    $bytes = [Text.Encoding]::UTF8.GetByteCount("show the uptime## New answer`n`nComplete text")
+    $bytes = [Text.Encoding]::UTF8.GetByteCount("show the uptime$prefix`n`nComplete text")
     $null = Wait-Until 'discarded preview is excluded from context' {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
+    Test-ReplyJumps
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {
         (Find-Element "$label $($bytes + 8) bytes of 1024 KiB") -and

@@ -692,7 +692,7 @@ try {
     $null = Wait-Until 'search result shown and selected in its containing folder' {
         (Find-Element "$parent/nested") -and (Button 'nested-content.txt') -and (Button $download).Current.IsEnabled
     }
-    Click 'Back to search results'
+    Click 'Go back in active view'
     $null = Wait-SftpSearchFocus
     $field = Wait-Until 'original search restored with both matches' {
         $edit = Find-Element 'Filename contains' ([System.Windows.Automation.ControlType]::Edit)

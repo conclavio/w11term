@@ -4,6 +4,15 @@ use w11term::workspace::{SavedSource, SshStartup};
 
 pub(super) const COPY_ADDRESS: &str = "Copy SSH address";
 
+pub(super) fn same_ssh_route(saved: &SshOptions, connected: &SshOptions) -> bool {
+    saved.host == connected.host
+        && saved.user == connected.user
+        && saved.port == connected.port
+        && saved.host_key_alias == connected.host_key_alias
+        && saved.host_key == connected.host_key
+        && saved.proxy_jump == connected.proxy_jump
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Ssh,

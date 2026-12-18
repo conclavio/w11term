@@ -614,11 +614,12 @@ impl Comparison {
 
     pub(super) fn view(
         &self,
-        status: Option<&str>,
-        idle: bool,
+        panel: &Panel,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let idle = panel.pending.is_none();
+        let show_help = idle && panel.wireshark_missing;
         let model = self.visible_model();
         let view = self.conversation_view;
         let category = view.category();
@@ -652,7 +653,7 @@ impl Comparison {
                     .content("Review comparison with OpenRouter…"),
             ),
         ];
-        if let Some(status) = status {
+        if let Some(status) = &panel.status {
             fields.push(text("status", status));
         }
         if !model.clip_history.is_empty() {
@@ -1102,32 +1103,40 @@ impl Comparison {
                                 .content("Save both…"),
                         )),
                 ),
-                KeyedView::new(
-                    "choose-wireshark",
-                    HyperlinkButton::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(|_| message(Action::ChooseWireshark)))
-                        .content("Choose Wireshark executable…"),
-                ),
             ]);
+        }
+        let mut header = vec![KeyedView::new(
+            "comparison-heading",
+            diagnostics::capture_header(
+                "Packet capture comparison",
+                "Close packet capture",
+                ctx.callback(|_| message(Action::Close)),
+                idle.then(|| {
+                    (
+                        "Back to capture",
+                        ctx.callback(|_| message(Action::BackToCapture)),
+                    )
+                }),
+                ctx,
+            ),
+        )];
+        if show_help {
+            header.push(wireshark_help(ctx));
+        } else {
+            fields.push(KeyedView::new(
+                "choose-wireshark",
+                HyperlinkButton::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(|_| message(Action::ChooseWireshark)))
+                    .content("Choose Wireshark executable…"),
+            ));
         }
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .children((
                 Border::new()
                     .margin(12.0)
-                    .content(diagnostics::capture_header(
-                        "Packet capture comparison",
-                        "Close packet capture",
-                        ctx.callback(|_| message(Action::Close)),
-                        idle.then(|| {
-                            (
-                                "Back to capture",
-                                ctx.callback(|_| message(Action::BackToCapture)),
-                            )
-                        }),
-                        ctx,
-                    )),
+                    .content(StackPanel::new().spacing(6.0).keyed_children(header)),
                 Border::new().grid_row(1).padding(12.0).content(
                     ScrollViewer::new()
                         .content(StackPanel::new().spacing(8.0).keyed_children(fields)),

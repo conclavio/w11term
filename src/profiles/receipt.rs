@@ -8,7 +8,9 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
+    time::Duration,
 };
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
@@ -105,12 +107,26 @@ fn random_key() -> Zeroizing<[u8; 32]> {
     key
 }
 
-fn read_key(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    let file = match OpenOptions::new()
+fn open_key(path: &Path, mut wait: impl FnMut(Duration)) -> std::io::Result<File> {
+    // The winner of persist_noclobber briefly owns a handle that shares
+    // deletion only. Another rollout can already see the name at that point.
+    let mut options = OpenOptions::new();
+    options
         .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-    {
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    for delay in [10, 25, 50].map(Duration::from_millis) {
+        match options.open(path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
+                wait(delay)
+            }
+            result => return result,
+        }
+    }
+    options.open(path)
+}
+
+fn read_key(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    let file = match open_key(path, crate::stored_json::wait_before_retry) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         file => file.context("Opening the local rollout receipt key")?,
     };
@@ -248,6 +264,43 @@ mod tests {
                 .verify_slice(&tag)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn opening_a_just_published_key_waits_for_the_writers_handle() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(KEY_FILE);
+        let mut staged = crate::control::security::private_tempfile(data.path()).unwrap();
+        staged.write_all(b"fixture").unwrap();
+        let mut publisher = Some(staged.persist_noclobber(&path).unwrap());
+        let mut reader = open_key(&path, |_| {
+            drop(
+                publisher
+                    .take()
+                    .expect("only the first open should conflict"),
+            );
+        })
+        .unwrap();
+        assert!(publisher.is_none());
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"fixture");
+    }
+
+    #[test]
+    fn opening_a_key_bounds_sharing_retries_and_never_waits_for_a_missing_file() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(KEY_FILE);
+        let missing = open_key(&path, |_| panic!("missing keys need no retry")).unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+        let _publisher = crate::control::security::private_tempfile(data.path())
+            .unwrap()
+            .persist_noclobber(&path)
+            .unwrap();
+        let mut delays = Vec::new();
+        let error = open_key(&path, |delay| delays.push(delay.as_millis())).unwrap_err();
+        assert_eq!(delays, [10, 25, 50]);
+        assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION.0 as i32));
     }
 
     #[test]

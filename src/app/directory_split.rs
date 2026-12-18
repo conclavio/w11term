@@ -52,7 +52,7 @@ pub(super) enum Directory {
 
 /// Enough context to interpret a live directory hint across windows without
 /// copying credentials or storing a stale path in the window registry.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum DirectorySource {
     Ssh {
         user: String,
@@ -221,6 +221,8 @@ fn child_options(
     // PTYs sharing a transport keep their own terminal and presentation settings.
     SshOptions {
         terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         local_forwards: pane.local_forwards.clone(),
@@ -254,6 +256,8 @@ pub(super) fn fresh_shell_options(
         host_key_alias: connection.host_key_alias.clone(),
         proxy_jump: connection.proxy_jump.clone(),
         terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         font_size: pane.font_size,
@@ -435,23 +439,31 @@ impl LiveTab {
     fn command_shell_directory(&self, link: w11term::events::CommandLink) -> Option<Directory> {
         let frame = self.session.frames.load();
         let entry = frame.command_for_link(link)?;
-        if frame.prompt.is_some()
+        self.shell_at_report(link.generation, entry.reported_directory.as_deref())
+    }
+
+    pub(super) fn shell_at_report(
+        &self,
+        generation: u64,
+        report: Option<&str>,
+    ) -> Option<Directory> {
+        if self.session.frames.load().prompt.is_some()
             || self.prompt_id.is_some()
             || self.session.prompts.current().is_some()
         {
             return None;
         }
-        let report = entry.reported_directory.as_deref()?;
+        let report = report?;
         match &self.source {
             Source::Ssh(_) => {
                 let (origin, connection) = self.shared_ssh_login()?;
-                if origin.generation != link.generation {
+                if origin.generation != generation {
                     return None;
                 }
                 file_drawer::shell_directory(Some(report), &connection.options().host)
                     .map(Directory::Ssh)
             }
-            Source::Local(_) if self.can_report_split_directory(link.generation) => {
+            Source::Local(_) if self.can_report_split_directory(generation) => {
                 Directory::reported(&self.source, report)
             }
             _ => None,
@@ -471,12 +483,13 @@ impl TerminalApp {
         &mut self,
         destination: Destination,
         target: SharedSshOrigin,
+        directory: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(id) = self.move_source() else {
             return;
         };
-        match self.shared_ssh_child(id, target, None) {
+        match self.shared_ssh_child(id, target, directory.map(SshShellDirectory::Path)) {
             Ok(child) => self.insert_child(id, child, destination, ctx),
             Err(error) => self.window_error = Some(error.to_string()),
         }
@@ -1027,16 +1040,24 @@ impl TerminalApp {
     ) -> anyhow::Result<()> {
         // Resolve the command again at click time. The source pane need
         // not be active, and its *current* directory may be unrelated.
-        let (id, directory) = self
+        let target = self
             .command_shell_target(pane, link)
             .context("The command directory or original shell is no longer available.")?;
+        self.launch_command_shell(pane, link.generation, target, destination, ctx)
+    }
+
+    pub(super) fn launch_command_shell(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        (id, directory): (TabId, Directory),
+        destination: Destination,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<()> {
         let child = match directory {
             Directory::Ssh(path) => self.shared_ssh_child(
                 id,
-                SharedSshOrigin {
-                    pane,
-                    generation: link.generation,
-                },
+                SharedSshOrigin { pane, generation },
                 Some(SshShellDirectory::Path(path)),
             )?,
             directory => {

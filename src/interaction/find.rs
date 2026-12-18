@@ -22,15 +22,24 @@ impl Selection {
         if self.anchor.row != self.end.row {
             return None;
         }
+        self.visible_logical_line(frame, limit)
+    }
+
+    /// Paths and SSH addresses may wrap, but no part of a destination can
+    /// come from a hidden cell, a second logical line or an old viewport.
+    pub fn visible_logical_line(&self, frame: &Snapshot, limit: usize) -> Option<String> {
         let target = self.find_target(frame)?;
         let index = usize::try_from(target.first.checked_sub(frame.first_stable_row)?).ok()?;
-        let line = frame.rows.get(index)?;
-        let (span, observed) = target.rows.first()?;
-        if observed.is_some_and(|rev| rev != line.current_seqno()) {
-            return None;
-        }
         let mut text = String::new();
-        append_visible_span(&mut text, line, span, limit)?;
+        for (offset, (span, observed)) in target.rows.iter().enumerate() {
+            let line = frame.rows.get(index + offset)?;
+            if observed.is_some_and(|rev| rev != line.current_seqno())
+                || (offset + 1 < target.rows.len() && !line.last_cell_was_wrapped())
+            {
+                return None;
+            }
+            append_visible_span(&mut text, line, span, limit)?;
+        }
         (!text.is_empty()).then_some(text)
     }
 
@@ -187,6 +196,26 @@ mod tests {
             let target = selected.find_target(&view).unwrap();
             assert_eq!(target.read(&term, 0).as_deref(), expected);
             assert_eq!(selected.visible_row_text(&view, 32).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn destination_requires_the_whole_visible_logical_line_selection() {
+        for (text, expected) in [
+            ("bob@host.dev", Some("bob@host.dev")),
+            ("bob@host\r\n.dev", None),
+            ("bob@host\x1b[8m.dev", None),
+        ] {
+            let term = terminal(8, text);
+            let view = frame(&term, 0);
+            let mut selected = selection(&view, (0, 0), (1, 3));
+            selected.observe(&view);
+            assert_eq!(
+                selected.visible_logical_line(&view, 12).as_deref(),
+                expected
+            );
+            assert_eq!(selected.visible_logical_line(&view, 11), None);
+            assert_eq!(selected.visible_row_text(&view, 12), None);
         }
     }
 

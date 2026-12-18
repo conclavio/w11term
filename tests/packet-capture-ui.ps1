@@ -19,6 +19,7 @@ $invalidCapture = Join-Path $State 'not a capture.pcap'
 $viewer = Join-Path $State 'Fixture Wireshark.exe'
 $startMarker = [IO.File]::ReadAllText((Join-Path $State 'pcap-start-marker'))
 $saveLabel = 'Capture and save' + [char]0x2026
+$autoReport = 'Save JSON report alongside capture'
 $reuseLabel = 'Reuse capture settings'
 $verifyReportLabel = 'Verify capture report' + [char]0x2026
 $repeatCompareLabel = 'Compare with original capture'
@@ -257,6 +258,36 @@ function Select-CaptureReport([string]$Path, [string]$Suggested) {
     $null = Wait-Until 'verify the selected report' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
+function Read-LinkedCaptureReport([string]$CapturePath, [string]$ReportPath, [string]$Fingerprint) {
+    $null = Wait-Until "recent capture is associated with $ReportPath" {
+        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+        $history = Read-AtomicFixtureJson $catalog
+        if (!$history) { return }
+        $entry = $history.entries | Where-Object {
+            $_.kind -eq 'packet-capture' -and $_.paths.Count -eq 1 -and
+                [FixtureDialog]::SameFile($_.paths[0], $CapturePath)
+        }
+        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $ReportPath)
+    }
+    $report = [IO.File]::ReadAllText($ReportPath) | ConvertFrom-Json
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($CapturePath))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha256.Dispose()
+    }
+    if ($report.schema_version -ne 1 -or $report.file_name -cne [IO.Path]::GetFileName($CapturePath) -or
+        $report.sha256 -cne $digest -or
+        $report.bytes -ne 64 -or $report.packets -ne 2 -or $report.stop_reason -cne 'stopped' -or
+        $report.dropped_by_kernel -ne 0 -or $report.rotation.overwritten_files -ne 1 -or
+        $report.reviewed.host_key_fingerprint -cne $Fingerprint -or
+        $report.reviewed.options.filter -cne 'udp and dst port 4321' -or $report.reviewed.options.seconds -ne 15 -or
+        $report.reviewed.options.rotate_files -ne 2 -or $report.reviewed.scratch_filesystem -cne 'tmpfs') {
+        throw "The report $ReportPath does not describe the verified packet capture and its reviewed settings"
+    }
+    $report
+}
+
 function Test-CaptureFile([string]$Path) {
     $filename = [IO.Path]::GetFileName($Path)
     foreach ($label in Get-NativeTextLabels) {
@@ -267,19 +298,39 @@ function Test-CaptureFile([string]$Path) {
     }
 }
 
-function Select-Viewer([switch]$FromComparison) {
+function Select-Viewer([switch]$FromComparison, [string]$Path = $viewer) {
     $type = if ($FromComparison) { [System.Windows.Automation.ControlType]::Hyperlink } else { $button }
     Click $chooseViewerLabel $type
     $dialog = Wait-Until 'owned executable picker' { Find-OwnedDialog 'Choose Wireshark executable' }
-    $null = Wait-Until 'enter the fixture viewer path' { [FixtureDialog]::SetFilename($dialog, $viewer, '') }
+    $null = Wait-Until 'enter the fixture viewer path' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
     $null = Wait-Until 'select the fixture viewer' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'viewer picker closed' { !(Find-OwnedDialog 'Choose Wireshark executable') }
     $prefix = 'Wireshark executable '
     $null = Wait-Until 'the fixture executable is active' {
         foreach ($label in Get-NativeTextLabels) {
             if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
-                [FixtureDialog]::SameFile($viewer, $label.Substring($prefix.Length))) { return $true }
+                [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
         }
+    }
+}
+
+function Test-MissingViewer([string]$Action, [switch]$FromComparison) {
+    # Exercise a missing explicit selection even on hosts with Wireshark installed.
+    $temporaryViewer = Join-Path $State 'Temporary viewer.exe'
+    Copy-Item -LiteralPath $viewer -Destination $temporaryViewer -ErrorAction Stop
+    Select-Viewer -Path $temporaryViewer -FromComparison:$FromComparison
+    Remove-Item -LiteralPath $temporaryViewer -ErrorAction Stop
+    Click $Action
+    $link = 'Open Wireshark download page'
+    $null = Wait-Until 'missing viewer offers a download link and a local file picker' {
+        (Find-Element 'Wireshark was not found.') -and
+            (Find-Element $link ([System.Windows.Automation.ControlType]::Hyperlink)).Current.IsEnabled -and
+            (Find-Element $chooseViewerLabel $button).Current.IsEnabled
+    }
+    # Use the local picker. The smoke test never opens a browser.
+    Select-Viewer
+    $null = Wait-Until 'choosing a working viewer dismisses the download prompt' {
+        !(Find-Element $link)
     }
 }
 
@@ -293,7 +344,7 @@ function Save-CaptureExcerpt([string]$Label, [string]$Path) {
     Click $Label
     $dialog = Wait-Until 'owned capture excerpt save dialog' { Find-OwnedDialog 'Save capture excerpt' }
     $suggestion = 'capture-excerpt' + [IO.Path]::GetExtension($Path)
-    $null = Wait-Until 'enter the capture excerpt path' { [FixtureDialog]::SetFilename($dialog, $Path, $suggestion) }
+    $null = Wait-Until 'enter the capture excerpt path' { [FixtureDialog]::SetTimestampedFilename($dialog, $Path, $suggestion) }
     $null = Wait-Until 'save the capture excerpt' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the capture excerpt is published' { [IO.File]::Exists($Path) }
 }
@@ -312,6 +363,15 @@ function Open-PacketSection([string]$Id) {
     $expander = Wait-PacketSection $Id
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $expander
+}
+
+function Assert-FreshRollingTimeline {
+    $expander = Open-PacketSection 'packet-timeline'
+    $null = Wait-Until 'the fresh timeline counts both retained packets without reopening' {
+        (Find-Element "Selected${dot}2 packets${dot}8 captured bytes") -and
+            (Find-Element "Rolling capture${dot}3 captured${dot}2 files kept${dot}1 overwritten")
+    }
+    $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
 }
 
 function Wait-CaptureCombo([string]$Name) {
@@ -474,7 +534,7 @@ try {
         !(Find-Element 'Choose a PCAP or PCAPNG capture file') -and
         !(Find-Element 'Diagnostics overview panel')
     }
-    Select-Viewer
+    Test-MissingViewer 'Open in Wireshark'
     if ([IO.File]::Exists($olderCapture + '.opened')) { throw 'Selecting the local file launched Wireshark' }
     $expander = Open-PacketSection 'packet-timeline'
     Select-NativeComboItem 'Packet timeline intervals' "+0.499712 s${dot}1 packet"
@@ -613,7 +673,7 @@ try {
         Find-Element "192.0.2.1 $bothDirections 192.0.2.2" ([System.Windows.Automation.ControlType]::ListItem)
     }
     $changedPair.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Select-Viewer -FromComparison
+    Test-MissingViewer 'Open both conversations in Wireshark' -FromComparison
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the default After file is launched with the compared pair filter' {
         $filterPath = $olderCapture + '.filter'
@@ -662,7 +722,8 @@ try {
     Click 'Return to diagnostics overview'
     Invoke-ExcerptHistoryAction $pairLabel 'Pin'
     $null = Wait-Until 'both excerpts are pinned in a single ordered history entry' {
-        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $pairCatalogPath
+        if (!$catalog) { return }
         $entries = @($catalog.entries | Where-Object { $_.paths -contains $pairedBefore -or $_.paths -contains $pairedAfter })
         $entries.Count -eq 1 -and $entries[0].pinned -and $entries[0].kind -ceq 'packet-capture' -and
             $entries[0].paths.Count -eq 2 -and $entries[0].paths[0] -ceq $pairedBefore -and $entries[0].paths[1] -ceq $pairedAfter
@@ -1299,7 +1360,7 @@ try {
     Click ('Save settings' + [char]0x2026)
     $dialog = Wait-Until 'owned packet settings save dialog' { Find-OwnedDialog 'Save packet capture settings' }
     $null = Wait-Until 'enter the settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $settingsFile, 'packet-capture-settings.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $settingsFile, 'packet-capture-settings.json')
     }
     $null = Wait-Until 'save packet capture settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved capture settings and enabled inputs' {
@@ -1359,6 +1420,7 @@ try {
     $null = Wait-Until 'the reloaded packet settings receive a fresh review' {
         Find-Element 'tcpdump ["-i","lo","-nn","-p","-s","192","-c","3","-w","-","--","udp and dst port 4321"]'
     }
+    $null = Wait-CheckBox $autoReport Off
 
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
@@ -1371,7 +1433,7 @@ try {
     Click $saveLabel
     $dialog = Wait-Until 'owned capture save dialog' { Find-OwnedDialog 'Save packet capture' }
     if ([IO.File]::Exists($startMarker)) { throw 'Capture started before a destination was chosen' }
-    $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetFilename($dialog, $destination, 'packet-capture.pcap') }
+    $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'packet-capture.pcap') }
     $null = Wait-Until 'save the capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
     $null = Wait-Until 'progress and Stop stay on screen during capture' {
@@ -1399,6 +1461,7 @@ try {
     if (Find-Element $repeatCompareLabel $button) {
         throw 'A standalone packet capture offered comparison with an unrelated original'
     }
+    Assert-FreshRollingTimeline
     Set-Field 'Duration in seconds' '5'
     Click $reuseLabel
     Wait-ReusedSettings
@@ -1412,6 +1475,7 @@ try {
     }
     Click 'Open Packet capture activity'
     $reportPath = $destination + '.json'
+    if ([IO.File]::Exists($reportPath)) { throw 'A report was saved without opting in' }
     Click ('Save capture report' + [char]0x2026)
     $dialog = Wait-Until 'owned packet capture report picker' { Find-OwnedDialog 'Save packet capture report' }
     $null = Wait-Until 'accept the suggested packet capture report location' {
@@ -1419,36 +1483,23 @@ try {
     }
     $null = Wait-Until 'save the packet capture report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the capture report is saved after closing SSH' {
-        [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled
+        [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled -and
+            (Find-Element "Capture matches report${dot}64 bytes verified")
     }
-    $null = Wait-Until 'saving the capture report associates it with the recent file' {
-        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
-        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
-        $entry = $history.entries | Where-Object {
-            $_.kind -eq 'packet-capture' -and [FixtureDialog]::SameFile($_.paths[0], $destination)
-        }
-        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $reportPath)
+    Click ('Save capture report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save packet capture report'
+    $nextReport = $destination + '-2.json'
+    $null = Wait-Until 'another manual report suggests the next free filename' {
+        [FixtureDialog]::SetFilename($dialog, $nextReport, [IO.Path]::GetFileName($nextReport))
     }
-    $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
-    $sha256 = [Security.Cryptography.SHA256]::Create()
-    try {
-        $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($destination))).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $sha256.Dispose()
-    }
-    if ($report.schema_version -ne 1 -or $report.file_name -cne [IO.Path]::GetFileName($destination) -or
-        $report.sha256 -cne $digest -or
-        $report.bytes -ne 64 -or $report.packets -ne 2 -or $report.stop_reason -cne 'stopped' -or
-        $report.dropped_by_kernel -ne 0 -or $report.rotation.overwritten_files -ne 1 -or
-        $report.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or
-        $report.reviewed.options.filter -cne 'udp and dst port 4321' -or
-        $report.reviewed.options.rotate_files -ne 2 -or $report.reviewed.scratch_filesystem -cne 'tmpfs') {
-        throw 'The saved report does not describe the verified packet capture and its reviewed settings'
-    }
+    $null = Wait-Until 'cancel the second manual report' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the second report dialog closed' { !(Find-OwnedDialog 'Save packet capture report') }
+    if ([IO.File]::Exists($nextReport)) { throw 'Cancelling created a second report' }
+    $report = Read-LinkedCaptureReport $destination $reportPath $plan.host_key_fingerprint
     $reportSettings = Join-Path $State 'verified packet settings.json'
     $verified = & $Cli verify-packet-capture-report $destination $reportPath --save-settings $reportSettings | ConvertFrom-Json
     $details = $verified.result.details
-    if ($LASTEXITCODE -ne 0 -or !$verified.ok -or $verified.result.sha256 -cne $digest -or $verified.result.bytes -ne 64 -or
+    if ($LASTEXITCODE -ne 0 -or !$verified.ok -or $verified.result.sha256 -cne $report.sha256 -or $verified.result.bytes -ne 64 -or
         $details.file_name -cne $report.file_name -or $details.stop_reason -cne 'stopped' -or
         $null -eq $details.dropped_by_kernel -or $details.dropped_by_kernel -ne 0 -or
         $details.rotation.overwritten_files -ne 1 -or $details.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or
@@ -1557,6 +1608,9 @@ try {
         (Find-Element "5 seconds${dot}1 MiB${dot}Packet ceiling 3") -and
             (Find-Element $saveLabel $button)
     }
+    # Opting in belongs to this review, even when the next one reuses settings.
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
     Click $reuseLabel
     Wait-ReusedSettings
     Click 'Review packet capture'
@@ -1564,13 +1618,18 @@ try {
         (Find-Element 'tcpdump ["-i","lo","-nn","-p","-s","192","-c","3","-w","-","--","udp and dst port 4321"]') -and
             (Find-Element '/dev/shm (tmpfs)')
     }
+    (Wait-CheckBox $autoReport Off).Toggle()
+    $null = Wait-CheckBox $autoReport On
+    $existingReport = $repeated + '.json'
+    $repeatedReport = $repeated + '-2.json'
+    [IO.File]::WriteAllText($existingReport, 'keep this report')
     Click $saveLabel
     $dialog = Wait-OwnedDialog 'Save packet capture'
     if ([IO.File]::GetLastWriteTimeUtc($startMarker) -ne $startStamp) {
         throw 'The repeated packet capture started before destination approval'
     }
     $null = Wait-Until 'enter the new capture path' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'packet-capture.pcap')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $repeated, 'packet-capture.pcap')
     }
     $null = Wait-Until 'save the new capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the repeated packet capture starts' {
@@ -1579,8 +1638,12 @@ try {
     Click 'Stop and save'
     $null = Wait-Until 'the repeated packet capture is saved' {
         (Find-Element 'Saved packet capture') -and [IO.File]::Exists($repeated) -and
+            (Find-Element "Capture matches report${dot}64 bytes verified") -and
             (Find-Element $repeatCompareLabel $button)
     }
+    Assert-FreshRollingTimeline
+    if ([IO.File]::ReadAllText($existingReport) -cne 'keep this report') { throw 'Automatic report replaced an existing file' }
+    $null = Read-LinkedCaptureReport $repeated $repeatedReport $plan.host_key_fingerprint
 
     $original = [IO.File]::ReadAllBytes($destination)
     $changed = [byte[]]$original.Clone()
@@ -1664,7 +1727,7 @@ try {
     $suggestedZip = [IO.Path]::GetFileName($sourcePair) + '.zip'
     $sharedArchive = Join-Path $State 'viewer shared pair.zip'
     $null = Wait-Until 'replace the suggested ZIP filename' {
-        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip) -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $sharedArchive, $suggestedZip) -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $sharedArchive)
     }
     $null = Wait-Until 'confirm ZIP export' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -1716,7 +1779,8 @@ try {
     $receivedBefore = Join-Path $receivedPair 'before.pcap'
     $receivedAfter = Join-Path $receivedPair 'after.pcapng'
     $null = Wait-Until 'the imported files enter history as a pair in order' {
-        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $pairCatalogPath
+        if (!$catalog) { return }
         $catalog.entries | Where-Object {
             $_.paths.Count -eq 2 -and
                 [FixtureDialog]::SameFile($receivedBefore, $_.paths[0]) -and

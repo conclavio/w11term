@@ -36,7 +36,7 @@ function Save-CpuComparison([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
     $null = Wait-Until 'the previous export status clears' { !(Get-ExportStatus) }
     $null = Wait-Until 'enter the CPU comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-profile-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'cpu-profile-comparison.json')
     }
     $null = Wait-Until 'save the CPU comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $savedPrefix = 'Saved CPU profile comparison to '
@@ -71,7 +71,7 @@ function Export-DifferentialSvg([string]$Path) {
     Click-GraphButton 'Export SVG'
     $dialog = Wait-Until 'owned differential graph export dialog' { Find-OwnedDialog 'Export CPU flame graph' }
     $null = Wait-Until 'enter the differential graph destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-flame-graph.svg')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'cpu-flame-graph.svg')
     }
     $null = Wait-Until 'save the differential graph' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'differential SVG written' { (Find-Element 'Saved flame graph SVG') -and [IO.File]::Exists($Path) }
@@ -164,7 +164,7 @@ try {
     Click-GraphButton 'Export SVG'
     $dialog = Wait-Until 'owned flame graph export dialog' { Find-OwnedDialog 'Export CPU flame graph' }
     $null = Wait-Until 'enter the SVG destination' {
-        [FixtureDialog]::SetFilename($dialog, $svgPath, 'cpu-flame-graph.svg')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $svgPath, 'cpu-flame-graph.svg')
     }
     $null = Wait-Until 'save the zoomed graph' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'SVG exported' { (Find-Element 'Saved flame graph SVG') -and [IO.File]::Exists($svgPath) }
@@ -226,7 +226,7 @@ try {
     Click-GraphButton 'Export SVG'
     $dialog = Wait-Until 'owned inspected graph export dialog' { Find-OwnedDialog 'Export CPU flame graph' }
     $null = Wait-Until 'enter the inspected graph export destination' {
-        [FixtureDialog]::SetFilename($dialog, $inspectedSvg, 'cpu-flame-graph.svg')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $inspectedSvg, 'cpu-flame-graph.svg')
     }
     $null = Wait-Until 'save the inspected source graph' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'inspected SVG written' { (Find-Element 'Saved flame graph SVG') -and [IO.File]::Exists($inspectedSvg) }
@@ -470,7 +470,8 @@ try {
     $null = Wait-Until 'forget removes the persisted entry and keeps the artifact' {
         if (Find-Element 'Reopen after recording.folded' $button) { return }
         $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
-        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $history = Read-AtomicFixtureJson $catalog
+        if (!$history) { return }
         ($history.entries.Count -eq 1) -and [IO.File]::Exists($after)
     }
 

@@ -244,6 +244,10 @@ struct Ready {
 }
 
 impl State {
+    pub(in crate::app::health) fn return_ticket(&self) -> Option<&Arc<()>> {
+        self.origin.as_ref().map(|(ticket, _)| ticket)
+    }
+
     pub(super) fn copy_entry(&mut self, visit: &Arc<()>) {
         if let Phase::Ready(ready) = &mut self.phase {
             ready.document.copy_entry(

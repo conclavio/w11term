@@ -3,14 +3,30 @@ use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
     BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, OomIncrease,
-    PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
+    PacketProblems, PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
+type PacketCounter = (&'static str, fn(PacketProblems) -> u64);
+const PACKET_COUNTERS: [PacketCounter; 4] = [
+    ("RX errors", |p| p.receive_errors),
+    ("RX drops", |p| p.receive_drops),
+    ("TX errors", |p| p.transmit_errors),
+    ("TX drops", |p| p.transmit_drops),
+];
+
+pub struct NetworkPeak {
+    pub(super) link: network::InterfaceId,
+    pub(super) metric: &'static str,
+    pub(super) count: u64,
+    pub(super) sampled: DateTime<FixedOffset>,
+    interval: usize,
+}
 
 mod export;
 mod import;
+mod packet_problems;
 mod process_peaks;
 pub(in crate::app::health) mod saved_view;
 
@@ -36,11 +52,20 @@ struct Slot {
     oom_kills_since_boot: Option<u64>,
     oom_increase: Option<OomIncrease>,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
+    packet_problem_peaks: BTreeMap<network::InterfaceId, PacketProblems>,
     block: BTreeMap<disk::Device, BlockIoUsage>,
     pressure: [Option<u16>; pressure::METRICS.len()],
 }
 
 impl Slot {
+    fn record_oom(&mut self, increase: OomIncrease) -> Option<OomIncrease> {
+        self.oom_increase = match self.oom_increase {
+            Some(before) => before.combine(increase),
+            None => Some(increase),
+        };
+        self.oom_increase
+    }
+
     fn add_pressure(&mut self, sample: &PressureStalls) {
         for (peak, value) in self
             .pressure
@@ -146,6 +171,7 @@ pub(super) struct Window {
 pub(super) struct Sample {
     pub(super) total: Option<u8>,
     pub(super) cores: Arc<[(u32, Option<u8>)]>,
+    pub(super) oom_interval: Option<OomIncrease>,
     pub(super) window: Window,
 }
 
@@ -174,6 +200,11 @@ impl History {
         self.previous = None;
     }
 
+    pub(super) fn fresh_at(&self, now: Instant) -> bool {
+        self.previous
+            .is_some_and(|previous| now.saturating_duration_since(previous) <= LONG_INTERVAL)
+    }
+
     fn advance_sample(&mut self, time: SampleTime, uptime: u64) -> bool {
         if self.uptime.is_some_and(|old| uptime < old) {
             *self = Self::default();
@@ -189,11 +220,9 @@ impl History {
         {
             self.measured.pop_front();
         }
-        self.previous
-            .replace(time.observed_at)
-            .is_some_and(|previous| {
-                time.observed_at.saturating_duration_since(previous) <= LONG_INTERVAL
-            })
+        let consecutive = self.fresh_at(time.observed_at);
+        self.previous = Some(time.observed_at);
+        consecutive
     }
 
     #[cfg(test)]
@@ -231,6 +260,7 @@ impl History {
                 oom_kills_since_boot: None,
                 oom_increase: None,
                 network: BTreeMap::new(),
+                packet_problem_peaks: BTreeMap::new(),
                 block: BTreeMap::new(),
                 pressure: [None; pressure::METRICS.len()],
             }));
@@ -269,7 +299,7 @@ impl History {
         observation: Observation<'_>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
-        network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+        network: impl Iterator<Item = (&'a network::InterfaceId, network::Interval)> + Clone,
         block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
     ) -> Sample {
         if self.boot_id != snapshot.boot_id {
@@ -292,6 +322,7 @@ impl History {
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
             memory,
         );
+        let mut oom_interval = None;
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
             slot.processes.observe(
@@ -303,21 +334,17 @@ impl History {
             slot.memory_activity
                 .retain_peaks(snapshot.memory_activity(previous));
             slot.oom_kills_since_boot = snapshot.oom_kills;
-            if let Some(increase) = oom_increase {
-                slot.oom_increase = match slot.oom_increase {
-                    Some(before) => before.combine(increase),
-                    None => Some(increase),
-                };
-            }
+            oom_interval = oom_increase.and_then(|increase| slot.record_oom(increase));
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
-                slot.add_network(network);
+                slot.add_traffic(network);
                 slot.add_block(block);
             }
         }
         Sample {
             total,
             cores,
+            oom_interval,
             window: self.window(),
         }
     }
@@ -343,13 +370,16 @@ pub(super) fn from_recording(
             .into_iter()
             .flat_map(|(now, before)| {
                 now.identities().filter_map(move |(name, index)| {
-                    let rates = now.rates(before, name)?;
+                    let interval = network::Interval {
+                        rates: now.rates(before, name)?,
+                        problems: now.packet_problems(Some(before), name),
+                    };
                     Some((
                         network::InterfaceId {
                             name: name.into(),
                             index,
                         },
-                        rates,
+                        interval,
                     ))
                 })
             })
@@ -381,7 +411,7 @@ pub(super) fn from_recording(
             },
             snapshot,
             previous,
-            network.iter().map(|(id, rates)| (id, *rates)),
+            network.iter().map(|(id, interval)| (id, *interval)),
             block.iter().map(|(id, usage)| (id, *usage)),
         );
         latest = Some((ready.window, sample.timestamp));
@@ -391,6 +421,14 @@ pub(super) fn from_recording(
 }
 
 impl Window {
+    pub(super) fn observed_oom_kills(&self) -> u128 {
+        self.measured
+            .iter()
+            .filter_map(|slot| slot.oom_increase)
+            .map(|increase| u128::from(increase.kills.get()))
+            .sum()
+    }
+
     pub(super) fn oom_age(&self, increase: OomIncrease) -> Option<u64> {
         self.intervals()
             .find_map(|(age, slot)| (slot?.oom_increase == Some(increase)).then_some(age))
@@ -525,6 +563,7 @@ impl Window {
             caption("Last 2 minutes · Shared RX/TX scale"),
             receive,
             transmit,
+            self.packet_charts(id, name),
         ))
     }
 
@@ -630,7 +669,7 @@ fn rate_charts(
     ])
 }
 
-fn chart_row(name: &str, plot: View) -> View {
+pub(super) fn chart_row(name: &str, plot: View) -> View {
     chart_grid().children((
         caption(name)
             .text_wrapping(TextWrapping::Wrap)
@@ -755,6 +794,49 @@ pub(super) fn core_rows(reading: &Reading, page: usize, ctx: &ViewContext<Termin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_oom_evidence_matches_the_whole_interval_and_ages_out_once() {
+        let start = Instant::now();
+        let time = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+        let mut history = History::default();
+        let mut record = |seconds, kills| {
+            let at = time + chrono::Duration::seconds(seconds);
+            let previous = at - chrono::Duration::seconds(1);
+            let increase = OomIncrease::observe(Some(kills), [previous; 2], [at; 2]);
+            history.advance(
+                start + Duration::from_secs(seconds as u64),
+                100 + seconds as u64,
+            );
+            history.add(Some(10), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            let interval = increase.and_then(|increase| slot.record_oom(increase));
+            (history.window(), interval)
+        };
+        let (baseline, _) = record(0, 0);
+        assert_eq!(baseline.observed_oom_kills(), 0);
+        let (first, before) = record(1, 2);
+        let (second, incident) = record(2, 3);
+        let incident = incident.unwrap();
+        assert_eq!(incident.from, time);
+        assert_eq!(incident.observed_at, time + chrono::Duration::seconds(2));
+        assert_eq!(incident.kills.get(), 5);
+        assert_eq!(second.oom_age(incident), Some(0));
+        assert_eq!(second.oom_age(before.unwrap()), None);
+        assert_eq!(first.observed_oom_kills(), 2);
+        let (quiet, fresh) = record(3, 0);
+        assert!(fresh.is_none());
+        assert_eq!(quiet.oom_age(incident), Some(0));
+        assert_eq!(quiet.observed_oom_kills(), 5);
+        let (later, _) = record(10, 1);
+        assert_eq!(later.oom_age(incident), Some(10));
+        assert_eq!(later.observed_oom_kills(), 6);
+        let expires = POLL.as_secs() as i64 * SLOTS as i64;
+        let (last, _) = record(expires, 0);
+        assert_eq!(last.oom_age(incident), None);
+        assert_eq!(last.observed_oom_kills(), 1);
+        assert_eq!(record(expires + 10, 0).0.observed_oom_kills(), 0);
+    }
 
     #[test]
     fn scheduled_slots_and_observation_intervals_are_independent() {
