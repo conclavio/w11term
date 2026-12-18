@@ -7,12 +7,13 @@ pub(super) enum Row {
     Directory,
     Executable,
     Argument(usize),
+    Process(u32, u64),
 }
 
 // Changing views replaces the Health scroll viewer. Remember the originating
 // row, so a resize or a different DPI during the visit is harmless.
 enum Origin {
-    Inspector(std::sync::Weak<()>, Row),
+    Visit(std::sync::Weak<()>, Row),
     Ranking(RankedTarget),
 }
 
@@ -33,6 +34,10 @@ impl ReturnRow {
         }
     }
 
+    pub(super) fn visit(owner: &Arc<()>, row: Row) -> Self {
+        Self::new(Origin::Visit(Arc::downgrade(owner), row))
+    }
+
     pub(super) fn ranking(target: RankedTarget, ctx: &ComponentContext<TerminalApp>) -> Self {
         let point = Self::new(Origin::Ranking(target));
         // The restored WinUI expander clips rows while opening. As with the
@@ -47,7 +52,7 @@ impl ReturnRow {
 
     fn grid(&self, ctx: &ViewContext<TerminalApp>) -> Grid {
         // Bind before scrolling, and never scroll again on a live refresh.
-        if matches!(self.origin, Origin::Inspector(..)) && !self.queued.replace(true) {
+        if matches!(self.origin, Origin::Visit(..)) && !self.queued.replace(true) {
             ctx.sender().send(Message::Health(Action::RevealProcessRow(
                 self.ticket.clone(),
             )));
@@ -65,7 +70,7 @@ impl Panel {
     ) -> Grid {
         if self.open
             && let Some(point) = &self.process_return_row
-            && let Origin::Inspector(visit, field) = &point.origin
+            && let Origin::Visit(visit, field) = &point.origin
             && *field == row
             && visit.ptr_eq(&Arc::downgrade(owner))
         {
@@ -115,10 +120,7 @@ impl TerminalApp {
     ) {
         self.show_files_from_health(source, action, ctx);
         if self.health.files_return == Some(source) {
-            self.health.process_return_row = Some(ReturnRow::new(Origin::Inspector(
-                Arc::downgrade(owner),
-                row,
-            )));
+            self.health.process_return_row = Some(ReturnRow::visit(owner, row));
         }
     }
 
@@ -126,7 +128,16 @@ impl TerminalApp {
         if let Some(point) = &self.health.process_return_row
             && Arc::ptr_eq(ticket, &point.ticket)
             && match &point.origin {
-                Origin::Inspector(owner, _) => owner
+                Origin::Visit(owner, Row::Process(..)) => {
+                    self.health.open
+                        && self.health.section() == Some(Section::Processes)
+                        && self
+                            .health
+                            .processes
+                            .as_ref()
+                            .is_some_and(|browser| owner.ptr_eq(&Arc::downgrade(&browser.visit)))
+                }
+                Origin::Visit(owner, _) => owner
                     .upgrade()
                     .is_some_and(|visit| self.inspected_process(&visit).is_some()),
                 Origin::Ranking(target) => target.table_open(&self.health),

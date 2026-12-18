@@ -10,6 +10,8 @@
 
 ## Find Linux processes
 
+When you inspect a row in **Processes**, **Back to processes** brings that row into view in the filtered list or process tree. This also works when you jump back past several parents or children. If the process moved, Health finds its current page. If it disappeared or Linux reused its PID, Health leaves the page alone.
+
 Select a row in **Top CPU processes** or **Top memory processes** to inspect it. After a trip to the working directory, **Back** in the window toolbar returns from Files to the inspector. Press **Back** again to bring the process into view in the original ranking. If it has dropped out of the sample or Linux has reused its PID, Health shows the table heading.
 
 Open **Quick process filters** beside the search box to add a condition such as **Blocked** or **RSS grew by at least 64 MiB**. The editable query shows the exact condition. Change the number there to adjust the threshold. Picking another condition for the same field replaces it and leaves the other terms alone. Pick a checked item to remove it, or choose **Clear process filter** to start again.

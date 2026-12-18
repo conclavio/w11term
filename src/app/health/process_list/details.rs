@@ -502,8 +502,14 @@ impl TerminalApp {
                 if let Some(browser) = &mut self.health.processes
                     && let Some(current) = browser.inspection.as_ref()
                     && Arc::ptr_eq(&current.visit, &visit)
-                    && destination.prepare(&mut browser.inspection_path)
                 {
+                    // A jump to the list discards the path. Remember the
+                    // original row before truncating the related inspections.
+                    let first = &browser.inspection_path.first().unwrap_or(current).target;
+                    let origin = (first.pid.get(), first.started);
+                    if !destination.prepare(&mut browser.inspection_path) {
+                        return;
+                    }
                     if let Some(mut previous) = browser.inspection_path.pop() {
                         // Retired callbacks cannot act on a restored snapshot.
                         previous.visit = Arc::new(());
@@ -528,6 +534,7 @@ impl TerminalApp {
                         self.health.processes = None;
                     } else {
                         browser.inspection = None;
+                        self.health.process_return_row = browser.return_to_row(origin);
                     }
                     self.health.refresh_live_sample();
                 }

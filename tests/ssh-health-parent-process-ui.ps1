@@ -31,7 +31,7 @@ function Wait-ProcessDetails([string]$Title, [string]$Back, [string]$Parent) {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','140','--rows','24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -96,8 +96,13 @@ try {
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and
             (Find-Element 'Inspect PID 42' $button) -and !(Find-Element 'Inspect PID 222' $button)
     }
-    Set-Field 'Filter processes' '124'
-    Wait-ChildList
+    # Jump back past an ancestor to an offscreen row on page two.
+    Set-Field 'Filter processes' ''
+    Select-NativeComboItem 'Process order' 'PID' -Close
+    Click 'Next page'
+    $null = Wait-Until 'original process on the second page' {
+        (Find-Element '2 / 2') -and (Find-Element 'Inspect PID 124' $button)
+    }
     Click 'Inspect PID 124'
     if (Find-Element 'Jump back to process' $button) { throw 'History was visible without a prior PID' }
     Click 'Inspect parent PID 222'
@@ -111,6 +116,10 @@ try {
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     $origin = Get-ScrollableMenuAction 'Jump back to process' 'Back to processes' -VisibleItem
     Invoke-Button $origin
+    $null = Wait-Until 'jump to the original PID on page two without manually scrolling' {
+        (Find-Element '2 / 2') -and (Find-Element 'Inspect PID 124' $button -Visible)
+    }
+    Set-Field 'Filter processes' '124'
     Wait-ChildList
     Click 'Inspect PID 124'
     Click 'Inspect parent PID 222'

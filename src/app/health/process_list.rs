@@ -153,7 +153,7 @@ impl Row {
     fn view(
         &self,
         visit: &Arc<()>,
-        can_profile: bool,
+        app: &TerminalApp,
         position: Option<tree::Position>,
         can_toggle: bool,
         metrics: Metrics,
@@ -215,7 +215,7 @@ impl Row {
             visit: visit.clone(),
             pid,
             started,
-            can_profile,
+            can_profile: app.flame_graph.pending.is_none(),
             metrics_row,
             sender: ctx.sender(),
         });
@@ -236,7 +236,11 @@ impl Row {
                         .glyph("\u{e8a5}")
                         .tooltip_with(title_tools::below(label)),
                 );
-        let mut grid = table();
+        let mut grid = table(app.health.process_grid(
+            visit,
+            process_tools::Row::Process(pid, started),
+            ctx,
+        ));
         let name = if let Some(position) = position {
             let branch =
                 position
@@ -721,13 +725,26 @@ impl Browser {
         }) {
             self.tree.set_expanded(id, expanded);
             self.update_matches();
-            if let Some(index) = self.tree.visible.iter().position(|position| {
-                let row = &self.rows[position.index];
-                (row.pid, row.started) == id
-            }) {
-                self.page = index / PAGE;
+            if let Some(page) = self.page_of(id) {
+                self.page = page;
             }
         }
+    }
+
+    fn page_of(&self, id: (u32, u64)) -> Option<usize> {
+        let offset = (0..self.visible_count()).find(|&offset| {
+            let row = &self.rows[self.visible_row(offset).0];
+            (row.pid, row.started) == id
+        })?;
+        Some(offset / PAGE)
+    }
+
+    fn return_to_row(&mut self, id: (u32, u64)) -> Option<process_tools::ReturnRow> {
+        self.page(self.page_of(id)?);
+        Some(process_tools::ReturnRow::visit(
+            &self.visit,
+            process_tools::Row::Process(id.0, id.1),
+        ))
     }
 
     fn visible_row(&self, offset: usize) -> (usize, Option<tree::Position>) {
@@ -844,7 +861,6 @@ impl Browser {
             return body;
         }
         let paused = app.health.sampling.paused();
-        let can_profile = app.flame_graph.pending.is_none();
         let filter = self.visit.clone();
         let order = self.visit.clone();
         let tree_visit = self.visit.clone();
@@ -993,7 +1009,7 @@ impl Browser {
         ));
         body.push(KeyedView::new(
             "columns",
-            table().children((
+            table(Grid::new()).children((
                 caption("Process"),
                 caption("CPU")
                     .grid_column(1)
@@ -1011,7 +1027,7 @@ impl Browser {
                 format!("process-{}-{}", row.pid, row.started),
                 row.view(
                     &self.visit,
-                    can_profile,
+                    app,
                     position,
                     can_toggle,
                     Metrics {
@@ -1060,16 +1076,15 @@ fn message(action: Action) -> Message {
     Message::Health(super::Action::Processes(action))
 }
 
-fn table() -> Grid {
-    Grid::new()
-        .columns([
-            GridLength::Star(1.0),
-            GridLength::Pixel(48.0),
-            GridLength::Pixel(64.0),
-            GridLength::Pixel(32.0),
-            GridLength::Pixel(32.0),
-        ])
-        .column_spacing(6.0)
+fn table(grid: Grid) -> Grid {
+    grid.columns([
+        GridLength::Star(1.0),
+        GridLength::Pixel(48.0),
+        GridLength::Pixel(64.0),
+        GridLength::Pixel(32.0),
+        GridLength::Pixel(32.0),
+    ])
+    .column_spacing(6.0)
 }
 
 #[cfg(test)]
@@ -1091,6 +1106,35 @@ mod tests {
             threads: None,
             age_seconds: None,
         }
+    }
+
+    #[test]
+    fn returning_to_a_process_uses_visible_order_and_ignores_hidden_or_reused_pids() {
+        let mut rows = (1..=25)
+            .map(|pid| row(pid, "worker", pid as u64, None))
+            .collect::<Vec<_>>();
+        rows[24].parent_pid = Some(1);
+        rows[24].started = 7;
+        let mut browser = Browser {
+            rows: rows.into(),
+            ..Default::default()
+        };
+        browser.update_matches();
+        assert!(browser.return_to_row((25, 7)).is_some());
+        assert_eq!(browser.page, 1);
+        assert!(browser.return_to_row((1, 9)).is_none());
+        assert_eq!(browser.page, 1);
+        browser.order(Order::Memory);
+        assert_eq!(browser.page_of((25, 7)), Some(0));
+        browser.order(Order::Pid);
+        browser.set_tree(true);
+        assert_eq!(browser.page_of((25, 7)), Some(0));
+        browser.set_branch((1, 0), false);
+        assert!(browser.return_to_row((25, 7)).is_none());
+        browser.filter("pid:25".into());
+        assert!(browser.return_to_row((25, 7)).is_some());
+        assert!(browser.return_to_row((1, 0)).is_some());
+        assert!(browser.return_to_row((2, 0)).is_none());
     }
 
     #[test]

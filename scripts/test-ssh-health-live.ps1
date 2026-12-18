@@ -435,7 +435,13 @@ function Test-LiveArguments {
         (Find-Element 'Open working directory in Files' $button -Visible) -and
         ((Get-NativeTextLabels) -match "PID $worker$") -and !(Find-Element 'Close files' $button)
     } 25
-    Write-Output 'Verified live process argument boundaries and return from Files.'
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'another Back reveals the original filtered process row' {
+        $field = Find-Element 'Filter processes' $argEdit
+        $field -and $field.GetCurrentPattern($pattern).Current.Value -ceq "$worker" -and
+            (Find-Element "Inspect PID $worker" $button -Visible)
+    } 25
+    Write-Output 'Verified live process argument boundaries and return from Files to details and the filtered process list.'
 }
 
 function Test-LiveRanking {
