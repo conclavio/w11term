@@ -144,6 +144,48 @@ exit "$W11TERM_TEST_DF_STATUS"
             timeout=5,
         )
 
+    def test_executable_reveal_rejects_a_replacement_under_the_same_name(self):
+        probe = (SSH / "health-process-identity.sh").read_bytes() + (
+            SSH / "health-process-executable.sh"
+        ).read_bytes()
+        with tempfile.TemporaryDirectory(prefix="w11term-executable-") as directory:
+            folder = Path(directory).resolve() / "worker's binaries"
+            folder.mkdir()
+            executable = folder / "sleep"
+            shutil.copy("/bin/sleep", executable)
+            with subprocess.Popen([executable, "30"]) as worker:
+                try:
+                    stat = Path(f"/proc/{worker.pid}/stat").read_bytes()
+                    started = int(stat.rsplit(b") ", 1)[1].split()[19])
+
+                    def inspect(tick):
+                        return subprocess.run(
+                            ["/bin/sh", "-c", probe, "w11term-health-process-executable",
+                             str(worker.pid), str(tick)],
+                            capture_output=True, timeout=7,
+                        )
+
+                    result = inspect(started)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, os.fsencode(executable))
+                    stale = inspect(started + 1)
+                    self.assertEqual(stale.returncode, 82)
+                    self.assertEqual(stale.stdout, b"")
+
+                    # Simulate a deployment while the original inode is in use.
+                    replacement = Path(directory) / "replacement"
+                    shutil.copy("/bin/sleep", replacement)
+                    replacement.replace(executable)
+                    # Even the path now printed by readlink can be occupied.
+                    Path(str(executable) + " (deleted)").touch()
+                    result = inspect(started)
+                    self.assertIsNone(worker.poll())
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"removed, replaced", result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                finally:
+                    worker.terminate()
+
     def test_process_probe_retains_resources_after_a_partial_row(self):
         real_timeout = shutil.which("timeout")
         if real_timeout is None:
