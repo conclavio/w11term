@@ -19,6 +19,7 @@ mod search;
 mod sources;
 
 pub(super) use related::Comparison;
+pub(super) use review::Jump;
 
 pub(super) const TITLE: &str = "Saved SSH log timeline";
 const PAGE_SIZE: usize = 12;
@@ -33,6 +34,7 @@ pub enum Action {
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     Review(review::Page),
+    Reveal(Arc<()>),
     OpenSource(Arc<()>, usize),
     OpenSourceAtTime(Arc<()>, usize, usize),
     Save(Arc<()>),
@@ -107,13 +109,13 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
-        analysis_idle: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let body = match self {
             Self::Loading(_) => caption("Opening SSH log timeline…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(browser) => browser.view(analysis_idle, ctx),
+            Self::Ready(browser) => browser.view(app, ctx),
             Self::Search(form) => form.view(ctx),
             Self::Comparison(comparison) => comparison.view(ctx),
         };
@@ -275,7 +277,7 @@ impl Browser {
         })
     }
 
-    fn view(&self, analysis_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
         let count = self.entry_count();
         let total = self.report.timeline.len();
@@ -360,7 +362,7 @@ impl Browser {
                 .column_spacing(6.0)
                 .children((
                     caption(&range).vertical_alignment(VerticalAlignment::Center),
-                    self.review_button(analysis_idle, ctx),
+                    self.review_button(app.can_start_analysis(), ctx),
                 )),
         ));
         if matches!(self.origin, Origin::Saved(_)) {
@@ -463,7 +465,8 @@ impl Browser {
             if self.selected == Some(index) {
                 rows.push(KeyedView::new(
                     "entry-details",
-                    self.selected_view(index, ctx),
+                    self.jump_target(index, app, ctx)
+                        .children((self.selected_view(index, ctx),)),
                 ));
             }
         }
@@ -639,7 +642,15 @@ impl TerminalApp {
         match action {
             Action::Review(page) if self.health.open && page.current(browser) => {
                 let evidence = browser.review_evidence();
-                self.review_detached_text(w11term::openrouter::Task::LogTimeline, evidence, ctx);
+                let report = browser.report.clone();
+                self.review_log_timeline(&report, evidence, ctx);
+            }
+            Action::Reveal(ticket) => {
+                if self.health.open
+                    && let Some(jump) = &self.health.timeline_jump
+                {
+                    jump.reveal(&ticket, browser);
+                }
             }
             Action::Continue(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)

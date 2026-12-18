@@ -29,6 +29,7 @@ mod library;
 mod line_search;
 mod link;
 pub(super) mod log_comparison;
+mod log_timeline;
 mod logs;
 mod matches;
 mod memory;
@@ -132,6 +133,7 @@ pub enum Action {
     InspectWatch(watch::Citation),
     InspectPacket(packets::Citation),
     InspectComparedLog(log_comparison::Citation),
+    InspectTimelineEvent(log_timeline::Citation),
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
     AttachTriageChange(triage_changes::Target),
@@ -341,6 +343,7 @@ enum Evidence {
     Watch(watch::Source, String),
     Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
+    LogTimeline(log_timeline::Source, String),
     ProcessPage {
         text: String,
         local_key: Option<Arc<health::ReviewedProcesses>>,
@@ -408,6 +411,7 @@ impl Evidence {
             | Self::Watch(_, text)
             | Self::Packets(_, text)
             | Self::LogComparison(_, text)
+            | Self::LogTimeline(_, text)
             | Self::Interval(_, _, text)
             | Self::Memory(_, _, text)
             | Self::Command { text, .. }
@@ -613,6 +617,7 @@ pub(super) struct PageState {
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
+    log_timeline: Option<log_timeline::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
     watch_source: Option<watch::Source>,
@@ -1305,6 +1310,10 @@ impl TerminalApp {
                 page.compared_logs = Some(source.clone());
                 None
             }
+            Evidence::LogTimeline(source, _) => {
+                page.log_timeline = Some(source.clone());
+                None
+            }
             Evidence::LogEntry { view, .. } => {
                 page.log_source = Some(*view);
                 None
@@ -1629,6 +1638,10 @@ impl TerminalApp {
             }
             Action::InspectComparedLog(citation) => {
                 self.inspect_compared_log(*citation, ctx);
+                return;
+            }
+            Action::InspectTimelineEvent(citation) => {
+                self.inspect_timeline_event(*citation);
                 return;
             }
             Action::InspectSyscall(citation) => {

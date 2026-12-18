@@ -143,6 +143,8 @@ Open a saved search or bookmark timeline, filter it if needed and select the eve
 
 Source numbers identify snapshot files. Multiple files may come from one host. The draft excludes bookmark names, query and filter text, source paths, SSH metadata and surrounding lines. It includes up to 2 KiB per matching log message, which can reveal more than the short list preview. Check for secrets, addresses and hostnames in the messages themselves. Edit the draft and review it before choosing **Send reviewed request**. Opening the draft neither sends data nor connects to a server.
 
+If the answer cites an event such as `[event:2]`, expand **Cited evidence** to bring that entry into view on the original timeline. Its locally displayed message can include text you removed from the draft. The link preserves your follow-up question. It does not open a file or contact the server. A filter can hide cited rows. Clear it to see those links again. Links require the same timeline to remain open.
+
 ## Reopen and search logs from scripts
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](../control/diagnostics.md#open-ssh-diagnostics)

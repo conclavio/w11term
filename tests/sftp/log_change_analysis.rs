@@ -75,3 +75,54 @@ fn native_log_change_analysis_uses_the_reviewed_order_and_only_committed_message
     super::super::drive_gui("log-change-analysis-ui.ps1", dir);
     server.join().unwrap();
 }
+
+#[test]
+#[ignore = "checks reviewed citations against a filtered offline timeline"]
+fn native_timeline_citations_reveal_only_approved_events() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let header = "w11term SSH log snapshot\nSSH user@private-host:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+    let mut first = header.to_owned();
+    let mut second = header.to_owned();
+    for i in 0..13 {
+        let text = match i {
+            1 => "private-value",
+            12 => "outside-page",
+            _ => "sample",
+        };
+        let file = if i % 2 == 0 { &mut first } else { &mut second };
+        file.push_str(&format!("2026-11-01T10:30:{i:02}Z signal {text}\n"));
+    }
+    fs::write(dir.join("private-first.txt"), first).unwrap();
+    fs::write(dir.join("private-second.txt"), second).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.to_owned();
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(root.join("approved").is_file());
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let turns = request["messages"].as_array().unwrap();
+        assert!(turns[0]["content"].as_str().unwrap().contains("clock skew"));
+        let text = turns[1]["content"].as_str().unwrap();
+        assert!(text.contains("[event:2]") && text.contains("[redacted]"));
+        for omitted in ["private-", "outside-page", "[event:1]", "[event:13]"] {
+            assert!(!text.contains(omitted));
+        }
+        let reply = "Check [event:1], [event:2], [event:2], [event:13] and [event:99].";
+        let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    super::super::drive_gui("log-timeline-analysis-ui.ps1", dir);
+    server.join().unwrap();
+}

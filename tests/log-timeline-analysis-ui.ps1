@@ -1,0 +1,58 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$review = 'Review timeline page with OpenRouter' + [char]0x2026
+$preview = 'OpenRouter request preview'
+$report = Join-Path $State 'review.w11timeline'
+$first = Join-Path $State 'private-first.txt'
+$second = Join-Path $State 'private-second.txt'
+$result = & $Cli search-ssh-logs $first $second --timeline --original-timestamps --limit 13 --output-file $report signal | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$result.ok) { throw 'Could not prepare the offline timeline' }
+$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    Click 'Inspect timeline entry 2'
+    $null = Wait-Until 'expanded event' { Find-Element 'Open original log line' $button }
+    Click $review
+    $draft = Wait-Until 'first page ready for review' {
+        $text = Read-AnalysisField $preview
+        if ($text.Contains('[event:12]')) { $text }
+    }
+    if (!$draft.Contains('[event:2] Source 2') -or !$draft.Contains('+1000 ms') -or !$draft.Contains('selected') -or
+        $draft.Contains('event:13') -or $draft.Contains('private-host')) { throw 'Unexpected timeline content' }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'local test key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field $preview ($draft.Replace('[event:1]', '').Replace('private-value', '[redacted]'))
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'approval needed' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only one reviewed timeline event has a link' {
+        Find-Element ('Cited evidence ' + [char]0xb7 + ' 1')
+    }
+    Set-Field 'Ask a follow-up' 'keep this draft'
+    Click 'Next timeline page'
+    $null = Wait-Until 'a different page of the same timeline' { Find-Element 'Inspect timeline entry 13' $button }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect timeline event 2'
+    $null = Wait-Until 'the citation reveals the original event and keeps the next question' {
+        $local = Find-Element 'Timeline source context' -Visible
+        $local -and (Read-NativeDocumentText $local).Contains('private-value') -and
+            !(Find-Element 'Inspect timeline entry 13' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'keep this draft'
+    }
+    Set-Field 'Filter timeline entries' 'outside-page'
+    $null = Wait-Until 'filter changes retire hidden targets' {
+        (Find-Element 'Inspect timeline entry 13' $button) -and
+            !(Find-Element 'Inspect timeline event 2' $button) -and !(Find-Element 'Cited evidence')
+    }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
+} finally { Close-FixtureApp $app }

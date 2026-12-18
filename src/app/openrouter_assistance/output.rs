@@ -154,6 +154,9 @@ impl PageState {
             if let Some(source) = &mut self.compared_logs {
                 source.retain_reviewed(&self.evidence);
             }
+            if let Some(source) = &mut self.log_timeline {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.syscall_source {
                 source.retain_reviewed(&self.evidence);
             }

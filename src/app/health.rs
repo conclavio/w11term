@@ -284,6 +284,7 @@ pub(super) struct Panel {
     command_logs: Option<command_logs::Context>,
     files_return: Option<Connection>,
     process_return_row: Option<process_tools::ReturnRow>,
+    timeline_jump: Option<log_timeline::Jump>,
     capture_return: Option<Capture>,
     pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
@@ -397,6 +398,7 @@ impl Panel {
         self.command_logs = None;
         self.files_return = None;
         self.process_return_row = None;
+        self.timeline_jump = None;
         self.capture_return = None;
         self.resize.close();
         self.timer = None;

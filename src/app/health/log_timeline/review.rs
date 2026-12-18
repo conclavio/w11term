@@ -105,6 +105,93 @@ impl Browser {
     }
 }
 
+// A jump binds to the in-memory report and the exact browser visit.
+// It can move between pages but never changes filters or opens files.
+pub(in crate::app::health) struct Jump {
+    visit: Weak<()>,
+    index: usize,
+    ticket: Arc<()>,
+    queued: std::cell::Cell<bool>,
+    target: ElementRef<Grid>,
+}
+
+impl Jump {
+    fn shown(&self, browser: &Browser) -> bool {
+        self.visit.ptr_eq(&Arc::downgrade(&browser.visit))
+            && browser.selected == Some(self.index)
+            && browser.can_review()
+            && browser.page_entries().any(|i| i == self.index)
+    }
+
+    pub(super) fn reveal(&self, ticket: &Arc<()>, browser: &Browser) {
+        if Arc::ptr_eq(ticket, &self.ticket) && self.shown(browser) {
+            let _ = self.target.request_bring_into_view();
+        }
+    }
+}
+
+impl Browser {
+    fn position(&self, report: &Weak<Report>, number: usize) -> Option<(usize, usize)> {
+        if !self.can_review() || !report.ptr_eq(&Arc::downgrade(&self.report)) {
+            return None;
+        }
+        let index = number
+            .checked_sub(1)?
+            .checked_sub(self.report.entry_offset)?;
+        self.report.timeline.get(index)?;
+        let position = match self.filter.matches() {
+            Some(matches) => matches.iter().position(|row| *row == index)?,
+            None => index,
+        };
+        Some((position / PAGE_SIZE * PAGE_SIZE, index))
+    }
+
+    pub(super) fn jump_target(
+        &self,
+        index: usize,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Grid {
+        if let Some(jump) = &app.health.timeline_jump
+            && jump.index == index
+            && jump.shown(self)
+        {
+            if !jump.queued.replace(true) {
+                ctx.sender()
+                    .send(message(Action::Reveal(jump.ticket.clone())));
+            }
+            return Grid::new().element_ref(&jump.target);
+        }
+        Grid::new()
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn has_timeline_event(&self, report: &Weak<Report>, number: usize) -> bool {
+        self.health.open
+            && matches!(&self.health.saved, Some(saved::ViewState::LogTimeline(State::Ready(browser)))
+                if browser.position(report, number).is_some())
+    }
+
+    pub(in crate::app) fn select_timeline_event(&mut self, report: &Weak<Report>, number: usize) {
+        if self.health.open
+            && let Some(saved::ViewState::LogTimeline(State::Ready(browser))) =
+                &mut self.health.saved
+            && let Some((first, index)) = browser.position(report, number)
+        {
+            browser.first = first;
+            browser.selected = Some(index);
+            self.health.timeline_jump = Some(Jump {
+                visit: Arc::downgrade(&browser.visit),
+                index,
+                ticket: Arc::new(()),
+                queued: Default::default(),
+                target: Default::default(),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +281,26 @@ mod tests {
             .compute(&browser.report);
         browser.filter.advance(&browser.report);
         assert!(!browser.can_review());
+    }
+
+    #[test]
+    fn event_positions_follow_report_offsets_and_filter_order_without_rebinding() {
+        let mut b = browser();
+        Arc::get_mut(&mut b.report).unwrap().entry_offset = 200;
+        let report = Arc::downgrade(&b.report);
+        assert_eq!(b.position(&report, 200), None);
+        assert_eq!(b.position(&report, 215), None);
+        assert_eq!(b.position(&report, 213), Some((12, 12)));
+        b.filter.set_query("failure-12".into());
+        let job = b.filter.advance(&b.report).1.unwrap();
+        assert_eq!(b.position(&report, 213), None);
+        job.compute(&b.report);
+        b.filter.advance(&b.report);
+        assert_eq!(b.position(&report, 213), Some((0, 12)));
+        assert_eq!(b.position(&report, 212), None);
+        b.report = Arc::new((*b.report).clone());
+        b.filter = Default::default();
+        assert_eq!(b.position(&report, 213), None);
     }
 
     #[test]
