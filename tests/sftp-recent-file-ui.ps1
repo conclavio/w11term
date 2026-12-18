@@ -114,6 +114,29 @@ try {
     $null = Wait-Until 'copy the position stored by the first connection' {
         (Read-ClipboardFixture) -ceq '/shell directory/src/test file.txt:3:2'
     }
+    $null = Wait-Until 'pin and copy actions are visible alongside the position' {
+        $copy = Find-Element 'Copy source location' $button -Visible
+        $pin = Find-Element 'Pin source location' $button -Visible
+        $copy -and $pin -and $copy.Current.BoundingRectangle.Right -le $pin.Current.BoundingRectangle.Left
+    }
+    $before = [IO.File]::ReadAllText($profiles)
+    Click 'Pin source location'
+    $null = Wait-Until 'pinning the existing position is harmless' { Find-Element 'Pinned 3:2 to profile' }
+    $query = (Find-Element 'Find in preview').GetCurrentPattern($value)
+    $query.SetValue(':3:4')
+    $null = Wait-Until 'new column on the same line' { Find-Element ('Source line 3 ' + [char]0xb7 + ' Column 4') }
+    Click 'Pin source location'
+    $null = Wait-Until 'review the move without changing the pin' { Find-Element 'Replace pinned location' $button }
+    $query.SetValue(':2:1')
+    $null = Wait-Until 'a new selection dismisses the old offer' {
+        (Find-Element ('Source line 2 ' + [char]0xb7 + ' Column 1')) -and !(Find-Element 'Replace pinned location' $button)
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'Reviewing a pin changed the catalog' }
+    Click 'Pin source location'
+    Click 'Replace pinned location'
+    $null = Wait-Until 'save the replacement directly from preview' { Find-Element 'Pinned 2:1 to profile' }
+    $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.sftp_file_pins[0].files.'/shell directory/src/test file.txt'
+    if ($saved.line -ne 2 -or $saved.column -ne 1) { throw 'Incorrect pinned coordinates after replacement' }
     Click 'Close preview'
     $null = Wait-Until 'return to second listing' { Find-Element 'test file.txt' $button }
     Click 'Close files'

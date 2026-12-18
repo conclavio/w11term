@@ -129,8 +129,30 @@ impl ProfileStore {
         pin: SftpFilePin,
         pinned: bool,
     ) -> Result<()> {
+        self.edit_sftp_file_pin(
+            profile,
+            peer,
+            path,
+            (!pinned).then_some(pin),
+            pinned.then_some(pin),
+        )
+    }
+
+    /// Replace only the location the user reviewed, under one catalog lock.
+    pub fn edit_sftp_file_pin(
+        &self,
+        profile: &str,
+        peer: &BookmarkPeer,
+        path: &str,
+        expected: Option<SftpFilePin>,
+        replacement: Option<SftpFilePin>,
+    ) -> Result<()> {
         check_path(path)?;
-        pin.validate()?;
+        let list = replacement.or(expected).context("Missing pin")?.list();
+        for pin in expected.into_iter().chain(replacement) {
+            pin.validate()?;
+            ensure!(pin.list() == list, "File and log pins use different lists");
+        }
         self.modify(|profiles, catalog| {
             let options = catalog
                 .profiles
@@ -138,7 +160,7 @@ impl ProfileStore {
                 .context("The SSH profile is no longer available")?;
             peer.check_profile(options)?;
             let entry = profiles.get_mut(profile).context("Missing SSH profile")?;
-            let mut groups = read(entry, pin.list())?;
+            let mut groups = read(entry, list)?;
             let index = groups
                 .iter()
                 .position(|g| &g.peer == peer)
@@ -151,12 +173,12 @@ impl ProfileStore {
                 });
             let files = &mut groups[index].files;
             ensure!(
-                files.get(path).copied() == (!pinned).then_some(pin),
+                files.get(path).copied() == expected,
                 "The pinned location changed. Reopen the file picker."
             );
-            if pinned {
+            if let Some(pin) = replacement {
                 ensure!(
-                    files.len() < LIMIT,
+                    expected.is_some() || files.len() < LIMIT,
                     "Unpin a file first. This SSH destination has {LIMIT} pins."
                 );
                 files.insert(path.to_owned(), pin);
@@ -170,9 +192,9 @@ impl ProfileStore {
                 .as_object_mut()
                 .context("The SSH profile must be an object")?;
             if groups.is_empty() {
-                fields.remove(pin.list().field());
+                fields.remove(list.field());
             } else {
-                fields.insert(pin.list().field().into(), serde_json::to_value(groups)?);
+                fields.insert(list.field().into(), serde_json::to_value(groups)?);
             }
             Ok(CatalogEdit::default())
         })?;
@@ -259,6 +281,38 @@ mod tests {
         assert!(doc["profiles"]["renamed"].get(FIELD).is_none());
         assert!(doc["profiles"]["renamed"].get(LOG_FIELD).is_none());
         assert_eq!(doc["profiles"]["renamed"]["extra"], 9);
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_full_catalog_pin_checks_the_exact_previous_column_and_list() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("profiles.json");
+        let key = peer("SHA256:original");
+        let at = |column| SftpFilePin::Text {
+            line: NonZeroUsize::new(8),
+            column: NonZeroUsize::new(column),
+        };
+        let files: Pins = (0..LIMIT).map(|n| (format!("/app/{n}"), at(2))).collect();
+        std::fs::write(
+            &path,
+            json!({"profiles":{"work":{
+                "host":"Test.example","user":"pilot","auth":"none",
+                "sftp_file_pins":[{"peer":key,"files":files}]
+            }}})
+            .to_string(),
+        )?;
+        let store = ProfileStore::new(path.clone())?;
+        let update = |file, old, new| store.edit_sftp_file_pin("work", &key, file, old, Some(new));
+        update("/app/0", Some(at(2)), at(4))?;
+        let saved = std::fs::read(&path)?;
+        assert!(update("/app/0", Some(at(2)), at(5)).is_err());
+        assert!(update("/app/0", Some(at(4)), SftpFilePin::Log {}).is_err());
+        assert!(update("/app/new", None, at(5)).is_err());
+        assert_eq!(std::fs::read(&path)?, saved);
+        let pins = store.sftp_pins("work", &key, SftpPinList::Files)?;
+        assert_eq!(pins.len(), LIMIT);
+        assert_eq!(pins["/app/0"], at(4));
         Ok(())
     }
 

@@ -381,13 +381,14 @@ function Test-LiveSourcePosition {
             }
         }
     }
+    Invoke-HealthButton 'Pin source location'
+    $null = Wait-Until 'pin the visible source position to the temporary profile' { Find-Element 'Pinned 11:2 to profile' }
     Invoke-HealthButton 'Close preview'
     $null = Wait-Until 'close the source preview' { !(Find-Element 'Close preview' $button) }
     Invoke-HealthButton 'Close files'
-    $null = Wait-Until 'leave Files before pinning' { !(Find-Element 'Close files' $button) }
+    $null = Wait-Until 'leave Files after pinning' { !(Find-Element 'Close files' $button) }
     Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
-    $null = Wait-PickerEditor 'Search recent SFTP files' 'pin source location in the temporary profile'
-    Invoke-HealthButton 'Pin file to profile'
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'check source location in the temporary profile'
     $null = Wait-Until 'pin recorded' { Find-Element 'Unpin file' $button }
     $null = Wait-PickerEditor 'Search recent SFTP files' 'open the pinned result'
     Press-Key 13

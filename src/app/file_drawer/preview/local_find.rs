@@ -165,6 +165,7 @@ impl FileDrawer {
             .map_or(preview.full_text, |f| f.previous_full);
         preview.full_text = query.is_empty() && previous_full;
         preview.find = (!query.is_empty()).then(|| PreviewFind::new(query, text, previous_full));
+        preview.source_pin = None;
         preview.view.take();
     }
 }

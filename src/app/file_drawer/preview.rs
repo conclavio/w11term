@@ -10,6 +10,7 @@ const TAIL_POLL_MS: u32 = 1000;
 
 mod controls;
 mod local_find;
+mod source_pin;
 use local_find::PreviewFind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub(super) struct EntryPreview {
     content: Contents,
     text_match: Option<MatchPreview>,
     find: Option<PreviewFind>,
+    source_pin: Option<source_pin::Feedback>,
     markdown: Option<markdown::Preview>,
     full_text: bool,
     checksum_available: bool,
@@ -460,23 +462,31 @@ impl MatchContext {
         })
     }
 
-    fn view(self, title: String, copy: View) -> View {
+    fn view(self, title: String, copy: View, pin: View, feedback: Option<View>) -> View {
         let Self {
             excerpt,
             before,
             after,
         } = self;
         let preceding = before.len();
-        let heading = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
+        let heading = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
             .children((
                 TextBlock::new()
                     .text(title)
+                    .text_wrapping(TextWrapping::Wrap)
                     .vertical_alignment(VerticalAlignment::Center),
-                copy,
+                Border::new().grid_column(1).content(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((copy, pin)),
+                ),
             ));
         let mut fields = vec![KeyedView::new("line", heading)];
+        if let Some(feedback) = feedback {
+            fields.push(KeyedView::new("pin", Border::new().content(feedback)));
+        }
         for (index, text) in before.into_iter().chain([excerpt]).chain(after).enumerate() {
             let mut block = TextBlock::new()
                 .text(text)
@@ -673,7 +683,12 @@ impl EntryPreview {
                                         FontIcon::new().glyph("\u{e8c8}"),
                                         TextBlock::new().text("Copy location"),
                                     )));
-                            Some(MatchContext::from_file(text, hit)?.view(title, copy))
+                            let (pin, feedback) = if named_profile {
+                                self.source_pin_controls(pane, generation, position, picking, context)
+                            } else {
+                                (View::empty(), None)
+                            };
+                            Some(MatchContext::from_file(text, hit)?.view(title, copy, pin, feedback))
                         });
                         match_view.unwrap_or_else(|| self.full_text_view(text))
                     }
@@ -1195,6 +1210,7 @@ impl FileDrawer {
             content: Contents::Loading,
             text_match: None,
             find: None,
+            source_pin: None,
             markdown,
             full_text: false,
             checksum_available: false,
@@ -1828,6 +1844,7 @@ impl FileDrawer {
             && preview.full_text != full
         {
             preview.full_text = full;
+            preview.source_pin = None;
             preview.view.take();
         }
     }
@@ -1847,6 +1864,7 @@ impl FileDrawer {
             && selected < hits.lines.len()
         {
             hits.selected = selected;
+            preview.source_pin = None;
             preview.view.take();
         }
     }
@@ -2527,7 +2545,7 @@ impl FileDrawer {
         }
     }
 
-    fn source_location(&self, serial: u64, expected: SourcePosition) -> Option<String> {
+    fn selected_source_path(&self, serial: u64, expected: SourcePosition) -> Option<String> {
         let preview = self.preview.as_ref()?;
         let position = preview.selected_position()?;
         if !self.open
@@ -2539,7 +2557,11 @@ impl FileDrawer {
         {
             return None;
         }
-        let path = self.checked_target_path(&preview.target).ok()?;
+        self.checked_target_path(&preview.target).ok()
+    }
+
+    fn source_location(&self, serial: u64, position: SourcePosition) -> Option<String> {
+        let path = self.selected_source_path(serial, position)?;
         Some(format!("{path}:{position}"))
     }
 
@@ -2722,6 +2744,63 @@ mod tests {
         files.show_full_preview(serial, false);
         files.listing_revision += 1;
         assert_eq!(files.source_location(serial, at(3)), None);
+    }
+
+    #[test]
+    fn saving_a_preview_pin_requires_the_reviewed_column_and_a_current_offer() -> Result<()> {
+        use w11term::profiles::{ProfileStore, SftpFilePin, SftpPinList};
+        let dir = tempfile::tempdir()?;
+        let catalog = dir.path().join("profiles.json");
+        std::fs::write(
+            &catalog,
+            json!({"profiles":{"dev":{
+                "host":"test.example","user":"pilot","auth":"none"
+            }}})
+            .to_string(),
+        )?;
+        let store = ProfileStore::new(catalog)?;
+        let peer: BookmarkPeer = serde_json::from_value(json!({
+            "host":"test.example","user":"pilot","port":22,"fingerprint":"SHA256:original"
+        }))?;
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let path = entry_path(&entry.parent, &entry.name)?;
+        let original = document_position("1:2").unwrap().unwrap();
+        let moved = document_position("1:4").unwrap().unwrap();
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(Some(original)))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"source\n"})));
+        let saved = || {
+            store
+                .sftp_pins("dev", &peer, SftpPinList::Files)
+                .unwrap()
+                .get(&path)
+                .copied()
+        };
+        let save = |files: &mut FileDrawer, at, expected| {
+            files.pin_source_location(serial, at, expected, &store, "dev", &peer)
+        };
+        save(&mut files, moved, None);
+        assert_eq!(saved(), None);
+        save(&mut files, original, None);
+        let old = saved().unwrap();
+        files.find_in_preview(serial, ":1:4".into());
+        save(&mut files, moved, None);
+        assert_eq!(saved(), Some(old));
+        files.find_in_preview(serial, String::new());
+        files.find_in_preview(serial, ":1:4".into());
+        save(&mut files, moved, Some(old));
+        assert_eq!(saved(), Some(old));
+        save(&mut files, moved, None);
+        save(&mut files, moved, Some(old));
+        assert_eq!(
+            saved(),
+            Some(SftpFilePin::Text {
+                line: Some(moved.line),
+                column: moved.column
+            })
+        );
+        Ok(())
     }
 
     #[test]

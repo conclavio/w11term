@@ -266,6 +266,13 @@ pub enum FileAction {
     MovePreviewMatch(u64, u64, u64, bool),
     FindInPreview(u64, u64, u64, String),
     CopySourceLocation(u64, u64, u64, SourcePosition),
+    PinSourceLocation(
+        u64,
+        u64,
+        u64,
+        SourcePosition,
+        Option<w11term::profiles::SftpFilePin>,
+    ),
     CopyChecksum(u64, u64, u64),
     VerifyChecksum(u64, u64, u64),
     ComparisonReady(
@@ -4346,6 +4353,7 @@ impl TerminalApp {
             | MovePreviewMatch(id, ..)
             | FindInPreview(id, ..)
             | CopySourceLocation(id, ..)
+            | PinSourceLocation(id, ..)
             | CopyChecksum(id, ..)
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
@@ -5064,6 +5072,21 @@ impl TerminalApp {
                 CopySourceLocation(_, generation, serial, position) => {
                     if may_open_dialog && generation == files.generation {
                         files.copy_source_location(serial, position);
+                    }
+                }
+                PinSourceLocation(_, generation, serial, position, expected) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some((profile, peer)) = transfer_profile(generation)
+                    {
+                        files.pin_source_location(
+                            serial,
+                            position,
+                            expected,
+                            &self.store,
+                            profile,
+                            &peer,
+                        );
                     }
                 }
                 CopyChecksum(_, _, serial) => {
