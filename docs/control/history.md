@@ -124,6 +124,8 @@ Keep up to 32 pins with distinct single-line names (up to 96 characters) and dis
 
 Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.
 
+Use **All content** beside the search box to narrow the results to **Replies**, **Original input**, **Questions** or **Attachments**. Only sources present in this analysis appear. Switching sources keeps your phrase and moves to the newest match in that source. For example, choose **Replies** to find a service name in a recommendation when it also appears hundreds of times in the original log. Reopening Find starts with **All content**.
+
 Use **F3** for the next match and **Shift+F3** for the previous match. These shortcuts and **Ctrl+Shift+F** follow your **Find next**, **Find previous** and **Find in scrollback** bindings. Press Find again to focus the existing search. While typing in the search box, **Enter** advances, **Shift+Enter** goes back and **Esc** closes the reader.
 
 Check the source and line number above the highlighted match. The full reader below follows the match to its Markdown block or group of plain text lines. For long code blocks and tables, the excerpt shows the exact match even when the block is taller than the window. You can scroll away to read nearby text. Moving to another match brings its context into view again.

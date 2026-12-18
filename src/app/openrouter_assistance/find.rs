@@ -12,6 +12,7 @@ mod reader;
 pub(super) struct Panel {
     ticket: Arc<()>,
     input: ElementRef<TextBox>,
+    scope: Scope,
     search: Find,
     body: std::cell::OnceCell<reader::Body>,
 }
@@ -19,6 +20,7 @@ pub(super) struct Panel {
 pub enum Action {
     Open(u64, usize),
     Text(Arc<()>, String),
+    Scope(Arc<()>, Scope),
     Step(Arc<()>, bool),
     Ask(Arc<()>, Hit),
     Close(Arc<()>),
@@ -26,6 +28,39 @@ pub enum Action {
 
 fn event(id: TabId, action: Action) -> Message {
     message(super::Action::Find(id, action))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    All,
+    Replies,
+    Original,
+    Questions,
+    Attachments,
+}
+
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All content",
+            Self::Replies => "Replies",
+            Self::Original => "Original input",
+            Self::Questions => "Questions",
+            Self::Attachments => "Attachments",
+        }
+    }
+
+    fn includes(self, part: Part) -> bool {
+        matches!(
+            (self, part),
+            (Self::All, _)
+                | (Self::Original, Part::Original)
+                | (Self::Questions, Part::Question(_))
+                | (Self::Attachments, Part::Attachment(_))
+                | (Self::Replies, Part::Reply(_))
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -126,9 +161,9 @@ impl PageState {
         self.find_action(action);
     }
 
-    fn searchable(&self) -> impl Iterator<Item = (Part, Cow<'_, str>)> {
-        std::iter::once((Part::Original, self.evidence.as_str()))
-            .chain(self.turns.iter().enumerate().flat_map(|(i, turn)| {
+    fn fields(&self) -> impl Iterator<Item = (Part, &str)> {
+        std::iter::once((Part::Original, self.evidence.as_str())).chain(
+            self.turns.iter().enumerate().flat_map(|(i, turn)| {
                 let (question, attachment, reply) = turn.parts();
                 let n = i + 1;
                 [
@@ -136,21 +171,47 @@ impl PageState {
                     (Part::Attachment(n), attachment.map_or("", |item| &**item)),
                     (Part::Reply(n), reply),
                 ]
-            }))
-            .map(|(part, text)| {
-                // WinUI edits contain CR, while completed messages normally use LF.
-                // The match, preview, line count and excerpt must share byte offsets.
-                let text = if text.contains('\r') {
-                    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-                } else {
-                    Cow::Borrowed(text)
-                };
-                (part, text)
-            })
+            }),
+        )
+    }
+
+    fn scopes(&self) -> Vec<Scope> {
+        [
+            Scope::All,
+            Scope::Replies,
+            Scope::Original,
+            Scope::Questions,
+            Scope::Attachments,
+        ]
+        .into_iter()
+        .filter(|scope| {
+            *scope == Scope::All
+                || self
+                    .fields()
+                    .any(|(part, text)| scope.includes(part) && !text.is_empty())
+        })
+        .collect()
+    }
+
+    fn searchable(&self, scope: Scope) -> impl Iterator<Item = (Part, Cow<'_, str>)> {
+        self.fields().map(move |(part, text)| {
+            // Keep every field's index stable for the reader and quoted drafts.
+            if !scope.includes(part) {
+                return (part, Cow::Borrowed(""));
+            }
+            // WinUI edits contain CR, while completed messages normally use LF.
+            // The match, preview, line count and excerpt must share byte offsets.
+            let text = if text.contains('\r') {
+                Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(text)
+            };
+            (part, text)
+        })
     }
 
     fn matched_quote(&self, hit: Hit) -> Option<String> {
-        let (source, text) = self.searchable().nth(hit.index())?;
+        let (source, text) = self.searchable(Scope::All).nth(hit.index())?;
         let line = text[..hit.span().start].matches('\n').count() + 1;
         let body = passage::around(&text, hit.span()).unwrap_or_else(|| text.into_owned());
         Some(format!(
@@ -191,9 +252,16 @@ impl PageState {
             Action::Text(ticket, text)
                 if Arc::ptr_eq(&ticket, &panel.ticket) && text != panel.search.phrase =>
             {
-                panel
-                    .search
-                    .refresh(text, self.searchable().map(|(_, text)| text));
+                panel.refresh(self, text);
+            }
+            Action::Scope(ticket, scope)
+                if Arc::ptr_eq(&ticket, &panel.ticket)
+                    && scope != panel.scope
+                    && self.scopes().contains(&scope) =>
+            {
+                panel.scope = scope;
+                let text = std::mem::take(&mut panel.search.phrase);
+                panel.refresh(self, text);
             }
             Action::Step(revision, later) => {
                 panel.search.step(&revision, later);
@@ -228,16 +296,25 @@ impl PageState {
 }
 
 impl Panel {
+    fn refresh(&mut self, page: &PageState, text: String) {
+        self.search
+            .refresh(text, page.searchable(self.scope).map(|(_, text)| text));
+    }
+
     fn result(&self, page: &PageState) -> (String, View, View, Option<ElementRef<Grid>>) {
         let search = &self.search;
         let Some((hit, (part, text))) = search
             .current()
-            .and_then(|hit| Some((hit, page.searchable().nth(hit.index())?)))
+            .and_then(|hit| Some((hit, page.searchable(self.scope).nth(hit.index())?)))
         else {
             let status = if search.active() {
-                search.error.unwrap_or("No matches in this analysis")
+                search.error.unwrap_or(if self.scope == Scope::All {
+                    "No matches in this analysis"
+                } else {
+                    "No matches in this selection"
+                })
             } else {
-                "Search the original input, questions, attachments and replies on this PC."
+                "Search this analysis on this PC. Choose which parts to include."
             };
             return (status.to_owned(), View::empty(), View::empty(), None);
         };
@@ -276,7 +353,7 @@ impl Panel {
         let input = self.input.clone();
         ctx.use_effect(
             "focus analysis search",
-            Arc::as_ptr(&self.ticket),
+            (Arc::as_ptr(&self.ticket), self.scope),
             move || {
                 let _ = input.request_focus();
                 None
@@ -315,6 +392,21 @@ impl Panel {
             )
         };
         let ticket = self.ticket.clone();
+        let scopes = page.scopes();
+        let selected = scopes.iter().position(|s| *s == self.scope);
+        let owner = self.ticket.clone();
+        let selector = ComboBox::new()
+            .automation_name("Search analysis in")
+            .width(144.0)
+            .items_source(scopes.iter().map(|s| s.label()).collect::<Vec<_>>())
+            .selected_index(selected)
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|i| scopes.get(i))
+                    .map_or(Message::ControlIdle, |&scope| {
+                        event(id, Action::Scope(owner.clone(), scope))
+                    })
+            }));
         let close = self.ticket.clone();
         let ask = if let Some(hit) = self.search.current() {
             let revision = self.search.revision.clone();
@@ -354,6 +446,7 @@ impl Panel {
                                 .orientation(Orientation::Horizontal)
                                 .grid_column(1)
                                 .children((
+                                    selector,
                                     step("Previous analysis match", "\u{e70e}", false),
                                     step("Next analysis match", "\u{e70d}", true),
                                     button(
@@ -427,7 +520,7 @@ mod tests {
             .hits
             .iter()
             .map(|hit| {
-                let (part, text) = page.searchable().nth(hit.index()).unwrap();
+                let (part, text) = page.searchable(Scope::All).nth(hit.index()).unwrap();
                 (part.label(), text[hit.span()].to_owned())
             })
             .collect();
@@ -450,6 +543,59 @@ mod tests {
         assert!(page.conversation_visible());
         assert_eq!(page.question, "unsent [io]");
         assert_eq!(page.attachment.as_deref(), Some("private [io]"));
+    }
+
+    #[test]
+    fn scopes_keep_original_field_numbers_and_retire_pending_match_actions() {
+        let mut page = conversation();
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket.clone(), "[io]".into()));
+        let search = &page.find.as_ref().unwrap().search;
+        let stale = Action::Ask(search.revision.clone(), search.current().unwrap());
+        for (scope, indices, part) in [
+            (Scope::Replies, &[3, 3][..], "Reply 1"),
+            (Scope::Questions, &[1], "Question 1"),
+            (Scope::Original, &[0], "Original input"),
+            (Scope::Attachments, &[2], "Attachment 1"),
+            (Scope::All, &[0, 1, 2, 3, 3], "Reply 1"),
+        ] {
+            page.find_action(Action::Scope(ticket.clone(), scope));
+            let panel = page.find.as_ref().unwrap();
+            assert!(panel.scope == scope);
+            let search = &panel.search;
+            assert_eq!(search.phrase, "[io]");
+            assert!(
+                search
+                    .hits
+                    .iter()
+                    .map(|hit| hit.index())
+                    .eq(indices.iter().copied())
+            );
+            let quote = page.matched_quote(search.current().unwrap()).unwrap();
+            assert!(quote.contains(part));
+            assert!(panel.result(&page).0.contains(part));
+        }
+        page.find_action(stale);
+        assert!(page.recent.is_empty() && page.find.is_some());
+    }
+
+    #[test]
+    fn absent_sources_and_unsubmitted_drafts_are_excluded_from_scope_choices() {
+        let mut page = conversation();
+        page.turns[0].attachment = None;
+        page.turns[0].question.clear();
+        assert!(page.scopes() == [Scope::All, Scope::Replies, Scope::Original]);
+        let ticket = open(&mut page);
+        page.find_action(Action::Scope(ticket.clone(), Scope::Attachments));
+        assert!(page.find.as_ref().unwrap().scope == Scope::All);
+        page.find_action(Action::Scope(ticket.clone(), Scope::Replies));
+        page.find_action(Action::Text(ticket.clone(), "Original".into()));
+        let panel = page.find.as_ref().unwrap();
+        assert_eq!(panel.result(&page).0, "No matches in this selection");
+        page.find_action(Action::Close(ticket.clone()));
+        open(&mut page);
+        page.find_action(Action::Scope(ticket, Scope::Replies));
+        assert!(page.find.as_ref().unwrap().scope == Scope::All);
     }
 
     #[test]

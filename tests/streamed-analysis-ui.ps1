@@ -134,6 +134,20 @@ function Test-ReplyJumps {
     }
     Click 'Next analysis match'
     Wait-ReaderHeading 'Next steps'
+    Select-NativeComboItem 'Search analysis in' 'Original input' -Close
+    $null = Wait-Until 'restricting search hides the matching reply and retains the phrase' {
+        (Find-Element 'No matches in this selection') -and
+            (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            !(Find-Element 'New analysis from match' $button)
+    }
+    Set-Field 'Find in analysis' 'show the uptime'
+    $null = Wait-Until 'original input is searchable in isolation' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Original input * Line 1'
+    }
+    Select-NativeComboItem 'Search analysis in' 'Replies' -Close
+    $null = Wait-Until 'replies exclude the original request' { Find-Element 'No matches in this selection' }
+    Set-Field 'Find in analysis' '##'
+    Wait-ReaderHeading 'Next steps'
     Click 'Close analysis search'
     $null = Wait-Until 'the unsent follow-up survives search navigation' {
         (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
