@@ -47,6 +47,7 @@ pub(super) struct Row {
     pid: u32,
     started: u64,
     parent_pid: Option<u32>,
+    state: Option<char>,
     name: String,
     folded: String,
     cpu: Option<u64>,
@@ -67,6 +68,7 @@ impl Row {
             pid: process.pid,
             started: process.start_ticks(),
             parent_pid: process.parent_pid,
+            state: process.state,
             folded: name.to_lowercase(),
             name,
             cpu,
@@ -108,6 +110,26 @@ impl Row {
         let started = self.started;
         let metrics_row = i32::from(position.is_some());
         let detail_visit = visit.clone();
+        let identity = format!("PID {pid}");
+        let subtitle = match self.state {
+            None => caption(&identity).into(),
+            Some(code) => {
+                let state = format!("{code} · {}", state_label(code));
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0)])
+                    .column_spacing(6.0)
+                    .children((
+                        caption(&identity),
+                        caption(&state)
+                            .grid_column(1)
+                            .text_wrapping(TextWrapping::NoWrap)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .tooltip_with(title_tools::below(format!(
+                                "Process state for {identity} · {state}"
+                            ))),
+                    ))
+            }
+        };
         let process = Button::new()
             .automation_name(format!("Inspect PID {pid}"))
             .style(ButtonStyle::Subtle)
@@ -121,7 +143,7 @@ impl Row {
                     started,
                 )))
             }))
-            .content(detail(name, &format!("PID {pid}")));
+            .content(detail_with_caption(name, subtitle));
         let capture = View::component::<CaptureMenu>(CaptureInput {
             visit: visit.clone(),
             pid,
@@ -328,38 +350,82 @@ pub(super) struct StorageCoverage {
     pub(super) elapsed: Option<Duration>,
 }
 
-#[derive(Default)]
-struct ProcessFilter<'a> {
-    pid: Option<u32>,
-    parent: Option<u32>,
-    words: Vec<&'a str>,
+const STATES: &[(char, &str)] = &[
+    ('R', "Running"),
+    ('S', "Sleeping"),
+    ('D', "Blocked"),
+    ('Z', "Zombie"),
+    ('T', "Stopped"),
+    ('t', "Tracing"),
+    ('I', "Idle"),
+    ('X', "Dead"),
+    ('P', "Parked"),
+    ('W', "Waking"),
+    ('K', "Wakekill"),
+];
+
+fn state_label(code: char) -> &'static str {
+    STATES
+        .iter()
+        .find(|&&(key, _)| key == code)
+        .map_or("Unknown", |&(_, label)| label)
 }
 
-impl<'a> ProcessFilter<'a> {
+fn state_code(value: &str) -> Option<char> {
+    match value.as_bytes() {
+        // Linux distinguishes T (stopped) from t (tracing stop).
+        [code] if code.is_ascii_alphabetic() => Some(char::from(*code)),
+        _ => STATES
+            .iter()
+            .find(|(_, label)| label.eq_ignore_ascii_case(value))
+            .map(|&(code, _)| code),
+    }
+}
+
+#[derive(Default)]
+struct ProcessFilter {
+    pid: Option<u32>,
+    parent: Option<u32>,
+    state: Option<char>,
+    words: Vec<String>,
+}
+
+impl ProcessFilter {
     // A numeric query on its own still looks up an exact process ID.
     // Only a complete ppid: term can match a reported parent, including zero.
-    fn parse(query: &'a str) -> Option<Self> {
+    fn parse(query: &str) -> Result<Self, &'static str> {
+        const PARENT_HELP: &str = "Use one parent PID, for example ppid:42 worker.";
+        const STATE_HELP: &str =
+            "Use one state, for example state:blocked, state:Z or state:running.";
         let mut filter = Self::default();
         if let Ok(pid) = query.parse() {
             filter.pid = Some(pid);
-            return Some(filter);
+            return Ok(filter);
         }
         for word in query.split_whitespace() {
-            if let Some(value) = word.strip_prefix("ppid:") {
-                if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
+            match word.split_once(':') {
+                Some((key, value)) if key.eq_ignore_ascii_case("ppid") => {
+                    if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(PARENT_HELP);
+                    }
+                    filter.parent = Some(value.parse().map_err(|_| PARENT_HELP)?);
                 }
-                filter.parent = Some(value.parse().ok()?);
-            } else {
-                filter.words.push(word);
+                Some((key, value)) if key.eq_ignore_ascii_case("state") => {
+                    if filter.state.is_some() {
+                        return Err(STATE_HELP);
+                    }
+                    filter.state = Some(state_code(value).ok_or(STATE_HELP)?);
+                }
+                _ => filter.words.push(word.to_lowercase()),
             }
         }
-        Some(filter)
+        Ok(filter)
     }
 
     fn matches(&self, row: &Row) -> bool {
         self.pid.is_none_or(|pid| row.pid == pid)
             && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
+            && self.state.is_none_or(|code| row.state == Some(code))
             && self.words.iter().all(|word| row.folded.contains(word))
     }
 }
@@ -572,11 +638,16 @@ impl Browser {
     }
 
     fn update_matches(&mut self) {
-        let query = self.query.trim().to_lowercase();
-        let filter = ProcessFilter::parse(&query);
+        let query = self.query.trim();
+        let filter = ProcessFilter::parse(query);
         self.filter_note = match &filter {
-            None => Some("Use one parent PID, for example ppid:42 worker.".into()),
-            Some(filter) if self.tree.enabled || filter.parent.is_some() => {
+            Err(help) => Some((*help).into()),
+            Ok(filter)
+                if filter.state.is_some() && self.rows.iter().any(|row| row.state.is_none()) =>
+            {
+                Some("Processes without a reported state are excluded from matches".into())
+            }
+            Ok(filter) if self.tree.enabled || filter.parent.is_some() => {
                 let total = self.rows.len();
                 let known = self
                     .rows
@@ -597,7 +668,7 @@ impl Browser {
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| filter.as_ref()?.matches(row).then_some(index))
+            .filter_map(|(index, row)| filter.as_ref().ok()?.matches(row).then_some(index))
             .collect();
         let mut ordered: Vec<_> = if self.tree.enabled {
             (0..self.rows.len()).collect()
@@ -651,13 +722,13 @@ impl Browser {
                 TextBox::new()
                     .automation_name("Filter processes")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Name, PID or ppid:42")
+                    .placeholder_text("Name, PID, ppid:42 or state:blocked")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Enter a name or exact PID. Use ppid:42 for direct children of PID 42, or ppid:42 worker to also match a name.",
+                        "Enter an exact PID or combine names, parent PID and state. Try ppid:42 worker, state:blocked or state:Z for zombies. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -847,6 +918,7 @@ mod tests {
             cpu,
             storage: None,
             major_millifaults_per_second: None,
+            state: None,
         }
     }
 
@@ -951,6 +1023,63 @@ mod tests {
         };
         browser.order(Order::Storage);
         assert_eq!(browser.matches, [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn state_filters_distinguish_tracing_and_stopped_and_ignore_unknown_states() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    state: Some('T'),
+                    ..row(1, "Worker", 40, None)
+                },
+                Row {
+                    state: Some('t'),
+                    ..row(2, "Worker", 30, None)
+                },
+                Row {
+                    state: Some('D'),
+                    parent_pid: Some(42),
+                    ..row(3, "Worker", 0, None)
+                },
+                Row {
+                    state: Some('Z'),
+                    ..row(4, "Zombie", 10, None)
+                },
+                row(5, "Zombie", 0, None),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        for (query, expected) in [
+            ("state:T", 0),
+            ("state:stopped", 0),
+            ("state:t", 1),
+            ("PPID:42 woRK STATE:Blocked", 2),
+            ("state:D", 2),
+            ("state:zombie", 3),
+        ] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, [expected], "{query}");
+            assert!(
+                browser
+                    .filter_note
+                    .as_ref()
+                    .unwrap()
+                    .contains("without a reported state")
+            );
+        }
+        for query in ["state:", "state:bad", "state:Z state:S"] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty());
+            assert!(
+                browser
+                    .filter_note
+                    .as_ref()
+                    .unwrap()
+                    .contains("state:blocked")
+            );
+        }
     }
 
     #[test]

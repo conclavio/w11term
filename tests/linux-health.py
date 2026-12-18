@@ -396,7 +396,9 @@ sys.stdin.buffer.read()
             self.assertTrue(any(row.startswith(b"process-io-units\t") for row in rows))
             prefix = f"process-io-linked\t{pid}\t".encode()
             row, = (row for row in rows if row.startswith(prefix))
-            read, write, faults = map(int, row.split(b"\t")[-3:])
+            fields = row.split(b"\t")
+            read, write, faults = map(int, fields[8:11])
+            self.assertRegex(fields[11], rb"^[A-Za-z]$")
             stat_tail = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
             self.assertEqual(faults, int(stat_tail[9]))
             storage = (read, write)
@@ -689,6 +691,20 @@ cgroup_mount_id() {
         finally:
             os.close(descriptor)
 
+    def test_process_state_identifies_an_exited_child_before_reaping(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        try:
+            os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)
+            lines = self.probe("processes")
+            prefix = f"process-linked\t{child}\t".encode()
+            entry = next(line.split(b"\t") for line in lines if line.startswith(prefix))
+            self.assertEqual(int(entry[2]), os.getpid())
+            self.assertEqual(entry[9], b"Z")
+        finally:
+            os.waitpid(child, 0)
+
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")
         original = comm_path.read_bytes().removesuffix(b"\n")
@@ -713,6 +729,7 @@ cgroup_mount_id() {
         self.assertEqual(entry[7], b"wk) x?end?z")
         self.assertLessEqual(int(before[9]), int(entry[8]))
         self.assertLessEqual(int(entry[8]), int(own[9]))
+        self.assertRegex(entry[9], rb"^[A-Za-z]$")
         self.assertIn(b"process-end\tcomplete", lines)
 
     def test_process_identity_uses_inherited_tools_and_reports_missing_cat(self):

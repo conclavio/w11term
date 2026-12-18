@@ -654,6 +654,7 @@ mod tests {
             resident: 0,
             storage: None,
             major_millifaults_per_second: None,
+            state: None,
         };
         let mut rows = [row(42, 7, Some(20)), row(20, 5, Some(1))];
         assert_eq!(sampled_parent(&rows, &child, 20, &[]).unwrap().started, 5);

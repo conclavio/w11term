@@ -2293,9 +2293,9 @@ async fn native_selected_pid_filters_ssh_health_processes() {
             "health-process-sample",
             concat!(
                 "process-units\t100.50\t100\t4096\n",
-                "process-linked\t42\t0\t7\t20\t10\t256\tworker\n",
-                "process-linked\t142\t0\t8\t10\t5\t512\tworker\n",
-                "process-linked\t222\t42\t9\t10\t5\t300\thelper\n",
+                "process-linked\t42\t0\t7\t20\t10\t256\tworker\t0\tS\n",
+                "process-linked\t142\t0\t8\t10\t5\t512\tworker\t0\tR\n",
+                "process-linked\t222\t42\t9\t10\t5\t300\thelper\t0\tD\n",
                 "process-end\tcomplete\n",
             ),
         ),

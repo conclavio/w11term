@@ -1107,6 +1107,10 @@ fn memory_activity_view(reading: &Reading) -> View {
 }
 
 fn detail(label: &str, value: &str) -> View {
+    detail_with_caption(label, caption(value).into())
+}
+
+fn detail_with_caption(label: &str, subtitle: View) -> View {
     StackPanel::new()
         .spacing(2.0)
         .margin(Thickness::xy(0.0, 4.0))
@@ -1115,7 +1119,7 @@ fn detail(label: &str, value: &str) -> View {
                 .text(label)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .tooltip_with(title_tools::below(label)),
-            caption(value),
+            subtitle,
         ))
 }
 

@@ -32,6 +32,17 @@ try {
         (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
             (Find-Element 'PID 142') -and (Find-Element 'PID 222')
     }
+    $null = Wait-Until 'process states can be combined with parent and name filters' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne 'state:blocked ppid:42 help') {
+            $entry.SetValue('state:blocked ppid:42 help')
+            return
+        }
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and
+            (Find-Element ("D " + [char]0xB7 + " Blocked")) -and !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
+    }
     Invoke-Button (Find-Element 'Close SSH Health' $button)
     $null = Wait-Until 'process list closed' { !(Find-Element 'Close SSH Health' $button) }
     Wait-Focus $remote

@@ -34,6 +34,7 @@ pub enum Processes {
 pub struct Process {
     pub pid: u32,
     pub parent_pid: Option<u32>,
+    pub state: Option<char>,
     pub name: String,
     pub resident_bytes: u64,
     started: u64,
@@ -327,6 +328,17 @@ impl Decoder {
                         ),
                     }
                 };
+                let state = if kind == "process" {
+                    None
+                } else {
+                    match fields.next() {
+                        None | Some("-") => None,
+                        Some(value) => match value.as_bytes() {
+                            [code] if code.is_ascii_alphabetic() => Some(char::from(*code)),
+                            _ => bail!("Invalid Health process state"),
+                        },
+                    }
+                };
                 ensure!(
                     self.processes.len() < PROCESS_LIMIT && pid != 0,
                     "Health process limit or invalid PID"
@@ -334,6 +346,7 @@ impl Decoder {
                 let process = Process {
                     pid,
                     parent_pid,
+                    state,
                     name,
                     resident_bytes: resident_pages
                         .checked_mul(units.page_size.get())
@@ -518,7 +531,7 @@ mod tests {
         ));
         let after = sample(concat!(
             "process-io-units\t105.50\t100\t4096\n",
-            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\n",
+            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\t-\tD\n",
             "process-io-linked\t3\t1\t21\t1\t1\t100\treused\t45\t650\n",
             "process-io-linked\t4\t1\t30\t1\t1\t100\treset\t9\t650\n",
             "process-io-linked\t5\t1\t40\t1\t1\t100\thidden\t-\t-\n",
@@ -528,6 +541,7 @@ mod tests {
         ));
         let interval = after.readings(Some(&before));
         assert_eq!(after.readable_storage(), Some(5));
+        assert_eq!(after.processes[&2].state, Some('D'));
         assert_eq!(
             interval.storage_elapsed(),
             Some(Duration::from_millis(5500))
@@ -559,10 +573,26 @@ mod tests {
     }
 
     #[test]
-    fn reads_parent_ids_without_guessing_them_for_legacy_process_rows() {
+    fn rejects_malformed_or_extra_process_states() {
+        for suffix in ["", "DD", "8", "é", "D\tS"] {
+            let mut decoder = Decoder::default();
+            decoder
+                .record("process-units", "100.25\t100\t4096".split('\t'))
+                .unwrap();
+            let record = format!("2\t1\t32\t10\t5\t100\tlauncher\t8\t{suffix}");
+            assert!(
+                decoder
+                    .record("process-linked", record.split('\t'))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn reads_parent_ids_and_states_without_guessing_them_for_legacy_process_rows() {
         let sample = sample(concat!(
             "process-units\t100.25\t100\t4096\n",
-            "process-linked\t2\t0\t32\t10\t5\t100\tlauncher\n",
+            "process-linked\t2\t0\t32\t10\t5\t100\tlauncher\t8\tS\n",
             "process-linked\t3\t2\t35\t20\t2\t9000\tworker\n",
             "process\t5\t40\t8\t1\t0\tlegacy\n",
             "process-end\tcomplete"
@@ -571,9 +601,9 @@ mod tests {
         assert_eq!(
             readings
                 .iter()
-                .map(|(process, _)| (process.pid, process.parent_pid))
+                .map(|(process, _)| (process.pid, process.parent_pid, process.state))
                 .collect::<Vec<_>>(),
-            [(2, Some(0)), (3, Some(2)), (5, None)]
+            [(2, Some(0), Some('S')), (3, Some(2), None), (5, None, None)]
         );
     }
 
