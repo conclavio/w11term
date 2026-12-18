@@ -14,6 +14,9 @@ With a ui-smoke build, W11TERM_TEST_COPY_FILE enables isolated copy checks.
 Check Back from Files through process details to Top CPU processes. The
 disposable worker performs short sums between 150 ms waits for at most
 45 seconds. Use a host where about 20% of one core can reach the top ten.
+.PARAMETER KeepSampling
+With RankingOnly, leave sampling on. Verify that Back restores the ranking
+and that samples continue after the selected worker becomes idle.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
@@ -49,6 +52,7 @@ param(
     [switch]$FilesOnly,
     [switch]$InspectOnly,
     [switch]$RankingOnly,
+    [switch]$KeepSampling,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
@@ -61,6 +65,7 @@ if ([bool]$ServiceUnit -ne [bool]$ServiceDirectory) {
     throw 'Specify both ServiceUnit and ServiceDirectory.'
 }
 if ($ServiceUser -and !$ServiceUnit) { throw 'ServiceUser requires ServiceUnit.' }
+if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
 if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
 }
@@ -621,13 +626,15 @@ function Test-LiveRanking {
     } catch {
         throw "$_ (ranking present $($seen.heading), up to $($seen.rows) rows)"
     }
-    Invoke-HealthButton 'Pause SSH Health sampling'
-    $null = Wait-Until 'the ranked worker on the paused sample' {
-        (Find-Element 'Resume SSH Health sampling' $button) -and (Find-Element $label $button)
+    if (!$KeepSampling) {
+        Invoke-HealthButton 'Pause SSH Health sampling'
+        $null = Wait-Until 'the ranked worker on the paused sample' {
+            (Find-Element 'Resume SSH Health sampling' $button) -and (Find-Element $label $button)
+        }
     }
-    # Stop the sums as soon as the sample is frozen. Keep the PID until cleanup.
-    $child.StandardInput.WriteLine('paused')
     Invoke-HealthButton $label
+    # Let the worker drop out of subsequent rankings without retiring its PID.
+    $child.StandardInput.WriteLine('idle')
     Invoke-HealthButton 'Open working directory in Files'
     $null = Wait-Until 'the ranked worker directory over SFTP' {
         (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button)
@@ -639,7 +646,11 @@ function Test-LiveRanking {
     } 25
     Invoke-HealthButton 'Go back in active view'
     try {
-        $null = Wait-Until 'the original ranked worker visible without scrolling' {
+        $null = Wait-Until 'the original CPU ranking visible without scrolling' {
+            if ($KeepSampling) {
+                return (Find-Element 'Pause SSH Health sampling' $button) -and
+                    ((Find-Element $label $button -Visible) -or (Find-Element 'Top CPU processes' -Visible))
+            }
             (Find-Element $label $button -Visible) -and (Find-Element 'Resume SSH Health sampling' $button)
         }
     } catch {
@@ -648,6 +659,15 @@ function Test-LiveRanking {
         $paused = [bool](Find-Element 'Resume SSH Health sampling' $button)
         $scroll = if ($row) { (Find-NativeVerticalScroll $row).Current.VerticalScrollPercent }
         throw "$_ (paused $paused, row present $([bool]$row), heading present $([bool]$heading), scroll $scroll)"
+    }
+    if ($KeepSampling) {
+        $reading = { Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1 }
+        $first = Wait-Until 'a live Health reading after Back' $reading
+        $null = Wait-Until 'another live Health reading after Back' {
+            $next = & $reading
+            $next -and $next -ne $first -and (Find-Element 'Pause SSH Health sampling' $button)
+        } 25
+        Write-Output 'Verified live sampling continues after Back.'
     }
     Write-Output 'Verified Back from the working directory to the process and its visible CPU ranking.'
 }

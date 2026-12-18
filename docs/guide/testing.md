@@ -111,6 +111,8 @@ Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service w
 
 Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
+Add `-KeepSampling` to `-RankingOnly` to leave sampling on while you browse Files. Once the worker becomes idle, **Back** should reveal its row or the top of the ranking if the worker dropped out. The test waits for a new reading after returning to Health.
+
 Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.
 
 Both modes skip clipboard checks by default. To include them, build with `--features ui-smoke` and set `W11TERM_TEST_COPY_FILE` to a fresh disposable file path for that run. Only that feature redirects clipboard writes. The Files check also requires `/usr/bin/bash` and `/usr/bin/gzip` to be regular files that can be marked together.
