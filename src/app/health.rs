@@ -73,7 +73,8 @@ pub enum Action {
     Open,
     Close,
     Poll,
-    Refresh,
+    Refresh(flame_graph::Connection),
+    PauseSampling(flame_graph::Connection, bool),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -533,6 +534,22 @@ impl Panel {
     fn sample_error(&self) -> Option<&str> {
         self.connection?;
         self.error.as_deref()
+    }
+
+    fn can_control_sampling(&self, source: flame_graph::Connection) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self
+                .processes
+                .as_ref()
+                .and_then(process_list::Browser::inspection)
+                .is_none()
+            && self.connection
+                == Some(Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                })
     }
 
     fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
@@ -1289,7 +1306,14 @@ impl TerminalApp {
                 }
             }
             Action::Poll => self.health.recent.prune(),
-            Action::Refresh => self.health.refresh_live_sample(),
+            Action::Refresh(source)
+                if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
+            {
+                self.health.sampling.request_reading();
+            }
+            Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+                self.health.set_sampling_paused(paused);
+            }
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
@@ -1811,6 +1835,7 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.extend(processes.view(
                 health.connection.is_some(),
+                health.sampling.paused(),
                 self.flame_graph.pending.is_none(),
                 ctx,
             ));
@@ -1913,6 +1938,7 @@ impl TerminalApp {
                                 .on_click(ctx.callback({
                                     let inventory = inventory.is_some();
                                     let handles = handles.map(|browser| browser.visit.clone());
+                                    let source = health.connection;
                                     move |_| {
                                         Message::Health(if let Some(visit) = &handles {
                                             Action::ProcessHandles(
@@ -1920,8 +1946,14 @@ impl TerminalApp {
                                             )
                                         } else if inventory {
                                             Action::Inventory(inventory::Action::Refresh)
+                                        } else if let Some(Connection { pane, generation }) = source
+                                        {
+                                            Action::Refresh(flame_graph::Connection {
+                                                pane,
+                                                generation,
+                                            })
                                         } else {
-                                            Action::Refresh
+                                            return Message::ControlIdle;
                                         })
                                     }
                                 }))
@@ -1968,17 +2000,19 @@ fn sampling_label(
     show_record: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> Option<KeyedView> {
-    let source = health
+    let live = health
         .connection
-        .filter(|_| show_record)
         .map(|Connection { pane, generation }| flame_graph::Connection { pane, generation });
-    if health.reading.is_none() && source.is_none() {
+    let source = live.filter(|_| show_record);
+    let paused = health.sampling.paused();
+    if health.reading.is_none() && source.is_none() && !paused {
         return None;
     }
-    let status = if health.error.is_some() {
-        "Stale · Last sampled"
-    } else {
-        "Last sampled"
+    let status = match (paused, health.error.is_some()) {
+        (true, true) => "Paused · Stale",
+        (true, false) => "Paused",
+        (false, true) => "Stale · Last sampled",
+        (false, false) => "Last sampled",
     };
     let label = if let Some(reading) = &health.reading {
         format!(
@@ -1994,6 +2028,34 @@ fn sampling_label(
         report::history_button(health, can_export, ctx)
     });
     let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
+    let pause = live
+        .filter(|_| health.reading.is_some() || paused)
+        .map_or_else(View::empty, |source| -> View {
+            let (name, glyph, help) = if paused {
+                (
+                    "Resume SSH Health sampling",
+                    "\u{e768}",
+                    "Resume live readings · Refresh takes one sample while paused",
+                )
+            } else {
+                (
+                    "Pause SSH Health sampling",
+                    "\u{e769}",
+                    "Pause live readings · Recordings and process watches continue",
+                )
+            };
+            title_tools::button(name)
+                .width(32.0)
+                .height(28.0)
+                .on_click(
+                    ctx.callback(move |_| Message::Health(Action::PauseSampling(source, !paused))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(help)),
+                )
+        });
     let stamp: View = if let Some(source) = source.filter(|_| health.reading.is_some()) {
         Button::new()
             .style(ButtonStyle::Subtle)
@@ -2030,7 +2092,7 @@ fn sampling_label(
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
-                    .children((save, record)),
+                    .children((pause, save, record)),
             )),
     ))
 }

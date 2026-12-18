@@ -108,6 +108,12 @@ try {
         }
         Find-Element '3 of 3 processes'
     }
+    Invoke-Button (Wait-Until 'pause the current process sample' {
+        Find-Element 'Pause SSH Health sampling' $button
+    })
+    $null = Wait-Until 'the process sample is paused' {
+        Find-Element 'Resume SSH Health sampling' $button
+    }
     Select-NativeComboItem 'Process order' 'RSS change' -Close
     Invoke-Button (Wait-Until 'offer to pin the current RSS readings' {
         Find-Element 'Pin current RSS baseline' $button
@@ -116,8 +122,18 @@ try {
         Find-Element 'Clear RSS baseline' $button
     }
     $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    $trace = Join-Path $fixture 'health-trace'
+    function Get-ProcessProbeCount {
+        return @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^process-probe ' }).Count
+    }
+    $initialCount = Get-ProcessProbeCount
     [IO.File]::WriteAllBytes((Join-Path $fixture 'health-process-sample'),
         [IO.File]::ReadAllBytes((Join-Path $State 'changed-rss')))
+    # Span the five-second poll deadline on both sides of the manual refresh.
+    Start-Sleep -Seconds 6
+    if ((Get-ProcessProbeCount) -ne $initialCount -or !(Find-Element 'helper')) {
+        throw 'A poll replaced the paused process list'
+    }
     Invoke-Button (Find-Element 'Refresh processes' $button)
     $minus = [char]0x2212
     $null = Wait-Until 'growth ranks above shrinking RSS, then a reused PID without a baseline' {
@@ -132,6 +148,15 @@ try {
     Invoke-Button (Find-Element 'Clear RSS baseline' $button)
     $null = Wait-Until 'return to rolling RSS comparisons' {
         Find-Element 'Pin current RSS baseline' $button
+    }
+    Start-Sleep -Seconds 6
+    if ((Get-ProcessProbeCount) -ne ($initialCount + 1)) {
+        throw 'Refresh while paused must request just one process sample'
+    }
+    Invoke-Button (Find-Element 'Resume SSH Health sampling' $button)
+    $null = Wait-Until 'resuming the list restarts automatic sampling' {
+        ((Get-ProcessProbeCount) -ge ($initialCount + 2)) -and
+            (Find-Element 'Pause SSH Health sampling' $button)
     }
 } finally {
     Close-FixtureApp $app

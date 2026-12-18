@@ -99,6 +99,8 @@ function Test-LiveMemory {
     } 25
     Select-NativeComboItem 'Process order' 'Newest first' -Close
     Wait-ProcessLabel 'the age of the worker' "^Age for PID $worker .*Age [0-9]"
+    Invoke-HealthButton 'Pause SSH Health sampling'
+    $null = Wait-Until 'sampling to pause' { Find-Element 'Resume SSH Health sampling' $button }
     Select-NativeComboItem 'Process order' 'RSS change' -Close
     foreach ($step in 1, 2) {
         Invoke-HealthButton 'Pin current RSS baseline'
@@ -111,7 +113,9 @@ function Test-LiveMemory {
         Wait-ProcessLabel "signed RSS change after step $step" "^RSS change for PID $worker .*RSS $sign[78]\.\d MiB$"
         Invoke-HealthButton 'Clear RSS baseline'
     }
-    Write-Output 'Verified process age, pinned RSS growth and pinned RSS release on Linux.'
+    Invoke-HealthButton 'Resume SSH Health sampling'
+    $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }
+    Write-Output 'Verified process age, paused refresh, pinned RSS growth and pinned RSS release on Linux.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

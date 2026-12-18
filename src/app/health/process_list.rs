@@ -739,6 +739,7 @@ impl Browser {
     pub(super) fn view(
         &self,
         eligible: bool,
+        paused: bool,
         can_profile: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -795,6 +796,11 @@ impl Browser {
             ),
         ]);
         if let Some(status) = self.status {
+            let status = if paused {
+                "Sampling paused · Refresh to collect processes once or resume live readings."
+            } else {
+                status
+            };
             body.push(KeyedView::new("state", caption(status)));
             return body;
         }
@@ -828,7 +834,11 @@ impl Browser {
         if self.wants_storage() {
             body.push(KeyedView::new(
                 "storage-coverage",
-                caption(&self.storage_coverage()),
+                caption(&if paused && self.storage.is_none() {
+                    "Sampling paused · Refresh twice to measure storage I/O or resume live readings.".into()
+                } else {
+                    self.storage_coverage()
+                }),
             ));
         }
         if let Some(note) = &self.filter_note {

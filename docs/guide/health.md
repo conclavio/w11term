@@ -12,6 +12,10 @@
 
 ## Read SSH Health
 
+Choose **Pause SSH Health sampling** beside the sample time to hold the current graphs and process list still. You can search, sort, expand a tree or pin a memory baseline. **Refresh** collects one reading and leaves the panel paused. Choose **Resume SSH Health sampling** to take a fresh reading and restart polling. If you just enabled storage I/O, collect two readings within 30 seconds to see rates.
+
+The pause follows shells sharing this SSH connection. Changing to another connection or closing Health restores automatic sampling. Separate recordings, process watches and log streams keep their own controls.
+
 When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A [process opened from a list or ranking](processes.md) keeps its loaded details and charts. A separate login starts with fresh history and default filters, even on the same host.
 
 If you open a CPU profile for a process or a packet capture for an interface or socket from Health, you can switch panes while you review it. Choose **Return to source pane** to resume on the original shell. Use **Back** to leave the review, then **Back** from the draft to restore the Health view you came from. A new login to the same host cannot take over the draft.

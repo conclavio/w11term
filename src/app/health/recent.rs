@@ -102,6 +102,9 @@ impl Panel {
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
+        // Older readings expire in the recent-host cache. Resume sampling
+        // on a return from another transport even when that cache was empty.
+        self.sampling.resume();
         self.network_history = saved.network;
         self.disk_history = saved.disk;
         self.inventory_preferences = saved.lists;
