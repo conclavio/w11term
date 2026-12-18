@@ -6,6 +6,8 @@ use w11term::clipboard;
 
 mod find;
 mod json;
+mod marker;
+pub(super) use marker::Marker;
 
 #[derive(Clone, Copy)]
 pub(super) enum Request {
@@ -22,6 +24,23 @@ pub(super) enum Action {
 }
 
 impl Source {
+    pub(super) fn read_entry(
+        &self,
+        line: usize,
+        filter: Option<&Filtered>,
+        inspect: bool,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Box<Entry>> {
+        let text = self.entry(line, cancel)?;
+        let hit = filter.and_then(|f| f.match_range(&text));
+        let mut entry = Entry::new(self.snapshot.first + line, text, hit);
+        if inspect {
+            entry.formatted =
+                json::format(&entry.original.text).map(|text| Content::new(text, None));
+        }
+        Ok(Box::new(entry))
+    }
+
     pub(super) fn entry(&self, line: usize, cancel: &TransferCancel) -> anyhow::Result<String> {
         ensure!(!cancel.is_cancelled(), "Reading cancelled");
         let disk;
@@ -94,16 +113,12 @@ impl Reader {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = source
-                    .entry(line, &cancel)
-                    .map(|text| {
-                        let hit = filter.and_then(|f| f.match_range(&text));
-                        let mut entry = Entry::new(source.snapshot.first + line, text, hit);
-                        if !matches!(request, Request::Copy(_)) {
-                            entry.formatted = json::format(&entry.original.text)
-                                .map(|text| Content::new(text, None));
-                        }
-                        Box::new(entry)
-                    })
+                    .read_entry(
+                        line,
+                        filter.as_deref(),
+                        !matches!(request, Request::Copy(_)),
+                        &cancel,
+                    )
                     .map_err(|error| format!("{error:#}"));
                 Edit::EntryReady(ticket, line, request, result)
             },
@@ -137,6 +152,19 @@ impl Reader {
         let Some(entry) = &mut self.detail else {
             return;
         };
+        if self.pending.is_some()
+            && matches!(
+                edit,
+                Edit::Detail(_) | Edit::Shortcut(_) | Edit::Restore(Travel::Back)
+            )
+        {
+            self.pending = None;
+            self.travel = None;
+            entry.notice = None;
+            if matches!(edit, Edit::Shortcut(keys::Action::Escape)) {
+                return;
+            }
+        }
         match edit {
             Edit::Shortcut(keys::Action::Filter) => {
                 let _ = self.keys.entry_filter.request_focus();
@@ -273,6 +301,19 @@ impl Layout {
 }
 
 impl Entry {
+    pub(super) fn find_in_log(&self) -> Option<Query> {
+        let find = &self.content().find;
+        find.searchable().then(|| Query {
+            text: find.query.clone(),
+            match_case: true,
+            regex: false,
+        })
+    }
+
+    pub(super) fn status(&mut self, message: String) {
+        self.notice = Some(message);
+    }
+
     fn new(line: usize, text: String, hit: Option<Range<usize>>) -> Self {
         Self {
             line,

@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Location {
+    pub(super) entry: Option<entry::Marker>,
     position: usize,
     focus: Option<usize>,
     destination: Option<usize>,
@@ -43,6 +44,7 @@ impl Location {
 impl Reader {
     pub(super) fn location(&self) -> Location {
         Location {
+            entry: self.detail.as_ref().map(|entry| entry.marker()),
             position: self.position,
             focus: self.focus,
             destination: self.page.destination,
@@ -75,6 +77,7 @@ impl Reader {
 
     pub(super) fn arrive(&mut self, travel: Travel, page: Page) {
         let from = self.location();
+        self.detail = None;
         if let Some(target) = self.history.target(travel) {
             self.query = target.query;
             self.position = target.position;
@@ -83,6 +86,8 @@ impl Reader {
             self.query.text.clear();
             self.position = page.first;
             self.focus = page.destination;
+        } else if let Some(filter) = &page.filter {
+            self.query = filter.query.clone();
         }
         self.jump.clear();
         self.page = page;

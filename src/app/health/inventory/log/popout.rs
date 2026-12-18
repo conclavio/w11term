@@ -353,6 +353,7 @@ enum Edit {
     Copy(copy::Choice, u64),
     Inspect(u64),
     OpenLine(usize),
+    FindInLog,
     Detail(entry::Action),
     EntryReady(
         Arc<()>,
@@ -362,7 +363,24 @@ enum Edit {
     ),
     SftpSearch(Arc<()>, Result<Page, String>),
     Search(Arc<()>),
-    Loaded(Arc<()>, Result<Page, String>),
+    Loaded(Arc<()>, Result<Arrival, String>),
+}
+
+type Arrival = (Page, Option<Box<entry::Entry>>);
+
+impl Source {
+    fn read_location(
+        &self,
+        read: Read,
+        marker: Option<entry::Marker>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Arrival> {
+        let page = read.run(&self.snapshot.lines, self.timestamps, cancel)?;
+        let entry = marker
+            .map(|mark| mark.restore(self, &page, cancel))
+            .transpose()?;
+        Ok((page, entry))
+    }
 }
 
 impl Reader {
@@ -485,8 +503,11 @@ impl Reader {
         let Some(job) = &self.pending else { return };
         let ticket = job.ticket.clone();
         let cancel = job.cancel.clone();
-        let timestamps = self.source.timestamps;
-        let lines = self.source.snapshot.lines.clone();
+        let source = self.source.clone();
+        let marker = self
+            .travel
+            .and_then(|way| self.history.target(way))
+            .and_then(|loc| loc.entry);
         let rejected = Edit::Loaded(
             ticket.clone(),
             Err("Log reader unavailable. Try again.".into()),
@@ -495,7 +516,8 @@ impl Reader {
             move |_| {
                 Edit::Loaded(
                     ticket,
-                    read.run(&lines, timestamps, &cancel)
+                    source
+                        .read_location(read, marker, &cancel)
                         .map_err(|e| format!("{e:#}")),
                 )
             },
@@ -504,16 +526,28 @@ impl Reader {
     }
 
     fn loaded(&mut self, ticket: Arc<()>, result: Result<Page, String>) {
+        self.arrival(ticket, result.map(|page| (page, None)));
+    }
+
+    fn arrival(&mut self, ticket: Arc<()>, result: Result<Arrival, String>) {
         if !self.current(&ticket) {
             return;
         }
         self.pending = None;
         let travel = self.travel.take();
         match result {
-            Ok(page) => {
+            Ok((page, restored)) => {
+                if let Some(entry) = &mut self.detail
+                    && matches!(travel, Some(Travel::Visit))
+                    && page.rows.is_empty()
+                {
+                    entry.status("No matching lines in the searchable snapshot. Check spacing in the original text.".into());
+                    return;
+                }
                 self.error = None;
                 if let Some(travel) = travel {
                     self.arrive(travel, page);
+                    self.detail = restored;
                 } else {
                     if page.filter.is_none() {
                         self.position = page.first;
@@ -522,6 +556,7 @@ impl Reader {
                 }
                 self.revision = self.revision.wrapping_add(1);
             }
+            Err(error) if let Some(entry) = &mut self.detail => entry.status(error),
             Err(error) if travel.is_some() => self.notice = Some(error),
             Err(error) => self.error = Some(error),
         }
@@ -618,9 +653,27 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
-        if self.detail.is_some() && !matches!(edit, Edit::Poll | Edit::BindNavigation) {
-            self.update_detail(edit);
-            return;
+        if let Some(entry) = &mut self.detail {
+            match edit {
+                Edit::Poll | Edit::BindNavigation | Edit::Loaded(..) => (),
+                Edit::FindInLog if self.pending.is_none() => {
+                    if let Some(query) = entry.find_in_log() {
+                        entry.status("Searching the captured log… Esc cancels.".into());
+                        self.begin(Some(Travel::Visit));
+                        self.load(Read::Search(query), ctx);
+                    }
+                    return;
+                }
+                Edit::Restore(Travel::Forward)
+                    if self.pending.is_none() && self.history.can_forward() =>
+                {
+                    entry.status("Restoring log location…".into());
+                }
+                _ => {
+                    self.update_detail(edit);
+                    return;
+                }
+            }
         }
         let edit = if let Edit::Shortcut(action) = edit {
             let Some(command) = self.shortcut(action) else {
@@ -664,7 +717,7 @@ impl Component for Reader {
             Edit::Search(ticket) if self.delay.is_some() && self.current(&ticket) => {
                 self.load(Read::Search(self.query.clone()), ctx)
             }
-            Edit::Loaded(ticket, result) => self.loaded(ticket, result),
+            Edit::Loaded(ticket, result) => self.arrival(ticket, result),
             Edit::Page(first) => {
                 if let Some(read) = self.navigate(first) {
                     self.prepare();

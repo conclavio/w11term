@@ -172,7 +172,7 @@ impl Reader {
         if let Some(binding) = &self.keys.navigation {
             binding.enable(
                 self.detail.is_some() || (self.pending.is_none() && self.history.can_back()),
-                self.detail.is_none() && self.pending.is_none() && self.history.can_forward(),
+                self.pending.is_none() && self.history.can_forward(),
             );
         }
         ctx.window_visuals(

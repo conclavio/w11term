@@ -11,6 +11,10 @@ pub(super) struct Find {
 }
 
 impl Find {
+    pub(super) fn searchable(&self) -> bool {
+        !self.query.is_empty() && self.query.len() <= LIMIT && !self.query.contains(['\r', '\n'])
+    }
+
     pub(super) fn start(&mut self, text: &str, query: String) {
         self.query = query;
         self.result = None;
@@ -57,7 +61,7 @@ impl Find {
         self.select(text, offset);
     }
 
-    fn select(&mut self, text: &str, offset: usize) {
+    pub(super) fn select(&mut self, text: &str, offset: usize) {
         let hit = offset..offset + self.query.len();
         // Put the hit near the top of the freshly reset viewport, even in a
         // very long single line or across two original parts.
@@ -98,6 +102,11 @@ impl Find {
                     .children((
                         step("Previous occurrence", "\u{e70e}", keys::Action::Previous),
                         step("Next occurrence", "\u{e70d}", keys::Action::Next),
+                        Button::new()
+                            .is_enabled(self.searchable())
+                            .on_click(ctx.callback(|_| Edit::FindInLog))
+                            .content(TextBlock::new().text("Find in log")
+                                .tooltip_with(title_tools::below("Find this exact text across the captured log"))),
                     )),
             ))
     }

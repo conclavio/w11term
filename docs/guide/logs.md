@@ -21,6 +21,8 @@ For a JSON object or array, choose **Format JSON** in the full entry to see the 
 
 Press **Ctrl+F** in a full entry to search just that entry. Enter literal, case-sensitive text up to 1 KiB. Search spans all parts, including matches that cross a part boundary. **F3** and **Shift+F3** step through occurrences and wrap around. Switching JSON formatting runs the same search on the text you see. **Esc** clears this search and restores your part. Press **Esc** again to return to the log with its original filter.
 
+To trace a request ID across the snapshot, enter it in **Find in entry** and choose **Find in log**. The reader looks for that exact case-sensitive text in the captured lines using the selected clock. Whitespace added by **Format JSON** exists only in the entry view. If the search finds nothing, the entry stays open. Press **Esc** to cancel a search in progress. After a successful search, **Back** restores the entry, its display mode and the occurrence you were reading. Mouse Forward revisits the results.
+
 If the sidebar was following a live log when you opened the reader, choose **Follow sidebar** to watch the newest 32 lines in the larger window. Both views share one SSH stream. **Pause reader** freezes only this window. Paging, editing the filter or jump field, and copying a page also pause the reader. Resuming clears the reader’s search and navigation history and catches up to the latest entries.
 
 When the original follow session stops, the reader shows **Sidebar follow ended**. A live reader keeps the final entries, including the line that triggered **Pause on next match**. A paused reader keeps its place. To follow a different log or a restarted stream, pop out a new reader.

@@ -147,6 +147,24 @@ try {
         $null = Wait-Until 'F3 stays inside the selected entry and finds the second occurrence' {
             (Read-DisplayedHealthLog $readerWindow) -like '*needle at end of full entry*'
         }
+        Invoke-ReaderAction 'Find in log'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        $case = Find-ReaderItem 'Match case'
+        if ($case.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {
+            throw 'Whole-log search lost the entry search case setting'
+        }
+        foreach ($i in 1,2) {
+            Send-NavigationButton Back -Target $readerWindow
+            $null = Wait-Until 'Back restores the second occurrence inside the original full entry' {
+                $field = Find-ReaderItem 'Find in entry'
+                $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'needle' -and
+                    (Read-DisplayedHealthLog $readerWindow) -like '*needle at end of full entry*'
+            }
+            if ($i -eq 1) {
+                Send-NavigationButton Forward -Target $readerWindow
+                $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+            }
+        }
         Invoke-ReaderAction 'Next occurrence'
         $null = Wait-Until 'entry search wrapped to the first occurrence' {
             (Find-ReaderItem 'Wrapped to start') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
@@ -196,6 +214,11 @@ try {
         (Find-ReaderItem 'Find in entry').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('"id": ')
         $null = Wait-Until 'formatted JSON matches the spacing of the formatted view' {
             (Find-ReaderItem 'Next occurrence').Current.IsEnabled
+        }
+        Invoke-ReaderAction 'Find in log'
+        $null = Wait-Until 'no match in the compact source leaves the formatted entry visible' {
+            (Find-ReaderItem 'No matching lines in the searchable snapshot. Check spacing in the original text.') -and
+                (Find-ReaderItem 'Copy original')
         }
         (Find-ReaderItem 'Format JSON').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
         $null = Wait-Until 'the same query is checked against the compact original line' { Find-ReaderItem 'No matches' }
