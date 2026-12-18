@@ -64,6 +64,40 @@ try {
     Click 'Back to processes'
     Wait-ChildList
 
+    # Inspect children outside the current list filter. Going back should
+    # restore each expanded, filtered level without another details request.
+    Set-Field 'Filter processes' '42'
+    Click 'Inspect PID 42'
+    Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to processes' ''
+    Set-NativeExpansion 'Child processes' $true
+    Set-Field 'Filter child processes' 'missing'
+    $null = Wait-Until 'a separate child filter' {
+        (Find-Element 'No matching child processes') -and !(Find-Element 'Inspect child PID 222')
+    }
+    Set-Field 'Filter child processes' 'BeTa'
+    Click 'Inspect child PID 222'
+    Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 42' ''
+    Set-NativeExpansion 'Child processes' $true
+    Click 'Inspect child PID 124'
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to PID 222' ''
+    Click 'Go back in active view'
+    $null = Wait-Until 'the child page restores on Back' {
+        (Find-Element 'Inspect child PID 124' $button) -and (Find-Element 'Back to PID 42' $button)
+    }
+    Click 'Back to PID 42'
+    $null = Wait-Until 'the supervisor keeps its own filter after the nested visit' {
+        $field = Find-Element 'Filter child processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'BeTa' -and
+            (Find-Element 'Inspect child PID 222' $button)
+    }
+    Click 'Back to processes'
+    $null = Wait-Until 'the main filter remains independent of child filters' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and
+            (Find-Element 'Inspect PID 42' $button) -and !(Find-Element 'Inspect PID 222' $button)
+    }
+    Set-Field 'Filter processes' '124'
+    Wait-ChildList
     Click 'Inspect PID 124'
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'

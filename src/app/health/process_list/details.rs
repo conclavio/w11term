@@ -1,14 +1,17 @@
 use super::*;
 use w11term::ssh::health::ProcessDetails;
 
+mod children;
+
 // A detail can contain a command line of up to 16 KiB. Bound the return
 // path even when a remote process list changes during the investigation.
-const MAX_PARENTS: usize = 32;
+const MAX_RELATED: usize = 32;
 
 pub enum Action {
     Open(Arc<()>, u32, u64),
     Ranked(RankedTarget),
     Parent(Arc<()>, u32, u64),
+    Children(Arc<()>, children::Edit),
     Back(Arc<()>),
     Refresh(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
@@ -19,6 +22,7 @@ pub(in crate::app::health) struct Inspection {
     visit: Arc<()>,
     target: ProcessTarget,
     pub(super) from_overview: bool,
+    children: children::List,
     state: State,
 }
 
@@ -217,6 +221,7 @@ impl Inspection {
                 )),
             )
         });
+        body.extend(children::view(&app.health, self, ctx));
         body.extend(ready_fields(
             details,
             &self.visit,
@@ -325,7 +330,7 @@ fn sampled_parent<'a>(
 ) -> Option<&'a Row> {
     if parent == 0
         || parent == child.pid.get()
-        || path.len() >= MAX_PARENTS
+        || path.len() >= MAX_RELATED
         || path.iter().any(|entry| entry.target.pid.get() == parent)
     {
         return None;
@@ -388,7 +393,7 @@ enum Open {
     List,
     Overview,
     Refresh(bool),
-    Parent,
+    Related,
 }
 
 impl TerminalApp {
@@ -474,6 +479,7 @@ impl TerminalApp {
                     self.inspect_health_process(target, Open::Overview, ctx);
                 }
             }
+            Action::Children(visit, edit) => self.child_action(&visit, edit, ctx),
             Action::Parent(visit, pid, started) => {
                 if let Some(row) = self.health.inspected_parent(&visit)
                     && row.pid == pid
@@ -487,7 +493,7 @@ impl TerminalApp {
                         started,
                         name: row.name.clone(),
                     };
-                    self.inspect_health_process(target, Open::Parent, ctx);
+                    self.inspect_health_process(target, Open::Related, ctx);
                 }
             }
             Action::Refresh(visit) => {
@@ -600,12 +606,12 @@ impl TerminalApp {
         };
         let browser = self.health.processes.get_or_insert_with(Browser::default);
         let from_overview = match open {
-            Open::Parent => {
-                let Some(child) = browser.inspection.take() else {
+            Open::Related => {
+                let Some(prior) = browser.inspection.take() else {
                     return;
                 };
-                let from_overview = child.from_overview;
-                browser.inspection_path.push(child);
+                let from_overview = prior.from_overview;
+                browser.inspection_path.push(prior);
                 from_overview
             }
             Open::List | Open::Overview => {
@@ -620,6 +626,7 @@ impl TerminalApp {
             visit,
             target: process,
             from_overview,
+            children: children::List::default(),
             state,
         });
     }
@@ -629,7 +636,7 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    fn loading_details(from_overview: bool) -> Inspection {
+    pub(super) fn loading_details(from_overview: bool) -> Inspection {
         let (cancel, _) = oneshot::channel();
         Inspection {
             visit: Arc::new(()),
@@ -643,6 +650,7 @@ mod tests {
                 name: "worker".into(),
             },
             from_overview,
+            children: children::List::default(),
             state: State::Loading { _cancel: cancel },
         }
     }
@@ -686,7 +694,7 @@ mod tests {
         assert!(sampled_parent(&rows, &child, 20, &[]).is_none());
         rows[1].parent_pid = None;
         assert!(sampled_parent(&rows, &child, 20, &[]).is_some());
-        let full: Vec<_> = (0..MAX_PARENTS).map(|_| loading_details(true)).collect();
+        let full: Vec<_> = (0..MAX_RELATED).map(|_| loading_details(true)).collect();
         assert!(sampled_parent(&rows, &child, 20, &full).is_none());
     }
 

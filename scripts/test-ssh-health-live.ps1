@@ -160,6 +160,22 @@ function Test-LiveMemory {
     Wait-ProcessLabel 'the new child since the pin' "^Process change for PID $helper .*Newly listed$"
     Set-WorkerFilter "pid:$worker change:same" $true
     Wait-ProcessLabel 'the continuing parent since the pin' "^Process change for PID $worker .*Continuing$"
+    Invoke-HealthButton "Inspect PID $worker"
+    Set-NativeExpansion 'Child processes' $true
+    Invoke-HealthButton "Inspect child PID $helper"
+    $null = Wait-Until 'the child inspected from its parent outside the live filter' {
+        (Find-Element "Back to PID $worker" $button) -and (Find-Element 'Parent PID') -and
+            ((Get-NativeTextLabels) -match "PID $helper$")
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back keeps the expanded parent' {
+        (Find-Element 'Back to processes' $button) -and (Find-Element "Inspect child PID $helper" $button)
+    }
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'the parent filter and baseline survived child navigation' {
+        (Find-Element 'Clear process baseline' $button) -and (Find-Element "Inspect PID $worker" $button) -and
+            !(Find-Element "Inspect PID $helper" $button)
+    }
     Invoke-HealthButton 'Clear process baseline'
     $null = Wait-Until 'the process pin to clear' { Find-Element 'Pin current process baseline' $button }
     Invoke-HealthButton 'Pin current process baseline'
