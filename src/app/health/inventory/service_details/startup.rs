@@ -1,8 +1,9 @@
 use w11term::ssh::health::MainExit;
 
-// systemd.exec(5), "Process Exit Codes" (235/CHOWN is socket-only). Only suggest a setup problem
-// when systemd reports an unsuccessful exit. The program itself can
-// return the same numeric status, so retain the code and qualify the hint.
+// Use the names and numbers printed by systemd-analyze exit-status.
+// systemd.exec(5) has listed BPF as 245, but src/shared/exit-status.h
+// assigns BPF to 244 and KSM to 245. CHOWN (235) is socket-only.
+// The program itself can return these numbers, so qualify the hint.
 pub(super) fn hint(result: Option<&str>, exit: &MainExit) -> Option<String> {
     let (Some("exit-code"), MainExit::Exited(code)) = (result, exit) else {
         return None;
@@ -95,7 +96,7 @@ pub(super) fn hint(result: Option<&str>, exit: &MainExit) -> Option<String> {
             "PERSONALITY",
             "Check the requested Personality against the host architecture.",
         ),
-        231 => ("APPARMOR_PROFILE", "Check the configured AppArmor profile."),
+        231 => ("APPARMOR", "Check the configured AppArmor profile."),
         232 => ("ADDRESS_FAMILIES", "Check RestrictAddressFamilies."),
         233 => (
             "RUNTIME_DIRECTORY",
@@ -121,9 +122,13 @@ pub(super) fn hint(result: Option<&str>, exit: &MainExit) -> Option<String> {
             "CREDENTIALS",
             "Check which configured credentials systemd could load.",
         ),
-        245 => (
+        244 => (
             "BPF",
             "Check the journal for BPF setup failures and RestrictFileSystems.",
+        ),
+        245 => (
+            "KSM",
+            "Check MemoryKSM and kernel support for memory merging.",
         ),
         _ => return None,
     };
@@ -144,7 +149,10 @@ mod tests {
             (216, "GROUP", "SupplementaryGroups"),
             (217, "USER", "PrivateUsers"),
             (226, "NAMESPACE", "mount paths"),
+            (231, "APPARMOR", "AppArmor"),
             (238, "STATE_DIRECTORY", "StateDirectory"),
+            (244, "BPF", "BPF"),
+            (245, "KSM", "MemoryKSM"),
         ] {
             let message = hint(Some("exit-code"), &MainExit::Exited(code)).unwrap();
             assert!(message.starts_with("Possible systemd startup failure"));
