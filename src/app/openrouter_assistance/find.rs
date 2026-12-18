@@ -6,12 +6,14 @@ use matches::{Find, Hit, snippet};
 use std::borrow::Cow;
 use w11term::diagnostic_text::approval_multiline_text;
 
+mod reader;
+
 #[derive(Default)]
 pub(super) struct Panel {
     ticket: Arc<()>,
     input: ElementRef<TextBox>,
     search: Find,
-    body: std::cell::OnceCell<View>,
+    body: std::cell::OnceCell<reader::Body>,
 }
 
 pub enum Action {
@@ -226,7 +228,7 @@ impl PageState {
 }
 
 impl Panel {
-    fn result(&self, page: &PageState) -> (String, View, View) {
+    fn result(&self, page: &PageState) -> (String, View, View, Option<ElementRef<Grid>>) {
         let search = &self.search;
         let Some((hit, (part, text))) = search
             .current()
@@ -237,7 +239,7 @@ impl Panel {
             } else {
                 "Search the original input, questions, attachments and replies on this PC."
             };
-            return (status.to_owned(), View::empty(), View::empty());
+            return (status.to_owned(), View::empty(), View::empty(), None);
         };
         let line = 1 + text[..hit.span().start].matches('\n').count();
         let label = part.label();
@@ -259,20 +261,9 @@ impl Panel {
                         RichTextInline::Run(run)
                     }),
             ));
-        let body = self.body.get_or_init(|| {
-            let content = if matches!(part, Part::Reply(_)) {
-                read_only_answer(&text)
-            } else {
-                selectable_text(&approval_multiline_text(&text), "")
-            };
-            StackPanel::new().spacing(10.0).children((
-                TextBlock::new()
-                    .text(label)
-                    .font_weight(FontWeight::SEMI_BOLD),
-                content,
-            ))
-        });
-        (status, preview.into(), body.clone())
+        let body = self.body.get_or_init(|| reader::Body::new(part, &text));
+        let target = body.target(hit.span().start, line);
+        (status, preview.into(), body.view.clone(), target)
     }
 
     pub(super) fn view(
@@ -291,6 +282,19 @@ impl Panel {
                 None
             },
         );
+        let (status, preview, body, target) = self.result(page);
+        if let Some(target) = target {
+            // Wait for the matching field to be mounted. Keep manual scrolling
+            // intact on unrelated redraws and keyboard focus in Find.
+            ctx.use_effect(
+                "reveal analysis match",
+                (self.search.current(), target.clone()),
+                move || {
+                    let _ = target.request_bring_into_view();
+                    None
+                },
+            );
+        }
         let button = |name: &str, glyph: &str, enabled, callback: Callback<()>| {
             title_tools::button(name)
                 .is_enabled(enabled)
@@ -326,7 +330,6 @@ impl Panel {
         } else {
             View::empty()
         };
-        let (status, preview, body) = self.result(page);
         Grid::new()
             .margin(16.0)
             .max_width(900.0)
@@ -375,7 +378,10 @@ impl Panel {
                         )),
                     ScrollViewer::new().max_height(144.0).content(preview),
                 )),
-                ScrollViewer::new().grid_row(1).content(body),
+                ScrollViewer::new()
+                    .automation_id("analysis-match-reader")
+                    .grid_row(1)
+                    .content(body),
             ))
     }
 }
@@ -464,7 +470,8 @@ mod tests {
         ] {
             let panel = page.find.as_ref().unwrap();
             assert!(panel.body.get().is_none());
-            let (status, _, _) = panel.result(&page);
+            let (status, _, _, anchor) = panel.result(&page);
+            assert!(anchor.is_some());
             assert!(status.ends_with(&format!("{source} · Line {line}")));
             assert!(panel.body.get().is_some());
             let quote = page.matched_quote(panel.search.current().unwrap()).unwrap();

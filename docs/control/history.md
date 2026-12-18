@@ -126,7 +126,9 @@ Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **F
 
 Use **F3** for the next match and **Shift+F3** for the previous match. These shortcuts and **Ctrl+Shift+F** follow your **Find next**, **Find previous** and **Find in scrollback** bindings. Press Find again to focus the existing search. While typing in the search box, **Enter** advances, **Shift+Enter** goes back and **Esc** closes the reader.
 
-Check the source and line number above the highlighted match. Scroll the complete matching text below it. Line numbers refer to the text in the conversation, including Markdown formatting. The reader has no command actions. Close it to return to your unsent question and staged attachment. Review again before sending.
+Check the source and line number above the highlighted match. The full reader below follows the match to its Markdown block or group of plain text lines. For long code blocks and tables, the excerpt shows the exact match even when the block is taller than the window. You can scroll away to read nearby text. Moving to another match brings its context into view again.
+
+Line numbers refer to the text in the conversation, including Markdown formatting. The reader has no command actions. Close it to return to your unsent question and staged attachment. Review again before sending.
 
 The search excludes unsent edits and settings. It does not read the live pane, fetch other conversations or send a request.
 

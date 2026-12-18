@@ -61,6 +61,34 @@ function Test-StreamViewport {
     }
 }
 
+function Wait-ReaderHeading([string]$Name) {
+    $stateInfo = @{ Heading = $Name }
+    try {
+        $null = Wait-Until "reader scrolls to $Name" {
+            $reader = Get-StreamControl 'analysis-match-reader'
+            if (!$reader) { return }
+            $pattern = $reader.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+            $box = $reader.Current.BoundingRectangle
+            $stateInfo.View = $box.ToString()
+            $stateInfo.Scroll = $pattern.Current.VerticalScrollPercent
+            $stateInfo.Size = $pattern.Current.VerticalViewSize
+            $elements = $reader.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($element in $elements) {
+                if (([string]$element.Current.Name).TrimEnd() -cne $Name) { continue }
+                $bounds = $element.Current.BoundingRectangle
+                $stateInfo.Bounds = $bounds.ToString()
+                if ($pattern.Current.VerticallyScrollable -and !$element.Current.IsOffscreen -and
+                    $bounds.Height -gt 0 -and $bounds.Top -ge $box.Top - 1 -and $bounds.Bottom -le $box.Bottom + 1) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        $stateInfo.Match = (Get-NativeTextLabels) -like 'Match * of *'
+        throw "$_ Reader details $($stateInfo | ConvertTo-Json -Compress)"
+    }
+}
+
 function Test-ReplyJumps {
     $menu = 'Jump in analysis'
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -89,6 +117,26 @@ function Test-ReplyJumps {
     }
     if ((Read-AnalysisField 'Ask a follow-up') -cne 'draft remains here') {
         throw 'Local navigation changed the unsent follow-up'
+    }
+    Click 'Find in analysis'
+    $null = Wait-Until 'analysis search field receives keyboard focus' {
+        (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' '##'
+    Wait-ReaderHeading 'Next steps'
+    if (!(Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus) {
+        throw 'Revealing the matching block stole focus from the search field'
+    }
+    $null = Press-FocusedKey 0x0d
+    Wait-ReaderHeading 'New answer'
+    if (!(Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus) {
+        throw 'Stepping between matches lost keyboard focus'
+    }
+    Click 'Next analysis match'
+    Wait-ReaderHeading 'Next steps'
+    Click 'Close analysis search'
+    $null = Wait-Until 'the unsent follow-up survives search navigation' {
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
     }
     Set-Field 'Ask a follow-up' ''
 }
@@ -343,7 +391,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
-    $prefix = "## New answer`n`n" + ("An early observation.`n" * 100) + "`n## Next steps"
+    $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
     $scroll = Wait-Until 'only the second request is visible and scrollable' {
         $preview = Get-StreamControl 'openrouter-preview'
         if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }

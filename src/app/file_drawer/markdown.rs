@@ -3,6 +3,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use url::Url;
 
 mod bounded;
+pub(in crate::app) use bounded::pieces as text_pieces;
 mod sections;
 pub(in crate::app) use sections::Sections;
 
@@ -184,7 +185,32 @@ impl Document {
         tool: &mut CodeTool<'_>,
         heading: &mut dyn FnMut(&str, View) -> View,
     ) -> Option<View> {
-        let mut doc = Self::parse_blocks(source, &TransferCancel::default(), false).ok()?;
+        let doc = Self::inert_reply(source, false)?;
+        Some(block_stack(top_level_blocks(
+            &doc.blocks,
+            tool,
+            |_, title, block| match title {
+                Some(title) => heading(title, block),
+                None => block,
+            },
+        )))
+    }
+
+    /// Index only the read-only Find view. It never gets the live command tools.
+    pub(in crate::app) fn searchable_reply(
+        source: &str,
+        mut mark: impl FnMut(usize, View) -> View,
+    ) -> Option<View> {
+        let doc = Self::inert_reply(source, true)?;
+        Some(block_stack(top_level_blocks(
+            &doc.blocks,
+            &mut |_, _| None,
+            |range, _, block| mark(doc.block_lines[range.start], block),
+        )))
+    }
+
+    fn inert_reply(source: &str, index_lines: bool) -> Option<Self> {
+        let mut doc = Self::parse_blocks(source, &TransferCancel::default(), index_lines).ok()?;
         if let [Node::Group(Tag::Paragraph, children)] = doc.blocks.as_slice()
             && children
                 .iter()
@@ -205,14 +231,7 @@ impl Document {
             }
         }
         disable_links(&mut doc.blocks);
-        Some(block_stack(top_level_blocks(
-            &doc.blocks,
-            tool,
-            |_, title, block| match title {
-                Some(title) => heading(title, block),
-                None => block,
-            },
-        )))
+        Some(doc)
     }
 
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {

@@ -34,7 +34,7 @@ fn boundary(text: &str) -> usize {
     end
 }
 
-fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
+pub(in crate::app) fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
     let mut done = false;
     std::iter::from_fn(move || {
         if done {

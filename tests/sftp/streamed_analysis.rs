@@ -115,9 +115,11 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
     .unwrap();
     let path = dir.to_owned();
     let server = std::thread::spawn(move || {
+        // Keep the reply taller than the search viewport after Markdown
+        // collapses soft line breaks. The first and last hits must scroll.
         let long = format!(
             "## New answer\n\n{}\n## Next steps",
-            "An early observation.\n".repeat(100)
+            "An early observation.\n\n".repeat(60)
         );
         for (gate, preview) in [("cancelled", "Discard this"), ("received", long.as_str())] {
             let (mut client, _) = listener.accept().unwrap();
