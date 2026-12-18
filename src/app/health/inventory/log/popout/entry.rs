@@ -140,7 +140,12 @@ impl Reader {
         }
         match request {
             Request::Copy(sequence) => {
-                self.finish_copy(line, sequence, result.map(|entry| entry.original.text))
+                let number = self.source.snapshot.first + line + 1;
+                self.finish_copy(
+                    format!("Copied full entry at line {number}"),
+                    sequence,
+                    result.map(|entry| entry.original.text),
+                )
             }
             Request::Inspect | Request::Line(_) => match result {
                 Ok(entry) => self.detail = Some(entry),

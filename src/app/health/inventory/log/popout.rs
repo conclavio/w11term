@@ -357,6 +357,7 @@ enum Edit {
     Jump,
     Restore(Travel),
     Copy(copy::Choice, u64),
+    MatchesReady(Arc<()>, u32, Result<String, String>),
     Inspect(u64),
     OpenLine(usize),
     ReferenceLine,
@@ -779,6 +780,14 @@ impl Component for Reader {
             }
             Edit::Copy(choice, revision) if self.revision == revision && self.ready() => {
                 self.copy(choice, ctx);
+            }
+            Edit::MatchesReady(ticket, sequence, result) if self.current(&ticket) => {
+                self.pending = None;
+                let status = match self.total() {
+                    1 => "Copied the matching line".into(),
+                    count => format!("Copied all {count} matching lines"),
+                };
+                self.finish_copy(status, sequence, result);
             }
             Edit::Inspect(revision) if self.revision == revision && self.ready() => {
                 self.request_entry(entry::Request::Inspect, ctx);

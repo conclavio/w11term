@@ -123,6 +123,9 @@ try {
         $null = Wait-Until 'elapsed time is retained when the reference is filtered out' {
             (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
         }
+        Invoke-ReaderCopy 'Copy all matches with elapsed times'
+        Wait-ReaderCopy "Time from line 2 (2026-11-01T01:59:59.500-07:00)`r`n4`t+1.25 s`t2026-11-01T01:00:00.750-08:00 event intervening context"
+        $null = Wait-Until 'confirmed copying a single complete result' { Find-ReaderItem 'Copied the matching line' }
         Invoke-ReaderAction '4'
         $null = Wait-Until 'elapsed time on a full entry' { Find-ReaderItem '+1.25 s from line 2' }
         Invoke-ReaderAction 'Back to log'
@@ -225,6 +228,9 @@ try {
         Invoke-ReaderCopy 'Copy full entry'
         Wait-ReaderCopy $longEntry
         $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
+        Invoke-ReaderCopy 'Copy all matching lines'
+        Wait-ReaderCopy "$jsonEntry`r`n$longEntry"
+        $null = Wait-Until 'copied all unabridged matches without unrelated context' { Find-ReaderItem 'Copied all 2 matching lines' }
         Send-NavigationButton Back -Target $readerWindow
         if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }
         Invoke-ReaderCopy 'Copy page with line numbers'

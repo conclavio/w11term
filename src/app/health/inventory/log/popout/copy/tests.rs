@@ -56,6 +56,66 @@ fn full_entry_never_copies_an_over_limit_prefix_or_unescaped_controls() {
 }
 
 #[test]
+fn copies_complete_matching_entries_across_pages_without_context_or_preview_clipping() {
+    let long = format!("2026-11-01T01:00:00.750-08:00 hit {}", "雪".repeat(6000));
+    let text = format!("{}{}", "skipped\nhit without time\n".repeat(PAGE + 1), long);
+    let expected = format!("{}{}", "hit without time\r\n".repeat(PAGE + 1), long);
+    for mut source in sources(&text) {
+        source.snapshot.first = 400;
+        let cancel = TransferCancel::default();
+        let hits = Filtered::search(
+            &source.snapshot.lines,
+            &Query {
+                text: "hit".into(),
+                ..Default::default()
+            },
+            source.timestamps,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            hits.matching_text(&source.snapshot, None, &cancel).unwrap(),
+            expected
+        );
+        let reference = timing::Reference {
+            line: 400,
+            at: timing::stamp("2026-11-01T01:59:59.500-07:00").unwrap(),
+        };
+        let timed = hits
+            .matching_text(&source.snapshot, Some(reference), &cancel)
+            .unwrap();
+        assert!(timed.starts_with(
+            "Time from line 401 (2026-11-01T01:59:59.500-07:00)\r\n402\t—\thit without time\r\n"
+        ));
+        assert!(timed.ends_with(&format!("\r\n{}\t+1.25 s\t{long}", 403 + 2 * PAGE)));
+        cancel.cancel();
+        assert!(hits.matching_text(&source.snapshot, None, &cancel).is_err());
+    }
+}
+
+#[test]
+fn copying_matches_refuses_an_over_limit_set_instead_of_returning_a_partial_result() {
+    let line = format!("hit {}", "a".repeat(32 * 1024));
+    for source in sources(&format!("{line}\n").repeat(32)) {
+        let cancel = TransferCancel::default();
+        let hits = Filtered::search(
+            &source.snapshot.lines,
+            &Query {
+                text: "hit".into(),
+                ..Default::default()
+            },
+            source.timestamps,
+            &cancel,
+        )
+        .unwrap();
+        let err = hits
+            .matching_text(&source.snapshot, None, &cancel)
+            .unwrap_err();
+        assert!(err.to_string().contains("1 MiB"));
+    }
+}
+
+#[test]
 fn numbered_page_follows_original_lines_and_entry_target_tracks_visible_highlights_only() {
     let mut doc = Document::new(Snapshot::from_recent(RecentLogSnapshot {
         text: "abc\nhidden\nabc again".into(),

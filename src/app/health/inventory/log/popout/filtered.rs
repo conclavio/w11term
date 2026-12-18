@@ -68,6 +68,28 @@ impl Filtered {
             return Ok(Vec::new());
         }
         let count = PAGE.min(self.len() - first);
+        let mut rows = Vec::with_capacity(count);
+        self.visit(lines, first, count, cancel, |cursor, text| {
+            let hit = self
+                .match_range(&text)
+                .context("The matching log line is unavailable")?;
+            rows.push(Row::new(cursor.line, text, Some(hit)));
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    /// Walk the existing hit index in source order. The visitor receives each
+    /// complete matching line with its chosen clock, before preview clipping.
+    pub(super) fn visit(
+        &self,
+        lines: &Lines,
+        first: usize,
+        count: usize,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(results::Cursor, std::borrow::Cow<'_, str>) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!cancel.is_cancelled(), "Log search cancelled");
         let start = self.line_at(first).map(|line| results::Cursor {
             index: first,
             line,
@@ -75,14 +97,11 @@ impl Filtered {
         });
         let cursors =
             std::iter::successors(start, |&cursor| self.hits.adjacent(cursor, true)).take(count);
-        let mut rows = Vec::with_capacity(count);
+        let mut visited = 0;
         let mut show = |cursor: results::Cursor, line: &str| -> Result<()> {
             ensure!(!cancel.is_cancelled(), "Log search cancelled");
-            let text = self.timestamps.for_line(line);
-            let hit = self
-                .match_range(&text)
-                .context("The matching log line is unavailable")?;
-            rows.push(Row::new(cursor.line, text, Some(hit)));
+            visit(cursor, self.timestamps.for_line(line))?;
+            visited += 1;
             Ok(())
         };
         match lines {
@@ -96,11 +115,9 @@ impl Filtered {
                 }
             }
         }
-        ensure!(
-            rows.len() == count,
-            "The matching log lines are unavailable"
-        );
-        Ok(rows)
+        ensure!(visited == count, "The matching log lines are unavailable");
+        ensure!(!cancel.is_cancelled(), "Log search cancelled");
+        Ok(())
     }
 }
 

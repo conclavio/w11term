@@ -1,10 +1,14 @@
-//! Copy the visible previews immediately, or request a single complete line.
+//! Copy visible previews immediately or read complete entries on a worker.
 use super::*;
 use w11term::clipboard;
 
 const FULL: &str = "Copy full entry";
 const NUMBER: &str = "Copy line number";
 const NUMBERED: &str = "Copy page with line numbers";
+const MATCHES: &str = "Copy all matching lines";
+const TIMED: &str = "Copy all matches with elapsed times";
+
+mod matches;
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +40,10 @@ impl Reader {
         }
         self.live.pause();
         let (text, status) = match &choice {
+            Choice::Menu(name) if name == MATCHES || name == TIMED => {
+                self.copy_matches(name == TIMED, ctx);
+                return;
+            }
             Choice::Menu(name) if name == FULL => {
                 self.request_entry(entry::Request::Copy(clipboard::sequence()), ctx);
                 return;
@@ -67,18 +75,20 @@ impl Reader {
         });
     }
 
-    pub(super) fn finish_copy(&mut self, line: usize, sequence: u32, text: Result<String, String>) {
+    pub(super) fn finish_copy(
+        &mut self,
+        success: String,
+        sequence: u32,
+        text: Result<String, String>,
+    ) {
         self.notice = Some(
             match text.and_then(|text| {
                 clipboard::try_write_if_sequence(&text, sequence)
                     .map_err(|error| format!("{error:#}"))
             }) {
-                Ok(true) => format!(
-                    "Copied full entry at line {}",
-                    self.source.snapshot.first + line + 1
-                ),
+                Ok(true) => success,
                 Ok(false) => "The clipboard changed. Kept its newer contents.".into(),
-                Err(error) => format!("Could not copy this entry. {error}"),
+                Err(error) => format!("Could not copy log text. {error}"),
             },
         );
     }
@@ -92,6 +102,13 @@ impl Reader {
             items.push(MenuItem::item("number", NUMBER));
         }
         items.push(MenuItem::item("numbered", NUMBERED));
+        if self.page.filter.is_some() && !self.page.rows.is_empty() {
+            items.push(MenuItem::separator("matches"));
+            items.push(MenuItem::item("all", MATCHES));
+            if self.reference.is_some() {
+                items.push(MenuItem::item("timed", TIMED));
+            }
+        }
         StackPanel::new()
             .grid_column(3)
             .vertical_alignment(VerticalAlignment::Center)
