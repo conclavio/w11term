@@ -64,6 +64,11 @@ function Invoke-ReaderCopy([string]$Name) {
     Invoke-NativeMenuAction 'More log copy options' $Name
 }
 
+function Invoke-ReaderGap([string]$Name) {
+    $window = $readerWindow
+    Invoke-NativeMenuAction 'Longest gaps between matches' $Name
+}
+
 function Wait-ReaderCopy([string]$Expected) {
     $null = Wait-Until 'the isolated copy fixture has the exact requested text' {
         (Read-ClipboardFixture) -ceq $Expected
@@ -131,6 +136,17 @@ try {
         }
         Invoke-ReaderAction 'Clear time reference'
         $null = Wait-ReaderPage 'Match 1 of 1' '4' 'intervening'
+        if (Find-ReaderItem 'Longest gaps between matches') { throw 'Offered gaps for a single line' }
+        Set-ReaderFilter '2026-11-01T'
+        $timed = Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-11-01T'
+        Invoke-ReaderGap "1.250 s${dot}End at line 4"
+        $end = Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-11-01T'
+        Invoke-ReaderGap "1.250 s${dot}Start at line 2"
+        $null = Wait-ReaderPage "Match 2 of 3${dot}Line 2" '1,2,3,4,5,6,7' '2026-11-01T'
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-11-01T') -cne $end) { throw 'Back lost the end of the gap' }
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-11-01T') -cne $timed) { throw 'Back lost the timed matches' }
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
         Invoke-ReaderAction '6'

@@ -33,6 +33,10 @@ impl Filtered {
         self.hits.len()
     }
 
+    pub(super) fn gaps(&self) -> &crate::app::log_results::Gaps {
+        self.hits.gaps()
+    }
+
     /// Resolve a zero-based match rank in the retained snapshot. Even for the
     /// last result, walk fewer than one stride from its nearest anchor.
     pub(super) fn line_at(&self, rank: usize) -> Option<usize> {

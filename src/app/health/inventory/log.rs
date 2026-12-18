@@ -238,6 +238,13 @@ pub enum SearchHits {
 }
 
 impl SearchHits {
+    fn gaps(&self) -> &Arc<crate::app::log_results::Gaps> {
+        match self {
+            Self::InMemory(hits) => &hits.gaps,
+            Self::Indexed(hits) => &hits.gaps,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::InMemory(hits) => hits.rows.len(),

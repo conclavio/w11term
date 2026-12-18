@@ -41,6 +41,8 @@ In the detached reader, **Ctrl+F** focuses the filter. **F3** opens context at t
 
 Press **Ctrl+G** to enter a destination and **Ctrl+Enter** to jump. With a filter active, enter `#25` to open the 25th matching line in context. Each matching line counts once. **Esc** shows the results page containing that match. A plain `25` always means original line 25.
 
+To investigate a pause, filter for a request ID or event. **Gaps** lists up to five of the longest intervals between consecutive matching lines in file order, across all result pages. Choose **Start** or **End** to see that line in context. **Back** returns to your previous view. Missing or reversed timestamps and skipped oversized rows break the sequence. The menu appears when at least one gap reaches a millisecond.
+
 Use the **Back** and **Forward** arrows beside the title or the corresponding mouse buttons to retrace line, timestamp and match jumps. Back restores the filter, match and surrounding lines you left. Each detached reader remembers up to 32 locations independently of the sidebar and other windows. Paging through results and failed jumps leave that history alone.
 
 Enter an original line number and choose **Go to line**, or paste a timestamp and choose **Go to time**. A time such as `2026-06-30 17:05` uses the Windows time zone. Include the offset for a repeated hour, for example `2026-11-01T01:30:00-07:00`. You can also paste a timestamp with brackets or a journal offset such as `+0000`. The reader finds the earliest timestamp at or after that instant across the retained log. A successful line or time jump clears the filter and highlights the entry in context. If the jump fails, the current page and filter stay in place.

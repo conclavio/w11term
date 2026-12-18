@@ -7,6 +7,7 @@ use history::Location;
 mod copy;
 mod entry;
 mod filtered;
+mod gaps;
 mod history;
 mod keys;
 mod live;
@@ -360,6 +361,7 @@ enum Edit {
     OpenLine(usize),
     ReferenceLine,
     ClearReference,
+    Gap(Option<usize>, u64),
     FindInLog,
     RelatedId(usize),
     Detail(entry::Action),
@@ -593,6 +595,23 @@ impl Reader {
         self.match_input().is_none() && self.jump.contains(['-', ':', '['])
     }
 
+    fn match_destination(&self, filter: &Arc<Filtered>, rank: usize) -> Read {
+        // Keep the precise results page for a jump within it, including
+        // a non-aligned last page. Otherwise Esc reveals the new match.
+        let first = self.page.context.map_or(self.page.first, |c| c.return_to);
+        let return_to = if (first..first + PAGE).contains(&rank) {
+            first
+        } else {
+            rank / PAGE * PAGE
+        };
+        Read::Context {
+            filter: filter.clone(),
+            rank,
+            return_to,
+            leading: log_text::LINE_CONTEXT,
+        }
+    }
+
     fn destination(&self) -> Result<Read, String> {
         if let Some(number) = self.match_input() {
             let filter = self
@@ -611,20 +630,7 @@ impl Reader {
                 .filter(|n| (1..=count).contains(n) && number.bytes().all(|b| b.is_ascii_digit()))
                 .ok_or_else(|| format!("Enter a match from #1 to #{count}."))?
                 - 1;
-            // Keep the precise results page for a jump within it, including
-            // a non-aligned last page. Otherwise Esc reveals the new match.
-            let first = self.page.context.map_or(self.page.first, |c| c.return_to);
-            let return_to = if (first..first + PAGE).contains(&rank) {
-                first
-            } else {
-                rank / PAGE * PAGE
-            };
-            Ok(Read::Context {
-                filter: filter.clone(),
-                rank,
-                return_to,
-                leading: log_text::LINE_CONTEXT,
-            })
+            Ok(self.match_destination(filter, rank))
         } else if self.time_input() {
             log_text::parse_time(&self.jump).map(|time| Read::Jump(Jump::Time(time)))
         } else {
@@ -753,6 +759,12 @@ impl Component for Reader {
                 self.load(read, ctx);
             }
             Edit::Destination(value) => self.set_destination(value),
+            Edit::Gap(Some(rank), revision)
+                if let Some(read) = self.gap_destination(rank, revision) =>
+            {
+                self.begin(Some(Travel::Visit));
+                self.load(read, ctx);
+            }
             Edit::Jump if self.pending.is_none() => match self.destination() {
                 Err(error) => self.notice = Some(error),
                 Ok(target) => {

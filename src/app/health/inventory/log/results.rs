@@ -22,10 +22,7 @@ pub(super) fn load(
 ) -> Result<Page> {
     Page::read(
         first,
-        match hits {
-            SearchHits::InMemory(hits) => hits.gaps.clone(),
-            SearchHits::Indexed(hits) => hits.gaps.clone(),
-        },
+        hits.gaps().clone(),
         |cursor, forward| hits.adjacent(cursor, forward),
         |cursors| match (hits, lines) {
             (SearchHits::InMemory(..), Lines::InMemory(lines)) => cursors

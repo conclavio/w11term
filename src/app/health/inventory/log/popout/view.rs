@@ -318,6 +318,7 @@ impl Reader {
                     .orientation(Orientation::Horizontal)
                     .spacing(14.0)
                     .children((
+                        self.gap_menu(ctx),
                         CheckBox::new()
                             .min_width(0.0)
                             .is_checked(self.query.match_case)
