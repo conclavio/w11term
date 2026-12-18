@@ -28,7 +28,9 @@ Open **SSH Health** on a connected Linux pane. Use the tabs above the readings t
 
 In **Services**, combine search with **Running** to exclude stopped units and completed one-shot services. **Active** includes running and exited active units. **Recent starts** sorts by the most recent main process start in the current boot, including restarts. It falls back to the time the unit became active. Units without timestamps sort last by name.
 
-In process details or a service’s **Main PID**, choose **Open shell in working directory** beside the folder icon. This opens a right-hand split in the directory shown in the snapshot and keeps the inspector open. The new shell uses your SSH account on the same connection. The original shell keeps its directory and input. The process may move or exit after sampling. Refresh its details if you need the latest path. The button requires a usable absolute path and a direct SSH shell, and the server must allow SSH exec.
+In process details or a service’s **Main PID**, choose **Open shell in working directory** beside the folder icon for a right-hand split. Use the arrow beside it to choose **New tab**, **Split right of source pane** or **Split below source pane**. The inspector stays open. All three choices use your SSH account on the same connection. The original shell keeps its directory and input.
+
+The shell starts in the directory shown in the snapshot. The process may move or exit after sampling. Refresh its details if you need the latest path. These actions require a usable absolute path and a direct SSH shell, and the server must allow SSH exec.
 
 If a graph shows a spike, open **SSH Health options** and choose **Review Linux performance triage…** on the live Overview. Check the endpoint and [sampling commands](../control/triage.md) before choosing **Run triage**. Leaving the preview without running keeps your previous report.
 

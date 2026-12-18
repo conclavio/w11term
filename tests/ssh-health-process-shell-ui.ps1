@@ -10,6 +10,7 @@ $working = [IO.Directory]::CreateDirectory((Join-Path $fixture 'work area'))
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'argument.txt'
 [IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'many-arguments')
 $shellAction = 'Open shell in working directory'
+$shellMenu = 'Working directory shell options'
 $filesAction = 'Open working directory in Files'
 $executableAction = 'Show executable in Files'
 $target = Join-Path $fixture 'process-executable-target'
@@ -44,7 +45,16 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
         (Find-Element $Executable) -and (Find-Element '/work area') -and
             (Find-Element $filesAction $button) -and (Find-Element $shellAction $button).Current.IsEnabled
     }
-    $null = Assert-ProcessToolRow
+    $dpi = Assert-ProcessToolRow
+    $null = Wait-Until 'destination caret fits beside the one-click split' {
+        $main = Find-Element $shellAction $button -Visible
+        $caret = Find-Element $shellMenu $button -Visible
+        if (!$main -or !$caret) { return }
+        $a = $main.Current.BoundingRectangle
+        $b = $caret.Current.BoundingRectangle
+        $b.Left -ge $a.Right -and [Math]::Abs($b.Top - $a.Top) -le 2 -and
+            [Math]::Abs($b.Width - 20 * $dpi / 96) -le 2 -and [Math]::Abs($b.Height - $a.Height) -le 2
+    }
     Test-ArgumentCopy 2 'Copy value' 'two words'
     $null = Wait-Until "argument copy feedback for $Executable" { Find-Element 'Copied argument 2' }
     [IO.File]::WriteAllText($target, $Executable)
@@ -82,6 +92,22 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     }
     $null = Control @('close-pane','--pane',"$($child.id)")
     Wait-Focus $original.id
+    $mode, $label = if ($Marker -eq 'process-live') { 'tab','New tab' } else { 'below','Split below source pane' }
+    $scroll = @{scroll = $null}
+    $reveal = { Move-NativeControlIntoView (Find-Element $shellMenu $button) $scroll -HalfPage }
+    $choice = Get-NativeMenuAction $shellMenu $label -Reveal $reveal -VisibleItem
+    Start-Sleep -Milliseconds 1150
+    if ($choice.Current.IsOffscreen -or !$choice.Current.IsEnabled) { throw 'Shell menu closed during a sample' }
+    Invoke-Button $choice
+    $child = Wait-DirectoryChild $original 2 $mode
+    Wait-Text $child.id 'workspace-command-started'
+    Wait-Focus $child.id
+    Send-Remote $child.id "$Marker-$mode"
+    $null = Wait-Until "same inspection after opening $mode" {
+        (Find-Element $Executable) -and (Find-Element $Back $button) -and (Find-Element $shellMenu $button)
+    }
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $original.id
     Click $Back
 }
 
@@ -91,7 +117,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $source = (Sessions).id
     Wait-Text $source 'ready'
-    # The shell reports another folder. Neither split should use it.
+    # The shell reports another folder. No new shell should use it.
     $null = Control @('send-text','--pane',"$source",'--no-paste','report-current')
     Wait-Text $source 'current-reported'
     Run-Palette 'SSH Health'
@@ -99,7 +125,7 @@ try {
     Click 'Inspect PID 42'
     $null = Wait-Until 'a working directory in another filesystem cannot be opened' {
         (Find-Element '/work area') -and !(Find-Element $filesAction $button) -and
-            !(Find-Element $shellAction $button)
+            !(Find-Element $shellAction $button) -and !(Find-Element $shellMenu $button)
     }
     $null = Wait-Until 'argument page preserves word boundaries and empty values' {
         (Find-Element 'Page 1 of 2') -and (Find-Element 'two words') -and
@@ -185,7 +211,8 @@ try {
     Click 'Inspect main process'
     $null = Wait-Until 'a changed service invocation cannot launch a shell' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
-            !(Find-Element $filesAction $button) -and !(Find-Element $shellAction $button)
+            !(Find-Element $filesAction $button) -and !(Find-Element $shellAction $button) -and
+            !(Find-Element $shellMenu $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'service-main-process-mode'), 'ok')
     Click 'Refresh main process'

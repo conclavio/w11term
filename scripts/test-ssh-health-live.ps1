@@ -483,8 +483,18 @@ function Test-LiveArguments {
         } 25
     }
     Write-Output 'Verified file preview and a paused log view for the same argument.'
-    $peer = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $source = Sessions | Where-Object id -eq $remote
+    $shellMenu = 'Working directory shell options'
+    $seek = @{scroll = $null}
+    $reveal = { Move-NativeControlIntoView (Find-Element $shellMenu $button) $seek -HalfPage }
+    Invoke-Button (Get-NativeMenuAction $shellMenu 'New tab' -Reveal $reveal -VisibleItem)
+    $peer = (Wait-DirectoryChild $source 2 'tab').id
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    $command = 'printf "w11term-dir=%s\n" "$PWD"' + [char]13
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','--base64',$bytes)
+    Wait-Text $peer "w11term-dir=$workerCwd"
+    Write-Output 'Verified a new SSH tab starts in the inspected working directory.'
     foreach ($pane in $peer, $remote) {
         if ($pane -eq $remote) { $null = Control @('focus-pane','--pane',"$remote") }
         Wait-Focus $pane
@@ -789,6 +799,7 @@ $State = Join-Path $base ('w11term-health-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $State
 try {
     . (Join-Path $PSScriptRoot '../tests/support/mixed-tab-layout.ps1')
+    . (Join-Path $PSScriptRoot '../tests/support/directory-actions.ps1')
     $profileData = @{ host = $Server; user = $User; port = $Port; auth = 'identity'; identity = $key }
     $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($profiles, $json)

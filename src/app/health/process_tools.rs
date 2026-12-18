@@ -210,14 +210,17 @@ impl TerminalApp {
         Some((self.shared_ssh_origin()?, directory))
     }
 
-    pub(super) fn open_inspected_shell(&mut self, owner: &Arc<()>, ctx: &ComponentContext<Self>) {
-        if let Some((origin, path)) = self.inspected_shell_target(owner) {
-            self.open_on_ssh_connection(
-                directory_split::Destination::Split(Axis::Columns),
-                origin,
-                Some(path.to_owned()),
-                ctx,
-            );
+    pub(super) fn open_inspected_shell(
+        &mut self,
+        owner: &Arc<()>,
+        expected: directory_split::SharedSshOrigin,
+        destination: directory_split::Destination,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some((origin, path)) = self.inspected_shell_target(owner)
+            && origin == expected
+        {
+            self.open_on_ssh_connection(destination, origin, Some(path.to_owned()), ctx);
         }
     }
 
@@ -304,6 +307,62 @@ pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<(
         .tooltip_with(title_tools::below(label))
 }
 
+// A live sample must not rebuild an open menu, but a new inspection or
+// changing the source pane must retire it, even within one SSH login.
+#[derive(Clone)]
+struct ShellInput {
+    owner: Arc<()>,
+    origin: directory_split::SharedSshOrigin,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for ShellInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.owner, &other.owner) && self.origin == other.origin
+    }
+}
+
+struct ShellMenu;
+
+impl Component for ShellMenu {
+    type Input = ShellInput;
+    type Message = ();
+
+    fn create(_: &ShellInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &ShellInput, _: &mut ViewContext<Self>) -> View {
+        use command_history::SHELL_TARGETS;
+        const LABEL: &str = "Working directory shell options";
+        let ShellInput {
+            owner,
+            origin,
+            sender,
+        } = input.clone();
+        title_tools::button(LABEL)
+            .width(20.)
+            .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
+                "New tab or split in the working directory",
+            )))
+            .menu(Menu::new(
+                SHELL_TARGETS.map(|(id, label, _)| MenuItem::item(id, label)),
+                sender.callback(move |label: String| {
+                    SHELL_TARGETS
+                        .into_iter()
+                        .find(|(_, text, _)| *text == label)
+                        .map_or(Message::ControlIdle, |(_, _, destination)| {
+                            Message::Health(Action::InspectedShell(
+                                owner.clone(),
+                                origin,
+                                destination,
+                            ))
+                        })
+                }),
+            ))
+    }
+}
+
 pub(super) fn toolbar(
     owner: &Arc<()>,
     directory: Option<(bool, Callback<()>)>,
@@ -311,14 +370,28 @@ pub(super) fn toolbar(
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let [memory, threads, io] = process_inspection::buttons(owner, ctx);
-    let shell = if app.inspected_shell_target(owner).is_some() {
+    let shell = if let Some((origin, _)) = app.inspected_shell_target(owner) {
+        let options = View::component::<ShellMenu>(ShellInput {
+            owner: owner.clone(),
+            origin,
+            sender: ctx.sender(),
+        });
         let owner = owner.clone();
-        button(
+        let right = button(
             "Open shell in working directory",
             "\u{e756}",
             true,
-            ctx.callback(move |_| Message::Health(Action::InspectedShell(owner.clone()))),
-        )
+            ctx.callback(move |_| {
+                Message::Health(Action::InspectedShell(
+                    owner.clone(),
+                    origin,
+                    directory_split::Destination::Split(Axis::Columns),
+                ))
+            }),
+        );
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((right, options))
     } else {
         View::empty()
     };

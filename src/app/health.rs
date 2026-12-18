@@ -91,7 +91,11 @@ pub enum Action {
     ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
-    InspectedShell(Arc<()>),
+    InspectedShell(
+        Arc<()>,
+        directory_split::SharedSshOrigin,
+        directory_split::Destination,
+    ),
     ProcessArguments(Arc<()>, process_arguments::Edit),
     RevealProcessRow(Arc<()>),
     ShowExecutable(Arc<()>, String),
@@ -1449,7 +1453,9 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
-            Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
+            Action::InspectedShell(owner, origin, destination) => {
+                self.open_inspected_shell(&owner, origin, destination, ctx)
+            }
             Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit, ctx),
             Action::RevealProcessRow(ticket) => self.reveal_process_row(&ticket),
             Action::ReviewTriage(source) => self.review_health_triage(source),

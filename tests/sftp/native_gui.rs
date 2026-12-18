@@ -1756,7 +1756,7 @@ async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens right splits at the inspected process and service directories without another login"]
+#[ignore = "opens tabs and splits at inspected process and service directories without another login"]
 async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -1790,7 +1790,7 @@ async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
     let expected = w11term::workspace::SshStartup::new(&ssh, "/work area".into(), String::new())
         .unwrap()
         .exec_request();
-    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(2));
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(4));
     let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
     let streams: Vec<_> = ptys
         .lines()
@@ -1798,7 +1798,13 @@ async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
         .collect();
     assert_eq!(
         streams,
-        ["report-currentparent-live", "process-live", "service-live"]
+        [
+            "report-currentparent-live",
+            "process-live",
+            "process-live-tab",
+            "service-live",
+            "service-live-below"
+        ]
     );
     // One unavailable read and one explicit refresh per inspector. Switching
     // to the sibling shell must preserve the original inspection.
