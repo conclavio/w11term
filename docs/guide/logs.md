@@ -70,6 +70,10 @@ In SSH Health and saved logs, enter a timestamp and press **Enter** or choose **
 
 ## Copy and review entries
 
+In a detached reader, **Copy page** copies the displayed previews without line numbers. The arrow beside it offers **Copy page with line numbers**, which keeps the original line numbers even in filtered results.
+
+When a line is highlighted, the same menu offers **Copy line number** and **Copy full entry**. The latter reads the retained line from the snapshot with the current timestamp format, including text beyond the on-screen preview. It adds no header or line number. Entries over the 1 MiB clipboard limit leave the clipboard unchanged. If you copy something else while the reader fetches the entry, the newer copy wins.
+
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
 **Explain log entry with OpenRouter…** beside **Copy log entry** opens an editable draft for a highlighted SSH Health log entry, including saved snapshots. Pause live follow first. The draft includes up to three lines on each side from the current page. Use **Trim context** to keep a smaller range or just the selected line. Review the numbered excerpt for secrets and add your question before sending. To compare another event after the reply, highlight it in the same capture and choose **Attach log line … to follow-up**. If a repeated line differs from the version you shared, its original text is withheld in the new draft. The analysis tab keeps a local view of the source next to the conversation. Expand **Cited evidence** to jump to the original lines referenced by the model, including text redacted before sending.

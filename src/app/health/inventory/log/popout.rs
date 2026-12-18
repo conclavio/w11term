@@ -4,6 +4,7 @@ use super::*;
 use filtered::Filtered;
 use history::Location;
 
+mod copy;
 mod filtered;
 mod history;
 mod keys;
@@ -338,7 +339,8 @@ enum Edit {
     Destination(String),
     Jump,
     Restore(Travel),
-    Copy,
+    Copy(copy::Choice, u64),
+    EntryReady(Arc<()>, usize, u32, Result<String, String>),
     Search(Arc<()>),
     Loaded(Arc<()>, Result<Page, String>),
 }
@@ -646,20 +648,11 @@ impl Component for Reader {
                     self.load(read, ctx);
                 }
             }
-            Edit::Copy if self.ready() && !self.page.rows.is_empty() => {
-                self.live.pause();
-                let text = self
-                    .page
-                    .rows
-                    .iter()
-                    .map(|row| row.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\r\n");
-                self.notice = Some(match w11term::clipboard::write(&text) {
-                    Ok(()) if self.page.rows.len() == 1 => "Copied the displayed line".into(),
-                    Ok(()) => format!("Copied {} displayed lines", self.page.rows.len()),
-                    Err(error) => format!("Could not copy this page. {error:#}"),
-                });
+            Edit::Copy(choice, revision) if self.revision == revision && self.ready() => {
+                self.copy(choice, ctx);
+            }
+            Edit::EntryReady(ticket, line, sequence, text) if self.current(&ticket) => {
+                self.finish_copy(line, sequence, text);
             }
             Edit::Wrap(value) => self.wrap = value,
             _ => (),

@@ -8,14 +8,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
+$longEntry = 'event needle two ' + ('z' * 2300) + ' end of full entry'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
     'event start', 'event warming up', 'event needle one', 'event intervening context',
-    'event running', 'event needle two', 'event finished', ''
+    'event running', $longEntry, 'event finished', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
 
@@ -49,6 +51,20 @@ function Invoke-ReaderAction([string]$Name) {
             $true
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Invoke-ReaderCopy([string]$Name) {
+    # Scope the native menu lookup to the detached reader.
+    $window = $readerWindow
+    Invoke-NativeMenuAction 'More log copy options' $Name
+}
+
+function Wait-ReaderCopy([string]$Expected) {
+    $null = Wait-Until 'the isolated copy fixture has the exact requested text' {
+        if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) {
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $Expected
         }
     }
 }
@@ -96,8 +112,23 @@ try {
         $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#2')
         Invoke-ReaderAction 'Go to match'
         $second = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
+        if ($second.Contains('end of full entry')) { throw 'Expected a shortened line in the reader' }
+        Invoke-ReaderCopy 'Copy line number'
+        Wait-ReaderCopy '6'
+        Invoke-ReaderCopy 'Copy full entry'
+        Wait-ReaderCopy $longEntry
+        $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
         Send-NavigationButton Back -Target $readerWindow
         if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }
+        Invoke-ReaderCopy 'Copy page with line numbers'
+        $null = Wait-Until 'copy retains the two original line numbers and omits the preview tail' {
+            $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+            $copied.StartsWith("3`tevent needle one`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
+        }
+        Invoke-ReaderAction 'Copy displayed log page'
+        $null = Wait-Until 'the main copy action keeps plain text without line numbers' {
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).StartsWith("event needle one`r`nevent needle two ")
+        }
         Send-NavigationButton Forward -Target $readerWindow
         if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Forward lost the match jump' }
         Press-ReaderKey 0x1b

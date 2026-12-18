@@ -152,6 +152,28 @@ impl Snapshot {
         read_page(&index, first, cancel)
     }
 
+    // Only an explicit single-entry copy can exceed the search/preview limit.
+    // Reject an incomplete line instead of silently copying its prefix.
+    pub(super) fn copy_line(&self, line: usize, cancel: &TransferCancel) -> Result<String> {
+        ensure!(line < self.len, "The log entry is unavailable");
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        let mut entry = None;
+        index.visit_lines(
+            line..line + 1,
+            w11term::clipboard::MAX_TEXT,
+            cancel,
+            |_, bytes, clipped| {
+                ensure!(!clipped, "The log entry exceeds the 1 MiB clipboard limit");
+                entry = Some(log_line(bytes).into_owned());
+                Ok(())
+            },
+        )?;
+        entry.context("The log entry is unavailable")
+    }
+
     pub(super) fn visit_lines(
         &self,
         range: std::ops::Range<usize>,

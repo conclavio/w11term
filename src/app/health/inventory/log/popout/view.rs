@@ -290,23 +290,7 @@ impl Reader {
                     },
                 )),
                 toggle,
-                Button::new()
-                    .grid_column(3)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .is_enabled(self.ready() && !self.page.rows.is_empty())
-                    .automation_name("Copy displayed log page")
-                    .on_click(ctx.callback(|_| Edit::Copy))
-                    .content(
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(7.0)
-                            .children((
-                                FontIcon::new().glyph("\u{e8c8}"),
-                                TextBlock::new().text("Copy page").tooltip_with(
-                                    title_tools::below("Copy displayed text without line numbers"),
-                                ),
-                            )),
-                    ),
+                self.copy_controls(ctx),
             ));
         let filter = Grid::new()
             .grid_row(1)
