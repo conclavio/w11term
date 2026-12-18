@@ -19,7 +19,7 @@ function Click-History([string]$Name) {
         $item = Find-Element $Name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
         if ($item.Current.IsOffscreen) {
-            Move-NativeControlIntoView $item $scroll
+            Move-NativeControlIntoView $item $scroll -HalfPage
         } else { $item }
     })
 }
@@ -200,6 +200,40 @@ try {
         if ($today.From -ne [DateTimeOffset]::new($localDay, $offset)) {
             throw 'Today did not begin at Windows local midnight'
         }
+    }
+
+    Click-History $rangeButton
+    Set-Field 'Log range from' '2026-06-30T00:05:00Z'
+    $around = 'Around a timestamp' + [char]0x2026
+    Select-NativeComboItem 'Log range preset' $around -Close
+    $null = Wait-Until 'the centered editor defaults to five minutes' {
+        $inputField = Find-Element 'Log window duration'
+        $inputField -and $inputField.GetCurrentPattern($valuePattern).Current.Value -ceq '5m'
+    }
+    Set-Field 'Log event time' '2026-11-01 01:30:00 -08:00'
+    Set-Field 'Log window duration' '0s'
+    Click-History 'Load range'
+    $null = Wait-Until 'invalid duration stays editable' {
+        Find-Element 'Use a positive duration such as 30s, 5m, 1h or 1d.'
+    }
+    Select-NativeComboItem 'Log range preset' ('From and before' + [char]0x2026) -Close
+    $null = Wait-Until 'manual bounds are separate from the event time' {
+        $startField = Find-Element 'Log range from'
+        $startField -and $startField.GetCurrentPattern($valuePattern).Current.Value -ceq '2026-06-30T00:05:00Z'
+    }
+    Select-NativeComboItem 'Log range preset' $around -Close
+    $null = Wait-Until 'switching back preserves the event offset' {
+        $eventField = Find-Element 'Log event time'
+        $eventField -and $eventField.GetCurrentPattern($valuePattern).Current.Value -ceq '2026-11-01 01:30:00 -08:00'
+    }
+    if (@(Read-LiveLogTrace $trace).Count -ne 6) { throw 'Editing the range queried SSH' }
+    Set-Field 'Log window duration' '7s'
+    Click-History 'Load range'
+    $startLabel = [DateTimeOffset]::FromUnixTimeSeconds(1793525397).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $endLabel = [DateTimeOffset]::FromUnixTimeSeconds(1793525404).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $null = Wait-Until 'the event window shows its resolved local boundaries' {
+        (Find-Element "From $startLabel${dot}Before $endLabel") -and
+            (Read-DisplayedHealthLog $window) -like '*preset journal result*'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

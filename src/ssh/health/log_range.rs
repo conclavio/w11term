@@ -37,6 +37,27 @@ impl LogRange {
         (self.from, self.until)
     }
 
+    /// A positive elapsed duration shared by interactive and CLI log queries.
+    pub fn parse_duration(value: &str) -> Option<Duration> {
+        let (digits, unit) = value.split_at_checked(value.len().checked_sub(1)?)?;
+        let multiplier = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "d" => 86_400,
+            _ => return None,
+        };
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits
+            .parse::<i64>()
+            .ok()
+            .filter(|&amount| amount > 0)
+            .and_then(|amount| amount.checked_mul(multiplier))
+            .and_then(Duration::try_seconds)
+    }
+
     /// Center a five-minute journal window on the recorded sample's whole second.
     pub fn around_sample(time: DateTime<impl TimeZone>) -> Option<Self> {
         Self::centered_on(time, 300)

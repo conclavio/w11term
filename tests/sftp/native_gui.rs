@@ -13206,7 +13206,12 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
             command
         })
         .collect();
-    assert_eq!(commands.len(), 6);
+    assert_eq!(commands.len(), 7);
+    assert!(
+        commands[6].ends_with(
+            " --since=@1793525397 --until=@1793525403.999999 --unit='worker@demo.service'"
+        )
+    );
     assert!(commands[0].contains("docker container logs --timestamps --since="));
     assert_eq!(commands[1], commands[0]);
     assert!(commands[2].contains("journalctl --no-pager"));

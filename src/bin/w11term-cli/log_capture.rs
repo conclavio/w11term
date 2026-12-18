@@ -572,29 +572,9 @@ fn parse_log(
 }
 
 fn duration(value: &str, flag: &str) -> Result<TimeDelta> {
-    let error = || format!("{flag} requires a positive whole number followed by s, m, h, or d");
-    let (digits, unit) = value
-        .split_at_checked(value.len().saturating_sub(1))
-        .with_context(error)?;
-    let multiplier = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        _ => bail!("{}", error()),
-    };
-    ensure!(
-        digits.bytes().all(|byte| byte.is_ascii_digit()),
-        "{}",
-        error()
-    );
-    digits
-        .parse::<i64>()
-        .ok()
-        .filter(|&amount| amount > 0)
-        .and_then(|amount| amount.checked_mul(multiplier))
-        .and_then(TimeDelta::try_seconds)
-        .with_context(error)
+    LogRange::parse_duration(value).with_context(|| {
+        format!("{flag} requires a positive whole number followed by s, m, h, or d")
+    })
 }
 
 #[cfg(test)]

@@ -229,6 +229,20 @@ function Test-LiveServiceJournal {
                 !(Find-Element 'Inspect service' $button) -and ((Find-Element 'Service journal') -or
                     (Find-Element 'No journal entries available for this service'))
         } 40
+        Invoke-HealthButton ('Time range' + [char]0x2026)
+        Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
+        $pattern = [System.Windows.Automation.ValuePattern]::Pattern
+        $eventField = Wait-Until 'event time' { Find-Element 'Log event time' }
+        $eventField.GetCurrentPattern($pattern).SetValue($stamp)
+        $duration = Wait-Until 'total duration' { Find-Element 'Log window duration' }
+        $duration.GetCurrentPattern($pattern).SetValue('7s')
+        Invoke-HealthButton 'Load range'
+        $shortFrom = $time.AddSeconds(-3).ToLocalTime().ToString($format, $culture)
+        $shortEnd = $time.AddSeconds(4).ToLocalTime().ToString($format, $culture)
+        $null = Wait-Until 'a seven-second window around the same service event' {
+            (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
+        } 40
+        Write-Output 'Verified seven-second range in the SSH journal editor.'
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back restores the original service event' {
             $runtime = Get-ServiceDetails 'runtime'

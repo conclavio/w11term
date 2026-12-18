@@ -6,10 +6,11 @@ use w11term::ssh::health::parse_log_time as parse_time;
 const INPUT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const DISPLAY_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum Action {
     Open,
     Cancel,
+    EditAround(bool),
     Load(Option<Preset>),
     Recent,
 }
@@ -22,14 +23,18 @@ pub enum Preset {
     Today,
 }
 
-impl Preset {
-    const OPTIONS: [(Self, &'static str); 4] = [
-        (Self::Last15Minutes, "Last 15 minutes"),
-        (Self::LastHour, "Last hour"),
-        (Self::Last24Hours, "Last 24 hours"),
-        (Self::Today, "Today"),
+impl Action {
+    const OPTIONS: [(Self, &'static str); 6] = [
+        (Self::Load(Some(Preset::Last15Minutes)), "Last 15 minutes"),
+        (Self::Load(Some(Preset::LastHour)), "Last hour"),
+        (Self::Load(Some(Preset::Last24Hours)), "Last 24 hours"),
+        (Self::Load(Some(Preset::Today)), "Today"),
+        (Self::EditAround(true), "Around a timestamp…"),
+        (Self::EditAround(false), "From and before…"),
     ];
+}
 
+impl Preset {
     fn range(self, now: DateTime<Utc>, zone: &impl TimeZone) -> anyhow::Result<LogRange> {
         match self {
             Self::Last15Minutes => LogRange::last(now, TimeDelta::minutes(15)),
@@ -43,6 +48,9 @@ impl Preset {
 pub(super) struct Draft {
     from: String,
     before: String,
+    around: bool,
+    at: String,
+    width: String,
     error: Option<String>,
 }
 
@@ -58,6 +66,9 @@ impl Draft {
         Self {
             from: edit_time(from),
             before: edit_time(before),
+            around: false,
+            at: String::new(),
+            width: "5m".into(),
             error: None,
         }
     }
@@ -65,6 +76,13 @@ impl Draft {
     pub(super) fn load(&mut self, preset: Option<Preset>) -> Option<LogRange> {
         let result = match preset {
             Some(preset) => preset.range(Utc::now(), &Local),
+            None if self.around => (|| {
+                let at = parse_time(&self.at, &Local).context("Event time")?;
+                let width = LogRange::parse_duration(self.width.trim())
+                    .context("Use a positive duration such as 30s, 5m, 1h or 1d.")?;
+                LogRange::centered_on(at, u64::try_from(width.num_seconds())?)
+                    .context("The window around this timestamp falls outside supported dates")
+            })(),
             None => (|| {
                 let from = parse_time(&self.from, &Local).context("From")?;
                 let before = parse_time(&self.before, &Local).context("Before")?;
@@ -82,23 +100,28 @@ impl Draft {
 
     fn view(draft: &Rc<RefCell<Self>>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
         let choose_preset = visit.clone();
+        let fields = if draft.borrow().around {
+            [
+                ("Event time", "Log event time"),
+                ("Total duration (30s, 5m, 1h or 1d)", "Log window duration"),
+            ]
+        } else {
+            [("From", "Log range from"), ("Before", "Log range before")]
+        };
         StackPanel::new().spacing(5.0).children((
             ComboBox::new()
                 .automation_name("Log range preset")
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .placeholder_text("Quick range…")
-                .items_source(Preset::OPTIONS.map(|(_, label)| label))
+                .items_source(Action::OPTIONS.map(|(_, label)| label))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index
-                        .and_then(|index| Preset::OPTIONS.get(index))
-                        .map_or(Message::ControlIdle, |&(preset, _)| {
-                            send(&choose_preset, Action::Load(Some(preset)))
+                        .and_then(|index| Action::OPTIONS.get(index))
+                        .map_or(Message::ControlIdle, |&(action, _)| {
+                            send(&choose_preset, action)
                         })
                 })),
-            Self::fields(
-                draft,
-                [("From", "Log range from"), ("Before", "Log range before")],
-            ),
+            Self::fields(draft, fields),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
@@ -116,25 +139,40 @@ impl Draft {
         let from = draft.clone();
         let before = draft.clone();
         let draft = draft.borrow();
+        let around = draft.around;
         // Apply native edits before Reactor renders another message or submits the range.
         StackPanel::new().spacing(5.0).children((
             caption("Enter Windows time as YYYY-MM-DD HH:MM or paste a timestamp with its offset."),
             caption(from_label),
             TextBox::new()
                 .automation_name(from_name)
-                .text(&draft.from)
+                .text(if around { &draft.at } else { &draft.from })
                 .on_text_changed(move |value| {
                     let mut draft = from.borrow_mut();
-                    draft.from = value;
+                    if draft.around != around {
+                        return;
+                    }
+                    if around {
+                        draft.at = value;
+                    } else {
+                        draft.from = value;
+                    }
                     draft.error = None;
                 }),
             caption(before_label),
             TextBox::new()
                 .automation_name(before_name)
-                .text(&draft.before)
+                .text(if around { &draft.width } else { &draft.before })
                 .on_text_changed(move |value| {
                     let mut draft = before.borrow_mut();
-                    draft.before = value;
+                    if draft.around != around {
+                        return;
+                    }
+                    if around {
+                        draft.width = value;
+                    } else {
+                        draft.before = value;
+                    }
                     draft.error = None;
                 }),
             draft
@@ -169,6 +207,13 @@ impl History {
                 ))));
             }
             Action::Cancel => self.draft = None,
+            Action::EditAround(around) => {
+                if let Some(draft) = &self.draft {
+                    let mut draft = draft.borrow_mut();
+                    draft.around = around;
+                    draft.error = None;
+                }
+            }
             Action::Load(preset) => {
                 if let Some(range) = self
                     .draft
@@ -247,7 +292,7 @@ fn button(
     Button::new()
         .style(ButtonStyle::Subtle)
         .is_enabled(enabled)
-        .on_click(ctx.callback(move |_| send(&visit, action.clone())))
+        .on_click(ctx.callback(move |_| send(&visit, action)))
         .content(label)
 }
 
@@ -278,6 +323,50 @@ mod tests {
 
     fn instant(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    #[test]
+    fn editing_an_event_preserves_absolute_bounds_and_only_submits_a_valid_window() {
+        let mut history = History::default();
+        assert!(!history.update(Action::Open));
+        let draft = history.draft.clone().unwrap();
+        draft.borrow_mut().from = "2026-01-01T00:01:02Z".to_owned();
+        assert!(!history.update(Action::EditAround(true)));
+        assert!(!history.update(Action::Load(None)));
+        assert!(
+            draft
+                .borrow()
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Event time")
+        );
+        draft.borrow_mut().at = "2026-11-01 01:30:00 -08:00".into();
+        assert_eq!(draft.borrow().width, "5m");
+        draft.borrow_mut().width = "0s".into();
+        assert!(!history.update(Action::Load(None)));
+        assert!(history.requested.is_none());
+        assert!(
+            draft
+                .borrow()
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("positive duration")
+        );
+        assert!(!history.update(Action::EditAround(false)));
+        assert_eq!(draft.borrow().from, "2026-01-01T00:01:02Z");
+        assert!(!history.update(Action::EditAround(true)));
+        draft.borrow_mut().width = "7s".into();
+        assert!(history.update(Action::Load(None)));
+        assert_eq!(
+            history.requested.unwrap().bounds(),
+            (
+                instant("2026-11-01T09:29:57Z"),
+                instant("2026-11-01T09:30:04Z")
+            )
+        );
+        assert!(!history.editing());
     }
 
     #[test]
