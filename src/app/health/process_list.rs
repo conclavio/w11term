@@ -4,6 +4,7 @@ use w11term::ssh::health::{StorageRates, memory_activity::Metric};
 
 pub(super) mod details;
 mod filter;
+mod resident;
 mod tree;
 
 use filter::ProcessFilter;
@@ -11,7 +12,7 @@ use filter::ProcessFilter;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 9] = [
+const ORDERS: [(Order, &str); 10] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
@@ -21,6 +22,7 @@ const ORDERS: [(Order, &str); 9] = [
     (Order::Threads, "Threads"),
     (Order::Newest, "Newest first"),
     (Order::Oldest, "Oldest first"),
+    (Order::RssChange, "RSS change"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -33,6 +35,7 @@ pub enum Order {
     Threads,
     Newest,
     Oldest,
+    RssChange,
     Pid,
     Name,
 }
@@ -44,6 +47,7 @@ pub enum Action {
     Back(Arc<()>),
     Filter(Arc<()>, String),
     Order(Arc<()>, Order),
+    MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
     Page(Arc<()>, usize),
     Tree(Arc<()>, bool),
     ExpandBranch(Arc<()>, (u32, u64), bool),
@@ -55,6 +59,7 @@ pub enum Action {
 #[derive(Clone, Copy, Default)]
 struct Metrics {
     order: Order,
+    previous_rss: Option<u64>,
     threads: bool,
     age: bool,
 }
@@ -261,6 +266,10 @@ impl Row {
             View::empty()
         };
         let mut extra = match metrics.order {
+            Order::RssChange => Some((
+                "RSS change",
+                resident::label(metrics.previous_rss, self.resident),
+            )),
             Order::Storage => Some((
                 "Storage I/O",
                 self.storage.map_or_else(
@@ -485,6 +494,7 @@ pub(super) struct Browser {
     query: String,
     filter_note: Option<String>,
     metrics: Metrics,
+    memory: resident::Memory,
     order: Order,
     matches: Vec<usize>,
     page: usize,
@@ -526,6 +536,14 @@ impl Browser {
                 self.order(order);
                 prefs.order = order;
             }
+            Action::MemoryBaseline(visit, anchor)
+                if self.order == Order::RssChange && Arc::ptr_eq(&visit, &self.visit) =>
+            {
+                self.memory.set_baseline(anchor);
+                self.memory.measure(&self.rows, self.order);
+                self.page = 0;
+                self.update_matches();
+            }
             Action::Tree(visit, enabled)
                 if Arc::ptr_eq(&visit, &self.visit) && enabled != self.tree.enabled =>
             {
@@ -556,6 +574,7 @@ impl Browser {
         {
             return;
         }
+        self.memory.observe(reading);
         self.status = match reading.map(|reading| &reading.snapshot.processes) {
             Some(Processes::Unavailable) => Some("Process readings are unavailable"),
             Some(Processes::Sample(_)) => None,
@@ -570,6 +589,7 @@ impl Browser {
             self.partial = false;
             self.storage = None;
         }
+        self.memory.measure(&self.rows, self.order);
         self.update_matches();
     }
 
@@ -584,6 +604,7 @@ impl Browser {
     pub(super) fn order(&mut self, order: Order) {
         if self.order != order {
             self.order = order;
+            self.memory.measure(&self.rows, self.order);
             self.page = 0;
             self.update_matches();
         }
@@ -658,6 +679,7 @@ impl Browser {
         let filter = ProcessFilter::parse(query);
         self.metrics = Metrics {
             order: self.order,
+            previous_rss: None,
             threads: self.order == Order::Threads
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_threads),
             age: matches!(self.order, Order::Newest | Order::Oldest)
@@ -684,6 +706,10 @@ impl Browser {
             let order = match self.order {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
+                Order::RssChange => self
+                    .memory
+                    .change(b, right)
+                    .cmp(&self.memory.change(a, left)),
                 Order::Threads => right.threads.cmp(&left.threads),
                 // Keep tick precision even when two ages display the same whole second.
                 Order::Newest => right.started.cmp(&left.started),
@@ -790,6 +816,12 @@ impl Browser {
             format!("{visible} of {} processes", self.rows.len())
         };
         body.push(KeyedView::new("count", caption(&count)));
+        if self.order == Order::RssChange {
+            body.push(KeyedView::new(
+                "rss-baseline",
+                self.memory.view(&self.visit, ctx),
+            ));
+        }
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));
         }
@@ -855,7 +887,10 @@ impl Browser {
                     can_profile,
                     position,
                     can_toggle,
-                    self.metrics,
+                    Metrics {
+                        previous_rss: self.memory.previous_bytes(index),
+                        ..self.metrics
+                    },
                     ctx,
                 ),
             )
@@ -914,7 +949,7 @@ fn table() -> Grid {
 mod tests {
     use super::*;
 
-    fn row(pid: u32, name: &str, resident: u64, cpu: Option<u64>) -> Row {
+    pub(super) fn row(pid: u32, name: &str, resident: u64, cpu: Option<u64>) -> Row {
         Row {
             pid,
             started: 0,

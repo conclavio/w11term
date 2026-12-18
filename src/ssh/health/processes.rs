@@ -154,6 +154,29 @@ impl<'a> ProcessReadings<'a, '_> {
 }
 
 impl ProcessSample {
+    /// A rolling comparison skips gaps. A deliberately pinned sample can
+    /// span a longer period, provided both snapshots use the same units.
+    pub fn resident_interval(&self, earlier: &Self, pinned: bool) -> Option<Duration> {
+        if self.units.clock_hz != earlier.units.clock_hz
+            || self.units.page_size != earlier.units.page_size
+        {
+            return None;
+        }
+        if pinned {
+            self.units
+                .uptime
+                .checked_sub(earlier.units.uptime)
+                .filter(|elapsed| !elapsed.is_zero())
+        } else {
+            comparable_interval(self.units.uptime, earlier.units.uptime)
+        }
+    }
+
+    pub fn resident_for(&self, pid: u32, start_ticks: u64) -> Option<u64> {
+        let process = self.processes.get(&pid)?;
+        (process.started == start_ticks).then_some(process.resident_bytes)
+    }
+
     /// Match a historical observation only if this PID was already alive before it.
     /// Measure elapsed from before starting the observation through receipt of
     /// this sample, so neither SSH latency nor wall-clock differences weaken the check.
@@ -602,6 +625,42 @@ mod tests {
         assert_eq!(after.readings(Some(&basic)).storage_elapsed(), None);
         assert_eq!(late.readings(Some(&after)).storage_elapsed(), None);
         assert_eq!(before.readings(Some(&after)).storage_elapsed(), None);
+    }
+
+    #[test]
+    fn resident_comparisons_require_identity_and_compatible_forward_samples() {
+        let sample_at = |time, hz, size| {
+            sample(&format!(
+                "process-units\t{time}\t{hz}\t{size}\nprocess\t7\t12\t1\t1\t10\tworker\nprocess-end\tpartial"
+            ))
+        };
+        let old = sample_at(100, 100, 4096);
+        let next = sample_at(105, 100, 4096);
+        let late = sample_at(200, 100, 4096);
+        assert_eq!(old.resident_for(7, 12), Some(40960));
+        assert_eq!(old.resident_for(7, 15), None);
+        assert_eq!(old.resident_for(9, 12), None);
+        assert_eq!(
+            next.resident_interval(&old, false),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(late.resident_interval(&old, false), None);
+        assert_eq!(
+            late.resident_interval(&old, true),
+            Some(Duration::from_secs(100))
+        );
+        for pinned in [false, true] {
+            assert_eq!(old.resident_interval(&next, pinned), None);
+            assert_eq!(next.resident_interval(&next, pinned), None);
+            assert_eq!(
+                sample_at(105, 250, 4096).resident_interval(&old, pinned),
+                None
+            );
+            assert_eq!(
+                sample_at(105, 100, 8192).resident_interval(&old, pinned),
+                None
+            );
+        }
     }
 
     #[test]

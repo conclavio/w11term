@@ -39,6 +39,12 @@ When you open a process from **Processes**, a CPU or memory ranking, or a [syste
 
 ## Memory and cgroup limits
 
+To find which process is gaining memory, open **Processes** and choose **RSS change**. The largest increases appear first, followed by unchanged processes and decreases. Each row still shows its current resident size. The comparison uses the previous reading and shows the elapsed time. If the gap exceeds 30 seconds, wait for another sample.
+
+Choose **Pin current RSS baseline** before reproducing a problem. Each update compares against that sample until you clear the pin, change sort order or leave the list. You can filter and expand the tree while the baseline is pinned. **Clear RSS baseline** returns to comparing consecutive readings.
+
+Only the same PID with the same start time counts as a match. New processes, reused PIDs and processes missing from the earlier scan sort last with **RSS change unavailable**. The count above the list covers the full sample. Partial scans may miss processes. A rise in RSS can include shared pages. Open a growing process to inspect its memory breakdown.
+
 From process details or a service’s main process, choose **Inspect process memory** for resident memory, its anonymous, file-backed, and shared-memory parts, peak RSS, and private anonymous swap. When Linux allows access to `smaps_rollup`, the view also shows proportional memory (PSS), which apportions shared pages among processes, plus private clean and dirty memory and proportional swap when available. Choose **Refresh process memory** for a new sample. The view shows the sample time in Windows local time and keeps the previous reading if a refresh fails. [Linux procfs memory counters](https://docs.kernel.org/filesystems/proc.html)
 
 Choose **Watch process memory** in the memory inspector for a rolling two-minute view. Each five-second sample updates the counters and open cgroup sections. RSS and PSS share a scale. Private swap uses its own scale. Dots mark missing measurements, including intervals when Linux no longer exposes PSS.

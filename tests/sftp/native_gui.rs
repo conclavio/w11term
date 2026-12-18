@@ -2303,6 +2303,18 @@ async fn native_selected_pid_filters_ssh_health_processes() {
         fs::write(root.join(name), value).unwrap();
     }
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fs::write(
+        state.path().join("changed-rss"),
+        concat!(
+            "process-units\t105.50\t100\t4096\n",
+            "process-linked\t42\t0\t7\t20\t10\t512\tworker\t0\tS\t1\n",
+            "process-linked\t142\t0\t9850\t10\t5\t256\tworker\t0\tR\t24\n",
+            "process-linked\t222\t42\t10300\t10\t5\t5000\treplacement\t0\tD\t8\n",
+            "process-end\tcomplete\n",
+        ),
+    )
+    .unwrap();
     drive_mixed_gui("selected-process-health-ui.ps1", &ssh, state.path());
 
     assert!(

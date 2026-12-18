@@ -98,6 +98,41 @@ try {
             (Find-Element 'Inspect PID 222' $button) -and !(Find-Element 'Back to processes' $button) -and
             !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
     }
+    $null = Wait-Until 'restore all three processes before pinning memory' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne '') {
+            $entry.SetValue('')
+            return
+        }
+        Find-Element '3 of 3 processes'
+    }
+    Select-NativeComboItem 'Process order' 'RSS change' -Close
+    Invoke-Button (Wait-Until 'offer to pin the current RSS readings' {
+        Find-Element 'Pin current RSS baseline' $button
+    })
+    $null = Wait-Until 'pinning waits for a later sample' {
+        Find-Element 'Clear RSS baseline' $button
+    }
+    $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    [IO.File]::WriteAllBytes((Join-Path $fixture 'health-process-sample'),
+        [IO.File]::ReadAllBytes((Join-Path $State 'changed-rss')))
+    Invoke-Button (Find-Element 'Refresh processes' $button)
+    $minus = [char]0x2212
+    $null = Wait-Until 'growth ranks above shrinking RSS, then a reused PID without a baseline' {
+        $growth = Find-Element "RSS change for PID 42${dot}RSS +1.0 MiB"
+        $shrink = Find-Element "RSS change for PID 142${dot}RSS ${minus}1.0 MiB"
+        $unknown = Find-Element "RSS change for PID 222${dot}RSS change unavailable"
+        $growth -and $shrink -and $unknown -and
+            $growth.Current.BoundingRectangle.Top -lt $shrink.Current.BoundingRectangle.Top -and
+            $shrink.Current.BoundingRectangle.Top -lt $unknown.Current.BoundingRectangle.Top -and
+            (Find-Element "Pinned baseline${dot}5.00 s${dot}2 of 3 matched")
+    }
+    Invoke-Button (Find-Element 'Clear RSS baseline' $button)
+    $null = Wait-Until 'return to rolling RSS comparisons' {
+        Find-Element 'Pin current RSS baseline' $button
+    }
 } finally {
     Close-FixtureApp $app
 }
