@@ -5,6 +5,7 @@ use std::ops::Range;
 use w11term::clipboard;
 
 mod find;
+mod ids;
 mod json;
 mod marker;
 pub(super) use marker::Marker;
@@ -347,11 +348,18 @@ impl Entry {
     pub(super) fn view(&self, keys: &keys::Bindings, ctx: &ViewContext<Reader>) -> View {
         let content = self.content();
         let (text, highlight) = content.visible();
-        let body = log_text::numbered_matches_view(
-            "Full log entry",
-            "ssh-inventory-log",
-            [(self.line, text, highlight)],
-            None,
+        let layout = content.layout();
+        let part = layout.current;
+        let total = layout.parts.len();
+        let offset = layout.parts[part].start;
+        let ids = content.ids();
+        let body = log_text::entry_view(
+            self.line,
+            text,
+            highlight,
+            offset,
+            &ids,
+            ctx.callback(Edit::RelatedId),
         )
         .font_size(14.0)
         .text_wrapping(TextWrapping::Wrap);
@@ -398,16 +406,17 @@ impl Entry {
                             "Copy full entry"
                         }),
                 ));
-        let layout = content.layout();
-        let part = layout.current;
-        let total = layout.parts.len();
-        let offset = layout.parts[part].start;
+        let hint = if ids.is_empty() {
+            ""
+        } else {
+            "Click an underlined ID to find it in the log"
+        };
         let footer = Grid::new()
             .grid_row(3)
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                caption(self.notice.as_deref().unwrap_or("")).text_wrapping(TextWrapping::Wrap),
+                caption(self.notice.as_deref().unwrap_or(hint)).text_wrapping(TextWrapping::Wrap),
                 if total > 1 {
                     StackPanel::new()
                         .grid_column(1)

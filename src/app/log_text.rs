@@ -411,6 +411,10 @@ pub(super) fn numbered_lines(
     if let Some(inspect) = inspect {
         paragraph = paragraph.on_action(inspect);
     }
+    log_block(name, id, paragraph)
+}
+
+fn log_block(name: &str, id: &str, paragraph: RichText) -> RichTextBlock {
     RichTextBlock::new()
         .automation_id(id)
         .automation_name(name)
@@ -422,6 +426,59 @@ pub(super) fn numbered_lines(
 }
 
 const MATCH_TEXT: Color = Color::rgb(88, 218, 255);
+
+/// Each inline action carries only the byte offset in this entry. The reader
+/// looks up the value again in the displayed part before starting a search.
+pub(super) fn entry_view(
+    number: usize,
+    text: &str,
+    highlight: Option<std::ops::Range<usize>>,
+    offset: usize,
+    ids: &[std::ops::Range<usize>],
+    click: Callback<usize>,
+) -> RichTextBlock {
+    let mut inlines = vec![RichTextInline::Run(RichTextRun {
+        text: format!("{:>7}  ", number + 1),
+        foreground: Some(MUTED),
+        ..Default::default()
+    })];
+    let mut base = offset;
+    for run in line_runs(text, false, highlight) {
+        let mut cursor = 0;
+        for id in ids
+            .iter()
+            .filter(|id| id.start >= base && id.end <= base + run.text.len())
+        {
+            let start = id.start - base;
+            let end = id.end - base;
+            if cursor < start {
+                inlines.push(RichTextInline::Run(RichTextRun {
+                    text: run.text[cursor..start].into(),
+                    ..run
+                }));
+            }
+            inlines.push(RichTextInline::Action {
+                text: run.text[start..end].into(),
+                id: id.start,
+            });
+            cursor = end;
+        }
+        base += run.text.len();
+        if cursor == 0 {
+            inlines.push(RichTextInline::Run(run));
+        } else if cursor < run.text.len() {
+            inlines.push(RichTextInline::Run(RichTextRun {
+                text: run.text[cursor..].into(),
+                ..run
+            }));
+        }
+    }
+    log_block(
+        "Full log entry",
+        "ssh-inventory-log",
+        RichText::single_paragraph(inlines).on_action(click),
+    )
+}
 
 fn line_runs(
     line: &str,

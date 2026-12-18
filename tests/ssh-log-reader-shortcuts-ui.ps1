@@ -11,14 +11,14 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
 $longEntry = 'event needle two ' + ('z' * 9000) + ' needle at end of full entry'
-$jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false]}'
+$jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false],"request_id":"Req.abc-123"}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
     'event start', 'event warming up', $jsonEntry, 'event intervening context',
-    'event running', $longEntry, 'event finished', ''
+    'event running request_id=Req.abc-123', $longEntry, 'event finished ReqXabc-123', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
 
@@ -210,6 +210,14 @@ try {
         }
         Invoke-ReaderAction 'Copy original'
         Wait-ReaderCopy $jsonEntry
+        if (Find-ReaderItem '1234567890123456789012') { throw 'Turned a generic JSON number into a link' }
+        Invoke-ReaderAction 'Req.abc-123'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,5' 'Req.abc-123'
+        Invoke-ReaderAction 'Back to previous log location'
+        $null = Wait-Until 'Back to the original formatted JSON entry and request ID' {
+            (Find-ReaderItem 'Copy original') -and (Find-ReaderItem 'Req.abc-123')
+        }
+        if ((Read-ClipboardFixture) -cne $jsonEntry) { throw 'Following a request ID changed the clipboard' }
         (Find-ReaderItem 'Find in entry').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('"id": ')
         $null = Wait-Until 'formatted JSON matches the spacing of the formatted view' {
             (Find-ReaderItem 'Next occurrence').Current.IsEnabled

@@ -12,6 +12,10 @@ Check folder navigation using just SFTP, with no worker or separate SSH login.
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
 does not print its contents or modify the file.
+.PARAMETER LogRequestId
+For a test log containing the same ID on exactly two lines, including a
+request_id field on line 70, check that clicking it finds both entries and
+Back restores line 70. Use a synthetic ID, since this is a command argument.
 #>
 [CmdletBinding()]
 param(
@@ -21,9 +25,13 @@ param(
     [Parameter(Mandatory)][string]$Identity,
     [ValidateRange(1,65535)][int]$Port = 22,
     [switch]$FilesOnly,
-    [ValidatePattern('^/[^\r\n]+$')][string]$LogPath
+    [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId
 )
 $ErrorActionPreference = 'Stop'
+if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
+    throw 'LogRequestId requires FilesOnly and LogPath.'
+}
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run from unelevated Windows PowerShell to use the same known_hosts for both connections.'
@@ -196,6 +204,20 @@ function Test-LiveFolderHistory {
             Invoke-Button (Wait-Until 'the SFTP source line number is actionable' { Find-ReaderItem '70' })
             $null = Wait-Until 'line 70 opens directly from the SFTP snapshot' {
                 (Find-ReaderItem 'Back to log') -and (Find-ReaderItem 'Line 70')
+            }
+            if ($LogRequestId) {
+                Invoke-Button (Wait-Until 'request ID link on line 70' { Find-ReaderItem $LogRequestId })
+                $null = Wait-Until 'the ID finds both matching lines in the captured log' {
+                    $query = Find-ReaderItem 'Filter log snapshot'
+                    $query -and $query.GetCurrentPattern($value).Current.Value -ceq $LogRequestId -and
+                        (Find-ReaderItem ('Matches 1' + [char]0x2013 + '2 of 2')) -and
+                        [regex]::Matches((Read-DisplayedHealthLog $readerWindow), [regex]::Escape($LogRequestId)).Count -eq 2
+                }
+                Send-NavigationButton Back -Target $readerWindow
+                $null = Wait-Until 'return to the original entry after an ID search' {
+                    (Find-ReaderItem 'Back to log') -and (Find-ReaderItem 'Line 70') -and (Find-ReaderItem $LogRequestId)
+                }
+                Write-Output 'Verified the SFTP request ID search and Back to the original entry.'
             }
             Send-NavigationButton Back -Target $readerWindow
             $null = Wait-Until 'Back restores the SFTP snapshot before a jump' {

@@ -354,6 +354,7 @@ enum Edit {
     Inspect(u64),
     OpenLine(usize),
     FindInLog,
+    RelatedId(usize),
     Detail(entry::Action),
     EntryReady(
         Arc<()>,
@@ -656,8 +657,13 @@ impl Component for Reader {
         if let Some(entry) = &mut self.detail {
             match edit {
                 Edit::Poll | Edit::BindNavigation | Edit::Loaded(..) => (),
-                Edit::FindInLog if self.pending.is_none() => {
-                    if let Some(query) = entry.find_in_log() {
+                Edit::FindInLog | Edit::RelatedId(_) if self.pending.is_none() => {
+                    let query = if let Edit::RelatedId(offset) = edit {
+                        entry.related_id(offset)
+                    } else {
+                        entry.find_in_log()
+                    };
+                    if let Some(query) = query {
                         entry.status("Searching the captured log… Esc cancels.".into());
                         self.begin(Some(Travel::Visit));
                         self.load(Read::Search(query), ctx);
