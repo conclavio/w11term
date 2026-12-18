@@ -10,7 +10,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
-$longEntry = 'event needle two ' + ('z' * 9000) + ' end of full entry'
+$longEntry = 'event needle two ' + ('z' * 9000) + ' needle at end of full entry'
 $jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false]}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
@@ -125,6 +125,23 @@ try {
         $null = Wait-Until 'last section includes the end of the entry' {
             (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
         }
+        $find = Find-ReaderItem 'Find in entry'
+        $find.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
+        $null = Wait-Until 'entry search starts at the first occurrence' {
+            (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Press-ReaderKey 0x72 'Find in entry'
+        $null = Wait-Until 'F3 stays inside the selected entry and finds the second occurrence' {
+            (Read-DisplayedHealthLog $readerWindow) -like '*needle at end of full entry*'
+        }
+        Invoke-ReaderAction 'Next occurrence'
+        $null = Wait-Until 'entry search wrapped to the first occurrence' {
+            (Find-ReaderItem 'Wrapped to start') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Press-ReaderKey 0x1B 'Find in entry'
+        $null = Wait-Until 'clearing the search restores the original part' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
+        }
         if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne '6') { throw 'Viewing changed the clipboard' }
         Invoke-ReaderAction 'Copy full entry'
         Wait-ReaderCopy $longEntry
@@ -163,7 +180,12 @@ try {
         }
         Invoke-ReaderAction 'Copy original'
         Wait-ReaderCopy $jsonEntry
+        (Find-ReaderItem 'Find in entry').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('"id": ')
+        $null = Wait-Until 'formatted JSON matches the spacing of the formatted view' {
+            (Find-ReaderItem 'Next occurrence').Current.IsEnabled
+        }
         (Find-ReaderItem 'Format JSON').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $null = Wait-Until 'the same query is checked against the compact original line' { Find-ReaderItem 'No matches' }
         $null = Wait-Until 'the original entry without added whitespace' {
             (Read-DisplayedHealthLog $readerWindow) -match [regex]::Escape($jsonEntry)
         }

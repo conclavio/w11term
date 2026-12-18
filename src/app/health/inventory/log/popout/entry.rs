@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use std::ops::Range;
 use w11term::clipboard;
 
+mod find;
 mod json;
 
 #[derive(Clone, Copy)]
@@ -15,6 +16,7 @@ pub(super) enum Request {
 pub(super) enum Action {
     Copy,
     Format(bool),
+    Find(String),
     Page(usize),
 }
 
@@ -83,7 +85,7 @@ impl Reader {
                             entry.formatted = json::format(&entry.original.text)
                                 .map(|text| Content::new(text, None));
                         }
-                        entry
+                        Box::new(entry)
                     })
                     .map_err(|error| format!("{error:#}"));
                 Edit::EntryReady(ticket, line, request, result)
@@ -96,7 +98,7 @@ impl Reader {
         &mut self,
         line: usize,
         request: Request,
-        result: Result<Entry, String>,
+        result: Result<Box<Entry>, String>,
     ) {
         self.pending = None;
         if self.active_line() != Some(line) {
@@ -119,6 +121,25 @@ impl Reader {
             return;
         };
         match edit {
+            Edit::Shortcut(keys::Action::Filter) => {
+                let _ = self.keys.entry_filter.request_focus();
+            }
+            Edit::Detail(Action::Find(query)) if query != entry.content().find.query => {
+                let content = entry.content_mut();
+                content.find.start(&content.text, query);
+                entry.notice = None;
+            }
+            Edit::Shortcut(action @ (keys::Action::Next | keys::Action::Previous)) => {
+                let content = entry.content_mut();
+                content
+                    .find
+                    .step(&content.text, action == keys::Action::Previous);
+                entry.notice = None;
+            }
+            Edit::Shortcut(keys::Action::Escape) if !entry.content().find.query.is_empty() => {
+                entry.content_mut().find = find::Find::default();
+                entry.notice = None;
+            }
             Edit::Restore(Travel::Back) | Edit::Shortcut(keys::Action::Escape) => {
                 self.detail = None;
             }
@@ -128,12 +149,23 @@ impl Reader {
                     Err(error) => format!("Could not copy this entry. {error:#}"),
                 });
             }
-            Edit::Detail(Action::Format(value)) if entry.formatted.is_some() => {
+            Edit::Detail(Action::Format(value))
+                if entry.formatted.is_some() && value != entry.pretty =>
+            {
+                let query = entry.content().find.query.clone();
                 entry.pretty = value;
+                let content = entry.content_mut();
+                content.find.start(&content.text, query);
                 entry.notice = None;
             }
-            Edit::Detail(Action::Page(page)) if page < entry.content().parts.len() => {
-                entry.content_mut().current = page;
+            Edit::Detail(Action::Page(page)) if page < entry.content().layout().parts.len() => {
+                let content = entry.content_mut();
+                content
+                    .find
+                    .result
+                    .as_mut()
+                    .unwrap_or(&mut content.original)
+                    .current = page;
                 entry.notice = None;
             }
             _ => (),
@@ -154,17 +186,47 @@ pub(super) struct Entry {
 
 struct Content {
     text: String,
+    original: Layout,
+    find: find::Find,
+}
+
+impl Content {
+    fn new(text: String, hit: Option<Range<usize>>) -> Self {
+        let original = Layout::new(&text, hit, 0);
+        Self {
+            text,
+            original,
+            find: find::Find::default(),
+        }
+    }
+
+    fn layout(&self) -> &Layout {
+        self.find.result.as_ref().unwrap_or(&self.original)
+    }
+
+    fn visible(&self) -> (&str, Option<Range<usize>>) {
+        let (part, hit) = self.layout().visible(&self.text);
+        if self.find.result.is_none() && !self.find.query.is_empty() {
+            (part, None)
+        } else {
+            (part, hit)
+        }
+    }
+}
+
+struct Layout {
     parts: Vec<Range<usize>>,
     current: usize,
     hit: Option<Range<usize>>,
 }
 
-impl Content {
-    fn new(text: String, hit: Option<Range<usize>>) -> Self {
+impl Layout {
+    fn new(text: &str, hit: Option<Range<usize>>, anchor: usize) -> Self {
         let mut start = 0;
         let mut parts = Vec::new();
         loop {
-            let end = text.floor_char_boundary((start + PART).min(text.len()));
+            let limit = if start < anchor { anchor } else { text.len() };
+            let end = text.floor_char_boundary((start + PART).min(limit));
             parts.push(start..end);
             if end == text.len() {
                 break;
@@ -176,21 +238,20 @@ impl Content {
             .and_then(|range| parts.iter().position(|p| p.contains(&range.start)))
             .unwrap_or(0);
         Self {
-            text,
             parts,
             current,
             hit,
         }
     }
 
-    fn visible(&self) -> (&str, Option<Range<usize>>) {
+    fn visible<'a>(&self, text: &'a str) -> (&'a str, Option<Range<usize>>) {
         let part = &self.parts[self.current];
         let hit = self.hit.as_ref().and_then(|hit| {
             let from = hit.start.max(part.start);
             let to = hit.end.min(part.end);
             (from < to).then(|| from - part.start..to - part.start)
         });
-        (&self.text[part.clone()], hit)
+        (&text[part.clone()], hit)
     }
 }
 
@@ -279,10 +340,12 @@ impl Entry {
                             "Copy full entry"
                         }),
                 ));
-        let part = content.current;
-        let total = content.parts.len();
+        let layout = content.layout();
+        let part = layout.current;
+        let total = layout.parts.len();
+        let offset = layout.parts[part].start;
         let footer = Grid::new()
-            .grid_row(2)
+            .grid_row(3)
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
@@ -319,19 +382,25 @@ impl Entry {
             .content(
                 Grid::new()
                     .key_accelerators(keys.accelerators(ctx))
-                    .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .rows([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .row_spacing(10.0)
                     .children((
                         header,
+                        content.find.controls(keys, ctx),
                         Border::new()
-                            .grid_row(1)
+                            .grid_row(2)
                             .background(Color::rgb(14, 16, 20))
                             .border_brush(Color::rgb(55, 60, 68))
                             .border_thickness(1.0)
                             .corner_radius(7.0)
                             .padding(10.0)
                             .content(Grid::new().keyed_children([KeyedView::new(
-                                format!("entry-{}-{part}", self.pretty),
+                                format!("entry-{}-{offset}", self.pretty),
                                 ScrollViewer::new().content(body),
                             )])),
                         footer,
@@ -347,13 +416,13 @@ mod tests {
     #[test]
     fn detail_preserves_utf8_and_highlights_across_parts() {
         let text = format!("{}😀{}界end", "a".repeat(PART - 1), "b".repeat(PART - 6));
-        let mut entry = Content::new(text.clone(), Some(PART - 1..text.len()));
+        let mut entry = Layout::new(&text, Some(PART - 1..text.len()), 0);
         assert_eq!(entry.current, 1);
         let mut joined = String::new();
         let mut highlighted = String::new();
         for i in 0..entry.parts.len() {
             entry.current = i;
-            let (part, highlight) = entry.visible();
+            let (part, highlight) = entry.visible(&text);
             assert!(part.len() <= PART);
             joined.push_str(part);
             if let Some(range) = highlight {
@@ -370,7 +439,7 @@ mod tests {
         let mut doc = Document::new(Snapshot::new("before\ncurrent"));
         doc.selected_line = Some(1);
         let mut reader = Reader::new(doc.popout_source("Log".into()).unwrap());
-        let open = || Ok(Entry::new(1, "current".into(), None));
+        let open = || Ok(Box::new(Entry::new(1, "current".into(), None)));
         reader.finish_entry(0, Request::Inspect, open());
         assert!(reader.detail.is_none());
         reader.finish_entry(1, Request::Inspect, Err("over limit".into()));

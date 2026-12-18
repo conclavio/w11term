@@ -9,6 +9,7 @@ pub(super) struct Bindings {
     pub(super) bootstrap: Option<String>,
     pub(super) navigation: Option<Rc<ReaderBinding>>,
     pub(super) filter: ElementRef<TextBox>,
+    pub(super) entry_filter: ElementRef<TextBox>,
     pub(super) destination: ElementRef<TextBox>,
     accelerators: OnceCell<KeyAccelerators>,
 }

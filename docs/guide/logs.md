@@ -19,6 +19,8 @@ To read past a shortened preview, highlight a line with **F3** or **Go to line**
 
 For a JSON object or array, choose **Format JSON** in the full entry to see the nested fields on separate lines. A short journal prefix can precede the payload. Formatting preserves the order of fields, duplicate keys, escapes and numeric precision. **Copy original** copies the retained line with the selected timestamp format. Clear **Format JSON** to return to the original part and highlight. The option appears only when formatting changes the display and fits within 64 nesting levels and 1 MiB.
 
+Press **Ctrl+F** in a full entry to search just that entry. Enter literal, case-sensitive text up to 1 KiB. Search spans all parts, including matches that cross a part boundary. **F3** and **Shift+F3** step through occurrences and wrap around. Switching JSON formatting runs the same search on the text you see. **Esc** clears this search and restores your part. Press **Esc** again to return to the log with its original filter.
+
 If the sidebar was following a live log when you opened the reader, choose **Follow sidebar** to watch the newest 32 lines in the larger window. Both views share one SSH stream. **Pause reader** freezes only this window. Paging, editing the filter or jump field, and copying a page also pause the reader. Resuming clears the reader’s search and navigation history and catches up to the latest entries.
 
 When the original follow session stops, the reader shows **Sidebar follow ended**. A live reader keeps the final entries, including the line that triggered **Pause on next match**. A paused reader keeps its place. To follow a different log or a restarted stream, pop out a new reader.

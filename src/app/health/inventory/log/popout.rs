@@ -319,7 +319,7 @@ struct Reader {
     keys: keys::Bindings,
     source: Source,
     live: live::Live,
-    detail: Option<entry::Entry>,
+    detail: Option<Box<entry::Entry>>,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
     position: usize,
@@ -353,7 +353,12 @@ enum Edit {
     Copy(copy::Choice, u64),
     Inspect(u64),
     Detail(entry::Action),
-    EntryReady(Arc<()>, usize, entry::Request, Result<entry::Entry, String>),
+    EntryReady(
+        Arc<()>,
+        usize,
+        entry::Request,
+        Result<Box<entry::Entry>, String>,
+    ),
     SftpSearch(Arc<()>, Result<Page, String>),
     Search(Arc<()>),
     Loaded(Arc<()>, Result<Page, String>),
