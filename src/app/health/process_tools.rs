@@ -2,6 +2,45 @@ use super::*;
 use std::num::NonZeroU32;
 use windows_reactor::Callback;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Row {
+    Directory,
+    Executable,
+    Argument(usize),
+}
+
+// Files replaces the Health scroll viewer. Remember just the originating
+// row, so a resize or a different DPI during the visit is harmless.
+pub(super) struct ReturnRow {
+    owner: std::sync::Weak<()>,
+    row: Row,
+    ticket: Arc<()>,
+    queued: std::cell::Cell<bool>,
+    target: ElementRef<Grid>,
+}
+
+impl Panel {
+    pub(super) fn process_grid(
+        &self,
+        owner: &Arc<()>,
+        row: Row,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Grid {
+        let Some(point) = self.process_return_row.as_ref().filter(|point| {
+            self.open && point.row == row && point.owner.ptr_eq(&Arc::downgrade(owner))
+        }) else {
+            return Grid::new();
+        };
+        // The target is not bound until the new inspector has mounted.
+        if !point.queued.replace(true) {
+            ctx.sender().send(Message::Health(Action::RevealProcessRow(
+                point.ticket.clone(),
+            )));
+        }
+        Grid::new().element_ref(&point.target)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Tool {
     Profile,
@@ -9,6 +48,36 @@ pub enum Tool {
 }
 
 impl TerminalApp {
+    pub(super) fn show_process_files(
+        &mut self,
+        source: Connection,
+        owner: &Arc<()>,
+        row: Row,
+        action: FileAction,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_files_from_health(source, action, ctx);
+        if self.health.files_return == Some(source) {
+            self.health.process_return_row = Some(ReturnRow {
+                owner: Arc::downgrade(owner),
+                row,
+                ticket: Arc::new(()),
+                queued: Default::default(),
+                target: ElementRef::new(),
+            });
+        }
+    }
+
+    pub(super) fn reveal_process_row(&self, ticket: &Arc<()>) {
+        if let Some(point) = &self.health.process_return_row
+            && Arc::ptr_eq(ticket, &point.ticket)
+            && let Some(owner) = point.owner.upgrade()
+            && self.inspected_process(&owner).is_some()
+        {
+            let _ = point.target.request_bring_into_view();
+        }
+    }
+
     pub(super) fn inspected_process(
         &self,
         owner: &Arc<()>,
@@ -204,7 +273,7 @@ pub(super) fn toolbar(
             )
         },
     );
-    StackPanel::new()
+    let tools = StackPanel::new()
         .orientation(Orientation::Horizontal)
         .horizontal_alignment(HorizontalAlignment::Left)
         .spacing(1.0)
@@ -216,5 +285,8 @@ pub(super) fn toolbar(
             separator,
             folder,
             shell,
-        ))
+        ));
+    app.health
+        .process_grid(owner, Row::Directory, ctx)
+        .children((tools,))
 }

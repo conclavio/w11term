@@ -4599,7 +4599,7 @@ impl TerminalApp {
             .and_then(|browser| browser.main_process_directory(visit));
         if let (Some(source), Some(directory)) = (source, directory) {
             let action = FileAction::Reveal(source.pane, source.generation, directory.into(), None);
-            self.show_files_from_health(source, action, ctx);
+            self.show_process_files(source, visit, process_tools::Row::Directory, action, ctx);
         }
     }
 

@@ -538,8 +538,10 @@ impl TerminalApp {
                     && self.can_reveal_health_path(source)
                 {
                     let directory = directory.to_owned();
-                    self.show_files_from_health(
+                    self.show_process_files(
                         source,
+                        &visit,
+                        process_tools::Row::Directory,
                         FileAction::Reveal(source.pane, source.generation, directory, None),
                         ctx,
                     );

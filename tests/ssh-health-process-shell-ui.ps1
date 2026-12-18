@@ -5,6 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$working = [IO.Directory]::CreateDirectory((Join-Path $fixture 'work area'))
+[IO.File]::WriteAllText((Join-Path $working.FullName 'worker.txt'), 'working folder')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'argument.txt'
 [IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'many-arguments')
 $shellAction = 'Open shell in working directory'
@@ -55,7 +57,16 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     Click 'Go back in active view'
     $null = Wait-Until "Back restores $Executable to its inspector" {
         (Find-Element $Executable) -and (Find-Element $Back $button) -and
-            (Find-Element $executableAction $button) -and !(Find-Element 'Close files' $button)
+            (Find-Element $executableAction $button -Visible) -and !(Find-Element 'Close files' $button)
+    }
+    Click $filesAction
+    $null = Wait-Until "the working folder for $Executable" {
+        (Find-Element '/work area') -and (Find-Element 'worker.txt' $button) -and (Find-Element 'Close files' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until "Back shows the original directory button for $Executable" {
+        (Find-Element $filesAction $button -Visible) -and (Find-Element $Back $button) -and
+            !(Find-Element 'Close files' $button)
     }
     $original = Sessions | Where-Object active
     Click $shellAction
@@ -72,7 +83,7 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     Click $Back
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','150','--rows','40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','150','--rows','24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -128,7 +139,7 @@ try {
     }
     Click 'Go back in active view'
     $null = Wait-Until 'Back restores the same argument page' {
-        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 11 actions' $button) -and
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 11 actions' $button -Visible) -and
             (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
     }
     foreach ($choice in 'Preview file', 'Open as log') {
@@ -149,7 +160,7 @@ try {
         }
         Click 'Go back in active view'
         $null = Wait-Until 'the inspected PID retains the argument page after viewing the file' {
-            (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button) -and
+            (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button -Visible) -and
                 (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
         }
     }

@@ -102,7 +102,13 @@ impl TerminalApp {
                     return;
                 };
                 if let Some(request) = target.request(source, action) {
-                    self.show_files_from_health(source, request, ctx);
+                    self.show_process_files(
+                        source,
+                        owner,
+                        process_tools::Row::Argument(index),
+                        request,
+                        ctx,
+                    );
                 }
                 return;
             }
@@ -217,7 +223,10 @@ pub(super) fn rows(
                 .process_inspection_source()
                 .is_some_and(|source| app.can_reveal_health_path(source)),
         });
-        body.push(argument_row(owner, index, raw, files, ctx));
+        let grid = app
+            .health
+            .process_grid(owner, process_tools::Row::Argument(index), ctx);
+        body.push(argument_row(owner, index, raw, files, grid, ctx));
     }
     body
 }
@@ -227,6 +236,7 @@ fn argument_row(
     index: usize,
     raw: &[u8],
     files: Option<FileMenu>,
+    grid: Grid,
     ctx: &ViewContext<TerminalApp>,
 ) -> KeyedView {
     let owner = owner.clone();
@@ -271,8 +281,7 @@ fn argument_row(
         ));
     KeyedView::new(
         format!("argv-{index}"),
-        Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+        grid.columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
                 caption(&index.to_string())

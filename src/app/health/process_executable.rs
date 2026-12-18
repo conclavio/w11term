@@ -42,7 +42,8 @@ pub(super) fn field(
     KeyedView::new(
         "Executable",
         StackPanel::new().spacing(1.).children((
-            Grid::new()
+            app.health
+                .process_grid(owner, process_tools::Row::Executable, ctx)
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(4.)
                 .children((
@@ -144,9 +145,12 @@ impl TerminalApp {
         }
         match result {
             Ok((directory, name)) => {
+                let owner = check.owner.clone();
                 self.health.executable = None;
-                self.show_files_from_health(
+                self.show_process_files(
                     source,
+                    &owner,
+                    process_tools::Row::Executable,
                     FileAction::Reveal(source.pane, source.generation, directory, Some(name)),
                     ctx,
                 );

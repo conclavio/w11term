@@ -93,6 +93,7 @@ pub enum Action {
     InspectedJournal(Arc<()>),
     InspectedShell(Arc<()>),
     ProcessArguments(Arc<()>, process_arguments::Edit),
+    RevealProcessRow(Arc<()>),
     ShowExecutable(Arc<()>, String),
     ExecutableChecked(Arc<()>, Result<(String, String), String>),
     ProcessHandles(process_handles::Action),
@@ -274,6 +275,7 @@ pub(super) struct Panel {
     log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
     files_return: Option<Connection>,
+    process_return_row: Option<process_tools::ReturnRow>,
     capture_return: Option<Capture>,
     pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
@@ -387,6 +389,7 @@ impl Panel {
         self.log_comparison_origin = None;
         self.command_logs = None;
         self.files_return = None;
+        self.process_return_row = None;
         self.capture_return = None;
         self.resize.close();
         self.timer = None;
@@ -1271,6 +1274,7 @@ impl TerminalApp {
     ) {
         self.health.resize.close();
         self.health.open = false;
+        self.health.process_return_row = None;
         self.file_action(action, ctx);
         if let Some(id) = self.tabs.active_id()
             && let Some(Page::Terminal(live)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
@@ -1436,6 +1440,7 @@ impl TerminalApp {
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
             Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
             Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit, ctx),
+            Action::RevealProcessRow(ticket) => self.reveal_process_row(&ticket),
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::ShowExecutable(owner, path) => self.check_executable(owner, path, ctx),

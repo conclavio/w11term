@@ -375,7 +375,7 @@ function Test-LiveArguments {
     } 25
     Invoke-HealthButton 'Go back in active view'
     $null = Wait-Until 'Back from an argument restores the inspected worker' {
-        (Find-Element 'Argument 6 actions' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")
+        (Find-Element 'Argument 6 actions' $button -Visible) -and ((Get-NativeTextLabels) -match "PID $worker$")
     } 25
     $query = Find-Element 'Filter command arguments' $argEdit
     if ($query.GetCurrentPattern($pattern).Current.Value -cne '#6') { throw 'Back lost the local argument filter' }
@@ -397,7 +397,7 @@ function Test-LiveArguments {
         $query = Wait-Until 'Back keeps the argument filter and original worker' {
             $field = Find-Element 'Filter command arguments' $argEdit
             if ($field -and $field.GetCurrentPattern($pattern).Current.Value -ceq '#6' -and
-                (Find-Element 'Argument 6 actions' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")) { $field }
+                (Find-Element 'Argument 6 actions' $button -Visible) -and ((Get-NativeTextLabels) -match "PID $worker$")) { $field }
         } 25
     }
     Write-Output 'Verified file preview and a paused log view for the same argument.'
@@ -412,6 +412,7 @@ function Test-LiveArguments {
     Invoke-HealthButton 'Go back in active view'
     $null = Wait-Until 'Back restores the worker and argument vector' {
         (Find-Element 'two words') -and (Find-Element 'Copy argument 5' $button) -and
+        (Find-Element 'Open working directory in Files' $button -Visible) -and
         ((Get-NativeTextLabels) -match "PID $worker$") -and !(Find-Element 'Close files' $button)
     } 25
     Write-Output 'Verified live process argument boundaries and return from Files.'
@@ -637,6 +638,7 @@ try {
     $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($profiles, $json)
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
+    if ($InspectOnly) { $arguments += @('--rows', '24') }
     if ($FilesOnly) {
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try { Test-LiveFolderHistory }

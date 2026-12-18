@@ -258,7 +258,7 @@ When there are more than eight arguments, **Filter command arguments** searches 
 
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
 
-For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page.
+For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page. Health scrolls the argument into view. It also brings the original control back into view when you opened the executable or working directory from a process or service.
 
 To read a configuration file, choose **Preview file** in the same menu. For a path like `--log=/var/log/app.log`, choose **Open as log** to see the newest page. Choose **Follow log** if you want live updates. Close the viewer and use **Back** in Files to return to the same argument filter and page.
 
