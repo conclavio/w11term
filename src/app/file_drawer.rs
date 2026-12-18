@@ -4650,10 +4650,12 @@ impl TerminalApp {
                                 "The pinned location changed. Reopen the file picker."
                             );
                             let request = opening.request(|start| match expected {
-                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
-                                w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
-                                w11term::profiles::SftpFilePin::Text { line } => {
-                                    PreviewKind::Text(line.map(Into::into))
+                                w11term::profiles::SftpFilePin::Log {} => PreviewKind::Log(start),
+                                w11term::profiles::SftpFilePin::Image {} => PreviewKind::Image,
+                                w11term::profiles::SftpFilePin::Text { line, column } => {
+                                    PreviewKind::Text(
+                                        line.map(|line| SourcePosition { line, column }),
+                                    )
                                 }
                             });
                             return files.browse_document(pane, session, &path, request, context);

@@ -57,7 +57,7 @@ impl FolderSource {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited { .. } => Scope::Visited,
-            Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log) => Scope::RecentLogs,
+            Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log {}) => Scope::RecentLogs,
             Self::RecentFile(_) | Self::PinnedFile(..) => Scope::RecentFiles,
         }
     }
@@ -77,7 +77,7 @@ impl FolderSource {
         match self {
             Self::RecentFile(Some(_)) => Some("Pin file to profile"),
             Self::RecentLog(Some(_)) => Some("Pin log to profile"),
-            Self::PinnedFile(_, SftpFilePin::Log) => Some("Unpin log"),
+            Self::PinnedFile(_, SftpFilePin::Log {}) => Some("Unpin log"),
             Self::PinnedFile(..) => Some("Unpin file"),
             _ => self.bookmark().map(|(_, saved)| {
                 if saved {
@@ -94,8 +94,18 @@ impl FolderSource {
             Self::Visited {
                 bookmarked: true, ..
             } => "Bookmarked".into(),
-            Self::PinnedFile(_, SftpFilePin::Text { line: Some(line) }) => {
-                format!("Pinned · Line {line}")
+            Self::PinnedFile(
+                _,
+                SftpFilePin::Text {
+                    line: Some(line),
+                    column,
+                },
+            ) => {
+                let position = SourcePosition {
+                    line: *line,
+                    column: *column,
+                };
+                format!("Pinned · Line {position}")
             }
             Self::PinnedFile(..) => "Pinned".into(),
             _ => String::new(),
@@ -390,9 +400,10 @@ impl TerminalApp {
                 if tab.files.generation == origin.connection =>
             {
                 let pin = match tab.files.history.recent_preview(path) {
-                    Some(PreviewKind::Image) => SftpFilePin::Image,
+                    Some(PreviewKind::Image) => SftpFilePin::Image {},
                     Some(PreviewKind::Text(position)) => SftpFilePin::Text {
                         line: position.map(|p| p.line),
+                        column: position.and_then(|p| p.column),
                     },
                     _ => bail!("The file is no longer in this connection's history"),
                 };
@@ -403,7 +414,7 @@ impl TerminalApp {
                     tab.files.history.recent_logs().any(|recent| recent == path),
                     "The log is no longer in this connection's history"
                 );
-                (profile, SftpFilePin::Log, true)
+                (profile, SftpFilePin::Log {}, true)
             }
             FolderSource::PinnedFile(profile, pin) => (profile, *pin, false),
             _ => bail!("Choose a file from a saved SSH profile"),
@@ -465,6 +476,7 @@ mod tests {
         history.viewed_file("/app/image.png", PreviewKind::Image);
         let pin = SftpFilePin::Text {
             line: NonZeroUsize::new(12),
+            column: NonZeroUsize::new(5),
         };
         let pins = [("/app/log".into(), pin)].into();
         let list = Folders::recent(
@@ -483,7 +495,7 @@ mod tests {
                 "/app/log".into()
             )
         );
-        assert_eq!(rows[0].chord, "Pinned · Line 12");
+        assert_eq!(rows[0].chord, "Pinned · Line 12:5");
         assert_eq!(rows[1].label, "/app/image.png");
         assert_eq!(
             history.recent_preview("/app/log"),

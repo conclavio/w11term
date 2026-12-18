@@ -77,6 +77,9 @@ try {
         !(Find-Element 'Compare with reference' $button) -and
             !(Find-Element 'Clear pane reference' $button) -and (Find-Element 'Source line 3')
     }
+    (Find-Element 'Find in preview').GetCurrentPattern($value).SetValue(':3:2')
+    $location = 'Source line 3 ' + [char]0xb7 + ' Column 2'
+    $null = Wait-Until 'choose a column before pinning' { Find-Element $location }
     Click 'Close preview'
     $null = Wait-Until 'retain the file in its folder' { Find-Element 'test file.txt' $button }
     Click 'Close files'
@@ -103,9 +106,13 @@ try {
     $null = Wait-Until 'the same SSH profile offers its pin' { Find-Element 'Unpin file' $button }
     Assert-SftpPickerCopy $pinned '/shell directory/src/test file.txt'
     Press-Key 13
-    $null = Wait-Until 'open new bytes on the second connection at the saved line' {
-        (Find-Element 'Source line 3') -and
+    $null = Wait-Until 'open new bytes on the second connection at the saved line and column' {
+        (Find-Element $location) -and
             (Find-Element 'changed again').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Click 'Copy source location'
+    $null = Wait-Until 'copy the position stored by the first connection' {
+        (Read-ClipboardFixture) -ceq '/shell directory/src/test file.txt:3:2'
     }
     Click 'Close preview'
     $null = Wait-Until 'return to second listing' { Find-Element 'test file.txt' $button }

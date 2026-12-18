@@ -25,7 +25,9 @@ In either recent file or recent log search, press **F4** or choose **Show in Fil
 
 Press **Ctrl+Shift+C** or click **Copy selected remote path** in recent file, recent log, visited folder or SFTP bookmark search. This copies the literal absolute path as plain text and keeps the picker open. Line numbers, pin labels and shell quoting stay out of the clipboard. **Ctrl+C** copies selected text in the search field.
 
-On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** in that picker. Pins appear first and keep the line selected when you pinned the file. Opening a pin reads the current remote file. **Unpin file** or **Ctrl+Enter** removes a pin even if the file has disappeared. Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line number in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
+On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** in that picker. Pins appear first. A pin marked **Line 12:5** opens the current remote file at line 12, column 5, even in a new connection. Older pins that specify just a line still work. **Unpin file** or **Ctrl+Enter** removes a pin even if the file has disappeared.
+
+Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line and column in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
 
 Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
 

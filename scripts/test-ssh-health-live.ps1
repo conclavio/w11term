@@ -384,7 +384,21 @@ function Test-LiveSourcePosition {
     Invoke-HealthButton 'Close preview'
     $null = Wait-Until 'close the source preview' { !(Find-Element 'Close preview' $button) }
     Invoke-HealthButton 'Close files'
+    $null = Wait-Until 'leave Files before pinning' { !(Find-Element 'Close files' $button) }
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'pin source location in the temporary profile'
+    Invoke-HealthButton 'Pin file to profile'
+    $null = Wait-Until 'pin recorded' { Find-Element 'Unpin file' $button }
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'open the pinned result'
+    Press-Key 13
+    $null = Wait-Until 'restore pinned line and column over SFTP' {
+        Find-Element ('Source line 11 ' + [char]0xb7 + ' Column 2')
+    } 25
+    Invoke-HealthButton 'Close preview'
+    $null = Wait-Until 'close the pinned preview' { !(Find-Element 'Close preview' $button) }
+    Invoke-HealthButton 'Close files'
     $null = Wait-Until 'leave Files before opening Health' { !(Find-Element 'Close files' $button) }
+    Write-Output 'Verified a pinned SFTP file reopens at the saved line and column.'
     Write-Output 'Verified a pasted SFTP source location, line and column jump, and original position after clearing Find.'
 }
 

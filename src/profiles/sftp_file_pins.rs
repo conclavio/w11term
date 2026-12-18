@@ -34,16 +34,33 @@ pub enum SftpFilePin {
     Text {
         #[serde(skip_serializing_if = "Option::is_none")]
         line: Option<NonZeroUsize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        column: Option<NonZeroUsize>,
     },
-    Image,
-    Log,
+    // Unit variants silently discard extra fields on internally tagged enums.
+    Image {},
+    Log {},
 }
 
 impl SftpFilePin {
+    fn validate(self) -> Result<()> {
+        ensure!(
+            !matches!(
+                self,
+                Self::Text {
+                    line: None,
+                    column: Some(_)
+                }
+            ),
+            "A pinned SFTP column requires a line number"
+        );
+        Ok(())
+    }
+
     pub fn list(self) -> SftpPinList {
         match self {
-            Self::Image | Self::Text { .. } => SftpPinList::Files,
-            Self::Log => SftpPinList::Logs,
+            Self::Image {} | Self::Text { .. } => SftpPinList::Files,
+            Self::Log {} => SftpPinList::Logs,
         }
     }
 }
@@ -82,6 +99,7 @@ fn read(entry: &Value, list: SftpPinList) -> Result<Vec<Group>> {
         );
         ensure!(group.files.len() <= LIMIT, "Too many pinned SFTP files");
         for (path, pin) in &group.files {
+            pin.validate()?;
             ensure!(
                 pin.list() == list,
                 "Incorrect viewer in the saved SFTP pins"
@@ -112,6 +130,7 @@ impl ProfileStore {
         pinned: bool,
     ) -> Result<()> {
         check_path(path)?;
+        pin.validate()?;
         self.modify(|profiles, catalog| {
             let options = catalog
                 .profiles
@@ -189,9 +208,10 @@ mod tests {
         let file = "/srv/夜 shift/demo:4.txt";
         let pin = SftpFilePin::Text {
             line: NonZeroUsize::new(7),
+            column: NonZeroUsize::new(23),
         };
         store.set_sftp_file_pin("work", &key, file, pin, true)?;
-        store.set_sftp_file_pin("work", &key, file, SftpFilePin::Log, true)?;
+        store.set_sftp_file_pin("work", &key, file, SftpFilePin::Log {}, true)?;
         let store = ProfileStore::new(path.clone())?;
         assert_eq!(
             store.sftp_pins("work", &key, SftpPinList::Files)?[file],
@@ -199,7 +219,7 @@ mod tests {
         );
         assert_eq!(
             store.sftp_pins("work", &key, SftpPinList::Logs)?[file],
-            SftpFilePin::Log
+            SftpFilePin::Log {}
         );
         for list in [SftpPinList::Files, SftpPinList::Logs] {
             assert!(store.sftp_pins("work", &other, list)?.is_empty());
@@ -222,7 +242,7 @@ mod tests {
         );
         assert!(
             store
-                .set_sftp_file_pin("renamed", &key, file, SftpFilePin::Image, false)
+                .set_sftp_file_pin("renamed", &key, file, SftpFilePin::Image {}, false)
                 .is_err()
         );
         assert_eq!(
@@ -232,14 +252,36 @@ mod tests {
         store.set_sftp_file_pin("renamed", &key, file, pin, false)?;
         assert_eq!(
             store.sftp_pins("renamed", &key, SftpPinList::Logs)?[file],
-            SftpFilePin::Log
+            SftpFilePin::Log {}
         );
-        store.set_sftp_file_pin("renamed", &key, file, SftpFilePin::Log, false)?;
+        store.set_sftp_file_pin("renamed", &key, file, SftpFilePin::Log {}, false)?;
         let doc: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         assert!(doc["profiles"]["renamed"].get(FIELD).is_none());
         assert!(doc["profiles"]["renamed"].get(LOG_FIELD).is_none());
         assert_eq!(doc["profiles"]["renamed"]["extra"], 9);
         Ok(())
+    }
+
+    #[test]
+    fn line_only_pins_are_unchanged_and_a_column_requires_a_line() {
+        for legacy in [
+            json!({"view":"text"}),
+            json!({"view":"text","line":7}),
+            json!({"view":"image"}),
+            json!({"view":"log"}),
+        ] {
+            let pin: SftpFilePin = serde_json::from_value(legacy.clone()).unwrap();
+            assert_eq!(serde_json::to_value(pin).unwrap(), legacy);
+        }
+        assert!(serde_json::from_value::<SftpFilePin>(json!({"view":"log","column":1})).is_err());
+        for invalid in [
+            json!({"view":"text","line":7,"column":0}),
+            json!({"view":"text","column":1}),
+            json!({"view":"image","column":1}),
+        ] {
+            let value = json!({"sftp_file_pins":[{"peer":peer("SHA256:one"),"files":{"/app/src":invalid}}]});
+            assert!(read(&value, SftpPinList::Files).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -271,7 +313,10 @@ mod tests {
         assert!(serde_json::from_value::<SftpFilePin>(json!({"view":"text","line":0})).is_err());
         assert_eq!(
             serde_json::from_value::<SftpFilePin>(json!({"view":"text"})).unwrap(),
-            SftpFilePin::Text { line: None }
+            SftpFilePin::Text {
+                line: None,
+                column: None
+            }
         );
     }
 }
