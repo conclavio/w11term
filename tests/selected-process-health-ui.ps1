@@ -42,6 +42,26 @@ try {
             $many.Current.BoundingRectangle.Top -lt $some.Current.BoundingRectangle.Top -and
             $some.Current.BoundingRectangle.Top -lt $one.Current.BoundingRectangle.Top
     }
+    Select-NativeComboItem 'Process order' 'Newest first' -Close
+    $null = Wait-Until 'newest first uses the remote process start time' {
+        $newest = Find-Element "Age for PID 142${dot}Age 2s"
+        $middle = Find-Element "Age for PID 222${dot}Age 1m 0s"
+        $oldest = Find-Element "Age for PID 42${dot}Age 1m 40s"
+        $newest -and $middle -and $oldest -and
+            $newest.Current.BoundingRectangle.Top -lt $middle.Current.BoundingRectangle.Top -and
+            $middle.Current.BoundingRectangle.Top -lt $oldest.Current.BoundingRectangle.Top
+    }
+    $null = Wait-Until 'age under one minute excludes a process exactly one minute old' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne 'age:<1m') {
+            $entry.SetValue('age:<1m')
+            return
+        }
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 142') -and
+            !(Find-Element 'PID 42') -and !(Find-Element 'PID 222')
+    }
     Select-NativeComboItem 'Process order' 'PID' -Close
     $null = Wait-Until 'memory and thread filters show counts outside the Threads ordering' {
         $field = Find-Element 'Filter processes' $edit

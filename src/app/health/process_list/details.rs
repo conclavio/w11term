@@ -656,6 +656,7 @@ mod tests {
             major_millifaults_per_second: None,
             state: None,
             threads: None,
+            age_seconds: None,
         };
         let mut rows = [row(42, 7, Some(20)), row(20, 5, Some(1))];
         assert_eq!(sampled_parent(&rows, &child, 20, &[]).unwrap().started, 5);

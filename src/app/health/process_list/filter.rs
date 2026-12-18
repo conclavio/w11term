@@ -75,6 +75,18 @@ fn thread_count(value: &str) -> Option<u64> {
     decimal(value).filter(|n| u32::try_from(*n).is_ok())
 }
 
+fn age_seconds(value: &str) -> Option<u64> {
+    let mut chars = value.chars();
+    let unit = match chars.next_back()?.to_ascii_lowercase() {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => return None,
+    };
+    decimal(chars.as_str())?.checked_mul(unit)
+}
+
 #[derive(Default)]
 pub(super) struct ProcessFilter {
     pid: Option<u32>,
@@ -83,6 +95,7 @@ pub(super) struct ProcessFilter {
     cpu: Option<Limit>,
     rss: Option<Limit>,
     threads: Option<Limit>,
+    age: Option<Limit>,
     words: Vec<String>,
 }
 
@@ -133,6 +146,14 @@ impl ProcessFilter {
                     }
                     filter.threads = Some(Limit::parse(value, thread_count).ok_or(HELP)?);
                 }
+                Some((key, value)) if key.eq_ignore_ascii_case("age") => {
+                    const HELP: &str =
+                        "Use one age in seconds, minutes, hours or days. Try age:<5m or age:>=1d.";
+                    if filter.age.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.age = Some(Limit::parse(value, age_seconds).ok_or(HELP)?);
+                }
                 _ => filter.words.push(word.to_lowercase()),
             }
         }
@@ -155,6 +176,10 @@ impl ProcessFilter {
                 .threads
                 .as_ref()
                 .is_none_or(|limit| row.threads.is_some_and(|n| limit.matches(n.into())))
+            && self
+                .age
+                .as_ref()
+                .is_none_or(|limit| row.age_seconds.is_some_and(|n| limit.matches(n)))
             && self.words.iter().all(|word| row.folded.contains(word))
     }
 
@@ -162,8 +187,17 @@ impl ProcessFilter {
         self.threads.is_some()
     }
 
+    pub(super) fn includes_age(&self) -> bool {
+        self.age.is_some()
+    }
+
     pub(super) fn coverage_note(&self, rows: &[Row], tree: bool) -> Option<String> {
         let mut notes = Vec::new();
+        if self.age.is_some() && rows.iter().any(|row| row.age_seconds.is_none()) {
+            notes.push(
+                "Age filters skip processes that started after the sample timestamp".to_owned(),
+            );
+        }
         if self.cpu.is_some() && rows.iter().any(|row| row.cpu.is_none()) {
             notes.push(
                 "CPU filters skip processes until two comparable samples are available".to_owned(),

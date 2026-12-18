@@ -11,7 +11,7 @@ use filter::ProcessFilter;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 7] = [
+const ORDERS: [(Order, &str); 9] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
@@ -19,6 +19,8 @@ const ORDERS: [(Order, &str); 7] = [
     (Order::Storage, "Storage I/O"),
     (Order::MajorFaults, "Major page faults"),
     (Order::Threads, "Threads"),
+    (Order::Newest, "Newest first"),
+    (Order::Oldest, "Oldest first"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -29,6 +31,8 @@ pub enum Order {
     Storage,
     MajorFaults,
     Threads,
+    Newest,
+    Oldest,
     Pid,
     Name,
 }
@@ -48,12 +52,40 @@ pub enum Action {
     Details(details::Action),
 }
 
+#[derive(Clone, Copy, Default)]
+struct Metrics {
+    order: Order,
+    threads: bool,
+    age: bool,
+}
+
+fn age_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("Age {seconds}s"),
+        60..3600 => format!("Age {}m {}s", seconds / 60, seconds % 60),
+        3600..86400 => format!(
+            "Age {}h {}m {}s",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+        _ => format!(
+            "Age {}d {}h {}m {}s",
+            seconds / 86400,
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+    }
+}
+
 pub(super) struct Row {
     pid: u32,
     started: u64,
     parent_pid: Option<u32>,
     state: Option<char>,
     threads: Option<u32>,
+    age_seconds: Option<u64>,
     name: String,
     folded: String,
     cpu: Option<u64>,
@@ -76,6 +108,7 @@ impl Row {
             parent_pid: process.parent_pid,
             state: process.state,
             threads: process.threads,
+            age_seconds: process.age_seconds,
             folded: name.to_lowercase(),
             name,
             cpu,
@@ -96,7 +129,7 @@ impl Row {
         can_profile: bool,
         position: Option<tree::Position>,
         can_toggle: bool,
-        order: Order,
+        metrics: Metrics,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let cpu = self.cpu.map_or_else(
@@ -177,15 +210,6 @@ impl Row {
                         .tooltip_with(title_tools::below(label)),
                 );
         let mut grid = table();
-        let row_count = 1
-            + usize::from(position.is_some())
-            + usize::from(matches!(
-                order,
-                Order::Storage | Order::MajorFaults | Order::Threads
-            ));
-        if row_count > 1 {
-            grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
-        }
         let name = if let Some(position) = position {
             let branch =
                 position
@@ -236,15 +260,7 @@ impl Row {
         } else {
             View::empty()
         };
-        let extra = match order {
-            Order::Threads => Some((
-                "Threads",
-                match self.threads {
-                    None => "Thread count unavailable".into(),
-                    Some(1) => "1 thread".into(),
-                    Some(n) => format!("{n} threads"),
-                },
-            )),
+        let mut extra = match metrics.order {
             Order::Storage => Some((
                 "Storage I/O",
                 self.storage.map_or_else(
@@ -267,6 +283,35 @@ impl Row {
             )),
             _ => None,
         };
+        let mut append = |label: &'static str, value: String| {
+            if let Some((_, text)) = &mut extra {
+                text.push_str(" · ");
+                text.push_str(&value);
+            } else {
+                extra = Some((label, value));
+            }
+        };
+        if metrics.age {
+            append(
+                "Age",
+                self.age_seconds
+                    .map_or_else(|| "Age unavailable".into(), age_text),
+            );
+        }
+        if metrics.threads {
+            append(
+                "Threads",
+                match self.threads {
+                    None => "Thread count unavailable".into(),
+                    Some(1) => "1 thread".into(),
+                    Some(n) => format!("{n} threads"),
+                },
+            );
+        }
+        let row_count = 1 + usize::from(position.is_some()) + usize::from(extra.is_some());
+        if row_count > 1 {
+            grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
+        }
         let extra = extra.map_or_else(View::empty, |(label, text)| {
             caption(&text)
                 .automation_name(format!("{label} for PID {pid} · {text}"))
@@ -439,7 +484,7 @@ pub(super) struct Browser {
     status: Option<&'static str>,
     query: String,
     filter_note: Option<String>,
-    thread_filter: bool,
+    metrics: Metrics,
     order: Order,
     matches: Vec<usize>,
     page: usize,
@@ -611,7 +656,13 @@ impl Browser {
     fn update_matches(&mut self) {
         let query = self.query.trim();
         let filter = ProcessFilter::parse(query);
-        self.thread_filter = filter.as_ref().is_ok_and(ProcessFilter::includes_threads);
+        self.metrics = Metrics {
+            order: self.order,
+            threads: self.order == Order::Threads
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_threads),
+            age: matches!(self.order, Order::Newest | Order::Oldest)
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
+        };
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
             Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
@@ -634,6 +685,9 @@ impl Browser {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
                 Order::Threads => right.threads.cmp(&left.threads),
+                // Keep tick precision even when two ages display the same whole second.
+                Order::Newest => right.started.cmp(&left.started),
+                Order::Oldest => left.started.cmp(&right.started),
                 Order::Storage => right.storage_activity().cmp(&left.storage_activity()),
                 Order::MajorFaults => right
                     .major_millifaults_per_second
@@ -681,7 +735,7 @@ impl Browser {
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Use an exact PID or combine filters. Try ppid:42 worker, state:blocked, cpu:>=25%, rss:>512MiB or threads:>=8. State codes are case sensitive.",
+                        "Use an exact PID or combine filters. Try ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or threads:>=8. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -790,19 +844,20 @@ impl Browser {
             )),
         ));
         let start = self.page * PAGE;
-        let metric = match self.order {
-            Order::Cpu | Order::Pid | Order::Name | Order::Memory if self.thread_filter => {
-                Order::Threads
-            }
-            order => order,
-        };
         body.extend((start..(start + PAGE).min(visible)).map(|offset| {
             let position = self.tree.enabled.then(|| self.tree.visible[offset]);
             let index = position.map_or_else(|| self.matches[offset], |position| position.index);
             let row = &self.rows[index];
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
-                row.view(&self.visit, can_profile, position, can_toggle, metric, ctx),
+                row.view(
+                    &self.visit,
+                    can_profile,
+                    position,
+                    can_toggle,
+                    self.metrics,
+                    ctx,
+                ),
             )
         }));
         body
@@ -872,6 +927,7 @@ mod tests {
             major_millifaults_per_second: None,
             state: None,
             threads: None,
+            age_seconds: None,
         }
     }
 
@@ -1177,6 +1233,76 @@ mod tests {
                     .contains("ppid:42 worker")
             );
         }
+    }
+
+    #[test]
+    fn process_ages_use_start_ticks_for_order_and_elapsed_seconds_for_filters() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    started: 5,
+                    age_seconds: Some(86400),
+                    ..row(4, "old", 1, None)
+                },
+                Row {
+                    started: 12,
+                    age_seconds: Some(59),
+                    threads: Some(8),
+                    ..row(99, "worker", 0, None)
+                },
+                Row {
+                    started: 11,
+                    age_seconds: Some(59),
+                    ..row(2, "worker", 0, None)
+                },
+                Row {
+                    started: 10,
+                    age_seconds: Some(60),
+                    ..row(3, "worker", 0, None)
+                },
+                Row {
+                    started: 100,
+                    ..row(1, "worker", 0, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.order(Order::Newest);
+        assert_eq!(browser.matches, [4, 1, 2, 3, 0]);
+        browser.order(Order::Oldest);
+        assert_eq!(browser.matches, [0, 3, 2, 1, 4]);
+        browser.filter("worker AGE:<1M".into());
+        assert_eq!(browser.matches, [2, 1]);
+        assert!(
+            browser
+                .filter_note
+                .as_deref()
+                .unwrap()
+                .contains("timestamp")
+        );
+        browser.order(Order::Pid);
+        browser.filter("age:59s threads:>=2".into());
+        assert_eq!(browser.matches, [1]);
+        assert!(browser.metrics.age && browser.metrics.threads);
+        for query in ["age:>=1d", "age:24h", "age:>60s"] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, [0]);
+        }
+        for query in [
+            "age:",
+            "age:1",
+            "age:2ms",
+            "age:-5m",
+            "age:1m age:1m",
+            "age:18446744073709551615d",
+        ] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty());
+            assert!(browser.filter_note.as_deref().unwrap().contains("age:<5m"));
+        }
+        assert_eq!(age_text(0), "Age 0s");
+        assert_eq!(age_text(90061), "Age 1d 1h 1m 1s");
     }
 
     #[test]

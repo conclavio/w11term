@@ -36,6 +36,8 @@ pub struct Process {
     pub parent_pid: Option<u32>,
     pub state: Option<char>,
     pub threads: Option<u32>,
+    /// Whole seconds at the start of the scan. A process can start during the scan.
+    pub age_seconds: Option<u64>,
     pub name: String,
     pub resident_bytes: u64,
     started: u64,
@@ -57,6 +59,18 @@ struct Units {
     clock_hz: NonZeroU64,
     page_size: NonZeroU64,
     storage: bool,
+}
+
+impl Units {
+    fn age_seconds(&self, started: u64) -> Option<u64> {
+        // Compare the fractional parts before flooring elapsed time. Scaling
+        // only the remainders also works for a large tick count or clock rate.
+        let hz = self.clock_hz.get();
+        let seconds = self.uptime.as_secs().checked_sub(started / hz)?;
+        let borrow = u128::from(self.uptime.subsec_nanos()) * u128::from(hz)
+            < u128::from(started % hz) * 1_000_000_000;
+        seconds.checked_sub(u64::from(borrow))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,6 +376,7 @@ impl Decoder {
                     parent_pid,
                     state,
                     threads,
+                    age_seconds: units.age_seconds(started),
                     name,
                     resident_bytes: resident_pages
                         .checked_mul(units.page_size.get())
@@ -587,6 +602,27 @@ mod tests {
         assert_eq!(after.readings(Some(&basic)).storage_elapsed(), None);
         assert_eq!(late.readings(Some(&after)).storage_elapsed(), None);
         assert_eq!(before.readings(Some(&after)).storage_elapsed(), None);
+    }
+
+    #[test]
+    fn process_age_uses_the_remote_clock_and_floors_only_after_subtraction() {
+        let reading = sample(concat!(
+            "process-units\t120.25\t250\t4096\n",
+            "process\t1\t0\t0\t0\t0\tboot\n",
+            "process-linked\t2\t1\t15062\t0\t0\t0\tolder\n",
+            "process-linked\t3\t1\t15063\t0\t0\t0\tnewer\n",
+            "process-linked\t4\t1\t30062\t0\t0\t0\tjust started\n",
+            "process-linked\t5\t1\t30063\t0\t0\t0\tduring scan\n",
+            "process-end\tpartial"
+        ));
+        assert_eq!(
+            reading
+                .processes
+                .values()
+                .map(|p| p.age_seconds)
+                .collect::<Vec<_>>(),
+            [Some(120), Some(60), Some(59), Some(0), None]
+        );
     }
 
     #[test]
