@@ -22,6 +22,10 @@ Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
 file path to check shell copies without using the Windows clipboard.
 The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
+.PARAMETER SharedJournal
+Check a completed five-minute system journal across two shells on one
+connection and a separate login to the same account. Requires readable
+recent system journal entries and a second shell channel.
 .PARAMETER ServiceUnit
 Inspect a specific systemd service and check its journal or directory.
 This mode does not launch a worker or change the service.
@@ -62,6 +66,7 @@ param(
     [switch]$InspectOnly,
     [switch]$RankingOnly,
     [switch]$KeepSampling,
+    [switch]$SharedJournal,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
     [ValidateSet('Recent','Invocation','Start','Exit')][string]$ServiceJournal,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
@@ -82,8 +87,8 @@ if (!$ServiceDirectory -and ($ServiceUser -or $ServiceProcessId -or $ServiceReso
 }
 if ($ServiceStatus -and !$ServiceUnit) { throw 'ServiceStatus requires ServiceUnit.' }
 if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
-if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
-    throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
+if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit, $SharedJournal | Where-Object { $_ }).Count -gt 1) {
+    throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly, ServiceUnit and SharedJournal.'
 }
 if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
     throw 'LogRequestId requires FilesOnly and LogPath.'
@@ -324,6 +329,53 @@ function Test-LiveServiceJournal {
         (Find-Element $ServiceUnit) -and (Find-Element $action $button) -and (Get-ServiceDetails 'runtime')
     }
     Write-Output "Verified $ServiceJournal journal scope and return to service details."
+}
+
+function Test-SharedJournal {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'measurement').id
+    Wait-Focus $remote
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Invoke-HealthButton 'Systemd services'
+    Invoke-HealthButton 'System journal'
+    $rangeButton = 'Time range' + [char]0x2026
+    Invoke-HealthButton $rangeButton
+    $pattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $before = [DateTimeOffset]::UtcNow
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $startLabel = $before.AddMinutes(-5).ToLocalTime().ToString($format, $culture)
+    $endLabel = $before.ToLocalTime().ToString($format, $culture)
+    $from = Wait-Until 'journal start field' { Find-Element 'Log range from' }
+    $from.GetCurrentPattern($pattern).SetValue($startLabel)
+    (Find-Element 'Log range before').GetCurrentPattern($pattern).SetValue($endLabel)
+    Invoke-HealthButton 'Load range'
+    $label = "From $startLabel $([char]0xb7) Before $endLabel"
+    $original = Wait-Until 'a nonempty five-minute journal page' {
+        if ((Find-Element $label) -and (Find-Element 'Other journals for this time window' $button)) {
+            Read-DisplayedHealthLog $window
+        }
+    } 40
+    $peer = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','25')
+    foreach ($pane in $peer,$remote) {
+        if ($pane -eq $remote) { $null = Control @('focus-pane','--pane',"$remote") }
+        Wait-Focus $pane
+        $null = Wait-Until 'same journal content, window and inactive follow control on the focused pane' {
+            $follow = Find-Element 'Follow log' $button
+            $follow -and !$follow.Current.IsEnabled -and (Find-Element $label) -and
+                (Read-DisplayedHealthLog $window) -ceq $original
+        }
+    }
+    $other = (Control @('open','--profile','measurement','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','25')
+    Wait-Focus $other
+    $null = Wait-Until 'separate login opens the service list without prior log content' {
+        (Find-Element 'Filter systemd services') -and !(Find-Element $rangeButton $button) -and
+            !(Read-DisplayedHealthLog $window)
+    }
+    Write-Output 'Verified historical journal across sibling shells and isolation on a new login.'
 }
 
 function Test-LiveService {
@@ -1091,10 +1143,13 @@ try {
     [IO.File]::WriteAllText($profiles, $json)
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
     if ($InspectOnly -or $RankingOnly) { $arguments += @('--rows', '24') }
-    if ($FilesOnly -or $ServiceUnit) {
+    if ($FilesOnly -or $ServiceUnit -or $SharedJournal) {
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try {
-            if ($ServiceUnit) { Test-LiveService } else { Test-LiveFolderHistory }
+            if ($SharedJournal) {
+                . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
+                Test-SharedJournal
+            } elseif ($ServiceUnit) { Test-LiveService } else { Test-LiveFolderHistory }
         }
         finally { Close-FixtureApp $app }
         return

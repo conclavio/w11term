@@ -25,6 +25,7 @@ enum Content {
 struct SharedLog {
     selected: (LogSource, String),
     document: log::Document,
+    range: Option<LogRange>,
     failures: Vec<ComposeLogFailure>,
 }
 
@@ -48,6 +49,21 @@ impl Browser {
         let Some((source, _)) = &self.selected else {
             return false;
         };
+        if self.history.loaded.is_some() {
+            // Move only a completed, unchanged capture. A pending retry, edit
+            // or different filter still belongs to the shell that requested it.
+            if self.history.editing()
+                || self.history.requested != self.history.loaded
+                || self.error.is_some()
+                || source
+                    .journal_filter()
+                    .is_some_and(|filter| filter != &self.loaded_filter)
+            {
+                return false;
+            }
+        } else if !self.permits_follow() {
+            return false;
+        }
         if self.compose_projects.is_none() {
             return matches!(source, LogSource::Host(..) | LogSource::Target(..));
         }
@@ -161,15 +177,15 @@ impl Browser {
             Content::Activity(Box::new(self.docker_activity.take()?))
         } else {
             if !self.started
-                || !self.permits_follow()
                 || !self.can_share_log_selection()
-                || !self.log.as_mut()?.prepare_for_sibling()
+                || !self.log.as_mut()?.prepare_for_sibling(self.history.loaded)
             {
                 return None;
             }
             Content::Log(Box::new(SharedLog {
                 selected: self.selected.take()?,
                 document: self.log.take()?,
+                range: self.history.loaded,
                 failures: std::mem::take(&mut self.compose_log_failures),
             }))
         };
@@ -210,6 +226,8 @@ impl Browser {
             }
             Content::Log(log) => {
                 self.loaded_filter = log.selected.0.journal_filter().cloned().unwrap_or_default();
+                self.history.requested = log.range;
+                self.history.loaded = log.range;
                 self.selected = Some(log.selected);
                 self.log = Some(log.document);
                 self.compose_log_failures = log.failures;

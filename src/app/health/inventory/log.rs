@@ -474,8 +474,13 @@ impl Document {
         self.search.is_some() || self.results.request.is_some() || self.page_request.is_some()
     }
 
-    pub(super) fn prepare_for_sibling(&mut self) -> bool {
-        if self.snapshot.index().is_some() || self.reading_snapshot() {
+    pub(super) fn prepare_for_sibling(&mut self, range: Option<LogRange>) -> bool {
+        // Indexed captures keep their local file handle. Only the UI bindings
+        // change, and only once the last page or search worker has finished.
+        if self.reading_snapshot()
+            || (range.is_none() && self.snapshot.index().is_some())
+            || (range.is_some() && self.follow.is_some())
+        {
             return false;
         }
         self.visit = Arc::new(());

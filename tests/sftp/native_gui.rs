@@ -13164,7 +13164,10 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
-    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
         unreachable!()
     };
     let root = remote.path();
@@ -13195,14 +13198,17 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-log-history-ui.ps1", &ssh, state.path());
 
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
-    assert_eq!(shell.lines().count(), 1);
+    assert_eq!(shell.lines().count(), 3);
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace
         .lines()
         .map(|line| {
             let (channel, command) = line.split_once(' ').unwrap();
-            assert_ne!(channel, shell.trim());
+            // All range reads are on the first login. The final independent
+            // connection has its own channel numbering.
+            assert!(!shell.lines().take(2).any(|pty| channel == pty));
             command
         })
         .collect();

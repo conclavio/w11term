@@ -81,7 +81,7 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-History 'Docker containers'
     Click-History 'Logs for web'
@@ -131,10 +131,25 @@ try {
         (Find-Element "Match 3 of 3${dot}line 20003") -and
             (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
     }
+    $peer = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    Wait-Focus $peer
+    $null = Wait-Until 'the sibling keeps the last result on disk and its scope' {
+        $follow = Find-Element 'Follow log' $button
+        $follow -and !$follow.Current.IsEnabled -and (Find-Element "Match 3 of 3${dot}line 20003") -and
+            (Find-Element "Container logs${dot}historical range") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
     Click-History 'Previous match'
     $null = Wait-Until 'search can jump back to the earlier match' {
         (Find-Element "Match 2 of 3${dot}line 2") -and
             (Read-DisplayedHealthLog $window) -like '*historical docker stderr*'
+    }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'return keeps the new disk page without reloading the range' {
+        (Find-Element "Match 2 of 3${dot}line 2") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker stderr*' -and @(Read-LiveLogTrace $trace).Count -eq 1
     }
     Set-Field 'Find in container logs' 'historical docker stderr'
     Click-History 'Find'
@@ -273,6 +288,19 @@ try {
             (Find-Element "Match 1 of 1${dot}line 1") -and (Find-Element $other $button) -and
                 (Read-DisplayedHealthLog $window) -like '*preset journal result*'
         }
+    }
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    $null = Wait-Until 'a sibling can revisit the same service capture and exact bounds' {
+        (Find-Element "Match 1 of 1${dot}line 1") -and
+            (Find-Element "From $startLabel${dot}Before $endLabel") -and (Find-Element $other $button)
+    }
+    $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')
+    Wait-Focus $separate
+    $null = Wait-Until 'a separate login to the same account has no historical result' {
+        (Find-Element 'Journal for worker@demo.service' $button) -and
+            !(Find-Element $rangeButton $button) -and !(Read-DisplayedHealthLog $window)
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

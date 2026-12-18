@@ -152,6 +152,72 @@ mod tests {
     }
 
     #[test]
+    fn completed_history_moves_only_on_the_same_transport_and_retires_old_controls() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let second = Connection { pane: 2, ..first };
+        panel.select_live(first, "dev@host:22".into(), 12);
+        let mut browser = filtered_services(&mut panel.inventory_preferences);
+        let filter = JournalFilter {
+            boot: Some(
+                JournalBootId::from_kernel_id("9bad41f7-3825-4cc5-b7e9-28eba53a1615").unwrap(),
+            ),
+            severity: JournalSeverity::Warning,
+        };
+        browser.select_log(
+            LogSource::Host(HostJournal::System, filter.clone()),
+            "System journal".into(),
+        );
+        let range = LogRange::around_sample(chrono::Utc::now()).unwrap();
+        browser.history.requested = Some(range);
+        browser.history.loaded = Some(range);
+        browser.loaded_filter = filter.clone();
+        browser.started = true;
+        browser.log = Some(log::Document::new(log::Snapshot::new("warning")));
+        let stale = browser.log.as_ref().unwrap().visit();
+        panel.inventory = Some(browser);
+        panel.suspend_live();
+        panel.select_live(second, "dev@host:22".into(), 12);
+        let browser = panel.inventory.as_mut().unwrap();
+        assert_eq!(browser.loaded_filter, filter);
+        assert_eq!(browser.history.requested, Some(range));
+        assert_eq!(browser.history.loaded, Some(range));
+        assert!(!browser.log.as_ref().unwrap().matches_visit(&stale));
+        assert!(!browser.permits_follow());
+        assert!(browser.next_request().is_none());
+        panel.select_live(first, "dev@host:22".into(), 13);
+        let other = panel.inventory.as_ref().unwrap();
+        assert!(other.log.is_none());
+        assert!(other.history.loaded.is_none());
+    }
+
+    #[test]
+    fn unfinished_or_changed_captures_never_transfer_to_siblings() {
+        let mut browser = Browser::new(Kind::Systemd);
+        open_journal(&mut browser, HostJournal::System);
+        browser.started = true;
+        let range = LogRange::around_sample(chrono::Utc::now()).unwrap();
+        browser.history.loaded = Some(range);
+        browser.history.requested = range.previous_window();
+        browser.log = Some(log::Document::new(log::Snapshot::new("journal")));
+        assert!(browser.take_shared_view().is_none());
+        browser.history.requested = Some(range);
+        browser.error = Some("failed refresh".into());
+        assert!(browser.take_shared_view().is_none());
+        browser.error = None;
+        browser.history.update(history::Action::Open);
+        assert!(browser.take_shared_view().is_none());
+        browser.history.update(history::Action::Cancel);
+        browser.loaded_filter.severity = JournalSeverity::Error;
+        assert!(browser.take_shared_view().is_none());
+        browser.loaded_filter.severity = JournalSeverity::All;
+        assert!(browser.take_shared_view().is_some());
+    }
+
+    #[test]
     fn shared_target_logs_reload_the_list_on_back_and_exclude_pane_specific_views() {
         for (kind, target) in [
             (
