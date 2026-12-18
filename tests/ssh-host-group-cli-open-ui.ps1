@@ -1047,7 +1047,8 @@ try {
     }
     $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the history stores validated files and the before/after pair' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and
             [FixtureDialog]::SameFile($historyEvidence, $_.paths[0]) }) -and
             ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and
@@ -1063,7 +1064,8 @@ try {
         if ($trigger -and $trigger.Current.IsOffscreen) { Move-NativeControlIntoView $trigger $pinScroll }
     })
     $pinnedEntry = Wait-Until 'the bundle is pinned in the saved catalog' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         $catalog.entries | Where-Object { $_.pinned -and [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }
     }
     $listedPins = & $Cli list-saved-diagnostics --section pinned --kind deployment-comparison-bundle | ConvertFrom-Json
@@ -1445,7 +1447,8 @@ try {
         throw 'The deployment diagnostic control response must wait for the reader error'
     }
     $null = Wait-Until 'verify that the invalid ZIP was not remembered' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         !($catalog.entries | Where-Object { [FixtureDialog]::SameFile($invalidEarlier, $_.paths[0]) })
     }
     $null = Wait-Until 'close the invalid deployment evidence viewer after it appears' {

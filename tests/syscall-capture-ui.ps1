@@ -305,8 +305,9 @@ try {
     }
     $captureHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the report saved by the capture viewer enters history' {
-        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
-        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+        $catalog = Read-AtomicFixtureJson $captureHistory
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
             [FixtureDialog]::SameFile($_.paths[0], $destination) -and
             [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
@@ -340,8 +341,9 @@ try {
             (Find-Element "SHA-256 $($report.sha256)")
     }
     $null = Wait-Until 'verifying the report remembers it under the renamed trace' {
-        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
-        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+        $catalog = Read-AtomicFixtureJson $captureHistory
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
             [FixtureDialog]::SameFile($_.paths[0], $renamed) -and
             [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
@@ -359,7 +361,8 @@ try {
         (Find-TraceText 'Trace SHA-256 differs from the syscall capture report') -and
             (Test-VerifiedTraceReport $report.sha256)
     }
-    $entry = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries |
+    $catalog = Wait-Until 'recent diagnostics after the failed replacement' { Read-AtomicFixtureJson $captureHistory }
+    $entry = $catalog.entries |
         Where-Object { $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($_.paths[0], $renamed) } |
         Select-Object -First 1
     if (!$entry.capture_report -or ![FixtureDialog]::SameFile($entry.capture_report, $captureReport)) {

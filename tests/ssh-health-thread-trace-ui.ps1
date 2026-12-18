@@ -180,9 +180,10 @@ try {
     }
     $history = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'Recent links the thread trace to the automatic report beside it' {
-        if (![IO.File]::Exists($sidecar) -or ![IO.File]::Exists($history)) { return }
-        $entries = ([IO.File]::ReadAllText($history) | ConvertFrom-Json).entries
-        $entries | Where-Object { $_.kind -eq 'syscall-trace' -and $_.paths.Count -eq 1 -and $_.capture_report -and
+        if (![IO.File]::Exists($sidecar)) { return }
+        $catalog = Read-AtomicFixtureJson $history
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object { $_.kind -eq 'syscall-trace' -and $_.paths.Count -eq 1 -and $_.capture_report -and
             [FixtureDialog]::SameFile($_.paths[0], $destination) -and [FixtureDialog]::SameFile($_.capture_report, $sidecar) }
     }
     $checked = & $Cli verify-syscall-capture-report $destination $sidecar | ConvertFrom-Json

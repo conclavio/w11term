@@ -113,8 +113,8 @@ function Find-SamplingComparison {
 }
 
 function Find-RememberedReport([string]$ProfilePath, [string]$ReportPath) {
-    if (![IO.File]::Exists($historyPath)) { return }
-    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $history = Read-AtomicFixtureJson $historyPath
+    if (!$history) { return }
     $history.entries | Where-Object {
         $_.kind -eq 'cpu-profile' -and $_.capture_report -and
             [FixtureDialog]::SameFile($ProfilePath, $_.paths[0]) -and

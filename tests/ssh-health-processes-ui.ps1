@@ -403,14 +403,11 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
     $catalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'saving registers the process memory recording in Recent files' {
-        try {
-            $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
-            $catalog.entries | Where-Object {
-                $_.kind -ceq 'health-process-memory-history' -and
-                    $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
-            }
-        } catch [IO.IOException] {
-            # The background catalog writer may be replacing the file.
+        $catalog = Read-AtomicFixtureJson $catalogPath
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object {
+            $_.kind -ceq 'health-process-memory-history' -and
+                $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
         }
     }
     $summary = & $Cli summarize-ssh-process-memory-history $Path | ConvertFrom-Json
@@ -1582,16 +1579,13 @@ try {
     $waitForRecentHistory = {
         param([string]$Expected)
         $null = Wait-Until "one recent entry for $([IO.Path]::GetFileName($Expected)) at the top" {
-            try {
-                $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
-                $matching = @($catalog.entries | Where-Object {
-                    $_.kind -ceq 'health-process-memory-history' -and [FixtureDialog]::SameFile($Expected, $_.paths[0])
-                })
-                $recent = $catalog.entries | Where-Object { !$_.pinned } | Select-Object -First 1
-                $matching.Count -eq 1 -and $recent.paths[0] -ceq $matching[0].paths[0]
-            } catch [IO.IOException] {
-                # The catalog writer may be replacing the file.
-            }
+            $catalog = Read-AtomicFixtureJson $catalogPath
+            if (!$catalog) { return }
+            $matching = @($catalog.entries | Where-Object {
+                $_.kind -ceq 'health-process-memory-history' -and [FixtureDialog]::SameFile($Expected, $_.paths[0])
+            })
+            $recent = $catalog.entries | Where-Object { !$_.pinned } | Select-Object -First 1
+            $matching.Count -eq 1 -and $recent.paths[0] -ceq $matching[0].paths[0]
         }
     }
     & $waitForRecentHistory $recordedMemory

@@ -470,7 +470,8 @@ try {
     $null = Wait-Until 'forget removes the persisted entry and keeps the artifact' {
         if (Find-Element 'Reopen after recording.folded' $button) { return }
         $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
-        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $history = Read-AtomicFixtureJson $catalog
+        if (!$history) { return }
         ($history.entries.Count -eq 1) -and [IO.File]::Exists($after)
     }
 

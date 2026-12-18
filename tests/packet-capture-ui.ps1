@@ -261,7 +261,8 @@ function Select-CaptureReport([string]$Path, [string]$Suggested) {
 function Read-LinkedCaptureReport([string]$CapturePath, [string]$ReportPath, [string]$Fingerprint) {
     $null = Wait-Until "recent capture is associated with $ReportPath" {
         $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
-        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $history = Read-AtomicFixtureJson $catalog
+        if (!$history) { return }
         $entry = $history.entries | Where-Object {
             $_.kind -eq 'packet-capture' -and $_.paths.Count -eq 1 -and
                 [FixtureDialog]::SameFile($_.paths[0], $CapturePath)
@@ -721,7 +722,8 @@ try {
     Click 'Return to diagnostics overview'
     Invoke-ExcerptHistoryAction $pairLabel 'Pin'
     $null = Wait-Until 'both excerpts are pinned in a single ordered history entry' {
-        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $pairCatalogPath
+        if (!$catalog) { return }
         $entries = @($catalog.entries | Where-Object { $_.paths -contains $pairedBefore -or $_.paths -contains $pairedAfter })
         $entries.Count -eq 1 -and $entries[0].pinned -and $entries[0].kind -ceq 'packet-capture' -and
             $entries[0].paths.Count -eq 2 -and $entries[0].paths[0] -ceq $pairedBefore -and $entries[0].paths[1] -ceq $pairedAfter
@@ -1777,7 +1779,8 @@ try {
     $receivedBefore = Join-Path $receivedPair 'before.pcap'
     $receivedAfter = Join-Path $receivedPair 'after.pcapng'
     $null = Wait-Until 'the imported files enter history as a pair in order' {
-        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $pairCatalogPath
+        if (!$catalog) { return }
         $catalog.entries | Where-Object {
             $_.paths.Count -eq 2 -and
                 [FixtureDialog]::SameFile($receivedBefore, $_.paths[0]) -and
