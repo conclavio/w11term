@@ -1,16 +1,16 @@
 use super::{Row, state_code};
 use std::num::NonZeroU32;
 
-enum Limit {
-    Equal(u64),
-    Greater(u64),
-    Less(u64),
-    AtLeast(u64),
-    AtMost(u64),
+enum Limit<T = u64> {
+    Equal(T),
+    Greater(T),
+    Less(T),
+    AtLeast(T),
+    AtMost(T),
 }
 
-impl Limit {
-    fn parse(text: &str, units: fn(&str) -> Option<u64>) -> Option<Self> {
+impl<T: Ord + Copy> Limit<T> {
+    fn parse(text: &str, units: fn(&str) -> Option<T>) -> Option<Self> {
         Some(if let Some(v) = text.strip_prefix(">=") {
             Self::AtLeast(units(v)?)
         } else if let Some(v) = text.strip_prefix("<=") {
@@ -24,7 +24,7 @@ impl Limit {
         })
     }
 
-    fn matches(&self, actual: u64) -> bool {
+    fn matches(&self, actual: T) -> bool {
         match *self {
             Self::Equal(value) => actual == value,
             Self::Greater(value) => actual > value,
@@ -72,6 +72,14 @@ fn resident_bytes(value: &str) -> Option<u64> {
     decimal(number)?.checked_mul(scale)
 }
 
+fn signed_bytes(value: &str) -> Option<i128> {
+    if let Some(amount) = value.strip_prefix(['-', '−']) {
+        Some(-i128::from(resident_bytes(amount)?))
+    } else {
+        resident_bytes(value.strip_prefix('+').unwrap_or(value)).map(i128::from)
+    }
+}
+
 fn thread_count(value: &str) -> Option<u64> {
     decimal(value).filter(|n| u32::try_from(*n).is_ok())
 }
@@ -95,6 +103,7 @@ pub(super) struct ProcessFilter {
     state: Option<char>,
     cpu: Option<Limit>,
     rss: Option<Limit>,
+    rss_change: Option<Limit<i128>>,
     threads: Option<Limit>,
     age: Option<Limit>,
     words: Vec<String>,
@@ -147,6 +156,14 @@ impl ProcessFilter {
                     }
                     filter.rss = Some(Limit::parse(value, resident_bytes).ok_or(HELP)?);
                 }
+                Some((key, value)) if key.eq_ignore_ascii_case("rss-change") => {
+                    const HELP: &str =
+                        "Use one RSS change, such as rss-change:>=8MiB or rss-change:<=-1MiB.";
+                    if filter.rss_change.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.rss_change = Some(Limit::parse(value, signed_bytes).ok_or(HELP)?);
+                }
                 Some((key, value)) if key.eq_ignore_ascii_case("threads") => {
                     const HELP: &str = "Use one thread count, for example threads:>=8.";
                     if filter.threads.is_some() {
@@ -168,7 +185,11 @@ impl ProcessFilter {
         Ok(filter)
     }
 
-    pub(super) fn matches(&self, row: &Row) -> bool {
+    pub(super) fn includes_rss_change(&self) -> bool {
+        self.rss_change.is_some()
+    }
+
+    pub(super) fn matches(&self, row: &Row, change: Option<i128>) -> bool {
         self.pid.is_none_or(|pid| row.pid == pid)
             && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
             && self.state.is_none_or(|code| row.state == Some(code))
@@ -180,6 +201,10 @@ impl ProcessFilter {
                 .rss
                 .as_ref()
                 .is_none_or(|limit| limit.matches(row.resident))
+            && self
+                .rss_change
+                .as_ref()
+                .is_none_or(|limit| change.is_some_and(|n| limit.matches(n)))
             && self
                 .threads
                 .as_ref()

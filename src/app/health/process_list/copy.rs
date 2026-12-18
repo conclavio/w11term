@@ -36,16 +36,22 @@ impl Browser {
         });
     }
 
-    fn table_text(&self, timestamp: &str) -> Result<String, &'static str> {
+    pub(super) fn table_text(&self, timestamp: &str) -> Result<String, &'static str> {
         if self.visible_count() == 0 || self.status.is_some() {
             return Err("No process rows to copy");
         }
         let mut text = String::from(
             "Sampled at\tScan\tPID\tPPID\tName\tState\tCPU %\tRSS bytes\tThreads\tAge s",
         );
+        if self.metrics.rss_change {
+            text.push_str("\tRSS change bytes\tBaseline\tInterval s");
+        }
         match self.order {
-            Order::RssChange => text.push_str("\tRSS change bytes\tBaseline\tInterval s"),
-            Order::Storage => text.push_str("\tRead B/s\tWrite B/s\tInterval s"),
+            Order::Storage => text.push_str(if self.metrics.rss_change {
+                "\tRead B/s\tWrite B/s\tI/O interval s"
+            } else {
+                "\tRead B/s\tWrite B/s\tInterval s"
+            }),
             Order::MajorFaults => text.push_str("\tMajor faults/s"),
             _ => {}
         }
@@ -72,13 +78,13 @@ impl Browser {
                 field(row.threads),
                 field(row.age_seconds),
             ];
+            if self.metrics.rss_change {
+                cells.push(field(self.memory.change(index, row)));
+                let (source, elapsed) = self.memory.baseline();
+                cells.push(source.into());
+                cells.push(field(elapsed.map(|d| d.as_secs_f64())));
+            }
             match self.order {
-                Order::RssChange => {
-                    cells.push(field(self.memory.change(index, row)));
-                    let (source, elapsed) = self.memory.baseline();
-                    cells.push(source.into());
-                    cells.push(field(elapsed.map(|d| d.as_secs_f64())));
-                }
                 Order::Storage => {
                     cells.push(field(row.storage.map(|rates| rates.read)));
                     cells.push(field(row.storage.map(|rates| rates.write)));

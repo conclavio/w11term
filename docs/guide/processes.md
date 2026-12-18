@@ -26,6 +26,7 @@ Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8
 | --- | --- | --- |
 | CPU usage | `cpu:>100%` | More than one logical CPU over the sample interval. Percentages accept one decimal place. The percent sign is optional. |
 | Resident memory | `rss:>=2GiB` | At least 2 GiB resident. Use whole bytes or a whole number with KB through TB or KiB through TiB. |
+| RSS change | `rss-change:>=8MiB` | Resident memory grew by at least 8 MiB. Use `rss-change:<=-8MiB` for a drop or `rss-change:0` for no change. |
 | Threads | `threads:>=32` | At least 32 threads, including idle workers. |
 | Age | `age:<5m` | Started less than five minutes ago. Use whole seconds (`s`), minutes (`m`), hours (`h`) or days (`d`). |
 
@@ -51,7 +52,9 @@ When you open a process from **Processes**, a CPU or memory ranking, or a [syste
 
 To find which process is gaining memory, open **Processes** and choose **RSS change**. The largest increases appear first, followed by unchanged processes and decreases. Each row still shows its current resident size. The comparison uses the previous reading and shows the elapsed time. If the gap exceeds 30 seconds, wait for another sample.
 
-Choose **Pin current RSS baseline** before reproducing a problem. Each update compares against that sample until you clear the pin, change sort order or leave the list. You can filter and expand the tree while the baseline is pinned. **Clear RSS baseline** returns to comparing consecutive readings.
+To catch gradual growth in one worker, enter `pid:42 rss-change:>=8MiB`, choose **Pin current RSS baseline**, then **Pause on next process match**. The list will pause when that worker has grown by at least 8 MiB since the pin. Without a pin it measures the change between consecutive readings. A missing baseline or a reused PID cannot match, even at zero.
+
+The change, baseline and interval stay visible and copy with the table under any sort order while the filter is active. Editing the filter preserves the pin. Changing the sort without an RSS change filter or leaving the list releases it. **Clear RSS baseline** returns to comparing consecutive readings. Changing the baseline cancels a pending RSS change watch.
 
 Only the same PID with the same start time counts as a match. New processes, reused PIDs and processes missing from the earlier scan sort last with **RSS change unavailable**. The count above the list covers the full sample. Partial scans may miss processes. A rise in RSS can include shared pages. Open a growing process to inspect its memory breakdown.
 

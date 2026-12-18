@@ -13,7 +13,17 @@ pub(super) struct Memory {
 }
 
 impl Memory {
+    pub(super) fn pinned(&self) -> bool {
+        self.pinned.is_some()
+    }
+
+    fn invalidate(&mut self) {
+        self.before.clear();
+        self.interval = None;
+    }
+
     pub(super) fn observe(&mut self, reading: Option<&Reading>) {
+        self.invalidate();
         self.current = reading.map(|r| r.snapshot.clone());
         self.previous = reading.and_then(|r| r.previous_snapshot.clone());
         if let (Some(current), Some(pin)) = (&self.current, &self.pinned)
@@ -32,14 +42,18 @@ impl Memory {
         {
             return;
         }
+        self.invalidate();
         self.pinned = anchor;
     }
 
-    pub(super) fn measure(&mut self, rows: &[Row], order: Order) {
-        self.before.clear();
-        self.interval = None;
-        if order != Order::RssChange {
+    pub(super) fn measure(&mut self, rows: &[Row], enabled: bool) {
+        if !enabled {
+            self.invalidate();
             self.pinned = None;
+            return;
+        }
+        // Edits and tree changes share the same sample and baseline.
+        if self.interval.is_some() {
             return;
         }
         let (Some(now), Some(base)) = (
@@ -151,6 +165,75 @@ pub(super) fn label(before: Option<u64>, current: u64) -> String {
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn signed_change_filters_use_the_same_baseline_for_matching_and_copying() {
+        let mut browser = Browser {
+            rows: [
+                row(1, "worker", u64::MAX, None),
+                row(2, "worker", 0, None),
+                row(3, "steady", 90, None),
+                row(4, "new", 0, None),
+                row(5, "worker", 1024, None),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.memory.before = vec![Some(0), Some(u64::MAX), Some(90), None, Some(0)];
+        browser.memory.interval = Some(Duration::from_secs(5));
+        browser.filter("worker rss-change:>=+1KiB".into());
+        assert_eq!(browser.matches, [0, 4]);
+        assert!(browser.metrics.rss_change);
+        browser.order(Order::Storage);
+        let table = browser.table_text("now").unwrap();
+        let header = table.lines().next().unwrap();
+        assert!(header.contains(
+            "RSS change bytes\tBaseline\tInterval s\tRead B/s\tWrite B/s\tI/O interval s"
+        ));
+        assert!(table.contains("\t1024\tPrevious\t5\t"));
+        browser.filter("RSS-CHANGE:<=−1KB".into());
+        assert_eq!(browser.matches, [1]);
+        browser.filter(format!("rss-change:-{}", u64::MAX));
+        assert_eq!(browser.matches, [1]);
+        browser.filter("rss-change:0".into());
+        assert_eq!(browser.matches, [2]);
+        browser.filter("pid:4 rss-change:<=0".into());
+        assert!(browser.matches.is_empty());
+        browser.filter("rss-change:<0".into());
+        browser.watch_match("rss-change:<0", true);
+        browser.edit(
+            Action::MemoryBaseline(browser.visit.clone(), None),
+            &mut Preferences::default(),
+        );
+        assert!(!browser.hold_match());
+        assert!(browser.watch.note().is_none());
+    }
+
+    #[test]
+    fn invalid_change_terms_cannot_arm_a_watch_or_turn_into_name_searches() {
+        let mut browser = Browser::default();
+        for query in [
+            "rss-change:",
+            "rss-change:>-",
+            "rss-change:--1",
+            "rss-change:+-1",
+            "rss-change:>=1.5MiB",
+            "rss-change:<=1MiB/s",
+            "rss-change:18446744073709551616",
+            "rss-change:-18446744073709551615KB",
+            "rss-change:0 rss-change:1",
+        ] {
+            browser.filter(query.into());
+            assert!(
+                browser
+                    .filter_note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("rss-change:")),
+                "{query}"
+            );
+            assert!(!browser.can_watch());
+        }
+    }
 
     #[test]
     fn rss_sort_ranks_positive_zero_negative_then_unavailable_after_filtering() {

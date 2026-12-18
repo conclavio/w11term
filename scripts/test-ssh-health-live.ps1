@@ -82,6 +82,19 @@ function Invoke-HealthButton([string]$Name) {
     })
 }
 
+function Set-WorkerFilter([string]$Query, [bool]$Expected) {
+    $null = Wait-Until "the process list to apply '$Query'" {
+        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($entry.Current.Value -cne $Query) {
+            $entry.SetValue($Query)
+            return
+        }
+        [bool](Find-Element "Inspect PID $worker" $button) -eq $Expected
+    } 25
+}
+
 function Test-LiveMemory {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'measurement').id
@@ -90,16 +103,7 @@ function Test-LiveMemory {
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Invoke-HealthButton 'Processes'
-    $null = Wait-Until 'the test PID in SSH Health' {
-        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
-        if (!$field) { return }
-        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        if ($entry.Current.Value -ne $worker) {
-            $entry.SetValue($worker)
-            return
-        }
-        Find-Element "Inspect PID $worker" $button
-    } 25
+    Set-WorkerFilter $worker $true
     Select-NativeComboItem 'Process order' 'Newest first' -Close
     Wait-ProcessLabel 'the age of the worker' "^Age for PID $worker .*Age [0-9]"
     Invoke-HealthButton 'Pause SSH Health sampling'
@@ -108,29 +112,35 @@ function Test-LiveMemory {
     foreach ($step in 1, 2) {
         Invoke-HealthButton 'Pin current RSS baseline'
         $null = Wait-Until 'the RSS pin to take effect' { Find-Element 'Clear RSS baseline' $button }
+        if ($step -eq 1) {
+            Set-WorkerFilter "pid:$worker rss-change:>=6MiB" $false
+            Invoke-HealthButton 'Resume SSH Health sampling'
+            Invoke-HealthButton 'Pause on next process match'
+            $null = Wait-Until 'the RSS growth watch to start' { Find-Element 'Cancel process match watch' $button }
+        } else {
+            Set-WorkerFilter "pid:$worker rss-change:<=-6MiB" $false
+        }
         $child.StandardInput.WriteLine("$step")
         if ((Read-WorkerLine) -ne "$step") { throw "Unexpected response to worker step $step." }
-        Invoke-HealthButton 'Refresh processes'
+        if ($step -eq 1) {
+            $null = Wait-Until 'RSS growth to pause on the worker' {
+                (Find-Element 'Paused on 1 matching process') -and (Find-Element 'Resume SSH Health sampling' $button)
+            } 25
+        } else {
+            Invoke-HealthButton 'Refresh processes'
+        }
         # Allow small differences in interpreter overhead and RSS accounting.
         $sign = if ($step -eq 1) { '\+' } else { [char]0x2212 }
         Wait-ProcessLabel "signed RSS change after step $step" "^RSS change for PID $worker .*RSS $sign[78]\.\d MiB$"
         Invoke-HealthButton 'Clear RSS baseline'
+        $null = Wait-Until 'the RSS pin to clear' { Find-Element 'Pin current RSS baseline' $button }
+        Set-WorkerFilter $worker $true
     }
     Invoke-HealthButton 'Resume SSH Health sampling'
     $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }
     Select-NativeComboItem 'Process order' 'Threads' -Close
     Wait-ProcessLabel 'the single-threaded worker' "^Threads for PID $worker .*1 thread$"
-    $query = "pid:$worker threads:>=2"
-    $null = Wait-Until 'the worker below the thread threshold' {
-        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
-        if (!$field) { return }
-        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        if ($entry.Current.Value -cne $query) {
-            $entry.SetValue($query)
-            return
-        }
-        !(Find-Element "Inspect PID $worker" $button) -and (Find-Element 'Pause on next process match' $button)
-    }
+    Set-WorkerFilter "pid:$worker threads:>=2" $false
     Invoke-HealthButton 'Pause on next process match'
     $null = Wait-Until 'the PID and thread threshold watch to start' {
         Find-Element 'Cancel process match watch' $button
@@ -143,7 +153,7 @@ function Test-LiveMemory {
             (Find-Element "Inspect PID $worker" $button)
     } 25
     Wait-ProcessLabel 'the second thread on the held sample' "^Threads for PID $worker .*2 threads$"
-    Write-Output 'Verified process age, paused refresh, pinned RSS growth and release, and automatic pause on the second thread of a live Linux PID.'
+    Write-Output 'Verified process age, automatic pause on pinned RSS growth, filtered RSS release on refresh, and automatic pause on the second thread of a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

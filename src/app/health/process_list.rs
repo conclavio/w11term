@@ -64,6 +64,7 @@ pub enum Action {
 struct Metrics {
     order: Order,
     previous_rss: Option<u64>,
+    rss_change: bool,
     threads: bool,
     age: bool,
 }
@@ -270,10 +271,6 @@ impl Row {
             View::empty()
         };
         let mut extra = match metrics.order {
-            Order::RssChange => Some((
-                "RSS change",
-                resident::label(metrics.previous_rss, self.resident),
-            )),
             Order::Storage => Some((
                 "Storage I/O",
                 self.storage.map_or_else(
@@ -304,6 +301,12 @@ impl Row {
                 extra = Some((label, value));
             }
         };
+        if metrics.rss_change {
+            append(
+                "RSS change",
+                resident::label(metrics.previous_rss, self.resident),
+            );
+        }
         if metrics.age {
             append(
                 "Age",
@@ -544,10 +547,10 @@ impl Browser {
                 prefs.order = order;
             }
             Action::MemoryBaseline(visit, anchor)
-                if self.order == Order::RssChange && Arc::ptr_eq(&visit, &self.visit) =>
+                if self.metrics.rss_change && Arc::ptr_eq(&visit, &self.visit) =>
             {
+                self.cancel_change_watch();
                 self.memory.set_baseline(anchor);
-                self.memory.measure(&self.rows, self.order);
                 self.page = 0;
                 self.update_matches();
             }
@@ -581,7 +584,11 @@ impl Browser {
         {
             return;
         }
+        let was_pinned = self.memory.pinned();
         self.memory.observe(reading);
+        if was_pinned && !self.memory.pinned() {
+            self.cancel_change_watch();
+        }
         self.status = match reading.map(|reading| &reading.snapshot.processes) {
             Some(Processes::Unavailable) => Some("Process readings are unavailable"),
             Some(Processes::Sample(_)) => None,
@@ -596,8 +603,13 @@ impl Browser {
             self.partial = false;
             self.storage = None;
         }
-        self.memory.measure(&self.rows, self.order);
         self.update_matches();
+    }
+
+    fn cancel_change_watch(&mut self) {
+        if ProcessFilter::parse(&self.query).is_ok_and(|filter| filter.includes_rss_change()) {
+            self.clear_watch();
+        }
     }
 
     pub(super) fn filter(&mut self, query: String) {
@@ -612,7 +624,6 @@ impl Browser {
     pub(super) fn order(&mut self, order: Order) {
         if self.order != order {
             self.order = order;
-            self.memory.measure(&self.rows, self.order);
             self.page = 0;
             self.update_matches();
         }
@@ -696,11 +707,18 @@ impl Browser {
         self.metrics = Metrics {
             order: self.order,
             previous_rss: None,
+            // Keep a pin when the user is midway through editing a threshold.
+            rss_change: self.order == Order::RssChange
+                || filter
+                    .as_ref()
+                    .is_ok_and(ProcessFilter::includes_rss_change)
+                || (self.memory.pinned() && self.metrics.order == self.order),
             threads: self.order == Order::Threads
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_threads),
             age: matches!(self.order, Order::Newest | Order::Oldest)
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
         };
+        self.memory.measure(&self.rows, self.metrics.rss_change);
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
             Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
@@ -709,7 +727,13 @@ impl Browser {
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| filter.as_ref().ok()?.matches(row).then_some(index))
+            .filter_map(|(index, row)| {
+                filter
+                    .as_ref()
+                    .ok()?
+                    .matches(row, self.memory.change(index, row))
+                    .then_some(index)
+            })
             .collect();
         let mut ordered: Vec<_> = if self.tree.enabled {
             (0..self.rows.len()).collect()
@@ -778,7 +802,7 @@ impl Browser {
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Use an exact PID or combine filters. Try pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25% or rss:>512MiB. State codes are case sensitive.",
+                        "Use an exact PID or combine filters. Try pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or rss-change:>=8MiB. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -844,7 +868,7 @@ impl Browser {
         if let Some(note) = &self.copy_note {
             body.push(KeyedView::new("copy-note", caption(note)));
         }
-        if self.order == Order::RssChange {
+        if self.metrics.rss_change {
             body.push(KeyedView::new(
                 "rss-baseline",
                 self.memory.view(&self.visit, ctx),

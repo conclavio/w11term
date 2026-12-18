@@ -159,6 +159,33 @@ try {
             $rows[0].Baseline -ceq 'Pinned' -and $rows[0].'Interval s' -ceq '5' -and
             $rows[0].'Sampled at' -match '[+-][0-9]{2}:[0-9]{2}$'
     }
+    function Set-ProcessQuery([string]$Query) {
+        $null = Wait-Until "set process filter '$Query'" {
+            $field = Find-Element 'Filter processes' $edit
+            if (!$field) { return }
+            $entry = $field.GetCurrentPattern($value)
+            if ($entry.Current.Value -cne $Query) {
+                $entry.SetValue($Query)
+                return
+            }
+            $true
+        }
+    }
+    Set-ProcessQuery 'rss-change:>=1MiB'
+    $null = Wait-Until 'only the growing process matches' {
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 42')
+    }
+    Select-NativeComboItem 'Process order' 'Name' -Close
+    Set-ProcessQuery 'rss-change:<=-1MiB'
+    $null = Wait-Until 'sorting by name retains the pin and the signed change' {
+        (Find-Element '1 of 3 processes') -and (Find-Element 'Clear RSS baseline' $button) -and
+            (Find-Element "RSS change for PID 142${dot}RSS ${minus}1.0 MiB")
+    }
+    Set-ProcessQuery 'rss-change:0'
+    $null = Wait-Until 'a reused PID never counts as unchanged' { Find-Element '0 of 3 processes' }
+    Select-NativeComboItem 'Process order' 'RSS change' -Close
+    Set-ProcessQuery ''
+    $null = Wait-Until 'clear the change filter' { Find-Element '3 of 3 processes' }
     Invoke-Button (Find-Element 'Clear RSS baseline' $button)
     $null = Wait-Until 'return to rolling RSS comparisons' {
         Find-Element 'Pin current RSS baseline' $button
@@ -172,14 +199,8 @@ try {
         ((Get-ProcessProbeCount) -ge ($initialCount + 2)) -and
             (Find-Element 'Pause SSH Health sampling' $button)
     }
+    Set-ProcessQuery 'pid:222 state:Z'
     $null = Wait-Until 'filter for a state that is currently absent' {
-        $field = Find-Element 'Filter processes' $edit
-        if (!$field) { return }
-        $entry = $field.GetCurrentPattern($value)
-        if ($entry.Current.Value -cne 'pid:222 state:Z') {
-            $entry.SetValue('pid:222 state:Z')
-            return
-        }
         (Find-Element '0 of 3 processes') -and
             (Find-Element 'Pause on next process match' $button)
     }
