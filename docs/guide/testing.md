@@ -109,6 +109,8 @@ The test opens a split at the folder containing the `/etc/services` argument and
 
 Use `-ServiceUnit worker.service -ServiceJournal Recent` on a unit without an invocation ID. Use `-ServiceJournal Invocation` on one with an ID. The check opens the expected journal, verifies its scope and returns to the inspected service without printing the log.
 
+Choose `-ServiceJournal Start` or `-ServiceJournal Exit` for a unit with the corresponding timestamp. The live check derives the expected five-minute window from the displayed time, verifies the service journal bounds, then checks the original inspection after **Back**.
+
 Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service whose configured working directory is accessible to your SSH login. Add `-ServiceUser worker` to check an explicit service account. This checks the service filter, the directory listing, `$PWD` in a new split and both Back steps. It skips the Python worker and leaves the service unchanged.
 
 On an active service, add `-ServiceResources` to verify peak memory and usage against effective memory and task limits. Use a host that reports `MemoryPeak`, `EffectiveMemoryMax` and `EffectiveTasksMax` as finite values.

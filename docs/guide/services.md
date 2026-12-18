@@ -45,6 +45,8 @@ Once the main process loads, you can switch shells on that SSH connection while 
 
 Choose **Journal for this invocation** to see entries from the selected service run. Follow, refresh, and time-range queries keep the displayed invocation ID, even if the service starts again. Saved snapshots include the unit and invocation ID. **Back to service details** restores the inspection you opened it from.
 
+Use the clock beside **Recent service runs** to open **Logs around service events**. Choose a service, system or kernel journal around the last start or exit. Each choice opens a five-minute window centered on the recorded time, shown in the Windows client’s time zone. For an out-of-memory kill, try **Kernel journal around last exit**. System and kernel logs include other activity on the host. The service option includes all runs of that unit within the window. **Back** returns to the same inspection.
+
 When there’s no invocation ID, choose **Recent service journal** from an inspection opened from the service list or a process. This reads up to 200 entries for the unit across runs, so check the timestamps before attributing a message to a failure. If you entered details from the journal, **Back** returns to the existing log.
 
 Use `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover recent invocation IDs without opening SSH Health. Pass a returned ID and connection generation to `ssh-health-log` to capture that run. [Service run discovery](../control/services.md#list-systemd-service-runs)

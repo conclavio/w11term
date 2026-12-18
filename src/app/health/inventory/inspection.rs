@@ -305,7 +305,7 @@ impl Inspection {
         }
     }
 
-    fn current_service(&self) -> Option<&ServiceDetails> {
+    pub(super) fn current_service(&self) -> Option<&ServiceDetails> {
         if self.requested || self.error.is_some() || !self.showing_details() {
             return None;
         }
@@ -1039,21 +1039,27 @@ impl Inspection {
                 let journal = self
                     .current_service()
                     .and_then(|details| details.invocation_id.as_ref())
-                    .map(|id| ServiceJournal::Invocation(id.clone()))
+                    .map(|id| {
+                        (
+                            "Journal for this invocation",
+                            ServiceJournal::Invocation(id.clone()),
+                        )
+                    })
                     .or_else(|| {
                         let unit = self.recent_journal_unit()?;
                         app.health
                             .inventory
                             .as_ref()?
                             .offers_recent_journal()
-                            .then(|| ServiceJournal::Recent(unit.clone()))
+                            .then(|| {
+                                (
+                                    "Recent service journal",
+                                    ServiceJournal::Recent(unit.clone()),
+                                )
+                            })
                     });
-                if let Some(journal) = journal {
+                if let Some((label, journal)) = journal {
                     let visit = self.visit.clone();
-                    let label = match journal {
-                        ServiceJournal::Invocation(_) => "Journal for this invocation",
-                        ServiceJournal::Recent(_) => "Recent service journal",
-                    };
                     fields.push(KeyedView::new(
                         "service-journal",
                         Button::new()
@@ -1066,20 +1072,23 @@ impl Inspection {
                             .content(label),
                     ));
                 }
-                if self.current_service().is_some() {
+                if let Some(current) = self.current_service() {
                     let visit = self.visit.clone();
+                    let runs = Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .is_enabled(pending.is_none())
+                        .on_click(
+                            ctx.callback(move |_| message(Action::OpenServiceRuns(visit.clone()))),
+                        )
+                        .content("Recent service runs");
+                    let logs =
+                        service_events::menu(current, &self.visit, pending.is_none(), ctx.sender());
                     fields.push(KeyedView::new(
                         "service-runs",
-                        Button::new()
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .is_enabled(pending.is_none())
-                            .on_click(
-                                ctx.callback(move |_| {
-                                    message(Action::OpenServiceRuns(visit.clone()))
-                                }),
-                            )
-                            .content("Recent service runs"),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
+                            .children((runs, logs)),
                     ));
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

@@ -8,6 +8,29 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $canonical = "Canonical unit $([char]0xb7) worker@canonical.service"
 
+function Test-ServiceEvent([string]$Scope, [string]$Event, [string]$At, [string]$Marker) {
+    $trigger = 'Logs around service events'
+    $seek = @{ scroll = $null }
+    $reveal = { Move-NativeControlIntoView (Find-Element $trigger $button) $seek -HalfPage }
+    Invoke-Button (Get-NativeMenuAction $trigger "$Scope around last $Event" -Reveal $reveal -VisibleItem)
+    $time = [DateTimeOffset]::Parse($At)
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $from = $time.AddSeconds(-150).ToLocalTime().ToString($format, $culture)
+    $rangeEnd = $time.AddSeconds(150).ToLocalTime().ToString($format, $culture)
+    $null = Wait-Until "$Scope matches the recorded $Event in the Windows time zone" {
+        $log = Find-Element $Scope
+        $log -and (Find-Element "From $from $([char]0xb7) Before $rangeEnd") -and
+            (Find-Element 'Back to service details' $button) -and !(Find-Element 'Inspect service' $button) -and
+            $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'the original failed dependency returns' {
+        (Find-Element 'Fixture cache service') -and (Find-Element $trigger $button) -and
+            (Find-Element 'Back to dependencies' $button)
+    }
+}
+
 function Wait-Dependency {
     $null = Wait-Until 'the original dependency filter and the related service' {
         $field = Find-Element 'Filter service dependencies' $edit
@@ -68,6 +91,9 @@ try {
             $usage.Contains("Tasks unit max${dot}10")
     }
     if (Find-Element 'Journal for this invocation' $button) { throw 'No invocation was reported' }
+    Test-ServiceEvent 'Service journal' 'start' '2026-01-01T00:05:00Z' 'cache: started'
+    Test-ServiceEvent 'Kernel journal' 'exit' '2026-07-01T00:05:00Z' 'kernel: memory pressure'
+    Test-ServiceEvent 'System journal' 'exit' '2026-07-01T00:05:00Z' 'systemd: stopped cache'
     Click 'Recent service journal'
     $null = Wait-Until 'recent entries for the selected dependency without a recursive inspector' {
         $log = Find-Element 'Service journal'
@@ -108,6 +134,7 @@ try {
         $runtime -and $runtime.Contains('start-limit-hit') -and $runtime.Contains('earlier journal entries') -and
             $runtime.Contains('StartLimitBurst') -and !$runtime.Contains('200/CHDIR')
     }
+    if (Find-Element 'Logs around service events' $button) { throw 'Stale service event after refresh' }
     [IO.File]::WriteAllText($path, $identity + "ActiveState=inactive`nResult=success`n")
     Click 'Refresh service details'
     $null = Wait-Until 'a clean exit clears the previous hint' {

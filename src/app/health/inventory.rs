@@ -47,6 +47,7 @@ mod inspection;
 mod log;
 mod service_dependencies;
 mod service_details;
+mod service_events;
 mod service_runs;
 mod shared;
 mod timers;
@@ -836,6 +837,7 @@ impl LogSource {
 pub enum ServiceJournal {
     Invocation(InvocationId),
     Recent(ServiceUnit),
+    Event(service_events::Selection),
 }
 
 pub enum Action {
@@ -2200,7 +2202,8 @@ impl Browser {
         self.return_browser
             .as_ref()
             .and_then(|parent| parent.inspection.as_ref())
-            .and_then(inspection::Inspection::recent_journal_unit)
+            .and_then(inspection::Inspection::current_service)
+            .map(|details| &details.unit)
             == Some(unit)
     }
 
@@ -4624,7 +4627,7 @@ impl TerminalApp {
         };
         // Recheck the exact scope at click time. A stale invocation action
         // must never broaden its query to all service runs.
-        let (source, name) = match journal {
+        let (source, name, start_range) = match journal {
             ServiceJournal::Invocation(id) => {
                 let Some(unit) = inspection.invocation_unit(&id) else {
                     return;
@@ -4632,6 +4635,7 @@ impl TerminalApp {
                 (
                     LogSource::Invocation(unit.clone(), id, JournalFilter::default()),
                     unit.name().to_owned(),
+                    None,
                 )
             }
             ServiceJournal::Recent(unit) => {
@@ -4644,7 +4648,17 @@ impl TerminalApp {
                 (
                     LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
                     name,
+                    None,
                 )
+            }
+            ServiceJournal::Event(choice) => {
+                let Some((source, name, range)) = inspection
+                    .current_service()
+                    .and_then(|details| choice.resolve(details))
+                else {
+                    return;
+                };
+                (source, name, Some(range))
             }
         };
         let mut parent = self
@@ -4668,6 +4682,7 @@ impl TerminalApp {
             return_browser: Some(Box::new(parent)),
             direct: true,
             return_label,
+            start_range,
             ..Browser::new(Kind::Systemd)
         };
         browser.select_log(source, name);

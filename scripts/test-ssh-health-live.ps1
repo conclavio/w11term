@@ -28,8 +28,8 @@ This mode does not launch a worker or change the service.
 .PARAMETER ServiceDirectory
 The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
 .PARAMETER ServiceJournal
-Check the Recent service journal without an invocation ID or the Invocation
-journal when an ID is available. The test does not print the log.
+Check Recent or Invocation, or check the five-minute service journal at
+Start or Exit using the reported timestamp. The test does not print the log.
 .PARAMETER ServiceUser
 Optionally check the configured User for the selected systemd service.
 .PARAMETER ServiceResources
@@ -60,7 +60,7 @@ param(
     [switch]$RankingOnly,
     [switch]$KeepSampling,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
-    [ValidateSet('Recent','Invocation')][string]$ServiceJournal,
+    [ValidateSet('Recent','Invocation','Start','Exit')][string]$ServiceJournal,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
     [switch]$ServiceResources,
@@ -200,6 +200,38 @@ function Set-WorkerFilter([string]$Query, [bool]$Expected) {
 }
 
 function Test-LiveServiceJournal {
+    if ($ServiceJournal -in 'Start','Exit') {
+        $field = if ($ServiceJournal -eq 'Start') { 'Last started' } else { 'Last exited' }
+        $dot = " $([char]0xb7) "
+        $stamp = Wait-Until "the service reports $field" {
+            $prefix = "$field$dot"
+            foreach ($line in ((Get-ServiceDetails 'runtime') -split '\r?\n')) {
+                if ($line -and $line.StartsWith($prefix)) { return $line.Substring($prefix.Length) }
+            }
+        } 25
+        $format = 'yyyy-MM-dd HH:mm:ss zzz'
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $time = [DateTimeOffset]::ParseExact($stamp, $format, $culture)
+        $from = $time.AddSeconds(-150).ToLocalTime().ToString($format, $culture)
+        $rangeEnd = $time.AddSeconds(150).ToLocalTime().ToString($format, $culture)
+        $trigger = 'Logs around service events'
+        $seek = @{ scroll = $null }
+        $reveal = { Move-NativeControlIntoView (Find-Element $trigger $button) $seek -HalfPage }
+        $choice = 'Service journal around last ' + $ServiceJournal.ToLowerInvariant()
+        Invoke-Button (Get-NativeMenuAction $trigger $choice -Reveal $reveal -VisibleItem)
+        $null = Wait-Until 'the exact local range and selected service journal' {
+            (Find-Element "From $from${dot}Before $rangeEnd") -and (Find-Element 'Back to service details' $button) -and
+                !(Find-Element 'Inspect service' $button) -and ((Find-Element 'Service journal') -or
+                    (Find-Element 'No journal entries available for this service'))
+        } 40
+        Invoke-HealthButton 'Go back in active view'
+        $null = Wait-Until 'Back restores the original service event' {
+            $runtime = Get-ServiceDetails 'runtime'
+            $runtime -and $runtime.Contains("$field$dot$stamp") -and (Find-Element $ServiceUnit)
+        }
+        Write-Output "Verified $ServiceJournal journal scope and return to service details."
+        return
+    }
     $recent = 'Recent service journal'
     $specific = 'Journal for this invocation'
     $scoped = $ServiceJournal -eq 'Invocation'

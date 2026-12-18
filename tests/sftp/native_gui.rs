@@ -825,6 +825,8 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
         concat!(
             "Id=cache.service\nLoadState=loaded\nActiveState=failed\nMainPID=0\nDescription=Fixture cache service\n",
             "Result=exit-code\nExecMainCode=1\nExecMainStatus=200\n",
+            "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
+            "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
             "User=cache\nGroup=workers\nDynamicUser=yes\n",
             "MemoryCurrent=67108864\nMemoryPeak=104857600\nMemoryMax=268435456\nEffectiveMemoryMax=134217728\n",
             "MemoryHigh=100663296\nMemorySwapCurrent=0\nMemorySwapMax=0\n",
@@ -834,6 +836,28 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     ).unwrap();
     let working = root.join("opt/cache service");
     fs::write(root.join("timer-service-journal"), "Earlier cache run\n").unwrap();
+    let windows = [
+        "--since=@1767225750 --until=@1767226049.999999 --unit='cache.service'",
+        "--since=@1782864150 --until=@1782864449.999999 --system -- _TRANSPORT=kernel",
+        "--since=@1782864150 --until=@1782864449.999999 --system",
+    ];
+    fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(root.join("log-history-trace"), "").unwrap();
+    fs::write(root.join("log-history-journal-windows"), windows.join("\n")).unwrap();
+    for (index, event) in [
+        "2026-01-01T00:05:00+0000 cache: started\n",
+        "2026-07-01T00:04:59+0000 kernel: memory pressure\n",
+        "2026-07-01T00:05:01+0000 systemd: stopped cache\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(
+            root.join(format!("log-history-journal-window-{index}")),
+            event,
+        )
+        .unwrap();
+    }
     fs::create_dir_all(&working).unwrap();
     fs::write(working.join("cache.conf"), "cache configuration").unwrap();
     let exec = root.join("workspace-exec.bin");
@@ -846,6 +870,12 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let actual: Vec<_> = trace
+        .lines()
+        .map(|line| line.split_once("--output=short-iso ").unwrap().1)
+        .collect();
+    assert_eq!(actual, windows, "{trace}");
     let expected =
         w11term::workspace::SshStartup::new(&ssh, "/opt/cache service".into(), String::new())
             .unwrap()
