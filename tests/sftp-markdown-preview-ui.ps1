@@ -66,8 +66,28 @@ try {
     if (Find-Element 'unsafe' ([System.Windows.Automation.ControlType]::Hyperlink)) {
         throw 'The preview activated an unsafe URL scheme'
     }
+    $scroll = Wait-Until 'scrollable Markdown preview' {
+        foreach ($viewer in (Find-ById 'sftp-rendered-markdown')) {
+            $pattern = $null
+            if ($viewer.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                $pattern.Current.VerticallyScrollable -and $pattern.Current.VerticalScrollPercent -le 1) {
+                return $pattern
+            }
+        }
+    }
+    Select-NativeComboItem 'Jump to heading' ('2 ' + [char]0xb7 + ' Restart service') -Close
+    $null = Wait-Until 'jump to the last rendered heading' {
+        $scroll.Current.VerticalScrollPercent -gt 85
+    }
+    Select-NativeComboItem 'Jump to heading' 'Top of file' -Close
+    $null = Wait-Until 'return to the top of the same preview' {
+        $scroll.Current.VerticalScrollPercent -le 1
+    }
     Click 'Markdown Source'
     Expect-Text 'sftp-preview-text' $original
+    if (Find-Element 'Jump to heading' ([System.Windows.Automation.ControlType]::ComboBox)) {
+        throw 'The heading picker remained available in Source'
+    }
     Click 'Markdown Preview'
     Expect-Text 'sftp-markdown-heading' 'Operations guide'
     Click 'Edit'

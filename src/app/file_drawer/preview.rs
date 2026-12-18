@@ -751,19 +751,22 @@ impl EntryPreview {
                             }))
                             .content(label)
                     };
+                    // The outline arrives asynchronously after the mode buttons.
+                    let mut modes = vec![
+                        KeyedView::new("source", toggle(
+                            "Source", false, !markdown.shown && (matches.is_none() || self.full_text),
+                        )),
+                        KeyedView::new("preview", toggle("Preview", true, markdown.shown)),
+                    ];
+                    if let Some(picker) = markdown.outline_picker(pane, generation, serial, context) {
+                        modes.push(KeyedView::new("outline", picker));
+                    }
                     fields.push(KeyedView::new(
                         "markdown-mode",
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
-                            .children((
-                                toggle(
-                                    "Source",
-                                    false,
-                                    !markdown.shown && (matches.is_none() || self.full_text),
-                                ),
-                                toggle("Preview", true, markdown.shown),
-                            )),
+                            .keyed_children(modes),
                     ));
                 }
                 let body_index = fields.len();
@@ -1795,8 +1798,12 @@ impl FileDrawer {
             return;
         };
         match action {
+            markdown::Action::Jump(ticket, index) if preview.comparison.is_none() => {
+                markdown.jump(&ticket, index);
+                return;
+            }
             markdown::Action::Show(shown) if preview.comparison.is_none() => {
-                markdown.shown = shown;
+                markdown.set_shown(shown);
                 if !shown {
                     preview.full_text = true;
                 } else if markdown.result.is_none() && !markdown.parsing {

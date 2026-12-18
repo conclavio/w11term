@@ -10685,10 +10685,13 @@ async fn native_sftp_markdown_preview_renders_and_preserves_source() {
         "| Host | Port |\n|---|---:|\n| edge | 2222 |\n\n",
         "```sh\n  cargo test\n```\n\n",
         "![tracker](https://example.invalid/pixel) [unsafe](<javascript:alert(1)>)\n\n",
-        "<img src=\"https://example.invalid/raw\">\n",
-    );
+        "<img src=\"https://example.invalid/raw\">\n\n",
+    )
+    .to_owned()
+        + &"Further notes on release checks.\n\n".repeat(35)
+        + "## Restart **service**\n\nReview health.\n";
     let path = parent.join("Deployment.MD");
-    fs::write(&path, source).unwrap();
+    fs::write(&path, &source).unwrap();
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();

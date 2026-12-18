@@ -3,6 +3,8 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use url::Url;
 
 mod bounded;
+mod sections;
+pub(in crate::app) use sections::Sections;
 
 /// Display the complete, already sanitized text without asking WinUI to
 /// measure an arbitrarily large selection in a single control.
@@ -23,6 +25,7 @@ const MAX_WEB_LINK_BYTES: usize = 2_048;
 pub enum Action {
     Show(bool),
     Parsed(Result<Arc<Document>, String>),
+    Jump(Arc<()>, usize),
 }
 
 pub(super) type PreviewResult = Result<Arc<Document>, String>;
@@ -32,12 +35,80 @@ pub(super) struct Preview {
     pub(super) shown: bool,
     pub(super) result: Option<PreviewResult>,
     pub(super) parsing: bool,
+    rendered: std::cell::OnceCell<Rendered>,
 }
 
+// Element references belong to this mounted preview, never to the document
+// parsed on the background worker.
+struct Rendered {
+    ticket: Arc<()>,
+    top: ElementRef<Grid>,
+    sections: Sections,
+    view: View,
+}
+
+const TOP: &str = "Top of file";
+
 impl Preview {
+    pub(super) fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.rendered.take();
+        }
+    }
+
+    pub(super) fn outline_picker(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let rendered = self.rendered.get().filter(|r| !r.sections.is_empty())?;
+        let ticket = rendered.ticket.clone();
+        // Reactor does not support a menu or tooltip inside a ContentDialog.
+        Some(
+            ComboBox::new()
+                .automation_name("Jump to heading")
+                .placeholder_text("Jump to heading")
+                .width(208.0)
+                .items_source(std::iter::once(TOP).chain(rendered.sections.labels()))
+                .selected_index(None)
+                .on_selection_changed(context.callback(move |index: Option<usize>| {
+                    index.map_or(Message::ControlIdle, |index| {
+                        Message::Files(FileAction::Markdown(
+                            pane,
+                            generation,
+                            serial,
+                            Action::Jump(ticket.clone(), index),
+                        ))
+                    })
+                }))
+                .into(),
+        )
+    }
+
+    pub(super) fn jump(&self, ticket: &Arc<()>, index: usize) {
+        let Some(rendered) = self
+            .rendered
+            .get()
+            .filter(|r| Arc::ptr_eq(&r.ticket, ticket))
+        else {
+            return;
+        };
+        let anchor = if index == 0 {
+            Some(&rendered.top)
+        } else {
+            rendered.sections.anchor_at(index - 1)
+        };
+        if let Some(anchor) = anchor {
+            let _ = anchor.request_bring_into_view();
+        }
+    }
+
     pub(super) fn view(&self) -> View {
         match &self.result {
-            Some(Ok(document)) => document.view(),
+            Some(Ok(document)) => self.rendered.get_or_init(|| document.render()).view.clone(),
             Some(Err(error)) => TextBlock::new()
                 .text(error)
                 .text_wrapping(TextWrapping::Wrap)
@@ -131,18 +202,31 @@ impl Document {
         Ok(Self(root))
     }
 
-    fn view(&self) -> View {
+    fn render(&self) -> Rendered {
+        let mut sections = Sections::default();
         let blocks = if self.0.is_empty() {
             vec![TextBlock::new().text("Empty file").into()]
         } else {
-            render_blocks(&self.0, &mut |_, _| None)
+            top_level_blocks(&self.0, &mut |_, _| None, &mut |title, block| {
+                sections.mark(title, block)
+            })
         };
-        ScrollViewer::new()
+        let top = ElementRef::default();
+        let view = ScrollViewer::new()
             .automation_name("Rendered Markdown")
             .automation_id("sftp-rendered-markdown")
             .max_height(420.0)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(block_stack(blocks))
+            .content(StackPanel::new().children((
+                Grid::new().height(1.0).element_ref(&top),
+                block_stack(blocks),
+            )));
+        Rendered {
+            ticket: Arc::new(()),
+            top,
+            sections,
+            view,
+        }
     }
 }
 
