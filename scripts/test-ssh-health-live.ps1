@@ -27,6 +27,10 @@ Check a completed five-minute system journal across two shells on one
 connection and a separate login to the same account. Check the local event
 time and open the surrounding seven seconds. Requires recent timestamped system journal
 entries and a second shell channel.
+.PARAMETER IntervalJournal
+Record two SSH Health samples five seconds apart, open the saved history
+and check the automatic jump to the latest sample in the system journal.
+Requires a recent timestamped entry on the host.
 .PARAMETER ServiceUnit
 Inspect a specific systemd service and check its journal or directory.
 This mode does not launch a worker or change the service.
@@ -68,6 +72,7 @@ param(
     [switch]$RankingOnly,
     [switch]$KeepSampling,
     [switch]$SharedJournal,
+    [switch]$IntervalJournal,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
     [ValidateSet('Recent','Invocation','Start','Exit')][string]$ServiceJournal,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
@@ -88,8 +93,8 @@ if (!$ServiceDirectory -and ($ServiceUser -or $ServiceProcessId -or $ServiceReso
 }
 if ($ServiceStatus -and !$ServiceUnit) { throw 'ServiceStatus requires ServiceUnit.' }
 if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
-if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit, $SharedJournal | Where-Object { $_ }).Count -gt 1) {
-    throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly, ServiceUnit and SharedJournal.'
+if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit, $SharedJournal, $IntervalJournal | Where-Object { $_ }).Count -gt 1) {
+    throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly, ServiceUnit, SharedJournal and IntervalJournal.'
 }
 if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
     throw 'LogRequestId requires FilesOnly and LogPath.'
@@ -349,6 +354,38 @@ function Test-LiveServiceJournal {
         (Find-Element $ServiceUnit) -and (Find-Element $action $button) -and (Get-ServiceDetails 'runtime')
     }
     Write-Output "Verified $ServiceJournal journal scope and return to service details."
+}
+
+function Test-IntervalJournal {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'measurement').id
+    Wait-Focus $remote
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $path = Join-Path $State 'sample-history.json'
+    $null = Control @('ssh-health-record','--pane',"$remote",'--connection-generation',"$generation",
+        '--seconds','5','--output-file',$path)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$path)
+    Set-NativeExpansion 'Inspect interval' $true
+    $trigger = 'Logs around sample' + [char]0x2026
+    $scroll = @{ scroll = $null }
+    $triggerType = $button
+    $reveal = {
+        $entry = Find-Element $trigger $triggerType
+        if ($entry) { Move-NativeControlIntoView $entry $scroll }
+    }.GetNewClosure()
+    Invoke-Button (Get-NativeMenuAction $trigger 'System journal' -VisibleItem -Reveal $reveal)
+    $null = Wait-Until 'a visible system journal entry selected relative to the sample' {
+        $labels = Get-NativeTextLabels
+        $line = $labels -match '^Showing line \d+$' | Select-Object -First 1
+        if ($line -and ($labels -match '^(At sample time|<?[\d.]+ (ms|s) (before|after) sample)$')) {
+            $number = $line.Substring('Showing line '.Length)
+            (Read-DisplayedHealthLog $window) -match "(?m)^\s*$number  \d{4}-\d\d-\d\d[T ]"
+        }
+    } 30
+    Invoke-HealthButton 'Back to interval'
+    $null = Wait-Until 'the sample inspector after Back' { Find-Element $trigger $button }
+    Write-Output 'Verified automatic sample positioning in the live system journal and Back to the saved history.'
 }
 
 function Test-SharedJournal {
@@ -1197,11 +1234,13 @@ try {
     [IO.File]::WriteAllText($profiles, $json)
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
     if ($InspectOnly -or $RankingOnly) { $arguments += @('--rows', '24') }
-    if ($FilesOnly -or $ServiceUnit -or $SharedJournal) {
+    if ($FilesOnly -or $ServiceUnit -or $SharedJournal -or $IntervalJournal) {
         . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try {
-            if ($SharedJournal) {
+            if ($IntervalJournal) {
+                Test-IntervalJournal
+            } elseif ($SharedJournal) {
                 Test-SharedJournal
             } elseif ($ServiceUnit) { Test-LiveService } else { Test-LiveFolderHistory }
         }

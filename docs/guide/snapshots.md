@@ -84,7 +84,9 @@ In recent, recorded or saved history, choose **Logs around sample…** under **I
 
 With **Full range** on, choose **Logs between samples…** to narrow the system, kernel, service or Docker logs to the time between the two marked observations. Dragging in either direction works. The query includes both boundary seconds. Clear **Full range** to return to the five-minute window. After checking the logs, choose **Back to interval** and return to the analysis tab. Its citations, selected readings and unsent question still belong to that history.
 
-In the captured log, choose the clock beside **Go to time** and pick **Selected sample** or **Pinned baseline**. **Find nearest log entry…** searches the entire capture for the closest timestamp on either side, favoring the earlier event on a tie. The selected row shows its distance from each observation. These are sample times, so the actual peak may have occurred earlier in the interval. Use **Back in log** to return to your previous position.
+Both actions highlight the entry closest to the selected sample, even when you drag back from a later baseline. The selected row shows its distance from each observation. These are sample times, so the actual peak may have occurred earlier in the interval.
+
+To switch observations, choose the clock beside **Go to time** and pick **Selected sample** or **Pinned baseline**. **Find nearest log entry…** searches the entire capture for the closest timestamp on either side, favoring the earlier event on a tie. Use **Back in log** to return to your previous position.
 
 To ask about a log entry in the same conversation, pause the log, select a line and choose the paperclip **Attach log line … to Health analysis**. This opens the matching analysis tab with the excerpt ready to edit. If several conversations share this history, switch to the one you want and choose **Attach log line … to follow-up**. You can trim the surrounding lines, redact sensitive text and review the excerpt with your question. **Back to interval** restores the charts. Opening the log or attaching a line sends nothing to the model.
 

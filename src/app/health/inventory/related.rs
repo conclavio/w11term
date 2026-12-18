@@ -57,14 +57,13 @@ impl Browser {
             return;
         }
         // A failed refresh can leave different filters and bounds in the editor.
-        let mut child = Self::historical_host_journal(
+        let child = Self::historical_host_journal(
             scope,
             range,
             "Back to original log",
             self.loaded_filter.clone(),
-        );
-        let (from, before) = range.bounds();
-        child.history.event = log.related_time().filter(|at| (from..before).contains(at));
+        )
+        .with_event(log.related_time());
         let parent = std::mem::replace(self, child);
         self.return_browser = Some(Box::new(parent));
     }

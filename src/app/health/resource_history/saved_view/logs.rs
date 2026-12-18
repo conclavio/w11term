@@ -213,16 +213,21 @@ impl TerminalApp {
             .boot_id
             .as_deref()
             .and_then(JournalBootId::from_kernel_id);
-        let (destination, range) = match request.destination {
+        let (destination, range, sample) = match request.destination {
             Destination::History(destination, scope) => {
                 if Scope::from_view(&loaded.doc.window, *inspection) != Some(scope) {
                     return;
                 }
-                (destination, Some(scope.range()))
+                (
+                    destination,
+                    Some(scope.range()),
+                    slot.last_sampled_at.map(|at| at.to_utc()),
+                )
             }
             Destination::OomIncrease if boot.is_some() => (
                 LogDestination::Host(HostJournal::Kernel),
                 slot.oom_increase.and_then(OomIncrease::range),
+                None,
             ),
             Destination::OomIncrease => return,
         };
@@ -246,6 +251,7 @@ impl TerminalApp {
             loaded.doc.endpoint.label(),
             destination
                 .interval_browser(range, "Back to interval", boot)
+                .with_event(sample)
                 .with_oom_evidence(evidence),
         );
         if request.source.analysis.is_some() {

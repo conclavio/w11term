@@ -106,6 +106,47 @@ mod tests {
     }
 
     #[test]
+    fn interval_logs_open_at_the_sample_even_after_selecting_another_source() {
+        let at = "2026-01-01T00:07:30.700Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let range = LogRange::around_sample(at).unwrap();
+        let open = |source: LogDestination| source.interval_browser(range, "Back", None);
+        let check = |browser: &mut Browser| {
+            let Some(Request::Log(_, Some(bounds), Some(time))) = browser.next_request() else {
+                panic!("missing sample time")
+            };
+            assert_eq!(bounds, range);
+            assert_eq!(time, at);
+        };
+        let host = LogDestination::Host(HostJournal::Kernel);
+        check(&mut open(host).with_event(Some(at)));
+        for (destination, target) in [
+            (
+                LogDestination::Service,
+                InventoryTarget::Service(ServiceUnit::parse_instance("ssh.service").unwrap()),
+            ),
+            (
+                LogDestination::Docker,
+                InventoryTarget::Container(ContainerId::parse("a".repeat(64)).unwrap()),
+            ),
+        ] {
+            let mut picker = open(destination).with_event(Some(at));
+            for _ in 0..2 {
+                picker.select_target_log(target.clone(), String::new());
+                check(&mut picker);
+                picker.return_to_listing();
+            }
+        }
+        for time in [None, Some(range.bounds().1)] {
+            assert!(matches!(
+                open(host).with_event(time).next_request(),
+                Some(Request::Log(_, Some(_), None))
+            ));
+        }
+    }
+
+    #[test]
     fn timed_log_actions_submit_the_original_instant_alongside_whole_second_bounds() {
         let at = "2026-11-01T01:30:00.875-08:00"
             .parse::<chrono::DateTime<chrono::FixedOffset>>()
@@ -1494,6 +1535,7 @@ pub(super) struct Browser {
     resume_follow_on_load: bool,
     deferred_follow: Option<Arc<()>>,
     start_range: Option<LogRange>,
+    start_event: Option<chrono::DateTime<chrono::Utc>>,
     start_boot: Option<JournalBootId>,
     interval_services: Option<IntervalServices>,
     return_label: &'static str,
@@ -1631,11 +1673,11 @@ impl Browser {
         let mut browser = Self {
             return_label,
             start_range: event.map(|event| event.range),
+            start_event: event.map(|event| event.at),
             direct: true,
             ..Self::new(Kind::Systemd)
         };
         browser.select_log(source, name);
-        browser.history.event = event.map(|event| event.at);
         browser
     }
 
@@ -1648,11 +1690,11 @@ impl Browser {
         let mut browser = Self {
             return_label,
             start_range: Some(event.range),
+            start_event: Some(event.at),
             direct: true,
             ..Self::new(Kind::Docker)
         };
         browser.select_target_log(InventoryTarget::Container(id), name);
-        browser.history.event = Some(event.at);
         browser
     }
 
@@ -1698,6 +1740,7 @@ impl Browser {
             resume_follow_on_load: false,
             deferred_follow: None,
             start_range: None,
+            start_event: None,
             start_boot: None,
             interval_services: None,
             return_label: "Back to Health",
@@ -1736,6 +1779,17 @@ impl Browser {
         }
     }
 
+    // A host journal already has a source. Service and container pickers
+    // need the same time again after returning to the list and choosing a row.
+    pub(super) fn with_event(mut self, at: Option<chrono::DateTime<chrono::Utc>>) -> Self {
+        self.start_event = self.start_range.and_then(|range| {
+            let (from, before) = range.bounds();
+            at.filter(|time| (from..before).contains(time))
+        });
+        self.history.event = self.start_event;
+        self
+    }
+
     pub(super) fn with_oom_evidence(mut self, evidence: Option<oom::Evidence>) -> Self {
         self.oom_evidence = evidence;
         self
@@ -1762,7 +1816,7 @@ impl Browser {
         self.selected = Some((source, name));
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
-        self.history.event = None;
+        self.history.event = self.start_event;
         self.started = false;
         self.error = None;
     }
