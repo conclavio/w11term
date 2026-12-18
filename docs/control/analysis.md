@@ -47,6 +47,8 @@ If the reply finishes while scrolling is paused, the text stays in place. Choose
 
 After a reply, the **Jump in analysis** menu stays beside the title while you scroll. Choose **Top of analysis**, **Latest reply**, **Ask a follow-up**, or a numbered heading. Jumping to the question puts the cursor in the existing draft. These actions are local and never send a request.
 
+For a conversation with several answers, open **Jump in analysis → Earlier replies**. Each entry shows its reply number and a short preview of your question when available. Choosing one expands the history and scrolls to that reply. Select **Ask a follow-up** to return to your draft.
+
 The menu lists up to 100 top-level Markdown headings in the latest reply. Longer lists are grouped by tens. Numbering distinguishes repeated titles. Headings inside code or block quotes are excluded. Use **Find in analysis** to search earlier replies or text beyond the list.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.

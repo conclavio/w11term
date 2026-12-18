@@ -495,6 +495,25 @@ try {
         }
     }
     Set-Field 'Ask a follow-up' 'next check'
+    $jump = 'Jump in analysis'
+    Invoke-NativeMenuAction $jump 'Top of analysis'
+    $null = Wait-Until 'return to top before jumping to an earlier answer' {
+        Find-Element 'Model settings' $button -Visible
+    }
+    Invoke-NativeMenuAction $jump "Reply 2 $sep check 2" -Submenu 'Earlier replies'
+    $null = Wait-Until 'earlier replies open' { Find-Element 'answer 2' }
+    $null = Wait-Until 'jump opens earlier replies and scrolls past the long first answer' {
+        Find-Element 'answer 2' -Visible
+    }
+    Invoke-NativeMenuAction $jump "Reply 11 $sep check 11" -Submenu 'Earlier replies'
+    $null = Wait-Until 'jump works again inside expanded earlier replies' {
+        Find-Element 'answer 11' -Visible
+    }
+    Invoke-NativeMenuAction $jump 'Ask a follow-up'
+    $null = Wait-Until 'returning to the question keeps the unsent draft' {
+        (Find-Element 'Ask a follow-up' $edit -Visible).Current.HasKeyboardFocus -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'next check'
+    }
     $null = Wait-Until 'full context explains why review is unavailable' {
         (Find-Element 'Too many replies. Choose fewer replies to continue.') -and
             !(Find-Element 'Review follow-up' $button).Current.IsEnabled

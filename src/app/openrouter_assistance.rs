@@ -107,6 +107,7 @@ pub enum Section {
 
 pub enum Action {
     Jump(TabId, Arc<()>, String),
+    RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
@@ -517,79 +518,70 @@ impl Turn {
         ctx: &ViewContext<TerminalApp>,
         ssh: bool,
         checks_enabled: bool,
-    ) -> View {
-        self.formatted
-            .get_or_init(|| {
-                let mut checks = Vec::new();
-                let mut snippets = Vec::new();
-                let mut commands = Vec::new();
-                let mut outline = outline::Outline::default();
-                let view = file_drawer::markdown::Document::response_with_headings(
-                    &self.reply.text,
-                    &mut |code, lang| {
-                        let snippet = Arc::<str>::from(code);
-                        snippets.push(snippet.clone());
-                        let label = format!("Copy code block {}", snippets.len());
-                        // A Markdown parser can close an unfinished fence at EOF.
-                        // Never offer a potentially partial line for insertion.
-                        let review =
-                            if ssh && !self.reply.truncated && suggestion::eligible(lang, code) {
-                                commands.push(snippet.clone());
-                                suggestion::button(id, ctx, snippet.clone())
-                            } else {
-                                View::empty()
-                            };
-                        Some(
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(4.0)
-                                .children((
-                                    review,
-                                    if checks_enabled
-                                        && !self.reply.truncated
-                                        && scratchpad::eligible(lang, code)
-                                    {
-                                        checks.push(snippet.clone());
-                                        scratchpad::run_button(id, ctx, snippet.clone())
-                                    } else {
-                                        View::empty()
-                                    },
-                                    if !self.reply.truncated {
-                                        suggestion::manual_button(
-                                            id,
-                                            ctx,
-                                            lang,
-                                            snippet.clone(),
-                                            None,
-                                        )
-                                    } else {
-                                        View::empty()
-                                    },
-                                    title_tools::button(&label)
-                                        .on_click(ctx.callback(move |_| {
-                                            message(Action::CopyCode(id, snippet.clone()))
-                                        }))
-                                        .content(
-                                            FontIcon::new()
-                                                .glyph("\u{e8c8}")
-                                                .tooltip_with(title_tools::below("Copy code")),
-                                        ),
-                                )),
-                        )
-                    },
-                    &mut |text, block| outline.mark(text, block),
-                )
-                .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
-                Formatted {
-                    view,
-                    outline,
-                    snippets,
-                    checks,
-                    commands,
-                }
-            })
-            .view
-            .clone()
+    ) -> &Formatted {
+        self.formatted.get_or_init(|| {
+            let mut checks = Vec::new();
+            let mut snippets = Vec::new();
+            let mut commands = Vec::new();
+            let mut outline = outline::Outline::default();
+            let view = file_drawer::markdown::Document::response_with_headings(
+                &self.reply.text,
+                &mut |code, lang| {
+                    let snippet = Arc::<str>::from(code);
+                    snippets.push(snippet.clone());
+                    let label = format!("Copy code block {}", snippets.len());
+                    // A Markdown parser can close an unfinished fence at EOF.
+                    // Never offer a potentially partial line for insertion.
+                    let review = if ssh && !self.reply.truncated && suggestion::eligible(lang, code)
+                    {
+                        commands.push(snippet.clone());
+                        suggestion::button(id, ctx, snippet.clone())
+                    } else {
+                        View::empty()
+                    };
+                    Some(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
+                            .children((
+                                review,
+                                if checks_enabled
+                                    && !self.reply.truncated
+                                    && scratchpad::eligible(lang, code)
+                                {
+                                    checks.push(snippet.clone());
+                                    scratchpad::run_button(id, ctx, snippet.clone())
+                                } else {
+                                    View::empty()
+                                },
+                                if !self.reply.truncated {
+                                    suggestion::manual_button(id, ctx, lang, snippet.clone(), None)
+                                } else {
+                                    View::empty()
+                                },
+                                title_tools::button(&label)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::CopyCode(id, snippet.clone()))
+                                    }))
+                                    .content(
+                                        FontIcon::new()
+                                            .glyph("\u{e8c8}")
+                                            .tooltip_with(title_tools::below("Copy code")),
+                                    ),
+                            )),
+                    )
+                },
+                &mut |text, block| outline.mark(text, block),
+            )
+            .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
+            Formatted {
+                view,
+                outline,
+                snippets,
+                checks,
+                commands,
+            }
+        })
     }
 }
 
@@ -1866,6 +1858,7 @@ impl TerminalApp {
             }
             Action::Ready(id, ..)
             | Action::Jump(id, ..)
+            | Action::RevealEarlier(id, ..)
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
@@ -1917,6 +1910,7 @@ impl TerminalApp {
             action,
             Action::Send(..)
                 | Action::Jump(..)
+                | Action::RevealEarlier(..)
                 | Action::ReplyLimit(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
@@ -1947,7 +1941,16 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Jump(_, ticket, label) => page.jump(&ticket, &label),
+            Action::Jump(_, ticket, label) => {
+                if let Some(token) = page.jump(&ticket, &label) {
+                    // WinUI clips the rows during the Expander opening animation.
+                    ctx.spawn_background(move |_| {
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        message(Action::RevealEarlier(id, ticket, token))
+                    });
+                }
+            }
+            Action::RevealEarlier(_, ticket, token) => page.reveal_earlier(&ticket, &token),
             Action::ReplyLimit(_, sequence, opinion, index) => {
                 if sequence == page.sequence
                     && opinion == page.opinion.is_some()
@@ -3325,6 +3328,7 @@ impl PageState {
                         .enumerate()
                         .map(|(i, turn)| {
                             let keep = i + 1;
+                            let answer = turn.answer(id, ctx, ssh, checks);
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
@@ -3338,8 +3342,12 @@ impl PageState {
                                         Section::Attachment(i),
                                         ctx,
                                     )),
-                                    history_heading(&turn.reply, keep),
-                                    turn.answer(id, ctx, ssh, checks),
+                                    Grid::new().element_ref(&answer.outline.earlier).children((
+                                        StackPanel::new().spacing(6.0).children((
+                                            history_heading(&turn.reply, keep),
+                                            answer.view.clone(),
+                                        )),
+                                    )),
                                     billing::usage_view(&turn.reply),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
@@ -3403,7 +3411,7 @@ impl PageState {
                     .automation_id("openrouter-response")
                     .padding(Thickness::uniform(14.0))
                     .background(Color::rgb(35, 37, 41))
-                    .content(response),
+                    .content(response.view.clone()),
             ));
             fields.push(KeyedView::new("usage", billing::usage_view(reply)));
             if let Some(total) = billing::conversation(&self.turns) {
