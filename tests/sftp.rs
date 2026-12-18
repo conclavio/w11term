@@ -2979,6 +2979,18 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-executable-v1")
+            && command.ends_with(b" w11term-health-process-executable 42 7")
+            && let Ok(path) = fs::read(self.root.join("process-executable-target"))
+        {
+            s.channel_success(c)?;
+            s.data(c, path)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-process-details-v2")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))

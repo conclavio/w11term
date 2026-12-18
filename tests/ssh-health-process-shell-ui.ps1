@@ -7,6 +7,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $shellAction = 'Open shell in working directory'
 $filesAction = 'Open working directory in Files'
+$executableAction = 'Show executable in Files'
+$target = Join-Path $fixture 'process-executable-target'
 
 function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker) {
     $null = Wait-Until "verified directory for $Executable" {
@@ -14,6 +16,19 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
             (Find-Element $filesAction $button) -and (Find-Element $shellAction $button).Current.IsEnabled
     }
     $null = Assert-ProcessToolRow
+    [IO.File]::WriteAllText($target, $Executable)
+    Click $executableAction
+    $name = $Executable.Split('/')[-1]
+    $null = Wait-Until "SFTP selects $Executable without previewing it" {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/usr/bin') -and (Find-Element $name $button) -and
+            $actions -and $actions.Current.IsEnabled -and !(Find-Element $Back $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until "Back restores $Executable to its inspector" {
+        (Find-Element $Executable) -and (Find-Element $Back $button) -and
+            (Find-Element $executableAction $button) -and !(Find-Element 'Close files' $button)
+    }
     $original = Sessions | Where-Object active
     Click $shellAction
     $child = Wait-DirectoryChild $original 2 'right'
@@ -44,6 +59,12 @@ try {
     $null = Wait-Until 'a working directory in another filesystem cannot be opened' {
         (Find-Element '/work area') -and !(Find-Element $filesAction $button) -and
             !(Find-Element $shellAction $button)
+    }
+    [IO.File]::WriteAllText($target, '/usr/bin/different')
+    Click $executableAction
+    $null = Wait-Until 'a changed executable cannot select a different binary' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The executable changed') }) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'same-directory')
     Click 'Refresh process details'

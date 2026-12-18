@@ -23,6 +23,7 @@ mod network;
 mod oom;
 mod oom_comparison;
 mod pressure;
+mod process_executable;
 mod process_handles;
 mod process_inspection;
 mod process_list;
@@ -90,6 +91,8 @@ pub enum Action {
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
     InspectedShell(Arc<()>),
+    ShowExecutable(Arc<()>, String),
+    ExecutableChecked(Arc<()>, Result<(String, String), String>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
     SavedProcessMemory(process_inspection::review::Action),
@@ -299,6 +302,7 @@ pub(super) struct Panel {
     inventory_preferences: inventory::Preferences,
     processes: Option<process_list::Browser>,
     process_preferences: process_list::Preferences,
+    executable: Option<process_executable::Check>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
     inventory_control: inventory_control::Operations,
@@ -395,6 +399,7 @@ impl Panel {
         let was_connected = self.connection.is_some();
         self.trace_draft = None;
         self.connection = connection;
+        self.executable = None;
         self.handles = None;
         self.process_inspection = None;
         if self
@@ -1427,6 +1432,10 @@ impl TerminalApp {
             Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
+            Action::ShowExecutable(owner, path) => self.check_executable(owner, path, ctx),
+            Action::ExecutableChecked(ticket, result) => {
+                self.executable_checked(ticket, result, ctx)
+            }
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action)
                 if self.health.open || self.health.files_return.is_some() =>
@@ -1637,6 +1646,14 @@ impl TerminalApp {
         }) {
             self.close_health();
             return;
+        }
+        if self
+            .health
+            .executable
+            .as_ref()
+            .is_some_and(|check| !check.current(self))
+        {
+            self.health.executable = None;
         }
         // The local SFTP index belongs to one analysis. Hide the sidebar on
         // other tabs, and release the file when that conversation is replaced.

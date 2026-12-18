@@ -40,6 +40,7 @@ function Start-MemoryWorker {
         'print(os.getpid())'
         'print(os.getcwd())'
         'print(folder)'
+        'print(os.path.basename(os.path.realpath(sys.executable)))'
         'sys.stdin.readline() or sys.exit(0)'
         'region=mmap.mmap(-1, 8*1024**2)'
         'region[::4096]=bytes([1])*2048'
@@ -251,6 +252,17 @@ function Test-LiveMemory {
         (Find-Element 'Back to processes' $button) -and (Find-Element 'Parent PID') -and
             ((Get-NativeTextLabels) -match "PID $worker$")
     } 25
+    Invoke-HealthButton 'Show executable in Files'
+    $null = Wait-Until 'the worker binary selected in its SFTP directory' {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element "$workerCwd/$workerFolder") -and (Find-Element $workerBinary $button) -and
+            $actions -and $actions.Current.IsEnabled
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'the same live PID after revealing the binary' {
+        (Find-Element 'Back to processes' $button) -and (Find-Element 'Show executable in Files' $button) -and
+            ((Get-NativeTextLabels) -match "PID $worker$") -and !(Find-Element 'Close files' $button)
+    } 25
     Invoke-HealthButton 'Open working directory in Files'
     $null = Wait-Until 'SFTP lists the worker directory and the Python binary folder' {
         (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button) -and
@@ -279,7 +291,7 @@ function Test-LiveMemory {
     Invoke-HealthButton 'Inspect process for [row:1]'
     Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
     if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
-    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation, Back from the SFTP working directory and inspection before and after the Linux worker exited.'
+    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation, Back from the SFTP executable and working directory and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR
@@ -298,7 +310,9 @@ try {
         if ($worker -notmatch '^[1-9][0-9]*$') { throw 'The worker did not return a PID.' }
         $workerCwd = Read-WorkerLine
         $workerFolder = Read-WorkerLine
-        if (!$workerCwd.StartsWith('/') -or !$workerFolder -or $workerFolder.Contains('/')) {
+        $workerBinary = Read-WorkerLine
+        if (!$workerCwd.StartsWith('/') -or !$workerFolder -or $workerFolder.Contains('/') -or
+            !$workerBinary -or $workerBinary.Contains('/')) {
             throw 'Expected Python in a bin directory under a readable prefix.'
         }
         $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')

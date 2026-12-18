@@ -9,7 +9,7 @@ pub enum Tool {
 }
 
 impl TerminalApp {
-    fn inspected_process(
+    pub(super) fn inspected_process(
         &self,
         owner: &Arc<()>,
     ) -> Option<(flame_graph::Connection, NonZeroU32, u64)> {

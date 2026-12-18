@@ -253,7 +253,12 @@ pub(in crate::app::health) fn ready_fields(
                 .uid
                 .map_or_else(|| "Unavailable".into(), |uid| uid.to_string()),
         ),
-        field("Executable", path_display(&details.executable)),
+        match details.files_executable() {
+            Some(path) => {
+                super::super::process_executable::field(app, owner, path, can_browse, ctx)
+            }
+            None => field("Executable", path_display(&details.executable)),
+        },
         field("Working directory", path_display(&details.cwd)),
     ];
     if !directory_available && !details.cwd.is_empty() {

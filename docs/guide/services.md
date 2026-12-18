@@ -23,6 +23,8 @@ Close Files to return to the service or timer you were inspecting. Health keeps 
 
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 
+Use **Show executable in Files** beside the executable path to locate the inspected process’s binary over SFTP. The [process identity and path checks](processes.md#descriptors-and-sockets) run again when you click. Back returns to the main process.
+
 Once the main process loads, you can switch shells on that SSH connection while inspecting [memory, threads, storage I/O or open handles](processes.md). The inspector keeps its last reading, filters and watch state. **Back to process details** returns to the same PID, then **Back to service details** returns to the unit. A pending or failed main process lookup does not transfer.
 
 Choose **Journal for this invocation** to see entries from the selected service run. Follow, refresh, and time-range queries keep the displayed invocation ID, even if the service starts again. Saved snapshots include the unit and invocation ID. **Back to service details** restores the inspection you opened it from.
