@@ -17,6 +17,8 @@ If a search match is selected on the visible page, the reader opens on that matc
 
 To read past a shortened preview, highlight a line with **F3** or **Go to line**, then choose **View full entry** beside **Copy page**. The reader wraps the retained text and opens at the part containing the match. Use **Previous part** and **Next part** for long entries. **Copy full entry** copies all parts together. Entries over 1 MiB stay in preview. **Back to log**, mouse Back or **Esc** returns to the same highlighted line without using a history step.
 
+For a JSON object or array, choose **Format JSON** in the full entry to see the nested fields on separate lines. A short journal prefix can precede the payload. Formatting preserves the order of fields, duplicate keys, escapes and numeric precision. **Copy original** copies the retained line with the selected timestamp format. Clear **Format JSON** to return to the original part and highlight. The option appears only when formatting changes the display and fits within 64 nesting levels and 1 MiB.
+
 If the sidebar was following a live log when you opened the reader, choose **Follow sidebar** to watch the newest 32 lines in the larger window. Both views share one SSH stream. **Pause reader** freezes only this window. Paging, editing the filter or jump field, and copying a page also pause the reader. Resuming clears the reader’s search and navigation history and catches up to the latest entries.
 
 When the original follow session stops, the reader shows **Sidebar follow ended**. A live reader keeps the final entries, including the line that triggered **Pause on next match**. A paused reader keeps its place. To follow a different log or a restarted stream, pop out a new reader.

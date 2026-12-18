@@ -11,12 +11,13 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
 $longEntry = 'event needle two ' + ('z' * 9000) + ' end of full entry'
+$jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false]}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
-    'event start', 'event warming up', 'event needle one', 'event intervening context',
+    'event start', 'event warming up', $jsonEntry, 'event intervening context',
     'event running', $longEntry, 'event finished', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
@@ -120,6 +121,7 @@ try {
             (Find-ReaderItem 'Part 1 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
         }
         Invoke-ReaderAction 'Next part'
+        if (Find-ReaderItem 'Format JSON') { throw 'Unexpected JSON control for a plain entry' }
         $null = Wait-Until 'last section includes the end of the entry' {
             (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
         }
@@ -140,11 +142,11 @@ try {
         Invoke-ReaderCopy 'Copy page with line numbers'
         $null = Wait-Until 'copy retains the two original line numbers and omits the preview tail' {
             $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
-            $copied.StartsWith("3`tevent needle one`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
+            $copied.StartsWith("3`t$jsonEntry`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
         }
         Invoke-ReaderAction 'Copy displayed log page'
         $null = Wait-Until 'the main copy action keeps plain text without line numbers' {
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).StartsWith("event needle one`r`nevent needle two ")
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).StartsWith("$jsonEntry`r`nevent needle two ")
         }
         Send-NavigationButton Forward -Target $readerWindow
         if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Forward lost the match jump' }
@@ -153,6 +155,20 @@ try {
 
         Press-ReaderKey 0x72 # F3
         $first = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
+        Invoke-ReaderAction 'View full entry'
+        $format = Wait-Until 'JSON view offered for a journal payload' { Find-ReaderItem 'Format JSON' }
+        $format.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $null = Wait-Until 'the indented payload has both original numeric fields' {
+            (Read-DisplayedHealthLog $readerWindow) -match 'event needle one\s+\{\s+"id": 1234567890123456789012,\s+"id": 1\.200e\+5,'
+        }
+        Invoke-ReaderAction 'Copy original'
+        Wait-ReaderCopy $jsonEntry
+        (Find-ReaderItem 'Format JSON').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $null = Wait-Until 'the original entry without added whitespace' {
+            (Read-DisplayedHealthLog $readerWindow) -match [regex]::Escape($jsonEntry)
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) { throw 'Lost match after JSON inspection' }
         Press-ReaderKey 0x72
         $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
         Press-ReaderKey 0x72

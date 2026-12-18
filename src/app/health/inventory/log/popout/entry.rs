@@ -4,6 +4,8 @@ use anyhow::{Context, ensure};
 use std::ops::Range;
 use w11term::clipboard;
 
+mod json;
+
 #[derive(Clone, Copy)]
 pub(super) enum Request {
     Copy(u32),
@@ -12,6 +14,7 @@ pub(super) enum Request {
 
 pub(super) enum Action {
     Copy,
+    Format(bool),
     Page(usize),
 }
 
@@ -75,7 +78,12 @@ impl Reader {
                     .entry(line, &cancel)
                     .map(|text| {
                         let hit = filter.and_then(|f| f.match_range(&text));
-                        Entry::new(source.snapshot.first + line, text, hit)
+                        let mut entry = Entry::new(source.snapshot.first + line, text, hit);
+                        if matches!(request, Request::Inspect) {
+                            entry.formatted = json::format(&entry.original.text)
+                                .map(|text| Content::new(text, None));
+                        }
+                        entry
                     })
                     .map_err(|error| format!("{error:#}"));
                 Edit::EntryReady(ticket, line, request, result)
@@ -96,7 +104,7 @@ impl Reader {
         }
         match request {
             Request::Copy(sequence) => {
-                self.finish_copy(line, sequence, result.map(|entry| entry.text))
+                self.finish_copy(line, sequence, result.map(|entry| entry.original.text))
             }
             Request::Inspect => match result {
                 Ok(entry) => self.detail = Some(entry),
@@ -115,13 +123,17 @@ impl Reader {
                 self.detail = None;
             }
             Edit::Detail(Action::Copy) => {
-                entry.notice = Some(match clipboard::write(&entry.text) {
+                entry.notice = Some(match clipboard::write(&entry.original.text) {
                     Ok(()) => format!("Copied full entry at line {}", entry.line + 1),
                     Err(error) => format!("Could not copy this entry. {error:#}"),
                 });
             }
-            Edit::Detail(Action::Page(page)) if page < entry.parts.len() => {
-                entry.current = page;
+            Edit::Detail(Action::Format(value)) if entry.formatted.is_some() => {
+                entry.pretty = value;
+                entry.notice = None;
+            }
+            Edit::Detail(Action::Page(page)) if page < entry.content().parts.len() => {
+                entry.content_mut().current = page;
                 entry.notice = None;
             }
             _ => (),
@@ -134,15 +146,21 @@ const PART: usize = 8192;
 
 pub(super) struct Entry {
     line: usize,
+    original: Content,
+    formatted: Option<Content>,
+    pretty: bool,
+    notice: Option<String>,
+}
+
+struct Content {
     text: String,
     parts: Vec<Range<usize>>,
     current: usize,
     hit: Option<Range<usize>>,
-    notice: Option<String>,
 }
 
-impl Entry {
-    fn new(line: usize, text: String, hit: Option<Range<usize>>) -> Self {
+impl Content {
+    fn new(text: String, hit: Option<Range<usize>>) -> Self {
         let mut start = 0;
         let mut parts = Vec::new();
         loop {
@@ -158,12 +176,10 @@ impl Entry {
             .and_then(|range| parts.iter().position(|p| p.contains(&range.start)))
             .unwrap_or(0);
         Self {
-            line,
             text,
             parts,
             current,
             hit,
-            notice: None,
         }
     }
 
@@ -176,9 +192,42 @@ impl Entry {
         });
         (&self.text[part.clone()], hit)
     }
+}
+
+impl Entry {
+    fn new(line: usize, text: String, hit: Option<Range<usize>>) -> Self {
+        Self {
+            line,
+            original: Content::new(text, hit),
+            formatted: None,
+            pretty: false,
+            notice: None,
+        }
+    }
+
+    fn content(&self) -> &Content {
+        if self.pretty
+            && let Some(formatted) = &self.formatted
+        {
+            formatted
+        } else {
+            &self.original
+        }
+    }
+
+    fn content_mut(&mut self) -> &mut Content {
+        if self.pretty
+            && let Some(formatted) = &mut self.formatted
+        {
+            formatted
+        } else {
+            &mut self.original
+        }
+    }
 
     pub(super) fn view(&self, keys: &keys::Bindings, ctx: &ViewContext<Reader>) -> View {
-        let (text, highlight) = self.visible();
+        let content = self.content();
+        let (text, highlight) = content.visible();
         let body = log_text::numbered_matches_view(
             "Full log entry",
             "ssh-inventory-log",
@@ -189,7 +238,12 @@ impl Entry {
         .text_wrapping(TextWrapping::Wrap);
         let header =
             Grid::new()
-                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .columns([
+                    GridLength::Auto,
+                    GridLength::STAR,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .column_spacing(12.0)
                 .children((
                     Button::new()
@@ -204,13 +258,29 @@ impl Entry {
                         .text(format!("Line {}", self.line + 1))
                         .font_size(18.0)
                         .font_weight(FontWeight::SEMI_BOLD),
+                    if self.formatted.is_some() {
+                        CheckBox::new()
+                            .grid_column(2)
+                            .min_width(0.0)
+                            .is_checked(self.pretty)
+                            .on_is_checked_changed(
+                                ctx.callback(|value| Edit::Detail(Action::Format(value))),
+                            )
+                            .content("Format JSON")
+                    } else {
+                        View::empty()
+                    },
                     Button::new()
-                        .grid_column(2)
+                        .grid_column(3)
                         .on_click(ctx.callback(|_| Edit::Detail(Action::Copy)))
-                        .content("Copy full entry"),
+                        .content(if self.pretty {
+                            "Copy original"
+                        } else {
+                            "Copy full entry"
+                        }),
                 ));
-        let part = self.current;
-        let total = self.parts.len();
+        let part = content.current;
+        let total = content.parts.len();
         let footer = Grid::new()
             .grid_row(2)
             .columns([GridLength::STAR, GridLength::Auto])
@@ -261,7 +331,7 @@ impl Entry {
                             .corner_radius(7.0)
                             .padding(10.0)
                             .content(Grid::new().keyed_children([KeyedView::new(
-                                format!("entry-{part}"),
+                                format!("entry-{}-{part}", self.pretty),
                                 ScrollViewer::new().content(body),
                             )])),
                         footer,
@@ -277,7 +347,7 @@ mod tests {
     #[test]
     fn detail_preserves_utf8_and_highlights_across_parts() {
         let text = format!("{}😀{}界end", "a".repeat(PART - 1), "b".repeat(PART - 6));
-        let mut entry = Entry::new(9, text.clone(), Some(PART - 1..text.len()));
+        let mut entry = Content::new(text.clone(), Some(PART - 1..text.len()));
         assert_eq!(entry.current, 1);
         let mut joined = String::new();
         let mut highlighted = String::new();
@@ -292,7 +362,7 @@ mod tests {
         }
         assert_eq!(joined, text);
         assert_eq!(highlighted, text[PART - 1..]);
-        assert_eq!(Entry::new(0, String::new(), None).visible(), ("", None));
+        assert_eq!(Content::new(String::new(), None).visible(), ("", None));
     }
 
     #[test]
@@ -313,7 +383,10 @@ mod tests {
             reader.update_detail(Edit::Detail(Action::Page(7)));
             reader.update_detail(Edit::Shortcut(keys::Action::Next));
             reader.update_detail(Edit::Restore(Travel::Forward));
-            assert_eq!(reader.detail.as_ref().unwrap().visible().0, "current");
+            assert_eq!(
+                reader.detail.as_ref().unwrap().content().visible().0,
+                "current"
+            );
             reader.update_detail(leave);
             assert!(reader.detail.is_none());
             assert_eq!(reader.active_line(), Some(1));
