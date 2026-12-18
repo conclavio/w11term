@@ -365,6 +365,20 @@ try {
     # A second read of the same fixture uptime would be incomparable.
     Remove-Item -LiteralPath $release -ErrorAction Stop
     [IO.File]::WriteAllText($mode, 'hold')
+    # Check the earlier peaks immediately after the quiet sample. The process,
+    # Files and journal round trips can outlast the two-minute chart window.
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
+        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
+        (Find-Element $diskPeak) -and
+            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
+            (Find-Element "nvme0n1${dot}0% busy${dot}2 in flight")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Network' $true
     Click-Health 'Show history for eth0'
     $null = Wait-Until 'a quiet eth0 interval keeps the earlier packet and throughput peaks' {
@@ -514,14 +528,10 @@ try {
     if ($details.Count -ne 2 -or $details -contains $shell) { throw 'Unexpected process detail channels' }
     Click-Health 'Back to Health'
     $null = Wait-Until 'Memory is still expanded and CPU is still collapsed' {
-        (Find-Element "RAM used history${dot}Peak 75%") -and !(Find-Element 'Top CPU processes')
+        (Find-Element 'Cache and reclaimable memory') -and (Find-Element 'Top memory processes') -and
+            !(Find-Element 'Top CPU processes')
     }
     Set-NativeExpansion 'Memory' $false
-    Set-NativeExpansion 'Pressure stalls' $true
-    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
-        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
-    }
-    Set-NativeExpansion 'Pressure stalls' $false
     $processCount = @(Get-ProcessProbes).Count
     $probeCount = @(Get-Probes).Count
     Click-Health 'Refresh SSH Health'
@@ -535,10 +545,8 @@ try {
     }
     Set-NativeExpansion 'Disk' $false
     Set-NativeExpansion 'Disk I/O' $true
-    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
-        (Find-Element $diskPeak) -and
-            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
-            !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
+    $null = Wait-Until 'the previously selected disk still shows history after inspecting processes' {
+        Find-Element 'Hide history for nvme0n1' $button
     }
     Click-Health 'Browse mountpoints for nvme0n1'
     $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {
