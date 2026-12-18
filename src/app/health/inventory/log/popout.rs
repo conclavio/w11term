@@ -9,6 +9,7 @@ mod filtered;
 mod history;
 mod keys;
 mod live;
+mod sftp;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -42,11 +43,15 @@ impl Row {
 }
 
 #[derive(Clone)]
-struct Input(Arc<Opening>, Option<live::Feed>);
+struct Input {
+    opening: Arc<Opening>,
+    feed: Option<live::Feed>,
+    sftp_query: Option<Query>,
+}
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.opening, &other.opening)
     }
 }
 
@@ -91,7 +96,11 @@ impl Document {
             .follow
             .as_ref()
             .map(|follow| follow.readers.subscribe());
-        let _ = ctx.open_window(View::component::<Reader>(Input(source, feed)));
+        let _ = ctx.open_window(View::component::<Reader>(Input {
+            opening: source,
+            feed,
+            sftp_query: None,
+        }));
     }
 
     fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
@@ -341,6 +350,7 @@ enum Edit {
     Restore(Travel),
     Copy(copy::Choice, u64),
     EntryReady(Arc<()>, usize, u32, Result<String, String>),
+    SftpSearch(Arc<()>, Result<Page, String>),
     Search(Arc<()>),
     Loaded(Arc<()>, Result<Page, String>),
 }
@@ -577,9 +587,14 @@ impl Component for Reader {
     type Input = Input;
     type Message = Edit;
     fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
-        let mut reader = Self::new(input.0.clone());
+        let mut reader = Self::new(input.opening.clone());
         reader.keys.bootstrap = Some(format!("w11term-reader-{:032x}", rand::random::<u128>()));
-        if let Some(feed) = input.1.clone() {
+        if let Some(query) = &input.sftp_query
+            && let Some(line) = reader.focus
+        {
+            reader.resume_sftp_search(query.clone(), line, ctx);
+        }
+        if let Some(feed) = input.feed.clone() {
             match live::Live::attach(feed, ctx.sender()) {
                 Ok(live) => reader.live = live,
                 Err(_) => {
@@ -602,6 +617,16 @@ impl Component for Reader {
         };
         match edit {
             Edit::BindNavigation => self.keys.bind_navigation(ctx),
+            Edit::SftpSearch(ticket, result) if self.current(&ticket) => match result {
+                Ok(page) => self.loaded(ticket, Ok(page)),
+                Err(error) => {
+                    self.pending = None;
+                    self.query = Query::default();
+                    self.notice = Some(format!(
+                        "Kept the original line. Could not restore the SFTP search. {error}"
+                    ));
+                }
+            },
             Edit::SetFollow(true) => self.resume_tail(),
             Edit::SetFollow(false) => self.live.pause(),
             Edit::Poll => self.poll_tail(),

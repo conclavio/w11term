@@ -1303,6 +1303,26 @@ impl FileDrawer {
             .capture_export(endpoint, kind)
     }
 
+    pub(super) fn move_log_to_window(
+        &mut self,
+        serial: u64,
+        endpoint: String,
+        page: Arc<crate::app::log_index::Page>,
+        timestamps: crate::app::log_text::TimestampFormat,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(log) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            .and_then(|preview| preview.log.as_mut())
+            && log.move_to_window(endpoint, page, timestamps, context)
+        {
+            // Retire this preview before a follow poll can append to its index.
+            self.cancel_preview();
+        }
+    }
+
     pub(super) fn take_log_review(
         &mut self,
         serial: u64,

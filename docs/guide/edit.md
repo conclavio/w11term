@@ -115,6 +115,8 @@ You can also paste a location such as `/srv/app/main.rs:42` or `src/trace.rs:11:
 
 Select a path such as `src/trace.rs:11:1` in the terminal before running either command to prefill the path and line. Selected relative paths use the shell’s reported directory. For paths you type, the open drawer’s folder takes precedence. The dialog shows the host and base directory. You can edit both fields or cancel before w11term reads anything. **Preview file** or **Open log** lists the parent directory over SFTP and opens the exact regular file. Spaces and shell metacharacters are literal. You need permission to list the folder and read the file.
 
+Choose **Move to window** on a paused log to keep reading it while you use Files or the terminal. If you are viewing a list of matches, open a result first. The [detached reader](logs.md#pop-out-a-snapshot) uses the local capture, keeps the highlighted line, and restores an active search in the background. The original window returns to the folder. The reader stays on that snapshot even if the remote file changes. Reopen the file in Files to follow new output.
+
 Choose **Find recent SFTP log…** to search pinned logs and the last 32 distinct log paths opened successfully in this SSH pane. Search by filename or folder and press **Enter** to read the current file from the server and show the newest page. To start watching for new entries immediately, press **Shift+Enter** or choose **Follow**. **Pause follow** stops the automatic updates. Closing the drawer keeps the history in memory. Reconnecting or closing the pane clears the history.
 
 To select the log in its folder without opening it, press **F4** or choose **Show in Files**.

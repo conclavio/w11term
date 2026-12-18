@@ -123,20 +123,24 @@ impl Snapshot {
     }
 
     pub(super) fn from_sftp(
-        capture: &crate::app::file_drawer::log_document::ReviewCapture,
+        index: &Arc<Mutex<Index>>,
+        stats: crate::app::log_index::Stats,
+        page: &crate::app::log_index::Page,
+        focus: Option<usize>,
     ) -> Self {
         // Fit the 48-row SFTP page into the 32-row sidebar. Keep all visible
         // neighbors of the highlighted line, even at either page boundary.
-        let page = &capture.page;
-        let offset = capture.number.get() - 1 - page.first;
-        let start = offset
-            .saturating_sub(MATCH_CONTEXT)
-            .min(page.lines.len().saturating_sub(PAGE_LINES));
+        let last = page.lines.len().saturating_sub(PAGE_LINES);
+        let start = match focus {
+            Some(line) => (line - page.first).saturating_sub(MATCH_CONTEXT).min(last),
+            None if page.first + page.lines.len() == stats.lines => last,
+            None => 0,
+        };
         let end = (start + PAGE_LINES).min(page.lines.len());
         Self {
-            index: capture.index.clone(),
-            len: capture.stats.lines,
-            long_lines: capture.stats.long_lines,
+            index: index.clone(),
+            len: stats.lines,
+            long_lines: stats.long_lines,
             initial: Page {
                 first: page.first + start,
                 lines: page.lines[start..end].into(),
@@ -402,6 +406,23 @@ pub struct Matches {
 }
 
 impl Matches {
+    pub(super) fn rank_of(&self, line: usize) -> Option<usize> {
+        if !self.lines.contains(line) {
+            return None;
+        }
+        let anchor = self
+            .anchors
+            .partition_point(|&start| start <= line)
+            .checked_sub(1)?;
+        let mut current = self.anchors[anchor];
+        let mut rank = anchor * MATCH_STRIDE;
+        while current < line {
+            current = self.lines.adjacent(current, true)?;
+            rank += 1;
+        }
+        Some(rank)
+    }
+
     pub(super) fn line_at(&self, rank: usize) -> Option<usize> {
         if rank >= self.lines.len() {
             return None;

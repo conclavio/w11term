@@ -9,8 +9,9 @@ must already be trusted, and the identity must work without prompting.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
 .PARAMETER LogPath
-With FilesOnly, also check mouse history using a readable text file of at
-least 70 lines. This test does not print its contents or modify the file.
+With FilesOnly, also check mouse history and moving a paused SFTP log to a
+separate reader using a readable text file of at least 70 lines. This test
+does not print its contents or modify the file.
 #>
 [CmdletBinding()]
 param(
@@ -186,11 +187,34 @@ function Test-LiveFolderHistory {
         $null = Wait-Until 'mouse Back to line 2' { Find-Element 'Showing line 2' }
         Send-NavigationButton Forward
         $null = Wait-Until 'mouse Forward to line 70' { Find-Element 'Showing line 70' }
-        Invoke-HealthButton 'Close log'
+        . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
+        . (Join-Path $PSScriptRoot '../tests/support/log-snapshot.ps1')
+        Invoke-HealthButton 'Move to window'
+        $reader = Wait-LogSnapshot 'SFTP' '70  '
+        try {
+            $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+            $jump = Find-ReaderItem 'Log line number or timestamp'
+            $jump.GetCurrentPattern($value).SetValue('2')
+            Invoke-Button (Wait-Until 'line navigation in the detached local snapshot' {
+                $go = Find-ReaderItem 'Go to line'
+                if ($go -and $go.Current.IsEnabled) { $go }
+            })
+            $null = Wait-Until 'the reader can navigate to line 2' {
+                (Read-DisplayedHealthLog $readerWindow) -match '(?<!\d)2  ' -and
+                    (Find-ReaderItem 'Back to previous log location').Current.IsEnabled
+            }
+            Send-NavigationButton Back -Target $readerWindow
+            $null = Wait-Until 'reader Back restores the SFTP page containing line 70' {
+                (Read-DisplayedHealthLog $readerWindow) -match '(?<!\d)70  ' -and
+                    (Find-ReaderItem 'Forward to next log location').Current.IsEnabled
+            }
+        } finally {
+            $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        }
         $null = Wait-Until 'leave the log in the Files drawer' {
             (Find-Element 'Close files' $button) -and !(Find-Element 'Close log' $button)
         }
-        Write-Output 'Verified SFTP log history between lines 2 and 70.'
+        Write-Output 'Verified SFTP log history between lines 2 and 70 before and after moving to a separate reader.'
     }
     Write-Output 'Verified SFTP navigation, the selection after Up, independent filters and selected entries on Back and Forward.'
 }

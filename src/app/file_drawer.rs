@@ -4833,6 +4833,28 @@ impl TerminalApp {
                         ));
                     }
                 }
+                Log(
+                    _,
+                    generation,
+                    serial,
+                    log_document::Action::MoveToWindow(page, timestamps),
+                ) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && !covered
+                        && files.open
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        files.move_log_to_window(
+                            serial,
+                            w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                            page,
+                            timestamps,
+                            context,
+                        );
+                    }
+                }
                 Log(_, generation, serial, log_document::Action::CopyEntry)
                     if generation == files.generation && may_open_dialog =>
                 {
