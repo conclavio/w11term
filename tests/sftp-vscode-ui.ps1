@@ -297,7 +297,7 @@ function Wait-NewWorkingCopy([string]$Prefix) {
 
 $app = Start-EditorFixture 'gui.log'
 try {
-    $window = Wait-InputWindow
+    $window = Wait-InteractiveFixtureWindow
     Open-EditorDrawer
     Open-RemoteEditor $notes
     Click-Work 'Open in VS Code'
@@ -381,7 +381,7 @@ try {
     $offlineTransfers = [IO.File]::ReadAllText($wire)
     $offlineListings = [IO.File]::ReadAllText($listingTrace)
     $app = Start-EditorFixture 'gui-offline.log' 'Palette PowerShell'
-    $window = Wait-InputWindow
+    $window = Wait-InteractiveFixtureWindow
     $null = Wait-Until 'local control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $localPane = (Sessions | Where-Object label -ceq 'Palette PowerShell').id
     Wait-Text $localPane 'PS '
@@ -708,7 +708,7 @@ try {
     $app = $null
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     $app = Start-EditorFixture 'gui-restarted.log'
-    $window = Wait-InputWindow
+    $window = Wait-InteractiveFixtureWindow
     Wait-EditorConnection
     $beforePalette = [IO.File]::ReadAllText($listingTrace)
     Run-Palette ('Find saved SFTP copies' + [char]0x2026) -Enter
@@ -1021,7 +1021,7 @@ try {
     Close-FixtureApp $app
     $app = $null
     $app = Start-EditorFixture 'gui-review-saved.log'
-    $window = Wait-InputWindow
+    $window = Wait-InteractiveFixtureWindow
     Wait-EditorConnection
     Run-Palette ('Find saved SFTP copies' + [char]0x2026)
     Open-LocalCopies
