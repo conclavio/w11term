@@ -540,6 +540,7 @@ pub(super) struct Browser {
     page: usize,
     inspection: Option<details::Inspection>,
     inspection_path: Vec<details::Inspection>,
+    inspection_forward: Vec<details::Inspection>,
     ranking_origin: Option<RankedTarget>,
     triage_return: Option<details::TriageReturn>,
     tree: tree::Tree,

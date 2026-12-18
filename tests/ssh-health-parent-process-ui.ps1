@@ -61,7 +61,28 @@ try {
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     Click 'Back to PID 124'
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    # Moving a cached forward branch to another shell must update its
+    # connection identity. Force each step to work without another lookup.
+    $null = Control @('focus-pane','--pane',"$peer")
+    Wait-Focus $peer
+    $null = Wait-Until 'the first forward step on the sibling shell' {
+        Find-Element 'Forward to PID 222' $button
+    }
+    Send-NavigationButton Forward
+    Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Click 'Forward to PID 42'
+    Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to PID 222' ''
+    if (Find-Element 'Forward to PID 42' $button) { throw 'Forward survived the end of history' }
+    Send-NavigationButton Back
+    Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Click 'Back to PID 124'
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    $null = Wait-Until 'forward history returns to the original shell' { Find-Element 'Forward to PID 222' $button }
     Click 'Back to processes'
+    Wait-ChildList
+    Send-NavigationButton Forward
     Wait-ChildList
 
     # Inspect children outside the current list filter. Going back should
@@ -112,8 +133,10 @@ try {
     Invoke-Button $jump
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
     if (Find-Element 'Jump back to process' $button) { throw 'Jump kept a discarded PID' }
+    $null = Wait-Until 'jump preserves the intervening PIDs in forward order' { Find-Element 'Forward to PID 222' $button }
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    if (Find-Element 'Forward to PID 42' $button) { throw 'Fresh inspection kept the previous branch' }
     $origin = Get-ScrollableMenuAction 'Jump back to process' 'Back to processes' -VisibleItem
     Invoke-Button $origin
     $null = Wait-Until 'jump to the original PID on page two without manually scrolling' {

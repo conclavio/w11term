@@ -14,6 +14,7 @@ pub enum Action {
     Parent(Arc<()>, u32, u64),
     Children(Arc<()>, children::Edit),
     Back(Arc<()>, history::Destination),
+    Forward(Arc<()>),
     Refresh(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
     Browse(Arc<()>),
@@ -84,7 +85,12 @@ impl Panel {
                 generation: source.generation,
             };
         }
-        for child in &mut process.list.inspection_path {
+        for child in process
+            .list
+            .inspection_path
+            .iter_mut()
+            .chain(&mut process.list.inspection_forward)
+        {
             child.target.source = source;
         }
         current.target.source = source;
@@ -498,6 +504,13 @@ impl TerminalApp {
                     self.inspect_health_process(target, Open::Refresh(from_overview), ctx);
                 }
             }
+            Action::Forward(visit) => {
+                if self.health.active_details(&visit).is_some()
+                    && let Some(browser) = &mut self.health.processes
+                {
+                    browser.go_forward(&visit);
+                }
+            }
             Action::Back(visit, destination) => {
                 if let Some(browser) = &mut self.health.processes
                     && let Some(current) = browser.inspection.as_ref()
@@ -507,15 +520,11 @@ impl TerminalApp {
                     // original row before truncating the related inspections.
                     let first = &browser.inspection_path.first().unwrap_or(current).target;
                     let origin = (first.pid.get(), first.started);
-                    if !destination.prepare(&mut browser.inspection_path) {
+                    let from_overview = current.from_overview;
+                    if !matches!(browser.back_in_history(destination), history::Back::Origin) {
                         return;
                     }
-                    if let Some(mut previous) = browser.inspection_path.pop() {
-                        // Retired callbacks cannot act on a restored snapshot.
-                        previous.visit = Arc::new(());
-                        browser.inspection = Some(previous);
-                        return;
-                    } else if let Some(origin) = browser.triage_origin(&self.triage) {
+                    if let Some(origin) = browser.triage_origin(&self.triage) {
                         if origin
                             .health
                             .is_some_and(|source| Some(source) == self.health.connection)
@@ -527,7 +536,7 @@ impl TerminalApp {
                         }
                         self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
                         return;
-                    } else if current.from_overview {
+                    } else if from_overview {
                         self.health.process_return_row = browser
                             .ranking_origin
                             .map(|origin| process_tools::ReturnRow::ranking(origin, ctx));
@@ -637,6 +646,8 @@ impl TerminalApp {
             Open::Refresh(from_overview) => from_overview,
         };
         browser.cancel_wait();
+        // A new lookup (including Refresh) starts a different branch.
+        browser.inspection_forward.clear();
         browser.inspection = Some(Inspection {
             visit,
             target: process,

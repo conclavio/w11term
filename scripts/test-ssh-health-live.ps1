@@ -558,8 +558,11 @@ function Test-LiveMemory {
     $null = Wait-Until 'Back keeps the expanded parent' {
         (Find-Element 'Back to processes' $button) -and (Find-Element "Inspect child PID $helper" $button)
     }
-    Invoke-HealthButton "Inspect child PID $helper"
-    $null = Wait-Until 'the second child visit to load' {
+    $null = Wait-Until 'the child snapshot in forward history' {
+        Find-Element "Forward to PID $helper" $button
+    }
+    Send-NavigationButton Forward
+    $null = Wait-Until 'Forward to the same child inspection' {
         (Find-Element 'Jump back to process' $button) -and (Find-Element 'Parent PID') -and
             ((Get-NativeTextLabels) -match "PID $helper$")
     } 25

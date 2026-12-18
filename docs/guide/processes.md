@@ -84,7 +84,9 @@ From **Processes** or a CPU or memory ranking, choose the link under **Parent PI
 
 Expand **Child processes** to see the direct children found in that sample, even if the original list filter hid them. Search by name or exact PID and choose a row to inspect the live child. The PID and start time must still match. The parent relationship can change after the sample. A process already in your Back history cannot be opened again from the same path. Back restores each parent’s expanded list, filter and page. The section only appears when the sample contains the same parent and at least one child.
 
-When a process is already in your Back history, open **Jump back to process** beside **Back to PID** to choose an earlier PID by name or skip straight to the process list, Health overview or triage report you started from. Jumping restores the chosen snapshot and drops the steps after it. Returning to an earlier PID uses its cached details. Returning to a live list resumes its usual sampling.
+Open **Jump back to process** beside **Back to PID** to choose an earlier PID by name or skip straight to the process list, Health overview or triage report you started from. Returning to a live list resumes its usual sampling.
+
+After going back to a parent or child, choose the **Forward** arrow beside the Back controls or press the mouse Forward button to revisit the next snapshot. A jump across several processes keeps the intervening snapshots in order. Back and Forward reuse the captured details without a new SSH lookup. Refreshing or opening another process clears the forward steps. Leaving the inspector clears both directions.
 
 When you open a process from **Processes**, a CPU or memory ranking, or a [systemd service](services.md), you can switch between shells sharing that SSH connection and keep the same process on screen. Completed memory, thread, I/O and open-file readings stay in place, including filters and pinned handle comparisons. Running watches continue on their usual schedule and paused charts stay paused. An interrupted sample can leave a gap. A separate login starts with its own list, even on the same host.
 
