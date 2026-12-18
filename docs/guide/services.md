@@ -27,6 +27,8 @@ Use the terminal icon next to the folder to open a **New tab**, **Split right of
 
 Files and the new shell see the path as your SSH account. Services can have a different view of the filesystem. A home-directory shortcut, a separate service root or image, or missing root information leaves the value visible as text only. For a running process that has changed directories, use **Inspect main process** to see its current location.
 
+Check **Configuration** for the service user and group when investigating access errors. These are the account settings systemd reports, even when the service is stopped. Only explicit names appear. **DynamicUser · yes** indicates that systemd can allocate an identity when the service starts. [systemd user and group settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#User=)
+
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 
 Use **Show executable in Files** beside the executable path to locate the inspected process’s binary over SFTP. The [process identity and path checks](processes.md#descriptors-and-sockets) run again when you click. Back returns to the main process.

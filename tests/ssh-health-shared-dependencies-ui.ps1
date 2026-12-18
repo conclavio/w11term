@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
+. (Join-Path $PSScriptRoot 'support/service-details.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $canonical = "Canonical unit $([char]0xb7) worker@canonical.service"
@@ -44,6 +45,10 @@ try {
     $null = Wait-Until 'the related service stays selected' { Find-Element 'Fixture cache service' }
     $directory = 'Open configured working directory in Files'
     $null = Wait-Until 'a stopped service has a configured path and no live PID' {
+        $config = Get-ServiceDetails 'configuration'
+        $dot = " $([char]0xb7) "
+        $config -and $config.Contains("Service user${dot}cache") -and
+            $config.Contains("Service group${dot}workers") -and $config.Contains("DynamicUser${dot}yes") -and
         (Find-Element '/opt/cache service') -and (Find-Element $directory $button) -and
             !(Find-Element 'Inspect main process' $button)
     }

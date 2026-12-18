@@ -28,6 +28,9 @@ pub struct ServiceDetails {
     pub started: Option<DateTime<Utc>>,
     pub finished: Option<DateTime<Utc>>,
     pub service_type: Option<String>,
+    pub user: Option<String>,
+    pub group: Option<String>,
+    pub dynamic_user: Option<bool>,
     pub restart_policy: Option<String>,
     pub unit_state: Option<String>,
     pub unit_file: Option<String>,
@@ -191,6 +194,13 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         started: time("ExecMainStartTimestamp"),
         finished: time("ExecMainExitTimestamp"),
         service_type: string("Type"),
+        user: string("User"),
+        group: string("Group"),
+        dynamic_user: match property("DynamicUser") {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            _ => None,
+        },
         restart_policy: string("Restart"),
         unit_state: string("UnitFileState"),
         unit_file: string("FragmentPath"),
@@ -231,11 +241,38 @@ mod tests {
             command.ends_with(r" w11term-health-service-details 'worker@host\x2dgroup.service'")
         );
         assert!(PROBE.contains("TZ=UTC0"));
+        assert!(PROBE.contains("User,Group,DynamicUser,"));
         assert!(PROBE.contains("WorkingDirectory,RootDirectory,RootImage"));
         assert!(PROBE.contains(r#"show -- "$1""#));
         assert!(!PROBE.contains("Environment"));
         assert!(!PROBE.contains("ExecStart"));
         assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn service_account_does_not_assume_a_user_or_group_when_omitted() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let read = |properties: &str| {
+            parse(
+                &unit,
+                format!("Id=worker.service\nMainPID=0\n{properties}").as_bytes(),
+            )
+        };
+        let details = read("User=worker\nGroup=1002\nDynamicUser=no\n")?;
+        assert_eq!(details.user.as_deref(), Some("worker"));
+        assert_eq!(details.group.as_deref(), Some("1002"));
+        assert_eq!(details.dynamic_user, Some(false));
+        let dynamic = read("User=\nGroup=\nDynamicUser=yes\n")?;
+        assert_eq!(dynamic.user, None);
+        assert_eq!(dynamic.group, None);
+        assert_eq!(dynamic.dynamic_user, Some(true));
+        for properties in ["", "DynamicUser=maybe\n"] {
+            let omitted = read(properties)?;
+            assert_eq!(omitted.user, None);
+            assert_eq!(omitted.group, None);
+            assert_eq!(omitted.dynamic_user, None);
+        }
         Ok(())
     }
 

@@ -173,6 +173,12 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
     }
     let configuration = [
         ("Type", details.service_type.as_deref()),
+        ("Service user", details.user.as_deref()),
+        ("Service group", details.group.as_deref()),
+        (
+            "DynamicUser",
+            (details.dynamic_user == Some(true)).then_some("yes"),
+        ),
         ("Restart policy", details.restart_policy.as_deref()),
         ("Unit file state", details.unit_state.as_deref()),
         ("Unit file", details.unit_file.as_deref()),

@@ -25,6 +25,8 @@ working directory of a new shell on the same connection.
 This mode does not launch a worker or change the service.
 .PARAMETER ServiceDirectory
 The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
+.PARAMETER ServiceUser
+Optionally check the configured User for the selected systemd service.
 .PARAMETER LogPath
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
@@ -49,6 +51,7 @@ param(
     [switch]$RankingOnly,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
+    [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
@@ -57,6 +60,7 @@ $ErrorActionPreference = 'Stop'
 if ([bool]$ServiceUnit -ne [bool]$ServiceDirectory) {
     throw 'Specify both ServiceUnit and ServiceDirectory.'
 }
+if ($ServiceUser -and !$ServiceUnit) { throw 'ServiceUser requires ServiceUnit.' }
 if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
 }
@@ -195,6 +199,13 @@ function Test-LiveServiceDirectory {
     $null = Wait-Until 'service reports the expected working directory' {
         (Find-Element $ServiceDirectory) -and (Find-Element $action $button)
     } 25
+    if ($ServiceUser) {
+        $null = Wait-Until 'service configuration shows the expected service user' {
+            $config = Get-ServiceDetails 'configuration'
+            $config -and ($config.Split([char]10) -ccontains "Service user $([char]0xb7) $ServiceUser")
+        }
+        Write-Output 'Verified service user in Configuration.'
+    }
     Invoke-HealthButton $action
     $null = Wait-Until 'SFTP shows the configured service folder' {
         (Find-Element 'Close files' $button) -and (Find-Element $ServiceDirectory) -and !(Find-Element $action $button)
@@ -863,6 +874,7 @@ $null = New-Item -ItemType Directory -Path $State
 try {
     . (Join-Path $PSScriptRoot '../tests/support/mixed-tab-layout.ps1')
     . (Join-Path $PSScriptRoot '../tests/support/directory-actions.ps1')
+    . (Join-Path $PSScriptRoot '../tests/support/service-details.ps1')
     $profileData = @{ host = $Server; user = $User; port = $Port; auth = 'identity'; identity = $key }
     $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($profiles, $json)

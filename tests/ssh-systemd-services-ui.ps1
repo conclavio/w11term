@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/service-details.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -36,14 +37,6 @@ function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
     $result = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     $result -and $result.Current.Name -ceq $Scope -and
         $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
-}
-
-function Get-ServiceDetails([string]$Section, [string]$Scope = 'systemd') {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "$Scope-details-$Section")
-    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
-    if ($element) { $element.Current.Name }
 }
 
 function Close-ServiceFiles {

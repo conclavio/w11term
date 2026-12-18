@@ -822,7 +822,11 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     prepare_shared_service_fixture(root, "");
     fs::write(
         root.join("related-service-details-output"),
-        "Id=cache.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nDescription=Fixture cache service\nWorkingDirectory=/opt/cache service\nRootDirectory=\nRootImage=\n",
+        concat!(
+            "Id=cache.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nDescription=Fixture cache service\n",
+            "User=cache\nGroup=workers\nDynamicUser=yes\n",
+            "WorkingDirectory=/opt/cache service\nRootDirectory=\nRootImage=\n"
+        ),
     ).unwrap();
     let working = root.join("opt/cache service");
     fs::create_dir_all(&working).unwrap();
