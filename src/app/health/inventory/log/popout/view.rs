@@ -112,6 +112,10 @@ impl Reader {
             .rows
             .iter()
             .map(|row| (dropped + row.line, &row.text, row.highlight.clone()));
+        let times = self
+            .reference
+            .map(|r| r.column(&self.page.rows))
+            .unwrap_or_default();
         let text = log_text::numbered_lines(
             &self.source.title,
             "ssh-inventory-log",
@@ -123,6 +127,7 @@ impl Reader {
                 .or(self.focus)
                 .map(|line| dropped + line),
             Some(ctx.callback(Edit::OpenLine)),
+            &times,
         )
         .font_size(14.0)
         .text_wrapping(if self.wrap {
@@ -186,7 +191,7 @@ impl Reader {
                 }),
         );
         if let Some(entry) = &self.detail {
-            return entry.view(&self.keys, ctx);
+            return entry.view(&self.keys, self.reference, ctx);
         }
         let context = self.page.context.is_some();
         let toggle =
@@ -369,7 +374,7 @@ impl Reader {
         };
         let footer = Grid::new()
             .grid_row(3)
-            .rows([GridLength::Auto, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
@@ -420,6 +425,11 @@ impl Reader {
                         .foreground(Color::rgb(189, 201, 215))
                         .text_wrapping(TextWrapping::Wrap)
                         .into()
+                } else {
+                    View::empty()
+                },
+                if let Some(reference) = self.reference {
+                    reference.controls(self, ctx)
                 } else {
                     View::empty()
                 },

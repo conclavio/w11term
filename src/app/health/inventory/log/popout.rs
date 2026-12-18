@@ -13,6 +13,7 @@ mod live;
 mod sftp;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod view;
 
 const PAGE: usize = PAGE_LINES;
@@ -21,6 +22,7 @@ type Rows = Vec<Row>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     line: usize,
+    time: Option<timing::Stamp>,
     text: String,
     highlight: Option<std::ops::Range<usize>>,
 }
@@ -31,12 +33,14 @@ impl Row {
         text: std::borrow::Cow<'_, str>,
         hit: Option<std::ops::Range<usize>>,
     ) -> Self {
+        let time = timing::stamp(&text);
         let (text, highlight) = match hit {
             Some(hit) => log_text::preview_match(text, hit),
             None => (log_text::preview(text, None).into_owned(), None),
         };
         Self {
             line,
+            time,
             text,
             highlight,
         }
@@ -320,6 +324,7 @@ struct Reader {
     source: Source,
     live: live::Live,
     detail: Option<Box<entry::Entry>>,
+    reference: Option<timing::Reference>,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
     position: usize,
@@ -353,6 +358,8 @@ enum Edit {
     Copy(copy::Choice, u64),
     Inspect(u64),
     OpenLine(usize),
+    ReferenceLine,
+    ClearReference,
     FindInLog,
     RelatedId(usize),
     Detail(entry::Action),
@@ -394,6 +401,7 @@ impl Reader {
             source: source.source.clone(),
             live: live::Live::default(),
             detail: None,
+            reference: None,
             query: source
                 .page
                 .filter
@@ -703,6 +711,16 @@ impl Component for Reader {
             },
             Edit::SetFollow(true) => self.resume_tail(),
             Edit::SetFollow(false) => self.live.pause(),
+            Edit::ClearReference => self.reference = None,
+            Edit::ReferenceLine
+                if self.pending.is_none()
+                    && let Some(read) = self
+                        .reference
+                        .and_then(|origin| origin.jump(&self.source.snapshot)) =>
+            {
+                self.begin(Some(Travel::Visit));
+                self.load(read, ctx);
+            }
             Edit::Poll => self.poll_tail(),
             Edit::Filter(text) if self.query.text != text => {
                 self.query.text = text;

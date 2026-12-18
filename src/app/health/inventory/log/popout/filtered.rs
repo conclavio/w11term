@@ -197,6 +197,7 @@ mod tests {
                 search(&displayed)?.page(&lines, 0, &cancel)?,
                 vec![Row {
                     line: 0,
+                    time: timing::stamp(&displayed),
                     text: displayed.to_string(),
                     highlight: Some(0..displayed.len())
                 }]

@@ -17,7 +17,9 @@ $dash = [char]0x2013
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
-    'event start', 'event warming up', $jsonEntry, 'event intervening context',
+    '2026-11-01T01:59:59.375-07:00 event start',
+    '2026-11-01T01:59:59.500-07:00 event warming up', $jsonEntry,
+    '2026-11-01T01:00:00.750-08:00 event intervening context',
     'event running request_id=Req.abc-123', $longEntry, 'event finished ReqXabc-123', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
@@ -76,7 +78,7 @@ function Wait-ReaderPage([string]$Footer, [string]$Rows, [string]$Query = 'needl
             if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $Query) { return }
             $body = Read-DisplayedHealthLog $readerWindow
             if (!$body) { return }
-            $numbers = [regex]::Matches($body, '(\d+)\s+event ') | ForEach-Object { $_.Groups[1].Value }
+            $numbers = [regex]::Matches($body, '(\d+)\s+(?:\d{4}-\d{2}-\d{2}T\S+\s+)?event ') | ForEach-Object { $_.Groups[1].Value }
             if (($numbers -join ',') -ceq $Rows) { return $body }
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
@@ -105,6 +107,30 @@ try {
         Invoke-ReaderAction 'Back to log'
         if ((Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' '') -cne $all) { throw 'Line click changed the original page' }
         if ((Find-ReaderItem 'Back to previous log location').Current.IsEnabled) { throw 'Inspecting a line added an extra history stop' }
+        Invoke-ReaderAction '2'
+        Invoke-ReaderAction 'Measure from this entry'
+        $null = Wait-Until 'elapsed times on both sides of the reference across a repeated hour' {
+            $body = Read-DisplayedHealthLog $readerWindow
+            $body -like "*$([char]0x2212)0.125 s*" -and $body -like '*+1.25 s*' -and
+                $body -like "*$([char]0x2014)*" -and (Find-ReaderItem 'Go to time reference')
+        }
+        Set-ReaderFilter 'intervening'
+        $null = Wait-Until 'elapsed time is retained when the reference is filtered out' {
+            (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
+        }
+        Invoke-ReaderAction '4'
+        $null = Wait-Until 'elapsed time on a full entry' { Find-ReaderItem '+1.25 s from line 2' }
+        Invoke-ReaderAction 'Back to log'
+        Invoke-ReaderAction 'Go to time reference'
+        $null = Wait-Until 'jump to reference outside the filter' {
+            Find-ReaderItem ('Line 2' + $dot + 'Showing 1' + $dash + '7 of 7')
+        }
+        Invoke-ReaderAction 'Back to previous log location'
+        $null = Wait-Until 'Back returns to the filtered time measurement' {
+            (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
+        }
+        Invoke-ReaderAction 'Clear time reference'
+        $null = Wait-ReaderPage 'Match 1 of 1' '4' 'intervening'
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
         Invoke-ReaderAction '6'

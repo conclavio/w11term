@@ -98,6 +98,7 @@ impl Reader {
         self.delay = None;
         self.travel = None;
         self.history = History::default();
+        self.reference = None;
         self.focus = None;
         self.query.text.clear();
         self.jump.clear();

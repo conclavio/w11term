@@ -365,7 +365,7 @@ pub(super) fn numbered_matches_view(
     lines: impl IntoIterator<Item = (usize, impl AsRef<str>, Option<std::ops::Range<usize>>)>,
     matched_line: Option<usize>,
 ) -> RichTextBlock {
-    numbered_lines(name, id, lines, matched_line, None)
+    numbered_lines(name, id, lines, matched_line, None, &[])
 }
 
 /// An action receives the original zero-based line, never text supplied by a log.
@@ -375,6 +375,7 @@ pub(super) fn numbered_lines(
     lines: impl IntoIterator<Item = (usize, impl AsRef<str>, Option<std::ops::Range<usize>>)>,
     matched_line: Option<usize>,
     inspect: Option<Callback<usize>>,
+    times: &[String],
 ) -> RichTextBlock {
     let mut text = Vec::new();
     for (offset, (number, line, highlight)) in lines.into_iter().enumerate() {
@@ -398,6 +399,13 @@ pub(super) fn numbered_lines(
                 text: format!("{:>7}  ", number + 1),
                 is_bold: matched,
                 foreground: Some(if matched { MATCH } else { MUTED }),
+                ..Default::default()
+            }));
+        }
+        if let Some(delta) = times.get(offset) {
+            text.push(RichTextInline::Run(RichTextRun {
+                text: delta.clone(),
+                foreground: Some(Color::rgb(157, 218, 201)),
                 ..Default::default()
             }));
         }

@@ -18,6 +18,7 @@ pub(super) enum Request {
 }
 
 pub(super) enum Action {
+    Measure,
     Copy,
     Format(bool),
     Find(String),
@@ -167,6 +168,15 @@ impl Reader {
             }
         }
         match edit {
+            Edit::Detail(Action::Measure) => {
+                if let Some(at) = timing::stamp(&entry.original.text) {
+                    self.reference = Some(timing::Reference {
+                        line: entry.line,
+                        at,
+                    });
+                    self.detail = None;
+                }
+            }
             Edit::Shortcut(keys::Action::Filter) => {
                 let _ = self.keys.entry_filter.request_focus();
             }
@@ -345,8 +355,14 @@ impl Entry {
         }
     }
 
-    pub(super) fn view(&self, keys: &keys::Bindings, ctx: &ViewContext<Reader>) -> View {
+    pub(super) fn view(
+        &self,
+        keys: &keys::Bindings,
+        reference: Option<timing::Reference>,
+        ctx: &ViewContext<Reader>,
+    ) -> View {
         let content = self.content();
+        let time = timing::stamp(&self.original.text);
         let (text, highlight) = content.visible();
         let layout = content.layout();
         let part = layout.current;
@@ -379,12 +395,38 @@ impl Entry {
                         .content(TextBlock::new().text("← Back to log").tooltip_with(
                             title_tools::below("Return to the highlighted entry (Esc)"),
                         )),
-                    TextBlock::new()
+                    StackPanel::new()
                         .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .text(format!("Line {}", self.line + 1))
-                        .font_size(18.0)
-                        .font_weight(FontWeight::SEMI_BOLD),
+                        .children((
+                            StackPanel::new().children((
+                                TextBlock::new()
+                                    .text(format!("Line {}", self.line + 1))
+                                    .font_size(18.0)
+                                    .font_weight(FontWeight::SEMI_BOLD),
+                                if let Some(reference) = reference {
+                                    caption(&format!(
+                                        "{} from line {}",
+                                        reference.difference(time),
+                                        reference.line + 1
+                                    ))
+                                    .into()
+                                } else {
+                                    View::empty()
+                                },
+                            )),
+                            if time.is_some() {
+                                title_tools::button("Measure from this entry")
+                                    .on_click(ctx.callback(|_| Edit::Detail(Action::Measure)))
+                                    .content(FontIcon::new().glyph("\u{e823}").tooltip_with(
+                                        title_tools::below("Measure elapsed time from this entry"),
+                                    ))
+                            } else {
+                                View::empty()
+                            },
+                        )),
                     if self.formatted.is_some() {
                         CheckBox::new()
                             .grid_column(2)
