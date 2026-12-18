@@ -32,6 +32,16 @@ try {
         (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
             (Find-Element 'PID 142') -and (Find-Element 'PID 222')
     }
+    Select-NativeComboItem 'Process order' 'Threads' -Close
+    $dot = " " + [char]0xB7 + " "
+    $null = Wait-Until 'thread counts and ordering use the current process sample' {
+        $many = Find-Element "Threads for PID 142${dot}24 threads"
+        $some = Find-Element "Threads for PID 222${dot}8 threads"
+        $one = Find-Element "Threads for PID 42${dot}1 thread"
+        $many -and $some -and $one -and
+            $many.Current.BoundingRectangle.Top -lt $some.Current.BoundingRectangle.Top -and
+            $some.Current.BoundingRectangle.Top -lt $one.Current.BoundingRectangle.Top
+    }
     $null = Wait-Until 'process states can be combined with parent and name filters' {
         $field = Find-Element 'Filter processes' $edit
         if (!$field) { return }
@@ -41,7 +51,7 @@ try {
             return
         }
         (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and
-            (Find-Element ("D " + [char]0xB7 + " Blocked")) -and !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
+            (Find-Element "D${dot}Blocked") -and !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
     }
     Invoke-Button (Find-Element 'Close SSH Health' $button)
     $null = Wait-Until 'process list closed' { !(Find-Element 'Close SSH Health' $button) }

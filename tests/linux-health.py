@@ -401,6 +401,7 @@ sys.stdin.buffer.read()
             self.assertRegex(fields[11], rb"^[A-Za-z]$")
             stat_tail = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
             self.assertEqual(faults, int(stat_tail[9]))
+            self.assertEqual(int(fields[12]), int(stat_tail[17]))
             storage = (read, write)
             counters = dict(line.split(b": ") for line in Path(f"/proc/{pid}/io").read_bytes().splitlines())
             self.assertEqual(storage, (int(counters[b"read_bytes"]), int(counters[b"write_bytes"])))
@@ -495,6 +496,9 @@ sys.stdin.buffer.read()
                     _, tid, _, user, system, _, _, name = fields
                     sample[tid] = int(user) + int(system), name
             before, after = samples[b"before"], samples[b"after"]
+            prefix = f"process-linked\t{child.pid}\t".encode()
+            row = next(row for row in self.probe("processes") if row.startswith(prefix))
+            self.assertEqual(int(row.split(b"\t")[10]), len(after))
             self.assertEqual(after[busy][1], b"busy)?worker")
             self.assertGreater(after[busy][0] - before[busy][0], after[idle][0] - before[idle][0])
             limited = subprocess.run([*args, str(started), "1"], input=probe, capture_output=True, check=True, timeout=9)
@@ -730,6 +734,7 @@ cgroup_mount_id() {
         self.assertLessEqual(int(before[9]), int(entry[8]))
         self.assertLessEqual(int(entry[8]), int(own[9]))
         self.assertRegex(entry[9], rb"^[A-Za-z]$")
+        self.assertEqual(int(entry[10]), int(own[17]))
         self.assertIn(b"process-end\tcomplete", lines)
 
     def test_process_identity_uses_inherited_tools_and_reports_missing_cat(self):

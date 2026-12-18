@@ -134,6 +134,7 @@ mod tests {
             storage: None,
             major_millifaults_per_second: None,
             state: None,
+            threads: None,
         }
     }
 

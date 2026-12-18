@@ -35,6 +35,7 @@ pub struct Process {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub state: Option<char>,
+    pub threads: Option<u32>,
     pub name: String,
     pub resident_bytes: u64,
     started: u64,
@@ -339,6 +340,19 @@ impl Decoder {
                         },
                     }
                 };
+                let threads = if kind == "process" {
+                    None
+                } else {
+                    match fields.next() {
+                        None | Some("-") => None,
+                        Some(value) => Some(
+                            value
+                                .parse::<std::num::NonZeroU32>()
+                                .context("Invalid Health process thread count")?
+                                .get(),
+                        ),
+                    }
+                };
                 ensure!(
                     self.processes.len() < PROCESS_LIMIT && pid != 0,
                     "Health process limit or invalid PID"
@@ -347,6 +361,7 @@ impl Decoder {
                     pid,
                     parent_pid,
                     state,
+                    threads,
                     name,
                     resident_bytes: resident_pages
                         .checked_mul(units.page_size.get())
@@ -531,7 +546,7 @@ mod tests {
         ));
         let after = sample(concat!(
             "process-io-units\t105.50\t100\t4096\n",
-            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\t-\tD\n",
+            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\t-\tD\t12\n",
             "process-io-linked\t3\t1\t21\t1\t1\t100\treused\t45\t650\n",
             "process-io-linked\t4\t1\t30\t1\t1\t100\treset\t9\t650\n",
             "process-io-linked\t5\t1\t40\t1\t1\t100\thidden\t-\t-\n",
@@ -542,6 +557,8 @@ mod tests {
         let interval = after.readings(Some(&before));
         assert_eq!(after.readable_storage(), Some(5));
         assert_eq!(after.processes[&2].state, Some('D'));
+        assert_eq!(after.processes[&2].threads, Some(12));
+        assert_eq!(after.processes[&3].threads, None);
         assert_eq!(
             interval.storage_elapsed(),
             Some(Duration::from_millis(5500))
@@ -573,8 +590,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_or_extra_process_states() {
-        for suffix in ["", "DD", "8", "é", "D\tS"] {
+    fn rejects_malformed_states_and_invalid_or_extra_thread_counts() {
+        for suffix in [
+            "",
+            "DD",
+            "8",
+            "é",
+            "D\tS",
+            "Z\t0",
+            "D\t4294967296",
+            "D\t1\t2",
+        ] {
             let mut decoder = Decoder::default();
             decoder
                 .record("process-units", "100.25\t100\t4096".split('\t'))

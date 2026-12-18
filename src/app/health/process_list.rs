@@ -8,13 +8,14 @@ mod tree;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 6] = [
+const ORDERS: [(Order, &str); 7] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
     (Order::Name, "Name"),
     (Order::Storage, "Storage I/O"),
     (Order::MajorFaults, "Major page faults"),
+    (Order::Threads, "Threads"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -24,6 +25,7 @@ pub enum Order {
     Memory,
     Storage,
     MajorFaults,
+    Threads,
     Pid,
     Name,
 }
@@ -48,6 +50,7 @@ pub(super) struct Row {
     started: u64,
     parent_pid: Option<u32>,
     state: Option<char>,
+    threads: Option<u32>,
     name: String,
     folded: String,
     cpu: Option<u64>,
@@ -69,6 +72,7 @@ impl Row {
             started: process.start_ticks(),
             parent_pid: process.parent_pid,
             state: process.state,
+            threads: process.threads,
             folded: name.to_lowercase(),
             name,
             cpu,
@@ -172,7 +176,10 @@ impl Row {
         let mut grid = table();
         let row_count = 1
             + usize::from(position.is_some())
-            + usize::from(matches!(order, Order::Storage | Order::MajorFaults));
+            + usize::from(matches!(
+                order,
+                Order::Storage | Order::MajorFaults | Order::Threads
+            ));
         if row_count > 1 {
             grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
         }
@@ -227,6 +234,14 @@ impl Row {
             View::empty()
         };
         let extra = match order {
+            Order::Threads => Some((
+                "Threads",
+                match self.threads {
+                    None => "Thread count unavailable".into(),
+                    Some(1) => "1 thread".into(),
+                    Some(n) => format!("{n} threads"),
+                },
+            )),
             Order::Storage => Some((
                 "Storage I/O",
                 self.storage.map_or_else(
@@ -681,6 +696,7 @@ impl Browser {
             let order = match self.order {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
+                Order::Threads => right.threads.cmp(&left.threads),
                 Order::Storage => right.storage_activity().cmp(&left.storage_activity()),
                 Order::MajorFaults => right
                     .major_millifaults_per_second
@@ -919,6 +935,7 @@ mod tests {
             storage: None,
             major_millifaults_per_second: None,
             state: None,
+            threads: None,
         }
     }
 
@@ -998,6 +1015,34 @@ mod tests {
         assert!(browser.process(pid, 23).is_some());
         browser.rows = Arc::default();
         assert!(browser.process(pid, 23).is_none());
+    }
+
+    #[test]
+    fn thread_order_uses_live_counts_then_pid_with_unavailable_counts_last() {
+        let mut browser = Browser {
+            rows: [
+                row(1, "unknown", 0, None),
+                Row {
+                    threads: Some(1),
+                    ..row(2, "single", 0, None)
+                },
+                Row {
+                    threads: Some(24),
+                    ..row(6, "worker", 0, None)
+                },
+                Row {
+                    threads: Some(24),
+                    ..row(5, "worker", 0, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.order(Order::Threads);
+        assert_eq!(browser.matches, [3, 2, 1, 0]);
+        assert!(!browser.wants_storage());
+        browser.filter("worker".into());
+        assert_eq!(browser.matches, [3, 2]);
     }
 
     #[test]
