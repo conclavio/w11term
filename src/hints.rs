@@ -258,6 +258,37 @@ fn equivalent_links(left: &Hyperlink, right: &Hyperlink) -> bool {
         && left.params() == right.params()
 }
 
+pub(crate) struct PathToken {
+    pub token: Range<usize>,
+    pub path: Range<usize>,
+    pub line: Option<NonZeroUsize>,
+}
+
+/// Keyboard labels and pointer targets must resolve the same filename and
+/// source coordinates, even for a quoted path that spans soft-wrapped rows.
+pub(crate) fn path_tokens(text: &str) -> impl Iterator<Item = PathToken> + '_ {
+    static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#""([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`<>]+)"#).unwrap()
+    });
+    TOKENS.captures_iter(text).filter_map(move |captures| {
+        let token = captures.iter().skip(1).flatten().next()?;
+        let (path, line) = if captures.get(4).is_some() {
+            diagnostic_path(token.as_str())
+        } else {
+            // A quoted path is literal. Only accept a location after its closing quote.
+            let after = &text[captures.get(0)?.end()..];
+            (token.as_str(), quoted_line(after))
+        };
+        let path = path_token(path)?;
+        let start = token.start() + token.as_str().find(path)?;
+        Some(PathToken {
+            token: token.range(),
+            path: start..start + path.len(),
+            line,
+        })
+    })
+}
+
 fn line_targets(
     text: &str,
     cells: &mut [Cell],
@@ -265,9 +296,6 @@ fn line_targets(
     scan: &mut Scan<'_>,
     hints: &mut Vec<Hint>,
 ) {
-    static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#""([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`<>]+)"#).unwrap()
-    });
     let mut urls: Vec<_> = text_urls(text).collect();
     let mut add = |range: Range<usize>, target, diagnostic_line| {
         let first = cells
@@ -311,32 +339,15 @@ fn line_targets(
         }
     }
     let mut next_url = 0;
-    for captures in TOKENS.captures_iter(text) {
-        let token = captures.iter().skip(1).flatten().next().unwrap();
-        while next_url < urls.len() && urls[next_url].0.end <= token.start() {
+    for PathToken { token, path, line } in path_tokens(text) {
+        while next_url < urls.len() && urls[next_url].0.end <= token.start {
             next_url += 1;
         }
-        if urls
-            .get(next_url)
-            .is_some_and(|(r, _)| r.start < token.end())
-        {
+        if urls.get(next_url).is_some_and(|(r, _)| r.start < token.end) {
             continue;
         }
-        let (path, line) = if captures.get(4).is_some() {
-            diagnostic_path(token.as_str())
-        } else {
-            // A quoted path is literal. Only accept a location after its closing quote.
-            let after = &text[captures.get(0).unwrap().end()..];
-            (token.as_str(), quoted_line(after))
-        };
-        if let Some(path) = path_token(path) {
-            let start = token.start() + token.as_str().find(path).unwrap();
-            add(
-                start..start + path.len(),
-                Target::Path(path.to_owned()),
-                line,
-            );
-        }
+        let target = Target::Path(text[path.clone()].to_owned());
+        add(path, target, line);
     }
     if detect_urls {
         for (range, uri) in urls.drain(..) {

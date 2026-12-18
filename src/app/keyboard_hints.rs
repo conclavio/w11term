@@ -146,7 +146,7 @@ fn drive_hint(path: &str, cwd: Option<&Path>) -> Option<Reveal> {
 
 // Only SFTP on this pane interprets the path. Its server resolves "." and "..",
 // preserving symlink semantics. A relative path needs an absolute OSC 7 base.
-fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)> {
+pub(super) fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)> {
     if path.contains(['\\', ':'])
         || path.starts_with("//")
         || path.starts_with('~')

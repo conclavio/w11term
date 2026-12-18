@@ -580,11 +580,23 @@ pub fn word_range(frame: &Snapshot, point: Point, delimiters: &str) -> Range<usi
     cells[first].cell_index()..cells[last].cell_index() + cells[last].width()
 }
 
+pub type LinkSpans = Vec<(isize, Range<usize>)>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub uri: String,
-    pub spans: Vec<(isize, Range<usize>)>,
+    pub spans: LinkSpans,
 }
+
+pub enum PointerTarget {
+    Url(Link),
+    Path {
+        path: String,
+        line: Option<std::num::NonZeroUsize>,
+        spans: LinkSpans,
+    },
+}
+
 pub fn safe_url(uri: &str) -> bool {
     ["http://", "https://", "mailto:"].iter().any(|prefix| {
         uri.get(..prefix.len())
@@ -648,6 +660,20 @@ pub(crate) fn target_cell_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a s
 }
 
 pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
+    match pointer_target(frame, point, detect, false)? {
+        PointerTarget::Url(link) => Some(link),
+        PointerTarget::Path { .. } => None,
+    }
+}
+
+/// Use the URL hit test's logical line and cell map. Only consider file
+/// locations when the caller can open them and the pointer gesture requests it.
+pub fn pointer_target(
+    frame: &Snapshot,
+    point: Point,
+    detect: bool,
+    paths: bool,
+) -> Option<PointerTarget> {
     if point.col >= frame.cols {
         return None;
     }
@@ -664,10 +690,10 @@ pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
             return None;
         }
         if safe_terminal_url(link.uri()) {
-            return Some(Link {
+            return Some(PointerTarget::Url(Link {
                 uri: link.uri().to_owned(),
                 spans: hyperlink_spans(frame, link),
-            });
+            }));
         }
     }
     if !detect {
@@ -702,24 +728,51 @@ pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
                         .attrs()
                         .hyperlink()
                         .is_some_and(|link| blocked_explicit_link(link)),
+                cell.attrs().hyperlink().is_some(),
             ));
         }
     }
-    let (at_pointer, ..) = map.iter().find(|(_, p, width, _)| {
+    let (at_pointer, ..) = map.iter().find(|(_, p, width, ..)| {
         p.row == point.row && (p.col..p.col + width).contains(&point.col)
     })?;
     let overlaps = |left: &Range<usize>, right: &Range<usize>| {
         left.start < right.end && right.start < left.end
     };
-    let (range, uri) = text_urls(&text).find(|(range, _)| overlaps(at_pointer, range))?;
-    let cells = map.iter().filter(|(bytes, ..)| overlaps(bytes, &range));
-    if cells.clone().any(|(_, _, _, blocked)| *blocked) {
+    let spans = |range: &Range<usize>, path: bool| -> Option<LinkSpans> {
+        map.iter()
+            .filter(|(bytes, ..)| overlaps(bytes, range))
+            .map(|(_, p, width, blocked, explicit)| {
+                (!(*blocked || path && *explicit)).then_some((p.row, p.col..p.col + width))
+            })
+            .collect()
+    };
+    if let Some((range, uri)) = text_urls(&text).find(|(range, _)| overlaps(at_pointer, range)) {
+        return Some(PointerTarget::Url(Link {
+            uri,
+            spans: spans(&range, false)?,
+        }));
+    }
+    if !paths || text.len() > 16 * 1024 {
         return None;
     }
-    let spans = cells
-        .map(|(_, p, width, _)| (p.row, p.col..p.col + width))
-        .collect();
-    Some(Link { uri, spans })
+    let location =
+        crate::hints::path_tokens(&text).find(|item| overlaps(at_pointer, &item.token))?;
+    if text_urls(&text).any(|(range, _)| overlaps(&range, &location.token)) {
+        return None;
+    }
+    let hit = if location.line.is_some() {
+        &location.token
+    } else {
+        &location.path
+    };
+    if !overlaps(hit, at_pointer) {
+        return None;
+    }
+    Some(PointerTarget::Path {
+        path: text[location.path.clone()].to_owned(),
+        line: location.line,
+        spans: spans(hit, true)?,
+    })
 }
 
 /// Shared by pointer hit testing and keyboard hints, including punctuation rules.
@@ -999,6 +1052,72 @@ mod tests {
         );
         assert!(old.large_paste_warning);
     }
+    #[test]
+    fn pointer_paths_include_diagnostic_coordinates_and_soft_wrapped_wide_cells() {
+        let frame = screen("src/界.rs:12:3".as_bytes(), 8);
+        let row = frame.first_stable_row;
+        for point in [
+            Point { row, col: 5 },
+            Point {
+                row: row + 1,
+                col: 3,
+            },
+        ] {
+            let Some(PointerTarget::Path { path, line, spans }) =
+                pointer_target(&frame, point, true, true)
+            else {
+                panic!("missing wrapped file location at {point:?}");
+            };
+            assert_eq!(path, "src/界.rs");
+            assert_eq!(line.unwrap().get(), 12);
+            assert!(spans.contains(&(row, 4..6)));
+            assert!(spans.contains(&(row + 1, 3..4)));
+            assert!(pointer_target(&frame, point, false, true).is_none());
+            assert!(link_at(&frame, point, true).is_none());
+        }
+        let frame = screen(b"File \"src/task runner.py\", line 4, in check", 51);
+        let point = Point {
+            row: frame.first_stable_row,
+            col: 17,
+        };
+        assert!(matches!(pointer_target(&frame, point, true, true),
+            Some(PointerTarget::Path {path, line: Some(n), ..}) if path == "src/task runner.py" && n.get() == 4));
+    }
+
+    #[test]
+    fn pointer_paths_never_reinterpret_links_or_concealed_tokens() {
+        for text in [
+            "src/other.rs\x1b[8m.bak\x1b[28m",
+            "src/\x1b]8;;file:///tmp/a\x07other\x1b]8;;\x07.rs",
+            "\x1b]8;;file:///tmp/a\x07src/other.rs\x1b]8;;\x07",
+            "\"src/a https://example.test/file.txt\"",
+        ] {
+            let frame = screen(text.as_bytes(), 11);
+            let point = Point {
+                row: frame.first_stable_row,
+                col: 2,
+            };
+            assert!(
+                pointer_target(&frame, point, true, true).is_none(),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "https://example.test/src/other.rs",
+            "\x1b]8;;https://example.test\x07src/other.rs\x1b]8;;\x07",
+        ] {
+            let frame = screen(text.as_bytes(), 40);
+            let point = Point {
+                row: frame.first_stable_row,
+                col: 2,
+            };
+            assert!(matches!(
+                pointer_target(&frame, point, true, true),
+                Some(PointerTarget::Url(_))
+            ));
+        }
+    }
+
     #[test]
     fn pointer_links_skip_concealed_labels_and_reject_wrapped_hidden_suffixes() {
         let frame = screen(

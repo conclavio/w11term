@@ -2855,7 +2855,7 @@ mod tests {
         tab.selection.replace(Some(selection));
         tab.scroll_direction = 2;
         tab.scroll_tick = true;
-        tab.clicked_link = Some("example".into());
+        tab.clicked_link = Some(pointer_links::Click::Url("example".into()));
 
         let press = MouseEvent {
             kind: MouseEventKind::Press,

@@ -7,6 +7,8 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_CODE_TRACE = Join-Path $State 'code-trace'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-location'
+$env:W11TERM_UI_SMOKE = '1'
+$env:W11TERM_WORD_SELECTION_SMOKE = $State
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
@@ -25,6 +27,14 @@ function Select-FileHint([uint32]$Key, [string]$Expected) {
         $hint = (Get-NativeTextLabels) -like '*Esc cancel*'
         throw "$_ Expected grid $($viewport.cols)x$($viewport.rows), got $($current.cols)x$($current.rows). Hint: '$hint'"
     }
+}
+
+function Invoke-PathClick([string]$Needle) {
+    $request = Join-Path $State 'ctrl-click'
+    $pending = "$request.tmp"
+    [IO.File]::WriteAllText($pending, $Needle)
+    [IO.File]::Move($pending, $request)
+    $null = Wait-Until "Ctrl+click $Needle" { !(Test-Path -LiteralPath $request) }
 }
 
 function Close-FileDrawer {
@@ -62,6 +72,22 @@ try {
             $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')) { $grid }
     }
     $pane = (Control @('list')).sessions[0]
+    Invoke-PathClick 'src/other.rs'
+    if (Find-Element 'Close files' $button) { throw 'A concealed suffix opened Files' }
+    Invoke-PathClick 'src/chart.PNG'
+    $null = Wait-Until 'Ctrl+click selects the image in its remote folder without opening it' {
+        (Find-Element '/shell directory/src') -and (Find-Element 'chart.PNG' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and !(Find-Element 'Close preview' $button)
+    }
+    Close-FileDrawer
+    Invoke-PathClick 'trace.rs:11'
+    $null = Wait-Until 'Ctrl+click previews the source line reported in the terminal' {
+        (Find-Element 'Source line 11') -and
+            (Find-Element 'fn at_diagnostic() {}').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Close preview' $button)
+    $null = Wait-Until 'close clicked source' { !(Find-Element 'Close preview' $button) }
+    Close-FileDrawer
     Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
     Press-Key 0x50 # P
     $null = Wait-Until 'highlight line eleven with surrounding source' {

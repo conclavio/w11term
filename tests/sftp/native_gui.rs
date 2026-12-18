@@ -10519,7 +10519,7 @@ async fn native_sftp_file_hint_previews_the_reported_path() {
     );
     assert_eq!(
         wire.matches("OPEN /shell directory/src/trace.rs").count(),
-        1
+        2
     );
     assert!(!wire.contains("WRITE"));
     assert_eq!(fs::read_to_string(path).unwrap(), source);

@@ -130,6 +130,7 @@ mod pane_menu;
 mod pane_picker;
 mod pane_text;
 mod pane_view;
+mod pointer_links;
 mod previous_pane;
 mod profile_query;
 mod quick_connect;
@@ -213,9 +214,9 @@ struct LiveTab {
     last_size: Rc<Cell<Option<TerminalSize>>>,
     error: Option<String>,
     selection: Rc<RefCell<Option<Selection>>>,
-    hover: Rc<RefCell<Option<Link>>>,
+    hover: Rc<RefCell<Option<w11term::interaction::LinkSpans>>>,
     remote_mouse: RemoteMouse,
-    clicked_link: Option<String>,
+    clicked_link: Option<pointer_links::Click>,
     last_click: Option<(Instant, Point, u8)>,
     scroll_direction: isize,
     scroll_tick: bool,
@@ -3130,6 +3131,17 @@ impl TerminalApp {
         kind: MouseEventKind,
         context: &ComponentContext<Self>,
     ) {
+        self.pointer_with_modifiers(id, pointer, kind, crate::input::modifiers(), context);
+    }
+
+    fn pointer_with_modifiers(
+        &mut self,
+        id: TabId,
+        pointer: PointerEventInfo,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        context: &ComponentContext<Self>,
+    ) {
         if !self.tabs.visible(id) {
             return;
         }
@@ -3211,7 +3223,6 @@ impl TerminalApp {
         self.keyboard.hover_pane(id);
         let active = self.tabs.active_id() == Some(id);
         let preferences = self.appearance.read().unwrap().interaction.clone();
-        let modifiers = crate::input::modifiers();
         let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -3227,16 +3238,18 @@ impl TerminalApp {
         let hit = metrics.hit(pointer.x, pointer.y);
         let (x, y) = (hit.col, hit.row);
         let point = hit.point(&frame);
-        let link = link_at(&frame, point, preferences.detect_urls);
+        let target =
+            pointer_links::target(tab, &frame, &hit, point, preferences.detect_urls, modifiers);
         if let Some(inspector) = &mut self.inspection {
             if inspector.pane == tab.session.pane_id {
-                inspector.observe_pointer((pointer.x, pointer.y), &hit, &frame, link.as_ref());
+                inspector.observe_pointer((pointer.x, pointer.y), &hit, &frame, target.url());
             } else {
                 inspector.clear_pointer();
             }
         }
-        if *tab.hover.borrow() != link {
-            *tab.hover.borrow_mut() = link.clone();
+        let (link, spans) = target.into_parts();
+        if *tab.hover.borrow() != spans {
+            *tab.hover.borrow_mut() = spans;
             tab.surface.invalidator.invalidate();
         }
         let button = if pointer.is_left_button_pressed {
@@ -3301,7 +3314,7 @@ impl TerminalApp {
                 if modifiers.contains(KeyModifiers::CTRL)
                     && let Some(link) = link
                 {
-                    tab.clicked_link = Some(link.uri);
+                    tab.clicked_link = Some(link);
                 } else {
                     let clicks = tab
                         .last_click
@@ -3366,11 +3379,10 @@ impl TerminalApp {
             }
             MouseEventKind::Release => {
                 tab.scroll_direction = 0;
-                if let Some(uri) = tab.clicked_link.take()
-                    && link.as_ref().is_some_and(|l| l.uri == uri)
-                {
-                    open = Some(uri);
-                }
+                open = tab
+                    .clicked_link
+                    .take()
+                    .filter(|press| link.as_ref() == Some(press));
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
                     selection.dragging = false;
@@ -3397,8 +3409,8 @@ impl TerminalApp {
         if should_paste {
             self.paste(false, context);
         }
-        if let Some(uri) = open {
-            Self::open_terminal_link(&uri);
+        if let Some(click) = open {
+            click.open(self, context);
         }
     }
 

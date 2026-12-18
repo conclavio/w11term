@@ -138,12 +138,15 @@ impl TerminalApp {
     }
 
     pub(super) fn word_selection_smoke(&mut self, state: &Path, context: &ComponentContext<Self>) {
-        let request = state.join("double-click");
-        if request.is_file() {
+        for (gesture, ctrl) in [("double-click", false), ("ctrl-click", true)] {
+            let request = state.join(gesture);
+            if !request.is_file() {
+                continue;
+            }
             let needle = std::fs::read_to_string(&request).unwrap();
             let id = self.tabs.active_id().unwrap();
             let Page::Terminal(tab) = &self.tabs.get(id).unwrap().page else {
-                panic!("double-click requested outside fixture pane");
+                panic!("{gesture} requested outside fixture pane");
             };
             let frame = tab.session.frames.load();
             let (row, col) = frame
@@ -164,6 +167,16 @@ impl TerminalApp {
             };
             // Use the same pane-local callback as native pointer input. No
             // system cursor movement or input to another window is involved.
+            if ctrl {
+                for (held, kind) in [
+                    (true, MouseEventKind::Press),
+                    (false, MouseEventKind::Release),
+                ] {
+                    self.pointer_with_modifiers(id, event(held), kind, KeyModifiers::CTRL, context);
+                }
+                std::fs::remove_file(request).unwrap();
+                continue;
+            }
             for _ in 0..2 {
                 self.update(
                     Message::Pointer(id, event(true), MouseEventKind::Press),

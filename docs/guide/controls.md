@@ -27,7 +27,8 @@
 | Ctrl+C with a selection | Copy; without a selection, send Ctrl+C to the remote program |
 | Ctrl++ / Ctrl+- / Ctrl+0 | Increase / decrease / reset font size (16 DIPs) |
 | Ctrl+mouse wheel | Zoom the font |
-| Ctrl+click a URL | Open an HTTP(S) or mail link; links underline on hover |
+| Ctrl+click a URL | Open an HTTP(S) or mail link. Links underline on hover. |
+| Ctrl+click an SSH path | Select the entry in Files or preview a diagnostic at its source line |
 | Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
 | Ctrl+Shift+Home / Ctrl+Shift+End | Oldest retained history / return to the live screen |
 | Ctrl+Shift+Up / Ctrl+Shift+Down | Previous / next OSC 133 prompt |
@@ -72,6 +73,10 @@ To copy columns from a table, move to one corner, press **Ctrl+V** or **r** in c
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
 
 ## Keyboard hints and links
+
+In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12. A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
+
+Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and SSH paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
 
 **Ctrl+Shift+H** or **More → Panes → Input → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces and soft wraps. Keyboard hints and selected paths recognize `src/main.rs:12:8`, MSBuild locations such as `src/App.cs(12,8)`, and Python traceback frames such as `File "src/task runner.py", line 12, in check`. Copying or revealing a file hint uses the filename alone. The SSH preview and log viewer use the reported line.
 
