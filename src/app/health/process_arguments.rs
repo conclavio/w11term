@@ -3,6 +3,8 @@
 use super::*;
 use w11term::ssh::health::ProcessDetails;
 
+mod path;
+
 const PAGE: usize = 8;
 const PLAIN: &str = "Copy value";
 const SHELL: &str = "Copy for shell";
@@ -11,6 +13,7 @@ const SHELL: &str = "Copy for shell";
 pub enum Edit {
     Page(usize),
     Copy(usize, Format),
+    Reveal(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -51,7 +54,12 @@ fn page_for(index: usize, count: usize) -> Option<usize> {
 }
 
 impl TerminalApp {
-    pub(super) fn edit_process_arguments(&mut self, owner: &Arc<()>, edit: Edit) {
+    pub(super) fn edit_process_arguments(
+        &mut self,
+        owner: &Arc<()>,
+        edit: Edit,
+        ctx: &ComponentContext<Self>,
+    ) {
         if self.inspected_process(owner).is_none() || self.health.trace_draft.is_some() {
             return;
         }
@@ -60,7 +68,8 @@ impl TerminalApp {
             Some(browser) => browser.main_process_details(owner),
             None => panel.process_details(owner),
         };
-        let Some(args) = snapshot.and_then(|d| d.arguments.as_deref()) else {
+        let Some(details) = snapshot else { return };
+        let Some(args) = details.arguments.as_deref() else {
             return;
         };
         let mut page = panel.argument_listing(owner).map_or(0, |view| view.page);
@@ -68,6 +77,28 @@ impl TerminalApp {
             Edit::Page(next) if next < args.len().div_ceil(PAGE) => {
                 page = next;
                 None
+            }
+            Edit::Reveal(index) if page_for(index, args.len()) == Some(page) => {
+                let Some(source) = panel
+                    .process_inspection_source()
+                    .filter(|source| self.can_reveal_health_path(*source))
+                else {
+                    return;
+                };
+                let Some(target) = path::destination(&args[index], details.files_directory())
+                else {
+                    return;
+                };
+                return self.show_files_from_health(
+                    source,
+                    FileAction::Reveal(
+                        source.pane,
+                        source.generation,
+                        target.directory,
+                        target.name,
+                    ),
+                    ctx,
+                );
             }
             Edit::Copy(index, format) if page_for(index, args.len()) == Some(page) => {
                 let Some(value) = copy_value(&args[index], format) else {
@@ -145,7 +176,12 @@ pub(super) fn rows(
         body.push(KeyedView::new("argv-status", caption(text)));
     }
     for (index, raw) in args.iter().enumerate().take(end).skip(first) {
-        body.push(argument_row(owner, index, raw, ctx));
+        let reveal = path::destination(raw, details.files_directory()).map(|_| {
+            app.health
+                .process_inspection_source()
+                .is_some_and(|source| app.can_reveal_health_path(source))
+        });
+        body.push(argument_row(owner, index, raw, reveal, ctx));
     }
     body
 }
@@ -154,13 +190,16 @@ fn argument_row(
     owner: &Arc<()>,
     index: usize,
     raw: &[u8],
+    reveal: Option<bool>,
     ctx: &ViewContext<TerminalApp>,
 ) -> KeyedView {
     let owner = owner.clone();
     let text = printable(raw);
     let (display, note) = match text {
         Some("") => (String::new(), "Empty argument"),
-        Some(value) if value.trim() != value => (format!("“{value}”"), "Includes edge spaces"),
+        Some(value) if value.trim() != value => {
+            (format!("“{value}”"), "Leading or trailing spaces")
+        }
         Some(value) => (value.to_owned(), ""),
         None => (
             raw.escape_ascii().to_string(),
@@ -172,6 +211,7 @@ fn argument_row(
         index,
         enabled: text.is_some(),
         empty: raw.is_empty(),
+        reveal,
         sender: ctx.sender(),
     });
     let value = StackPanel::new()
@@ -216,6 +256,7 @@ struct MenuInput {
     index: usize,
     enabled: bool,
     empty: bool,
+    reveal: Option<bool>,
     sender: LocalSender<Message>,
 }
 
@@ -225,6 +266,7 @@ impl PartialEq for MenuInput {
             && self.index == other.index
             && self.enabled == other.enabled
             && self.empty == other.empty
+            && self.reveal == other.reveal
     }
 }
 
@@ -241,31 +283,36 @@ impl Component for ArgumentMenu {
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         let owner = input.owner.clone();
         let index = input.index;
-        let label = format!("Copy argument {index}");
+        let mut items = vec![
+            command_menu_item("value", PLAIN, !input.empty && input.enabled),
+            command_menu_item("shell", SHELL, input.enabled),
+        ];
+        let (label, glyph) = if let Some(enabled) = input.reveal {
+            items.push(MenuItem::separator("before-files"));
+            items.push(command_menu_item("files", path::LABEL, enabled));
+            (format!("Argument {index} actions"), "\u{e712}")
+        } else {
+            (format!("Copy argument {index}"), "\u{e8c8}")
+        };
         title_tools::button(&label)
             .width(30.)
             .height(30.)
             .is_enabled(input.enabled)
             .content(
                 FontIcon::new()
-                    .glyph("\u{e8c8}")
+                    .glyph(glyph)
                     .tooltip_with(title_tools::below(&label)),
             )
             .menu(Menu::new(
-                [
-                    command_menu_item("value", PLAIN, !input.empty && input.enabled),
-                    command_menu_item("shell", SHELL, input.enabled),
-                ],
+                items,
                 input.sender.callback(move |choice: String| {
-                    let format = match choice.as_str() {
-                        PLAIN => Format::Plain,
-                        SHELL => Format::Shell,
+                    let edit = match choice.as_str() {
+                        PLAIN => Edit::Copy(index, Format::Plain),
+                        SHELL => Edit::Copy(index, Format::Shell),
+                        path::LABEL => Edit::Reveal(index),
                         _ => return Message::ControlIdle,
                     };
-                    Message::Health(Action::ProcessArguments(
-                        owner.clone(),
-                        Edit::Copy(index, format),
-                    ))
+                    Message::Health(Action::ProcessArguments(owner.clone(), edit))
                 }),
             ))
     }

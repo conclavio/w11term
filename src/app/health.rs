@@ -1433,7 +1433,7 @@ impl TerminalApp {
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
             Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
-            Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit),
+            Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit, ctx),
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::ShowExecutable(owner, path) => self.check_executable(owner, path, ctx),

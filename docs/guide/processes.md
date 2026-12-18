@@ -256,6 +256,10 @@ Choose a process’s name to see its parent PID, real UID, executable, working d
 
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
 
+For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page.
+
+This follows the spelling in the snapshot using your SSH login. Relative paths require a working directory that was accessible from that login. Files can change, and containers can use different filesystem views. The shortcut never runs the argument, expands shell variables or opens the file contents.
+
 Choose **Show executable in Files** beside **Executable** to select the binary in its containing directory. For a script this can be the interpreter. w11term checks the PID and start time again, compares the path with the one on screen and checks that the process executable and the file in the SSH shell’s filesystem are the same file. If a deployment replaced the binary or the host cannot see a container’s executable, the inspector stays open and explains the failure. Files lists the directory over SFTP without opening or downloading the binary. Back returns to the same process. A later action in Files uses the current contents at that path.
 
 Turn on **Process tree** to group sampled children under their parents. The selected sort applies to siblings and the CPU, resident memory, and process actions stay available. Collapse a branch to hide its descendants. Search shows matching processes with their ancestor rows and restores your collapsed branches when cleared. Processes whose parents are missing from the sample appear at the top level. New SSH Health snapshots include `parent_pid` for readings that report it.

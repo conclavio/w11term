@@ -93,6 +93,19 @@ try {
         (Find-Element 'Copy argument 10' $button) -and !(Find-Element 'Copy argument 10' $button).Current.IsEnabled
     }
     Test-ArgumentCopy 8 'Copy for shell' ("'it'\''s " + '$literal' + "'")
+    $pathScroll = @{scroll = $null}
+    $revealPath = { Move-NativeControlIntoView (Find-Element 'Argument 11 actions' $button) $pathScroll -HalfPage }
+    Invoke-Button (Get-NativeMenuAction 'Argument 11 actions' 'Show path in SSH Files' -VisibleItem -Reveal $revealPath)
+    $null = Wait-Until 'a named option selects its path without starting a preview' {
+        (Find-Element '/usr/bin') -and (Find-Element 'worker' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
+            !(Find-Element 'Close preview' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the same argument page' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 11 actions' $button) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+    }
     [IO.File]::WriteAllText($target, '/usr/bin/different')
     Click $executableAction
     $null = Wait-Until 'a changed executable cannot select a different binary' {

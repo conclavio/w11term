@@ -337,7 +337,7 @@ function Test-LiveArguments {
     Invoke-HealthButton "Inspect PID $worker"
     $null = Wait-Until 'complete arguments from the disposable Python worker' {
         (Find-Element 'two words') -and (Find-Element 'Empty argument') -and
-        (Find-Element '/etc/services') -and (Find-Element 'Copy argument 6' $button)
+        (Find-Element '/etc/services') -and (Find-Element 'Argument 6 actions' $button)
     } 25
     if ($env:W11TERM_TEST_COPY_FILE) {
         foreach ($index in 4,5) {
@@ -354,6 +354,17 @@ function Test-LiveArguments {
             }
         }
     }
+    $pathScroll = @{scroll = $null}
+    $pathReveal = { Move-NativeControlIntoView (Find-Element 'Argument 6 actions' $button) $pathScroll -HalfPage }
+    Invoke-Button (Get-NativeMenuAction 'Argument 6 actions' 'Show path in SSH Files' -Reveal $pathReveal -VisibleItem)
+    $null = Wait-Until 'the named file is selected in the server directory' {
+        (Find-Element '/etc') -and (Find-Element 'services' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back from an argument restores the inspected worker' {
+        (Find-Element 'Argument 6 actions' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")
+    } 25
     Invoke-HealthButton 'Open working directory in Files'
     $null = Wait-Until 'SFTP lists the worker directory' {
         (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button)
