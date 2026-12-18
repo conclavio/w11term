@@ -9,6 +9,10 @@ must already be trusted, and the identity must work without prompting.
 .PARAMETER InspectOnly
 Inspect just the disposable worker's arguments and working directory.
 With a ui-smoke build, W11TERM_TEST_COPY_FILE enables isolated copy checks.
+.PARAMETER RankingOnly
+Check Back from Files through process details to Top CPU processes. The
+disposable worker performs short sums between 150 ms waits for at most
+45 seconds. Use a host where about 20% of one core can reach the top ten.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
@@ -35,12 +39,15 @@ param(
     [ValidateRange(1,65535)][int]$Port = 22,
     [switch]$FilesOnly,
     [switch]$InspectOnly,
+    [switch]$RankingOnly,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
 )
 $ErrorActionPreference = 'Stop'
-if ($FilesOnly -and $InspectOnly) { throw 'Choose either FilesOnly or InspectOnly.' }
+if (($FilesOnly -and $InspectOnly) -or ($RankingOnly -and ($FilesOnly -or $InspectOnly))) {
+    throw 'Choose only one of FilesOnly, InspectOnly and RankingOnly.'
+}
 if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
     throw 'LogRequestId requires FilesOnly and LogPath.'
 }
@@ -70,6 +77,8 @@ function Start-MemoryWorker {
         'print(os.getcwd())'
         'print(folder)'
         'print(os.path.basename(os.path.realpath(sys.executable)))'
+    ) -join ';'
+    $activity = @(
         'sys.stdin.readline() or sys.exit(0)'
         'region=mmap.mmap(-1, 8*1024**2)'
         'region[::4096]=bytes([1])*2048'
@@ -88,6 +97,17 @@ function Start-MemoryWorker {
         'print(3)'
         'sys.stdin.readline()'
     ) -join ';'
+    if ($RankingOnly) {
+        $activity = @(
+            'import select,time'
+            'until=time.monotonic()+45'
+            'while time.monotonic()<until and not select.select([sys.stdin], [], [], 0.15)[0]:'
+            '    stop=time.monotonic()+0.04'
+            '    while time.monotonic()<stop: sum(range(10000))'
+            'if sys.stdin.readline(): sys.stdin.readline()'
+        ) -join "`n"
+    }
+    $python += ';' + $activity
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
     $examples = if ($InspectOnly) { " 'two words' '' /etc/services --demo=one --demo=two" } else { '' }
@@ -418,6 +438,55 @@ function Test-LiveArguments {
     Write-Output 'Verified live process argument boundaries and return from Files.'
 }
 
+function Test-LiveRanking {
+    Set-NativeExpansion 'CPU' $true
+    $seen = @{rows=0; heading=$false}
+    try {
+        $label = Wait-Until 'the disposable worker to reach Top CPU processes' {
+            if ($child.HasExited) { throw 'The disposable worker exited early.' }
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $kind = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+            $rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind) |
+                ForEach-Object { $_.Current.Name } | Where-Object { $_ -like 'Inspect CPU process *' })
+            $seen.rows = [Math]::Max($seen.rows, $rows.Count)
+            if (!$seen.heading) { $seen.heading = [bool](Find-Element 'Top CPU processes') }
+            $rows | Where-Object { $_.EndsWith(" PID $worker") } | Select-Object -First 1
+        } 35
+    } catch {
+        throw "$_ (ranking present $($seen.heading), up to $($seen.rows) rows)"
+    }
+    Invoke-HealthButton 'Pause SSH Health sampling'
+    $null = Wait-Until 'the ranked worker on the paused sample' {
+        (Find-Element 'Resume SSH Health sampling' $button) -and (Find-Element $label $button)
+    }
+    # Stop the sums as soon as the sample is frozen. Keep the PID until cleanup.
+    $child.StandardInput.WriteLine('paused')
+    Invoke-HealthButton $label
+    Invoke-HealthButton 'Open working directory in Files'
+    $null = Wait-Until 'the ranked worker directory over SFTP' {
+        (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'the same process with the directory action visible' {
+        (Find-Element 'Open working directory in Files' $button -Visible) -and
+            ((Get-NativeTextLabels) -match "PID $worker$") -and (Find-Element 'Back to Health' $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    try {
+        $null = Wait-Until 'the original ranked worker visible without scrolling' {
+            (Find-Element $label $button -Visible) -and (Find-Element 'Resume SSH Health sampling' $button)
+        }
+    } catch {
+        $row = Find-Element $label $button
+        $heading = Find-Element 'Top CPU processes'
+        $paused = [bool](Find-Element 'Resume SSH Health sampling' $button)
+        $scroll = if ($row) { (Find-NativeVerticalScroll $row).Current.VerticalScrollPercent }
+        throw "$_ (paused $paused, row present $([bool]$row), heading present $([bool]$heading), scroll $scroll)"
+    }
+    Write-Output 'Verified Back from the working directory to the process and its visible CPU ranking.'
+}
+
 function Test-LiveMemory {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'measurement').id
@@ -425,6 +494,7 @@ function Test-LiveMemory {
     Wait-Focus $remote
     $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    if ($RankingOnly) { Test-LiveRanking; return }
     Invoke-HealthButton 'Processes'
     Set-WorkerFilter $worker $true
     if ($InspectOnly) { Test-LiveArguments; return }
@@ -638,7 +708,7 @@ try {
     $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($profiles, $json)
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
-    if ($InspectOnly) { $arguments += @('--rows', '24') }
+    if ($InspectOnly -or $RankingOnly) { $arguments += @('--rows', '24') }
     if ($FilesOnly) {
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try { Test-LiveFolderHistory }

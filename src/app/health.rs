@@ -219,13 +219,17 @@ pub struct RankedTarget {
 }
 
 impl RankedTarget {
-    fn current(self, panel: &Panel) -> Option<&RankedProcess> {
+    fn table_open(self, panel: &Panel) -> bool {
         let resource = if self.cpu {
             Resource::Cpu
         } else {
             Resource::Memory
         };
-        if !panel.resource_is_open(resource, self.source) {
+        panel.resource_is_open(resource, self.source)
+    }
+
+    fn current(self, panel: &Panel) -> Option<&RankedProcess> {
+        if !self.table_open(panel) {
             return None;
         }
         self.in_ranking(panel.reading.as_ref()?.rankings.as_ref()?)
@@ -1110,7 +1114,10 @@ fn process_ranking(
         .spacing(4.0)
         .keyed_children(
             [
-                KeyedView::new("heading", TextBlock::new().text(title)),
+                KeyedView::new(
+                    "heading",
+                    health.ranking_item(cpu, None, TextBlock::new().text(title).into(), ctx),
+                ),
                 KeyedView::new("measurement", caption(measurement)),
             ]
             .into_iter()
@@ -1141,15 +1148,20 @@ fn process_ranking(
                 let label = format!("Inspect {metric} process {} · PID {}", row.name, row.pid);
                 KeyedView::new(
                     key,
-                    process_button(
-                        content,
-                        label,
-                        true,
-                        ctx.callback(move |_| {
-                            Message::Health(Action::Processes(process_list::Action::Details(
-                                process_list::details::Action::Ranked(target),
-                            )))
-                        }),
+                    health.ranking_item(
+                        cpu,
+                        Some(row),
+                        process_button(
+                            content,
+                            label,
+                            true,
+                            ctx.callback(move |_| {
+                                Message::Health(Action::Processes(process_list::Action::Details(
+                                    process_list::details::Action::Ranked(target),
+                                )))
+                            }),
+                        ),
+                        ctx,
                     ),
                 )
             })),

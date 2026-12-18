@@ -10,6 +10,8 @@
 
 ## Find Linux processes
 
+Select a row in **Top CPU processes** or **Top memory processes** to inspect it. After a trip to the working directory, **Back** in the window toolbar returns from Files to the inspector. Press **Back** again to bring the process into view in the original ranking. If it has dropped out of the sample or Linux has reused its PID, Health shows the table heading.
+
 Open **Quick process filters** beside the search box to add a condition such as **Blocked** or **RSS grew by at least 64 MiB**. The editable query shows the exact condition. Change the number there to adjust the threshold. Picking another condition for the same field replaces it and leaves the other terms alone. Pick a checked item to remove it, or choose **Clear process filter** to start again.
 
 To catch a spike, enter a filter such as `cpu:>=80%`, `state:blocked` or `worker rss:>=512MiB`. Choose **Pause on next process match** beside the count. Keep the list open. The first new sample with a match pauses SSH Health on that reading, even if a row already matched when you started. The match count excludes parents shown for context.

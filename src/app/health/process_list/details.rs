@@ -78,6 +78,12 @@ impl Panel {
             return;
         };
         process.list.visit = Arc::new(());
+        if let Some(target) = &mut process.list.ranking_origin {
+            target.source = flame_graph::Connection {
+                pane: source.pane,
+                generation: source.generation,
+            };
+        }
         for child in &mut process.list.inspection_path {
             child.target.source = source;
         }
@@ -381,7 +387,8 @@ impl Panel {
 
 enum Open {
     List,
-    Overview,
+    Triage,
+    Ranked(RankedTarget),
     Refresh(bool),
     Related,
 }
@@ -424,7 +431,7 @@ impl TerminalApp {
                 started,
                 name,
             },
-            Open::Overview,
+            Open::Triage,
             ctx,
         );
         // Keep the link with this process path, never with a later list or
@@ -460,13 +467,13 @@ impl TerminalApp {
                     && let Some(pid) = NonZeroU32::new(row.pid)
                     && let Some(source) = self.health.connection
                 {
-                    let target = ProcessTarget {
+                    let process = ProcessTarget {
                         source,
                         pid,
                         started: row.started,
                         name: row.name.clone(),
                     };
-                    self.inspect_health_process(target, Open::Overview, ctx);
+                    self.inspect_health_process(process, Open::Ranked(target), ctx);
                 }
             }
             Action::Children(visit, edit) => self.child_action(&visit, edit, ctx),
@@ -515,6 +522,9 @@ impl TerminalApp {
                         self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
                         return;
                     } else if current.from_overview {
+                        self.health.process_return_row = browser
+                            .ranking_origin
+                            .map(|origin| process_tools::ReturnRow::ranking(origin, ctx));
                         self.health.processes = None;
                     } else {
                         browser.inspection = None;
@@ -607,10 +617,15 @@ impl TerminalApp {
                 browser.inspection_path.push(prior);
                 from_overview
             }
-            Open::List | Open::Overview => {
+            Open::List | Open::Triage | Open::Ranked(_) => {
                 browser.inspection_path.clear();
                 browser.triage_return = None;
-                matches!(open, Open::Overview)
+                browser.ranking_origin = if let Open::Ranked(origin) = open {
+                    Some(origin)
+                } else {
+                    None
+                };
+                matches!(open, Open::Triage | Open::Ranked(_))
             }
             Open::Refresh(from_overview) => from_overview,
         };
@@ -746,6 +761,44 @@ mod tests {
                 assert!(panel.process_refresh(&visit).is_none());
             }
         }
+    }
+
+    #[test]
+    fn ranking_return_requires_the_original_table_and_live_session() {
+        let target = RankedTarget {
+            source: flame_graph::Connection {
+                pane: 2,
+                generation: 4,
+            },
+            cpu: true,
+            pid: 42,
+            started: 7,
+        };
+        let mut panel = Panel {
+            open: true,
+            connection: Some(Connection {
+                pane: 2,
+                generation: 4,
+            }),
+            ..Default::default()
+        };
+        panel.expanded[Resource::Cpu as usize] = true;
+        assert!(target.table_open(&panel));
+        assert!(
+            !RankedTarget {
+                cpu: false,
+                ..target
+            }
+            .table_open(&panel)
+        );
+        panel.processes = Some(Browser::default());
+        assert!(!target.table_open(&panel));
+        panel.processes = None;
+        panel.connection = Some(Connection {
+            pane: 2,
+            generation: 5,
+        });
+        assert!(!target.table_open(&panel));
     }
 
     #[test]

@@ -414,7 +414,7 @@ try {
     Click-Health 'Go back in active view'
     $null = Wait-Until 'immediate toolbar Back restores the same ranked process without closing Health' {
         (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
-            (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Open working directory in Files' $button -Visible) -and
             (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
     }
     # Reopening the same folder must start a new visit even if its path
@@ -448,7 +448,11 @@ try {
             (Find-Element 'Back to Health' $button) -and !(Find-Element 'Close files' $button)
     }
     Click-Health 'Go back in active view'
-    $null = Wait-Until 'CPU history is still expanded' { Find-Element "Total CPU history${dot}Peak 25%" }
+    $null = Wait-Until 'Back reveals the CPU ranking even if a new sample removed the CPU rate' {
+        (Find-Element "Total CPU history${dot}Peak 25%") -and
+            ((Find-Element "Inspect CPU process checker busy${dot}PID 42" $button -Visible) -or
+             (Find-Element 'Top CPU processes' -Visible))
+    }
     Set-NativeExpansion 'CPU' $false
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
@@ -529,7 +533,7 @@ try {
     Click-Health 'Back to Health'
     $null = Wait-Until 'Memory is still expanded and CPU is still collapsed' {
         (Find-Element 'Cache and reclaimable memory') -and (Find-Element 'Top memory processes') -and
-            !(Find-Element 'Top CPU processes')
+            (Find-Element $inspectMemory $button -Visible) -and !(Find-Element 'Top CPU processes')
     }
     Set-NativeExpansion 'Memory' $false
     $processCount = @(Get-ProcessProbes).Count

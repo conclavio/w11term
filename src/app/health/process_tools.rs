@@ -9,14 +9,51 @@ pub(super) enum Row {
     Argument(usize),
 }
 
-// Files replaces the Health scroll viewer. Remember just the originating
+// Changing views replaces the Health scroll viewer. Remember the originating
 // row, so a resize or a different DPI during the visit is harmless.
+enum Origin {
+    Inspector(std::sync::Weak<()>, Row),
+    Ranking(RankedTarget),
+}
+
 pub(super) struct ReturnRow {
-    owner: std::sync::Weak<()>,
-    row: Row,
+    origin: Origin,
     ticket: Arc<()>,
     queued: std::cell::Cell<bool>,
     target: ElementRef<Grid>,
+}
+
+impl ReturnRow {
+    fn new(origin: Origin) -> Self {
+        Self {
+            origin,
+            ticket: Arc::new(()),
+            queued: Default::default(),
+            target: ElementRef::new(),
+        }
+    }
+
+    pub(super) fn ranking(target: RankedTarget, ctx: &ComponentContext<TerminalApp>) -> Self {
+        let point = Self::new(Origin::Ranking(target));
+        // The restored WinUI expander clips rows while opening. As with the
+        // profile editor, reveal only after that animation finishes.
+        let ticket = point.ticket.clone();
+        ctx.spawn_background(move |_| {
+            std::thread::sleep(Duration::from_millis(350));
+            Message::Health(Action::RevealProcessRow(ticket))
+        });
+        point
+    }
+
+    fn grid(&self, ctx: &ViewContext<TerminalApp>) -> Grid {
+        // Bind before scrolling, and never scroll again on a live refresh.
+        if matches!(self.origin, Origin::Inspector(..)) && !self.queued.replace(true) {
+            ctx.sender().send(Message::Health(Action::RevealProcessRow(
+                self.ticket.clone(),
+            )));
+        }
+        Grid::new().element_ref(&self.target)
+    }
 }
 
 impl Panel {
@@ -26,18 +63,38 @@ impl Panel {
         row: Row,
         ctx: &ViewContext<TerminalApp>,
     ) -> Grid {
-        let Some(point) = self.process_return_row.as_ref().filter(|point| {
-            self.open && point.row == row && point.owner.ptr_eq(&Arc::downgrade(owner))
-        }) else {
-            return Grid::new();
-        };
-        // The target is not bound until the new inspector has mounted.
-        if !point.queued.replace(true) {
-            ctx.sender().send(Message::Health(Action::RevealProcessRow(
-                point.ticket.clone(),
-            )));
+        if self.open
+            && let Some(point) = &self.process_return_row
+            && let Origin::Inspector(visit, field) = &point.origin
+            && *field == row
+            && visit.ptr_eq(&Arc::downgrade(owner))
+        {
+            return point.grid(ctx);
         }
-        Grid::new().element_ref(&point.target)
+        Grid::new()
+    }
+
+    pub(super) fn ranking_item(
+        &self,
+        cpu: bool,
+        row: Option<&RankedProcess>,
+        content: View,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if let Some(point) = &self.process_return_row
+            && let Origin::Ranking(target) = point.origin
+            && target.cpu == cpu
+            && target.table_open(self)
+            // None is the table heading. Use it when the original identity
+            // has dropped out of the sample, including a reused PID.
+            && match row {
+                Some(row) => (target.pid, target.started) == (row.pid, row.started),
+                None => target.current(self).is_none(),
+            }
+        {
+            return point.grid(ctx).children((content,));
+        }
+        content
     }
 }
 
@@ -58,21 +115,22 @@ impl TerminalApp {
     ) {
         self.show_files_from_health(source, action, ctx);
         if self.health.files_return == Some(source) {
-            self.health.process_return_row = Some(ReturnRow {
-                owner: Arc::downgrade(owner),
+            self.health.process_return_row = Some(ReturnRow::new(Origin::Inspector(
+                Arc::downgrade(owner),
                 row,
-                ticket: Arc::new(()),
-                queued: Default::default(),
-                target: ElementRef::new(),
-            });
+            )));
         }
     }
 
     pub(super) fn reveal_process_row(&self, ticket: &Arc<()>) {
         if let Some(point) = &self.health.process_return_row
             && Arc::ptr_eq(ticket, &point.ticket)
-            && let Some(owner) = point.owner.upgrade()
-            && self.inspected_process(&owner).is_some()
+            && match &point.origin {
+                Origin::Inspector(owner, _) => owner
+                    .upgrade()
+                    .is_some_and(|visit| self.inspected_process(&visit).is_some()),
+                Origin::Ranking(target) => target.table_open(&self.health),
+            }
         {
             let _ = point.target.request_bring_into_view();
         }
