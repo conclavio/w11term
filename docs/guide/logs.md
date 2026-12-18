@@ -70,6 +70,8 @@ Under **Time range…**, use **Quick range…** to load the last 15 minutes, hou
 
 For a known incident, select **Around a timestamp…**. Paste the time and offset from SSH Health or enter a Windows local time. The default span is five minutes. Enter a total duration such as `30s`, `5m`, `2h` or `1d` and choose **Load range**. For a seven-second span the query starts three seconds before the event’s whole second and ends four seconds after it. Switch to **From and before…** to recover your manual bounds before submitting. [Capture the same window from the CLI](../control/logs.md)
 
+After loading a range, use **Time range… → Quick range… → Previous time window** or **Next time window** to move by the same elapsed duration. For example, moving forward from 10:00–10:05 loads 10:05–10:10. The two windows share a boundary without repeating entries. These choices use the displayed result, even if you edited the fields or another request failed. A choice disappears if the full window would fall outside the supported dates.
+
 Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 text report with the SSH endpoint, log source, and every line retained when you open the dialog. The report uses the timestamp format selected in the viewer and includes the loaded time range or any limits that affected retained live output. Search and paging leave the export scope unchanged. Live follow continues while the dialog is open.
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.

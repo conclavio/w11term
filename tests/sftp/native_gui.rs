@@ -13206,11 +13206,20 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
             command
         })
         .collect();
-    assert_eq!(commands.len(), 7);
+    assert_eq!(commands.len(), 9);
     assert!(
         commands[6].ends_with(
             " --since=@1793525397 --until=@1793525403.999999 --unit='worker@demo.service'"
         )
+    );
+    assert!(
+        commands[7].ends_with(
+            " --since=@1793525390 --until=@1793525396.999999 --unit='worker@demo.service'"
+        )
+    );
+    assert_eq!(
+        commands[8], commands[6],
+        "stepping forward restores the exact query"
     );
     assert!(commands[0].contains("docker container logs --timestamps --since="));
     assert_eq!(commands[1], commands[0]);

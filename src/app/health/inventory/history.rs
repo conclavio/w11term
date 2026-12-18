@@ -12,6 +12,7 @@ pub enum Action {
     Cancel,
     EditAround(bool),
     Load(Option<Preset>),
+    Adjacent { origin: LogRange, target: LogRange },
     Recent,
 }
 
@@ -32,6 +33,22 @@ impl Action {
         (Self::EditAround(true), "Around a timestamp…"),
         (Self::EditAround(false), "From and before…"),
     ];
+
+    fn options(loaded: Option<LogRange>) -> Vec<(Self, &'static str)> {
+        let mut choices = Vec::with_capacity(Self::OPTIONS.len() + 2);
+        if let Some(origin) = loaded {
+            for (target, label) in [
+                (origin.previous_window(), "Previous time window"),
+                (origin.next_window(), "Next time window"),
+            ] {
+                if let Some(target) = target {
+                    choices.push((Self::Adjacent { origin, target }, label));
+                }
+            }
+        }
+        choices.extend(Self::OPTIONS);
+        choices
+    }
 }
 
 impl Preset {
@@ -98,8 +115,14 @@ impl Draft {
         }
     }
 
-    fn view(draft: &Rc<RefCell<Self>>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(
+        draft: &Rc<RefCell<Self>>,
+        loaded: Option<LogRange>,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let choose_preset = visit.clone();
+        let options = Action::options(loaded);
         let fields = if draft.borrow().around {
             [
                 ("Event time", "Log event time"),
@@ -113,10 +136,10 @@ impl Draft {
                 .automation_name("Log range preset")
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .placeholder_text("Quick range…")
-                .items_source(Action::OPTIONS.map(|(_, label)| label))
+                .items_source(options.iter().map(|&(_, label)| label))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index
-                        .and_then(|index| Action::OPTIONS.get(index))
+                        .and_then(|index| options.get(index))
                         .map_or(Message::ControlIdle, |&(action, _)| {
                             send(&choose_preset, action)
                         })
@@ -214,6 +237,14 @@ impl History {
                     draft.error = None;
                 }
             }
+            // Only the displayed capture is a valid anchor, even after a failed load.
+            Action::Adjacent { origin, target }
+                if self.draft.is_some() && self.loaded == Some(origin) =>
+            {
+                self.requested = Some(target);
+                self.draft = None;
+                return true;
+            }
             Action::Load(preset) => {
                 if let Some(range) = self
                     .draft
@@ -243,7 +274,7 @@ impl History {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(draft) = &self.draft {
-            return Draft::view(draft, visit, ctx);
+            return Draft::view(draft, self.loaded, visit, ctx);
         }
         StackPanel::new().spacing(5.0).children((
             self.loaded
@@ -323,6 +354,41 @@ mod tests {
 
     fn instant(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    #[test]
+    fn steps_from_the_visible_result_after_a_failed_request_and_ignores_stale_choices() {
+        let range = LogRange::new(
+            instant("2026-01-01T00:00:00Z"),
+            instant("2026-01-01T00:01:00Z"),
+        )
+        .unwrap();
+        assert_eq!(Action::options(None).len(), Action::OPTIONS.len());
+        let initial = LogRange::new(
+            DateTime::UNIX_EPOCH,
+            DateTime::UNIX_EPOCH + TimeDelta::seconds(1),
+        )
+        .unwrap();
+        assert_eq!(Action::options(Some(initial))[0].1, "Next time window");
+        let choices = Action::options(Some(range));
+        let mut history = History {
+            loaded: Some(range),
+            ..History::default()
+        };
+        assert!(!history.update(choices[0].0));
+        assert!(!history.update(Action::Open));
+        assert!(history.update(choices[0].0));
+        assert_eq!(history.requested, range.previous_window());
+        assert_eq!(history.loaded, Some(range));
+        assert!(!history.editing());
+        assert!(!history.update(Action::Open));
+        assert!(history.update(choices[1].0));
+        assert_eq!(history.requested, range.next_window());
+        history.loaded = history.requested;
+        assert!(!history.update(Action::Open));
+        assert!(!history.update(choices[0].0));
+        assert!(history.editing());
+        assert_eq!(history.requested, range.next_window());
     }
 
     #[test]

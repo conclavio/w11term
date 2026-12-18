@@ -243,6 +243,18 @@ function Test-LiveServiceJournal {
             (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
         } 40
         Write-Output 'Verified seven-second range in the SSH journal editor.'
+        $earlier = $time.AddSeconds(-10).ToLocalTime().ToString($format, $culture)
+        Invoke-HealthButton ('Time range' + [char]0x2026)
+        Select-NativeComboItem 'Log range preset' 'Previous time window'
+        $null = Wait-Until 'previous journal interval abuts the service event window' {
+            Find-Element "From $earlier${dot}Before $shortFrom"
+        } 40
+        Invoke-HealthButton ('Time range' + [char]0x2026)
+        Select-NativeComboItem 'Log range preset' 'Next time window'
+        $null = Wait-Until 'the service event window returns after stepping forward' {
+            (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
+        } 40
+        Write-Output 'Verified adjacent journal windows and the original event interval.'
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back restores the original service event' {
             $runtime = Get-ServiceDetails 'runtime'

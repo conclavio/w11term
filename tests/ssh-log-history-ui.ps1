@@ -235,6 +235,18 @@ try {
         (Find-Element "From $startLabel${dot}Before $endLabel") -and
             (Read-DisplayedHealthLog $window) -like '*preset journal result*'
     }
+    $earlier = [DateTimeOffset]::FromUnixTimeSeconds(1793525390).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    Click-History $rangeButton
+    Set-Field 'Log range from' 'invalid unsent edit'
+    Select-NativeComboItem 'Log range preset' 'Previous time window'
+    $null = Wait-Until 'one window earlier ends at the old start' {
+        (Find-Element "From $earlier${dot}Before $startLabel") -and @(Read-LiveLogTrace $trace).Count -eq 8
+    }
+    Click-History $rangeButton
+    Select-NativeComboItem 'Log range preset' 'Next time window'
+    $null = Wait-Until 'one window later restores the event' {
+        (Find-Element "From $startLabel${dot}Before $endLabel") -and @(Read-LiveLogTrace $trace).Count -eq 9
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
