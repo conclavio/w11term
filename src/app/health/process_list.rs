@@ -6,6 +6,7 @@ mod copy;
 pub(super) mod details;
 mod filter;
 mod match_watch;
+mod quick_filters;
 mod resident;
 mod tree;
 
@@ -48,6 +49,7 @@ pub enum Action {
     OpenMajorFaults(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
+    QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
     Order(Arc<()>, Order),
@@ -533,6 +535,12 @@ impl Browser {
         if self.inspection.is_some() {
             return;
         }
+        let action = match action {
+            Action::QuickFilter(visit, expected, query) if expected == self.query => {
+                Action::Filter(visit, query)
+            }
+            action => action,
+        };
         let paging = matches!(&action, Action::Page(..) | Action::ExpandBranch(..));
         // A terminal lookup or resource ranking can temporarily override
         // other controls. Remember only the control the user changed.
@@ -798,10 +806,14 @@ impl Browser {
         body.extend([
             KeyedView::new(
                 "filter",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
                 TextBox::new()
                     .automation_name("Filter processes")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Name, PID, ppid:42 or state:blocked")
+                    .placeholder_text("Filter by name, PID or condition")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
@@ -809,6 +821,8 @@ impl Browser {
                     .tooltip_with(title_tools::below(
                         "Combine filters like pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or rss-change:>=8MiB. Storage rates include read:>1MiB/s, write:0 and io:>512KiB/s. State codes are case sensitive.",
                     )),
+                    self.quick_filters(ctx),
+                )),
             ),
             KeyedView::new(
                 "order",

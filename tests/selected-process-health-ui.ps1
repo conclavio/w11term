@@ -22,15 +22,44 @@ try {
             !(Find-Element 'PID 142') -and !(Find-Element 'PID 222')
     }
 
+    function Select-ProcessCondition([string]$Choice, [switch]$AcrossPoll) {
+        $item = Get-ScrollableMenuAction 'Quick process filters' $Choice -VisibleItem
+        if ($AcrossPoll) {
+            # Wait for the new reading to reach the UI. A probe in the SSH
+            # trace only proves the request started. Allow a probe retry.
+            $before = Wait-Until 'the current process sample time' {
+                Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1
+            }
+            $null = Wait-Until 'process sampling while the quick filter menu is open' {
+                Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' -and $_ -cne $before } | Select-Object -First 1
+            } 40
+            $null = Wait-Until 'process list redraw with the quick filter menu still open' {
+                Find-Element $Choice ([System.Windows.Automation.ControlType]::MenuItem) -Visible
+            }
+        }
+        Invoke-Button $item
+        $null = Wait-Until 'the process filter menu to close' {
+            !(Find-Element $Choice ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+        }
+    }
+    Select-ProcessCondition 'Running' -AcrossPoll
+    $null = Wait-Until 'adding a condition retains the exact PID' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'pid:42 state:running' -and
+            (Find-Element '0 of 3 processes')
+    }
+    Select-ProcessCondition ([char]0x2713 + ' Running')
+    $null = Wait-Until 'removing a checked condition retains only the original PID' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'pid:42' -and
+            (Find-Element '1 of 3 processes') -and (Find-Element 'PID 42')
+    }
+    Select-ProcessCondition 'Clear process filter'
     $null = Wait-Until 'clearing the PID filter restores the other processes from the sample' {
         $field = Find-Element 'Filter processes' $edit
         if (!$field) { return }
         $entry = $field.GetCurrentPattern($value)
-        if ($entry.Current.Value -cne '') {
-            $entry.SetValue('')
-            return
-        }
-        (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
+        $entry.Current.Value -ceq '' -and (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
             (Find-Element 'PID 142') -and (Find-Element 'PID 222')
     }
     Select-NativeComboItem 'Process order' 'Threads' -Close
