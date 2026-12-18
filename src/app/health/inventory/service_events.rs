@@ -13,7 +13,7 @@ enum Event {
 pub struct Selection {
     unit: ServiceUnit,
     event: Event,
-    range: LogRange,
+    window: LogEvent,
     host: Option<HostJournal>,
 }
 
@@ -30,7 +30,7 @@ impl Selection {
     pub(super) fn resolve(
         &self,
         details: &ServiceDetails,
-    ) -> Option<(LogSource, String, LogRange)> {
+    ) -> Option<(LogSource, String, LogEvent)> {
         // A refresh can change a timestamp or the canonical unit underneath
         // an open flyout. Never retarget an old click to another run.
         let valid = choices(&details.unit, details.started, details.finished);
@@ -45,7 +45,7 @@ impl Selection {
                 self.unit.name().to_owned(),
             ),
         };
-        Some((source, name, self.range))
+        Some((source, name, self.window))
     }
 }
 
@@ -59,14 +59,14 @@ fn choices(
         return choices;
     }
     for (event, time) in [(Event::Start, start), (Event::Exit, exit)] {
-        let Some(range) = time.and_then(LogRange::around_sample) else {
+        let Some(window) = time.and_then(LogEvent::new) else {
             continue;
         };
         for host in [None, Some(HostJournal::System), Some(HostJournal::Kernel)] {
             choices.push(Selection {
                 unit: unit.clone(),
                 event,
-                range,
+                window,
                 host,
             });
         }
@@ -168,7 +168,10 @@ mod tests {
             .iter()
             .find(|c| c.label() == "Kernel journal around last exit")
             .unwrap();
-        assert_eq!(kernel.range, LogRange::around_sample(exit).unwrap());
+        assert_eq!(kernel.window.range, LogRange::around_sample(exit).unwrap());
+        assert_eq!(kernel.window.at, exit);
+        let later = exit + chrono::TimeDelta::milliseconds(100);
+        assert!(!choices(&unit, Some(start), Some(later)).contains(kernel));
         assert!(!start_only.contains(kernel));
         assert!(!choices(&unit, Some(exit), Some(start)).contains(kernel));
         assert!(

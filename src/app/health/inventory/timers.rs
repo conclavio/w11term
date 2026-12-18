@@ -276,7 +276,7 @@ impl Picker {
         timer: &str,
         unit: &ServiceUnit,
         trigger: Option<DateTime<Utc>>,
-    ) -> Option<(&'static str, Option<LogRange>)> {
+    ) -> Option<(&'static str, Option<LogEvent>)> {
         let activates = |row: &SystemdTimer| row.name == timer && row.activates_service(unit);
         if let Some(details) = &self.details {
             if details.requested
@@ -289,18 +289,18 @@ impl Picker {
                 .reading
                 .as_ref()
                 .filter(|reading| activates(&reading.timer))?;
-            let range = match trigger {
+            let event = match trigger {
                 Some(trigger)
                     if details.error.is_none()
                         && reading.timer.last == Some(trigger)
                         && self.service.as_ref().is_none_or(|service| service == unit) =>
                 {
-                    Some(LogRange::around_sample(trigger)?)
+                    Some(LogEvent::new(trigger)?)
                 }
                 None if self.service.is_none() => None,
                 _ => return None,
             };
-            return Some(("Back to timer details", range));
+            return Some(("Back to timer details", event));
         }
         (self.service.is_none()
             && trigger.is_none()
@@ -595,7 +595,7 @@ impl TerminalApp {
         if browser.pending() || browser.action_review.is_some() {
             return;
         }
-        let Some((label, range)) = browser
+        let Some((label, event)) = browser
             .timers
             .as_ref()
             .and_then(|picker| picker.journal_selection(visit, timer, &unit, trigger))
@@ -607,7 +607,7 @@ impl TerminalApp {
             LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
             name,
             label,
-            range,
+            event,
         );
     }
 
@@ -637,13 +637,9 @@ impl TerminalApp {
         source: LogSource,
         name: String,
         label: &'static str,
-        range: Option<LogRange>,
+        event: Option<LogEvent>,
     ) {
-        let mut journal = Browser::new(Kind::Systemd);
-        journal.direct = true;
-        journal.return_label = label;
-        journal.start_range = range;
-        journal.select_log(source, name);
+        let mut journal = Browser::direct_journal(source, name, label, event);
         journal.return_browser = self.health.inventory.take().map(Box::new);
         self.health.inventory = Some(journal);
     }

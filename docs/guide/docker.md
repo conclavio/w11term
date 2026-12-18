@@ -89,7 +89,7 @@ Choose **Start live usage** in the inspector to read the selected container’s 
 
 If you opened **Container details** from the Docker or Compose container list, switching shells on the same SSH connection keeps the selected container, charts, and live or paused state. An in-progress usage read is canceled and live sampling resumes after the usual interval. **Back** reloads the list with your filters. A separate login to the same host gets its own view.
 
-The charts show recent CPU and memory-limit usage from oldest to newest. CPU readings can exceed 100% on multicore hosts. A dot marks a missing reading, and the chart tooltip lists the readings in order. **Logs around peak** opens a five-minute window for the same container centered on the selected CPU or memory peak. **Back to container details** restores the charts and their sampling state.
+The charts show recent CPU and memory-limit usage from oldest to newest. CPU readings can exceed 100% on multicore hosts. A dot marks a missing reading, and the chart tooltip lists the readings in order. **Logs around peak** opens a five-minute window for the same container and highlights the closest timestamped line to the selected CPU or memory peak. **Back to container details** restores the charts and their sampling state.
 
 ## Capture and compare usage
 
@@ -127,7 +127,7 @@ Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate
 
 Use the trend icon beside a container in a sample or the peaks list to chart its CPU, memory, or memory-limit readings. The chart follows the full container ID through renames and gives each scheduled slot a column. Gaps and unavailable readings have their own markers. Captured slots show when the reading was taken in the viewing PC’s time zone. Choose a slot and use **Open selected sample** to inspect its saved reading.
 
-Use the log icon beside a captured container to view its logs for the five minutes centered on that sample’s actual timestamp. w11term uses the full recorded container ID and a live SSH pane with the same host, user, and port. It uses the active pane when it matches or the only matching background pane. **Back to Docker recording** restores the selected sample and review controls.
+Use the log icon beside a captured container to view its logs for the five minutes centered on that sample’s actual timestamp. The nearest timestamped entry shows its offset from the sample, including differences under one second. w11term uses the full recorded container ID and a live SSH pane with the same host, user, and port. It uses the active pane when it matches or the only matching background pane. **Back to Docker recording** restores the selected sample and review controls.
 
 Use **Events around sample** for retained Docker lifecycle activity in the same window. The view can include events from a container that Docker has since removed. For a fresh capture, **Refresh container events** can pick up activity that arrives later in the window. [Docker event retention and timestamps](https://docs.docker.com/reference/cli/docker/system/events/)
 

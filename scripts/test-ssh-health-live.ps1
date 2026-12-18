@@ -210,6 +210,23 @@ function Set-WorkerFilter([string]$Query, [bool]$Expected) {
     } 25
 }
 
+function Assert-LiveJournalPosition([DateTimeOffset]$EventTime, [string]$Description) {
+    $shown = Read-DisplayedHealthLog $window
+    if ($shown) {
+        $null = Wait-Until 'the selected journal entry and its offset from the original event' {
+            foreach ($row in [regex]::Matches($shown, '(?m)^\s*(\d+)  (\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d))\s')) {
+                if (!(Find-Element "Showing line $($row.Groups[1].Value)")) { continue }
+                $seconds = ([DateTimeOffset]::Parse($row.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) - $EventTime).TotalSeconds
+                $offset = if ($seconds -eq 0) { 'At event time' }
+                    elseif ($seconds -lt 0) { "$(-$seconds) s before event" }
+                    else { "$seconds s after event" }
+                return (Find-Element $offset)
+            }
+        }
+        Write-Output "Verified position and offset in $Description."
+    }
+}
+
 function Test-LiveServiceJournal {
     if ($ServiceJournal -in 'Start','Exit') {
         $field = if ($ServiceJournal -eq 'Start') { 'Last started' } else { 'Last exited' }
@@ -235,6 +252,7 @@ function Test-LiveServiceJournal {
                 !(Find-Element 'Inspect service' $button) -and ((Find-Element 'Service journal') -or
                     (Find-Element 'No journal entries available for this service'))
         } 40
+        Assert-LiveJournalPosition $time 'the original service journal'
         Invoke-HealthButton ('Time range' + [char]0x2026)
         Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
         $pattern = [System.Windows.Automation.ValuePattern]::Pattern
@@ -261,20 +279,7 @@ function Test-LiveServiceJournal {
                 ((Find-Element "$kind journal") -or
                     (Find-Element ("No " + $kind.ToLowerInvariant() + " journal entries available to this SSH account")))
         } 40
-        $shown = Read-DisplayedHealthLog $window
-        if ($shown) {
-            $null = Wait-Until 'the selected journal entry and its offset from the original event' {
-                foreach ($row in [regex]::Matches($shown, '(?m)^\s*(\d+)  (\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d))\s')) {
-                    if (!(Find-Element "Showing line $($row.Groups[1].Value)")) { continue }
-                    $seconds = ([DateTimeOffset]::Parse($row.Groups[2].Value, $culture) - $time).TotalSeconds
-                    $offset = if ($seconds -eq 0) { 'At event time' }
-                        elseif ($seconds -lt 0) { "$(-$seconds) s before event" }
-                        else { "$seconds s after event" }
-                    return (Find-Element $offset)
-                }
-            }
-            Write-Output "Verified position and offset in the related $kind journal."
-        }
+        Assert-LiveJournalPosition $time "the related $kind journal"
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back opens the same service log' {
             (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button) -and

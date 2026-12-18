@@ -291,7 +291,8 @@ try {
     $triggerBounds = "From $triggerFrom${dot}Before $triggerBefore"
     Click-Service 'Journal around last trigger for cache.service'
     $null = Wait-Until 'the timer action opens its service journal at the exact Windows-local range' {
-        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger') -and
+            (Find-Element 'Showing line 1') -and (Find-Element '4 s after event')
     }
     Assert-LiveShell 'shell-during-timer-trigger-journal/'
     Click-Service 'Back to timer details'
@@ -320,7 +321,8 @@ try {
     $null = Wait-Until 'the service timer opens the schedule inspector' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Journal around last trigger for cache.service'
     $null = Wait-Until 'the service-scoped timer links to the same bounded journal' {
-        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger') -and
+            (Find-Element 'Showing line 1') -and (Find-Element '4 s after event')
     }
     Click-Service 'Back to timer details'
     $null = Wait-Until 'Back restores the scoped timer inspector after the trigger journal' {

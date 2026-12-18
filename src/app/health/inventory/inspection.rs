@@ -724,7 +724,7 @@ impl Inspection {
         &self,
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
-    ) -> Option<(ContainerId, String, LogRange)> {
+    ) -> Option<(ContainerId, String, LogEvent)> {
         let InventoryTarget::Container(id) = &self.target else {
             return None;
         };
@@ -732,7 +732,7 @@ impl Inspection {
         Some((
             id.clone(),
             self.name.clone(),
-            self.usage.peak_log_range(metric)?,
+            self.usage.peak_log_event(metric)?,
         ))
     }
 

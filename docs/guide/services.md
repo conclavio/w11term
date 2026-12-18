@@ -49,7 +49,9 @@ Once the main process loads, you can switch shells on that SSH connection while 
 
 Choose **Journal for this invocation** to see entries from the selected service run. Follow, refresh, and time-range queries keep the displayed invocation ID, even if the service starts again. Saved snapshots include the unit and invocation ID. **Back to service details** restores the inspection you opened it from.
 
-Use the clock beside **Recent service runs** to open **Logs around service events**. Choose a service, system or kernel journal around the last start or exit. Each choice opens a five-minute window centered on the recorded time, shown in the Windows client’s time zone. For an out-of-memory kill, try **Kernel journal around last exit**. System and kernel logs include other activity on the host. The service option includes all runs of that unit within the window. **Back** returns to the same inspection.
+Use the clock beside **Recent service runs** to open **Logs around service events**. Choose a service, system or kernel journal around the last start or exit. Each choice opens a five-minute window centered on the recorded time, shown in the Windows client’s time zone. The viewer highlights the nearest timestamped entry and shows how far it falls before or after the event.
+
+For an out-of-memory kill, try **Kernel journal around last exit**. System and kernel logs include other activity on the host. The service option includes all runs of that unit within the window. **Back** returns to the same inspection.
 
 When there’s no invocation ID, choose **Recent service journal** from an inspection opened from the service list or a process. This reads up to 200 entries for the unit across runs, so check the timestamps before attributing a message to a failure. If you entered details from the journal, **Back** returns to the existing log.
 
@@ -89,7 +91,7 @@ Use `ssh-health-timers` and `ssh-health-timer` with `w11term-cli` to read the in
 
 From **Service details**, choose **Activating timers** to see the loaded timers systemd reports for that service’s canonical unit. Inspect a timer from the results, then use **Back to timers** and **Back to service details** to return to the original service. [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
-In the timer inspector, choose **Journal around last trigger** to open a five-minute window of the selected service’s journal centered on the recorded trigger. Use the journal’s normal search, range, and snapshot controls. **Back to timer details** restores the inspection.
+In the timer inspector, choose **Journal around last trigger** to open a five-minute window of the selected service’s journal. The closest timestamped line is highlighted with its offset from the trigger. Use the journal’s normal search, range, and snapshot controls. **Back to timer details** restores the inspection.
 
 Choose **Timer journal** in the inspector to read messages for the timer unit itself, including messages from the system manager. Search, filter by severity, view a time range, follow live output, or save a snapshot that identifies the timer. **Back to timer details** restores the same inspection. [journalctl unit filter](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--unit=)
 

@@ -8,7 +8,7 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $canonical = "Canonical unit $([char]0xb7) worker@canonical.service"
 
-function Test-ServiceEvent([string]$Scope, [string]$Event, [string]$At, [string]$Marker) {
+function Test-ServiceEvent([string]$Scope, [string]$Event, [string]$At, [string]$Marker, [string]$Offset) {
     $trigger = 'Logs around service events'
     $seek = @{ scroll = $null }
     $reveal = { Move-NativeControlIntoView (Find-Element $trigger $button) $seek -HalfPage }
@@ -21,6 +21,7 @@ function Test-ServiceEvent([string]$Scope, [string]$Event, [string]$At, [string]
     $null = Wait-Until "$Scope matches the recorded $Event in the Windows time zone" {
         $log = Find-Element $Scope
         $log -and (Find-Element "From $from $([char]0xb7) Before $rangeEnd") -and
+            (Find-Element 'Showing line 1') -and (Find-Element $Offset) -and
             (Find-Element 'Back to service details' $button) -and !(Find-Element 'Inspect service' $button) -and
             $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
     }
@@ -94,9 +95,9 @@ try {
             $usage.Contains("Tasks unit max${dot}10")
     }
     if (Find-Element 'Journal for this invocation' $button) { throw 'No invocation was reported' }
-    Test-ServiceEvent 'Service journal' 'start' '2026-01-01T00:05:00Z' 'cache: started'
-    Test-ServiceEvent 'Kernel journal' 'exit' '2026-07-01T00:05:00Z' 'kernel: memory pressure'
-    Test-ServiceEvent 'System journal' 'exit' '2026-07-01T00:05:00Z' 'systemd: stopped cache'
+    Test-ServiceEvent 'Service journal' 'start' '2026-01-01T00:05:00Z' 'cache: started' 'At event time'
+    Test-ServiceEvent 'Kernel journal' 'exit' '2026-07-01T00:05:00Z' 'kernel: memory pressure' '1 s before event'
+    Test-ServiceEvent 'System journal' 'exit' '2026-07-01T00:05:00Z' 'systemd: stopped cache' '1 s after event'
     Click 'Recent service journal'
     $null = Wait-Until 'recent entries for the selected dependency without a recursive inspector' {
         $log = Find-Element 'Service journal'

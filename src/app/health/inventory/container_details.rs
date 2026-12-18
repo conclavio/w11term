@@ -40,8 +40,8 @@ impl Usage {
         self.poll.finished(Instant::now());
     }
 
-    pub fn peak_log_range(&self, metric: UsageMetric) -> Option<LogRange> {
-        LogRange::around_sample(self.history.peak(metric)?.1)
+    pub fn peak_log_event(&self, metric: UsageMetric) -> Option<LogEvent> {
+        LogEvent::new(self.history.peak(metric)?.1)
     }
 
     pub fn monitor(&mut self, enabled: bool) {
@@ -211,7 +211,7 @@ impl UsageHistory {
                     chart,
                 )),
             ));
-            available[metric as usize] = LogRange::around_sample(at).is_some();
+            available[metric as usize] = LogEvent::new(at).is_some();
         }
         if available.contains(&true) {
             fields.push(KeyedView::new(
@@ -547,5 +547,17 @@ mod usage_history_tests {
         };
         assert_eq!(history.peak(UsageMetric::Cpu), Some((21_875, first)));
         assert_eq!(history.peak(UsageMetric::Memory), Some((1_250, last)));
+        let usage = Usage {
+            history,
+            ..Usage::default()
+        };
+        assert_eq!(
+            usage.peak_log_event(UsageMetric::Cpu).unwrap().at,
+            first.to_utc()
+        );
+        assert_eq!(
+            usage.peak_log_event(UsageMetric::Memory).unwrap().at,
+            last.to_utc()
+        );
     }
 }

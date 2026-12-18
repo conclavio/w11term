@@ -1047,6 +1047,7 @@ impl server::Handler for Peer {
             let mut windows = command_windows.as_deref().unwrap_or_default().lines();
             let journal_window = windows.next();
             let docker_window = windows.next();
+            let docker_entry = windows.next().map(str::to_owned);
             let docker = fs::read_to_string(self.root.join("docker-id")).is_ok_and(|id| {
                 command == format!(
                     "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
@@ -1157,8 +1158,10 @@ impl server::Handler for Peer {
                         )
                         .await;
                 } else if docker && mode == "command-window" {
+                    let entry =
+                        docker_entry.unwrap_or_else(|| "command window docker stderr".into());
                     let _ = handle
-                        .extended_data(c, 1, b"command window docker stderr\n".to_vec())
+                        .extended_data(c, 1, format!("{entry}\n").into_bytes())
                         .await;
                 } else if docker {
                     let _ = handle

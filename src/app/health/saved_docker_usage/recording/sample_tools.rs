@@ -83,12 +83,14 @@ impl Browser {
         let row = containers.iter().find(|row| row.id == request.id)?;
         let id = ContainerId::parse(row.id.clone()).ok()?;
         let time = DateTime::parse_from_rfc3339(sampled_at).ok()?;
-        let range = saved_logs::range_around(time)?;
+        let event = inventory::LogEvent::new(time)?;
         let name = row.name.clone();
         let back = "Back to Docker recording";
         Some(match request.tool {
-            Tool::Logs => inventory::Browser::historical_container_log(id, name, range, back),
-            Tool::Events => inventory::Browser::historical_container_events(id, name, range, back),
+            Tool::Logs => inventory::Browser::historical_container_log(id, name, event, back),
+            Tool::Events => {
+                inventory::Browser::historical_container_events(id, name, event.range, back)
+            }
         })
     }
 }

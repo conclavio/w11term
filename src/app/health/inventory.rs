@@ -105,6 +105,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn timed_log_actions_submit_the_original_instant_alongside_whole_second_bounds() {
+        let at = "2026-11-01T01:30:00.875-08:00"
+            .parse::<chrono::DateTime<chrono::FixedOffset>>()
+            .unwrap();
+        let event = LogEvent::new(at).unwrap();
+        let source = LogSource::Host(HostJournal::System, JournalFilter::default());
+        for mut browser in [
+            Browser::direct_journal(source.clone(), String::new(), "Back", Some(event)),
+            Browser::historical_container_log(
+                ContainerId::parse("a".repeat(64)).unwrap(),
+                "web".into(),
+                event,
+                "Back",
+            ),
+        ] {
+            let Some(Request::Log(_, Some(range), Some(time))) = browser.next_request() else {
+                panic!("missing log event")
+            };
+            assert_eq!(range, LogRange::around_sample(at).unwrap());
+            assert_eq!(time, at.to_utc());
+        }
+        let mut recent = Browser::direct_journal(source, String::new(), "Back", None);
+        assert!(matches!(
+            recent.next_request(),
+            Some(Request::Log(_, None, None))
+        ));
+    }
+
     fn filtered_services(prefs: &mut Preferences) -> Browser {
         let mut browser = prefs.open(Kind::Systemd);
         for edit in [
@@ -1488,6 +1517,24 @@ pub(super) fn message(action: Action) -> Message {
     Message::Health(super::Action::Inventory(action))
 }
 
+/// Bound the remote query in whole seconds but retain the exact observation
+/// for positioning the viewer, including subsecond Docker usage samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LogEvent {
+    at: chrono::DateTime<chrono::Utc>,
+    pub(super) range: LogRange,
+}
+
+impl LogEvent {
+    pub(super) fn new(time: chrono::DateTime<impl chrono::TimeZone>) -> Option<Self> {
+        let at = time.to_utc();
+        Some(Self {
+            at,
+            range: LogRange::around_sample(at)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum LogDestination {
     Host(HostJournal),
@@ -1575,19 +1622,37 @@ impl Browser {
         }
     }
 
+    fn direct_journal(
+        source: LogSource,
+        name: String,
+        return_label: &'static str,
+        event: Option<LogEvent>,
+    ) -> Self {
+        let mut browser = Self {
+            return_label,
+            start_range: event.map(|event| event.range),
+            direct: true,
+            ..Self::new(Kind::Systemd)
+        };
+        browser.select_log(source, name);
+        browser.history.event = event.map(|event| event.at);
+        browser
+    }
+
     pub(super) fn historical_container_log(
         id: ContainerId,
         name: String,
-        range: LogRange,
+        event: LogEvent,
         return_label: &'static str,
     ) -> Self {
         let mut browser = Self {
             return_label,
-            start_range: Some(range),
+            start_range: Some(event.range),
             direct: true,
             ..Self::new(Kind::Docker)
         };
         browser.select_target_log(InventoryTarget::Container(id), name);
+        browser.history.event = Some(event.at);
         browser
     }
 
@@ -4703,7 +4768,7 @@ impl TerminalApp {
         };
         // Recheck the exact scope at click time. A stale invocation action
         // must never broaden its query to all service runs.
-        let (source, name, start_range) = match journal {
+        let (source, name, event) = match journal {
             ServiceJournal::Invocation(id) => {
                 let Some(unit) = inspection.invocation_unit(&id) else {
                     return;
@@ -4728,13 +4793,13 @@ impl TerminalApp {
                 )
             }
             ServiceJournal::Event(choice) => {
-                let Some((source, name, range)) = inspection
+                let Some((source, name, event)) = inspection
                     .current_service()
                     .and_then(|details| choice.resolve(details))
                 else {
                     return;
                 };
-                (source, name, Some(range))
+                (source, name, Some(event))
             }
         };
         let mut parent = self
@@ -4754,14 +4819,8 @@ impl TerminalApp {
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
-        let mut browser = Browser {
-            return_browser: Some(Box::new(parent)),
-            direct: true,
-            return_label,
-            start_range,
-            ..Browser::new(Kind::Systemd)
-        };
-        browser.select_log(source, name);
+        let mut browser = Browser::direct_journal(source, name, return_label, event);
+        browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }
 
@@ -4770,7 +4829,7 @@ impl TerminalApp {
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
     ) {
-        let Some((id, name, range)) =
+        let Some((id, name, event)) =
             self.health
                 .inventory
                 .as_ref()
@@ -4800,7 +4859,7 @@ impl TerminalApp {
             log.pause_follow();
         }
         let mut browser =
-            Browser::historical_container_log(id, name, range, "Back to container details");
+            Browser::historical_container_log(id, name, event, "Back to container details");
         browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }

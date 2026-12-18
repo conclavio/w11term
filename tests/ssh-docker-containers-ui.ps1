@@ -461,13 +461,14 @@ function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 
     $range = "--since=$since --until=$until"
     $logTrace = Join-Path $fixture 'log-history-trace'
     $logMode = Join-Path $fixture 'log-history-mode'
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range))
+    $stamp = $at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $culture)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range, "$stamp recorded sample on stderr"))
     [IO.File]::WriteAllText($logTrace, '')
     [IO.File]::WriteAllText($logMode, 'command-window')
     try {
         Click-Docker "Logs around sample for $Name"
         $null = Wait-Until 'selected sample logs load from the captured full container ID' {
-            (Get-ContainerLog) -like '*command window docker stderr*'
+            (Get-ContainerLog) -like '*recorded sample on stderr*' -and (Find-Element 'Showing line 1')
         }
         $expected = "LC_ALL=C docker container logs --timestamps $range -- $Id"
         $requests = @(Read-LiveLogTrace $logTrace | ForEach-Object { $_.Split(' ', 2)[1] })
@@ -2046,7 +2047,8 @@ try {
     $dockerFrom = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
     $dockerUntil = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
     $peakTrace = Join-Path $fixture 'log-history-trace'
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil"))
+    $stamp = $at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil", "$stamp CPU peak on stderr"))
     [IO.File]::WriteAllText($peakTrace, '')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
     Click-Docker 'Logs around peak'
@@ -2054,7 +2056,7 @@ try {
     $null = Wait-Until 'memory is also available in the peak menu' { Find-Element 'Memory peak' $menu }
     Invoke-Button (Wait-Until 'the CPU peak log action' { Find-Element 'CPU peak' $menu })
     $null = Wait-Until 'the CPU peak opens the historical Docker logs' {
-        (Get-ContainerLog) -like '*command window docker stderr*'
+        (Get-ContainerLog) -like '*CPU peak on stderr*' -and (Find-Element 'Showing line 1')
     }
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
     $expected = "LC_ALL=C docker container logs --timestamps --since=$dockerFrom --until=$dockerUntil -- $id"
