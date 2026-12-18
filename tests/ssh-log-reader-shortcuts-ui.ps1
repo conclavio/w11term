@@ -64,9 +64,7 @@ function Invoke-ReaderCopy([string]$Name) {
 
 function Wait-ReaderCopy([string]$Expected) {
     $null = Wait-Until 'the isolated copy fixture has the exact requested text' {
-        if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) {
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $Expected
-        }
+        (Read-ClipboardFixture) -ceq $Expected
     }
 }
 
@@ -173,7 +171,7 @@ try {
         $null = Wait-Until 'clearing the search restores the original part' {
             (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
         }
-        if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne '6') { throw 'Viewing changed the clipboard' }
+        if ((Read-ClipboardFixture) -cne '6') { throw 'Viewing changed the clipboard' }
         Invoke-ReaderAction 'Copy full entry'
         Wait-ReaderCopy $longEntry
         Press-ReaderKey 0x1B 'Back to log'
@@ -189,12 +187,13 @@ try {
         if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }
         Invoke-ReaderCopy 'Copy page with line numbers'
         $null = Wait-Until 'copy retains the two original line numbers and omits the preview tail' {
-            $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
-            $copied.StartsWith("3`t$jsonEntry`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
+            $copied = Read-ClipboardFixture
+            $copied -and $copied.StartsWith("3`t$jsonEntry`r`n6`tevent needle two ") -and !$copied.Contains('end of full entry')
         }
         Invoke-ReaderAction 'Copy displayed log page'
         $null = Wait-Until 'the main copy action keeps plain text without line numbers' {
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).StartsWith("$jsonEntry`r`nevent needle two ")
+            $copied = Read-ClipboardFixture
+            $copied -and $copied.StartsWith("$jsonEntry`r`nevent needle two ")
         }
         Send-NavigationButton Forward -Target $readerWindow
         if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Forward lost the match jump' }
