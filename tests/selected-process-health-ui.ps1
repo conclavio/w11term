@@ -42,6 +42,19 @@ try {
             $many.Current.BoundingRectangle.Top -lt $some.Current.BoundingRectangle.Top -and
             $some.Current.BoundingRectangle.Top -lt $one.Current.BoundingRectangle.Top
     }
+    Select-NativeComboItem 'Process order' 'PID' -Close
+    $null = Wait-Until 'memory and thread filters show counts outside the Threads ordering' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne 'threads:>=8 rss:<2MiB') {
+            $entry.SetValue('threads:>=8 rss:<2MiB')
+            return
+        }
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and
+            (Find-Element "Threads for PID 222${dot}8 threads") -and
+            !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
+    }
     $null = Wait-Until 'process states can be combined with parent and name filters' {
         $field = Find-Element 'Filter processes' $edit
         if (!$field) { return }

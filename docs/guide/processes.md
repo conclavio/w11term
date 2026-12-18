@@ -10,6 +10,16 @@
 
 ## Find Linux processes
 
+Use the filter box to find processes above or below a resource threshold. Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8`. Each term must match. Use each field once with `>`, `>=`, `<`, `<=` or `=`. Omitting the comparison means an exact match.
+
+| Filter | Example | Meaning |
+| --- | --- | --- |
+| CPU usage | `cpu:>100%` | More than one logical CPU over the sample interval. Percentages accept one decimal place. The percent sign is optional. |
+| Resident memory | `rss:>=2GiB` | At least 2 GiB resident. Use whole bytes or a whole number with KB through TB or KiB through TiB. |
+| Threads | `threads:>=32` | At least 32 threads, including idle workers. |
+
+Unknown readings cannot satisfy a threshold, including `cpu:0`. Wait for two comparable samples before filtering by CPU. Filtering uses the latest sample and keeps the selected sort order.
+
 The letter beside each PID shows the [Linux process state](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) at the instant of the sample. Try `state:blocked` for tasks in uninterruptible sleep (`D`), `state:zombie` for exited children waiting to be reaped (`Z`), or `state:running` for runnable tasks (`R`). A single blocked sample can be brief. Check successive readings before investigating a stall.
 
 Combine terms to narrow the list, for example `ppid:42 state:blocked worker`. Names and state labels ignore case. Single-letter codes are exact because `T` means stopped and `t` means a tracing stop. A process without a reported state can still appear in an unfiltered list or as an ancestor in the tree.

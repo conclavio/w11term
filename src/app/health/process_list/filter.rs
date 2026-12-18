@@ -1,0 +1,191 @@
+use super::{Row, state_code};
+
+enum Limit {
+    Equal(u64),
+    Greater(u64),
+    Less(u64),
+    AtLeast(u64),
+    AtMost(u64),
+}
+
+impl Limit {
+    fn parse(text: &str, units: fn(&str) -> Option<u64>) -> Option<Self> {
+        Some(if let Some(v) = text.strip_prefix(">=") {
+            Self::AtLeast(units(v)?)
+        } else if let Some(v) = text.strip_prefix("<=") {
+            Self::AtMost(units(v)?)
+        } else if let Some(v) = text.strip_prefix('>') {
+            Self::Greater(units(v)?)
+        } else if let Some(v) = text.strip_prefix('<') {
+            Self::Less(units(v)?)
+        } else {
+            Self::Equal(units(text.strip_prefix('=').unwrap_or(text))?)
+        })
+    }
+
+    fn matches(&self, actual: u64) -> bool {
+        match *self {
+            Self::Equal(value) => actual == value,
+            Self::Greater(value) => actual > value,
+            Self::Less(value) => actual < value,
+            Self::AtLeast(value) => actual >= value,
+            Self::AtMost(value) => actual <= value,
+        }
+    }
+}
+
+fn decimal(value: &str) -> Option<u64> {
+    if !value.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn cpu_tenths(value: &str) -> Option<u64> {
+    let value = value.strip_suffix('%').unwrap_or(value);
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) if fraction.len() == 1 => (whole, decimal(fraction)?),
+        Some(_) => return None,
+        None => (value, 0),
+    };
+    decimal(whole)?.checked_mul(10)?.checked_add(fraction)
+}
+
+fn resident_bytes(value: &str) -> Option<u64> {
+    let offset = value
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(offset);
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        "tib" => 1 << 40,
+        "kb" => 1_000,
+        "mb" => 1_000_000,
+        "gb" => 1_000_000_000,
+        "tb" => 1_000_000_000_000,
+        _ => return None,
+    };
+    decimal(number)?.checked_mul(scale)
+}
+
+fn thread_count(value: &str) -> Option<u64> {
+    decimal(value).filter(|n| u32::try_from(*n).is_ok())
+}
+
+#[derive(Default)]
+pub(super) struct ProcessFilter {
+    pid: Option<u32>,
+    parent: Option<u32>,
+    state: Option<char>,
+    cpu: Option<Limit>,
+    rss: Option<Limit>,
+    threads: Option<Limit>,
+    words: Vec<String>,
+}
+
+impl ProcessFilter {
+    // A numeric query on its own still looks up an exact process ID.
+    // Only a complete ppid: term can match a reported parent, including zero.
+    pub(super) fn parse(query: &str) -> Result<Self, &'static str> {
+        const PARENT_HELP: &str = "Use one parent PID, for example ppid:42 worker.";
+        const STATE_HELP: &str =
+            "Use one state, for example state:blocked, state:Z or state:running.";
+        let mut filter = Self::default();
+        if let Ok(pid) = query.parse() {
+            filter.pid = Some(pid);
+            return Ok(filter);
+        }
+        for word in query.split_whitespace() {
+            match word.split_once(':') {
+                Some((key, value)) if key.eq_ignore_ascii_case("ppid") => {
+                    if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(PARENT_HELP);
+                    }
+                    filter.parent = Some(value.parse().map_err(|_| PARENT_HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("state") => {
+                    if filter.state.is_some() {
+                        return Err(STATE_HELP);
+                    }
+                    filter.state = Some(state_code(value).ok_or(STATE_HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("cpu") => {
+                    const HELP: &str = "Use one CPU threshold, for example cpu:>=25.5%.";
+                    if filter.cpu.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.cpu = Some(Limit::parse(value, cpu_tenths).ok_or(HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("rss") => {
+                    const HELP: &str = "Use one memory threshold, for example rss:>512MiB.";
+                    if filter.rss.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.rss = Some(Limit::parse(value, resident_bytes).ok_or(HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("threads") => {
+                    const HELP: &str = "Use one thread count, for example threads:>=8.";
+                    if filter.threads.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.threads = Some(Limit::parse(value, thread_count).ok_or(HELP)?);
+                }
+                _ => filter.words.push(word.to_lowercase()),
+            }
+        }
+        Ok(filter)
+    }
+
+    pub(super) fn matches(&self, row: &Row) -> bool {
+        self.pid.is_none_or(|pid| row.pid == pid)
+            && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
+            && self.state.is_none_or(|code| row.state == Some(code))
+            && self
+                .cpu
+                .as_ref()
+                .is_none_or(|limit| row.cpu.is_some_and(|cpu| limit.matches(cpu)))
+            && self
+                .rss
+                .as_ref()
+                .is_none_or(|limit| limit.matches(row.resident))
+            && self
+                .threads
+                .as_ref()
+                .is_none_or(|limit| row.threads.is_some_and(|n| limit.matches(n.into())))
+            && self.words.iter().all(|word| row.folded.contains(word))
+    }
+
+    pub(super) fn includes_threads(&self) -> bool {
+        self.threads.is_some()
+    }
+
+    pub(super) fn coverage_note(&self, rows: &[Row], tree: bool) -> Option<String> {
+        let mut notes = Vec::new();
+        if self.cpu.is_some() && rows.iter().any(|row| row.cpu.is_none()) {
+            notes.push(
+                "CPU filters skip processes until two comparable samples are available".to_owned(),
+            );
+        }
+        if self.threads.is_some() && rows.iter().any(|row| row.threads.is_none()) {
+            notes.push("Processes without a thread count are excluded from matches".to_owned());
+        }
+        if self.state.is_some() && rows.iter().any(|row| row.state.is_none()) {
+            notes.push("Processes without a reported state are excluded from matches".to_owned());
+        }
+        if tree || self.parent.is_some() {
+            let total = rows.len();
+            let known = rows.iter().filter(|row| row.parent_pid.is_some()).count();
+            if known < total {
+                notes.push(if known == 0 {
+                    "Parent PIDs are unavailable in this sample".to_owned()
+                } else {
+                    format!("Parent PIDs available for {known} of {total} processes")
+                });
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join("\n"))
+    }
+}

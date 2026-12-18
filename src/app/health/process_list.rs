@@ -3,7 +3,10 @@ use std::{cmp::Reverse, num::NonZeroU32};
 use w11term::ssh::health::{StorageRates, memory_activity::Metric};
 
 pub(super) mod details;
+mod filter;
 mod tree;
+
+use filter::ProcessFilter;
 
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
@@ -397,54 +400,6 @@ fn state_code(value: &str) -> Option<char> {
     }
 }
 
-#[derive(Default)]
-struct ProcessFilter {
-    pid: Option<u32>,
-    parent: Option<u32>,
-    state: Option<char>,
-    words: Vec<String>,
-}
-
-impl ProcessFilter {
-    // A numeric query on its own still looks up an exact process ID.
-    // Only a complete ppid: term can match a reported parent, including zero.
-    fn parse(query: &str) -> Result<Self, &'static str> {
-        const PARENT_HELP: &str = "Use one parent PID, for example ppid:42 worker.";
-        const STATE_HELP: &str =
-            "Use one state, for example state:blocked, state:Z or state:running.";
-        let mut filter = Self::default();
-        if let Ok(pid) = query.parse() {
-            filter.pid = Some(pid);
-            return Ok(filter);
-        }
-        for word in query.split_whitespace() {
-            match word.split_once(':') {
-                Some((key, value)) if key.eq_ignore_ascii_case("ppid") => {
-                    if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(PARENT_HELP);
-                    }
-                    filter.parent = Some(value.parse().map_err(|_| PARENT_HELP)?);
-                }
-                Some((key, value)) if key.eq_ignore_ascii_case("state") => {
-                    if filter.state.is_some() {
-                        return Err(STATE_HELP);
-                    }
-                    filter.state = Some(state_code(value).ok_or(STATE_HELP)?);
-                }
-                _ => filter.words.push(word.to_lowercase()),
-            }
-        }
-        Ok(filter)
-    }
-
-    fn matches(&self, row: &Row) -> bool {
-        self.pid.is_none_or(|pid| row.pid == pid)
-            && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
-            && self.state.is_none_or(|code| row.state == Some(code))
-            && self.words.iter().all(|word| row.folded.contains(word))
-    }
-}
-
 // Only list controls carry over. PIDs, samples, and inspection targets
 // must come from the current browser.
 #[derive(Default)]
@@ -484,6 +439,7 @@ pub(super) struct Browser {
     status: Option<&'static str>,
     query: String,
     filter_note: Option<String>,
+    thread_filter: bool,
     order: Order,
     matches: Vec<usize>,
     page: usize,
@@ -655,29 +611,10 @@ impl Browser {
     fn update_matches(&mut self) {
         let query = self.query.trim();
         let filter = ProcessFilter::parse(query);
+        self.thread_filter = filter.as_ref().is_ok_and(ProcessFilter::includes_threads);
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
-            Ok(filter)
-                if filter.state.is_some() && self.rows.iter().any(|row| row.state.is_none()) =>
-            {
-                Some("Processes without a reported state are excluded from matches".into())
-            }
-            Ok(filter) if self.tree.enabled || filter.parent.is_some() => {
-                let total = self.rows.len();
-                let known = self
-                    .rows
-                    .iter()
-                    .filter(|row| row.parent_pid.is_some())
-                    .count();
-                match known {
-                    n if n == total => None,
-                    0 => Some("Parent PIDs are unavailable in this sample".into()),
-                    _ => Some(format!(
-                        "Parent PIDs available for {known} of {total} processes"
-                    )),
-                }
-            }
-            _ => None,
+            Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
         };
         self.matches = self
             .rows
@@ -744,7 +681,7 @@ impl Browser {
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Enter an exact PID or combine names, parent PID and state. Try ppid:42 worker, state:blocked or state:Z for zombies. State codes are case sensitive.",
+                        "Use an exact PID or combine filters. Try ppid:42 worker, state:blocked, cpu:>=25%, rss:>512MiB or threads:>=8. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -853,20 +790,19 @@ impl Browser {
             )),
         ));
         let start = self.page * PAGE;
+        let metric = match self.order {
+            Order::Cpu | Order::Pid | Order::Name | Order::Memory if self.thread_filter => {
+                Order::Threads
+            }
+            order => order,
+        };
         body.extend((start..(start + PAGE).min(visible)).map(|offset| {
             let position = self.tree.enabled.then(|| self.tree.visible[offset]);
             let index = position.map_or_else(|| self.matches[offset], |position| position.index);
             let row = &self.rows[index];
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
-                row.view(
-                    &self.visit,
-                    can_profile,
-                    position,
-                    can_toggle,
-                    self.order,
-                    ctx,
-                ),
+                row.view(&self.visit, can_profile, position, can_toggle, metric, ctx),
             )
         }));
         body
@@ -1240,6 +1176,65 @@ mod tests {
                     .unwrap()
                     .contains("ppid:42 worker")
             );
+        }
+    }
+
+    #[test]
+    fn resource_filters_combine_with_identity_and_exclude_unmeasured_values() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    state: Some('D'),
+                    threads: Some(8),
+                    ..row(1, "worker", 1 << 30, Some(250))
+                },
+                Row {
+                    state: Some('S'),
+                    threads: Some(1),
+                    ..row(2, "worker", 1 << 29, Some(0))
+                },
+                row(3, "unknown", 1 << 20, None),
+                Row {
+                    threads: Some(4),
+                    ..row(4, "worker", 1 << 30, Some(1245))
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        for (query, expected) in [
+            ("worker rss:>=1GiB threads:>=8 cpu:>=25% state:D", vec![0]),
+            ("CPU:>25 rss:>=1024MiB", vec![3]),
+            ("cpu:124.5%", vec![3]),
+            ("cpu:<=0", vec![1]),
+            ("rss:<1GB", vec![1, 2]),
+            ("threads:1", vec![1]),
+            ("threads:<8", vec![3, 1]),
+            ("rss:=1048576", vec![2]),
+            ("rss:>1GiB", vec![]),
+        ] {
+            browser.filter(query.into());
+            assert_eq!(browser.matches, expected, "{query}");
+        }
+        browser.filter("cpu:0 threads:1".into());
+        assert_eq!(browser.matches, [1]);
+        let note = browser.filter_note.as_deref().unwrap();
+        assert!(note.contains("two comparable samples"));
+        assert!(note.contains("without a thread count"));
+        for query in [
+            "threads:1.5",
+            "threads:4294967296",
+            "cpu:>=1.22%",
+            "cpu:>=",
+            "rss:1Gi",
+            "rss:1GiB rss:2GiB",
+            "cpu:-1",
+            "rss:18446744073709551615TiB",
+            "cpu:18446744073709551615",
+        ] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty(), "{query}");
+            assert!(browser.filter_note.is_some(), "{query}");
         }
     }
 
