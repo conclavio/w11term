@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-path.txt'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -76,6 +77,15 @@ try {
     History-Buttons $true $false
     Folder-Filter '' 'witness'
     Click 'witness.txt'
+    $quoted = "'/Pilot'\''s " + '$Logs [2026]/' + $child
+    Invoke-NativeMenuAction 'Folder navigation' 'Current folder' -Submenu 'Copy for shell'
+    $null = Wait-Until 'quoted folder is one argument' { (Read-ClipboardFixture) -ceq ($quoted + "'") }
+    Invoke-NativeMenuAction 'Folder navigation' 'Selected entry' -Submenu 'Copy for shell'
+    $null = Wait-Until 'quoted file is one argument' { (Read-ClipboardFixture) -ceq ($quoted + "/witness.txt'") }
+    Invoke-SftpEntryAction 'Copy selected path'
+    $null = Wait-Until 'plain copy still preserves the literal file path' {
+        (Read-ClipboardFixture) -ceq "$parent/$child/witness.txt"
+    }
     Enter-Path 'never-requested' 'Cancel'
     Enter-Path 'missing'
     Wait-FolderError 'missing'

@@ -270,7 +270,7 @@ impl FileDrawer {
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                     .children((
-                        self.folder_path_view(pane, context),
+                        self.folder_path_view(pane, selected.as_ref(), context),
                         Border::new().grid_column(1).content(match selected {
                             Some(entry) => button(
                                 "Open folder",
@@ -333,7 +333,7 @@ impl FileDrawer {
                 "copy-path",
                 "Copy directory path",
                 writable,
-                CopyPath(pane, generation, revision, None),
+                CopyPath(pane, generation, revision, None, PathFormat::Plain),
             ),
             item(
                 "saved-working-copies",

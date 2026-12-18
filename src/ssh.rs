@@ -77,6 +77,26 @@ pub use triage::{
     TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 
+/// Format one absolute remote path for pasting as an argument in a POSIX shell.
+/// Refuse control and invisible characters even when the shell could quote them.
+pub fn posix_shell_path(path: &str) -> anyhow::Result<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    anyhow::ensure!(path.starts_with('/'), "The remote path must be absolute");
+    anyhow::ensure!(
+        !path
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape),
+        "The remote path contains invisible or control characters. Use it in the SFTP drawer."
+    );
+    if path
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+    {
+        return Ok(Cow::Borrowed(path));
+    }
+    Ok(Cow::Owned(quote(path)))
+}
+
 const SESSION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

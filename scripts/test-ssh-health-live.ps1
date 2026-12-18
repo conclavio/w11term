@@ -8,6 +8,8 @@ Python worker. No commands are typed into the interactive terminal. The host
 must already be trusted, and the identity must work without prompting.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
+With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
+file path to check shell copies without using the Windows clipboard.
 .PARAMETER LogPath
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
@@ -158,6 +160,13 @@ function Test-LiveFolderHistory {
     $null = Wait-Until 'filtered binary' { Find-Element 'true' $button }
     Invoke-HealthButton 'Done'
     Invoke-HealthButton 'true'
+    if ($env:W11TERM_TEST_COPY_FILE) {
+        Invoke-NativeMenuAction 'Folder navigation' 'Current folder' -Submenu 'Copy for shell'
+        $null = Wait-Until 'copy the canonical remote folder' { (Read-ClipboardFixture) -ceq '/usr/bin' }
+        Invoke-NativeMenuAction 'Folder navigation' 'Selected entry' -Submenu 'Copy for shell'
+        $null = Wait-Until 'copy the selected remote file' { (Read-ClipboardFixture) -ceq '/usr/bin/true' }
+        Write-Output 'Verified shell copies of a remote directory and its selected file.'
+    }
     $dot = ' ' + [char]0xb7 + ' '
     Invoke-NativeMenuAction 'Folder navigation' ('Up 2' + $dot + '/')
     $null = Wait-Until 'jump from /usr/bin directly to root and select usr' {

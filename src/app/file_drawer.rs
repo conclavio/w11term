@@ -174,6 +174,21 @@ impl DocumentView {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum PathFormat {
+    Plain,
+    Shell,
+}
+
+impl PathFormat {
+    fn copy(self, path: &str) -> Result<()> {
+        match self {
+            Self::Plain => w11term::clipboard::write(path),
+            Self::Shell => w11term::clipboard::write(&w11term::ssh::posix_shell_path(path)?),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum FileAction {
     Toggle,
@@ -222,7 +237,7 @@ pub enum FileAction {
     SelectDownloads(u64, u64, u64, bool),
     MarkDownload(u64, u64, ListedEntry, bool),
     BulkListingMarks(u64, u64, u64, u64, SelectionChange),
-    CopyPath(u64, u64, u64, Option<ListedEntry>),
+    CopyPath(u64, u64, u64, Option<ListedEntry>, PathFormat),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
@@ -6083,12 +6098,15 @@ impl TerminalApp {
                 BulkListingMarks(_, _, _, filter, change) => {
                     files.bulk_listing_marks(filter, change)
                 }
-                CopyPath(_, generation, revision, entry) => {
+                CopyPath(_, generation, revision, entry, format) => {
                     if generation == files.generation
                         && may_open_dialog
                         && let Some(path) = files.path_to_copy(revision, entry.as_ref())
                     {
-                        files.status = match w11term::clipboard::write(&path) {
+                        files.status = match format.copy(&path) {
+                            Ok(()) if matches!(format, PathFormat::Shell) => {
+                                "Copied path for a POSIX shell".into()
+                            }
                             Ok(()) if entry.is_some() => "Copied selected path".into(),
                             Ok(()) => "Copied directory path".into(),
                             Err(error) => format!("Could not copy path: {error}"),
@@ -6884,6 +6902,9 @@ mod tests {
             drawer.path_to_copy(revision, Some(&listed)),
             Some(format!("/{name}"))
         );
+        let path = drawer.path_to_copy(revision, Some(&listed)).unwrap();
+        let argument = w11term::ssh::posix_shell_path(&path).unwrap();
+        assert_eq!(shlex::split(&argument), Some(vec![path.clone()]));
         drawer.set_filter("other".into());
         assert!(drawer.path_to_copy(revision, Some(&listed)).is_none());
         drawer.accept_listing(None, "/new dir".into(), vec![]);

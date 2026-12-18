@@ -1,5 +1,5 @@
-//! The path row opens ancestors of the canonical SFTP path. Labels are for
-//! display only. Navigation always resolves the depth against the live listing.
+//! The path menu uses the current listing for navigation and shell copies.
+//! Never parse an abbreviated label back into a remote path.
 use super::*;
 
 const NEAREST: usize = 12;
@@ -42,7 +42,12 @@ fn choices(path: &str) -> Vec<(usize, String)> {
 }
 
 impl FileDrawer {
-    pub(super) fn folder_path_view(&self, pane: u64, context: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn folder_path_view(
+        &self,
+        pane: u64,
+        selected: Option<&ListedEntry>,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
         let folder = self.directory.as_deref().unwrap_or(".");
         let text = TextBlock::new()
             .vertical_alignment(VerticalAlignment::Center)
@@ -83,9 +88,23 @@ impl FileDrawer {
             }
             history.extend(visits);
         }
-        if items.is_empty() {
+        if self.directory.is_none() {
             return text.tooltip_with(title_tools::below(folder));
         }
+        const DIRECTORY: &str = "Current folder";
+        const SELECTED: &str = "Selected entry";
+        if !items.is_empty() {
+            items.push(MenuItem::separator("before-copy"));
+        }
+        items.push(MenuItem::submenu(
+            "copy-shell",
+            "Copy for shell",
+            [
+                MenuItem::item("copy-folder", DIRECTORY),
+                command_menu_item("copy-entry", SELECTED, selected.is_some()),
+            ],
+        ));
+        let selected = selected.cloned();
         let generation = self.generation;
         let revision = self.listing_revision;
         // Keep the complete path as a text element for assistive technology.
@@ -103,12 +122,26 @@ impl FileDrawer {
                 .is_enabled(!self.busy() && generation != 0)
                 .content(TextBlock::new().text("▾").font_size(15.0).tooltip_with(
                     title_tools::below(format!(
-                        "{folder}\nJump to a parent folder or a previous visit"
+                        "{folder}\nNavigate folders or copy a path for the shell"
                     )),
                 ))
                 .menu(Menu::new(
                     items,
                     context.callback(move |name: String| {
+                        let shell_copy = |entry| {
+                            Message::Files(FileAction::CopyPath(
+                                pane,
+                                generation,
+                                revision,
+                                entry,
+                                PathFormat::Shell,
+                            ))
+                        };
+                        match name.as_str() {
+                            DIRECTORY => return shell_copy(None),
+                            SELECTED if selected.is_some() => return shell_copy(selected.clone()),
+                            _ => {}
+                        }
                         if let Some((_, direction)) =
                             history.iter().find(|(label, _)| *label == name)
                         {

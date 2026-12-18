@@ -22,6 +22,8 @@ Click the path above the list to jump directly to a parent folder. From `/srv/ap
 
 The same menu lets you jump several visits **Back** or **Forward** without opening the folders in between. Look for the filter and page beside each path to distinguish two visits to the same folder. The arrows still reach the visits you skipped. Opening a new folder replaces the forward history.
 
+For a shell command, click the path and choose **Copy for shell → Current folder** or **Selected entry**. Paste the result as one argument in a POSIX shell. Spaces, apostrophes, wildcards and dollar signs stay literal. Files refuses shell copies containing invisible or control characters. Nothing is sent to the terminal. **Copy directory path** and **Copy selected path** still give you the plain path for other uses.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)
