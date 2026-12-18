@@ -51,6 +51,7 @@ impl PageState {
         let count = self.turns.len();
         let label = "Get a second opinion";
         Grid::new()
+            .element_ref(&self.anchors.reply)
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(8.0)
             .children((

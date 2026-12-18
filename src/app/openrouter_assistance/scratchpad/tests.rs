@@ -1889,6 +1889,7 @@ fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
         let item = turn();
         item.formatted.get_or_init(|| Formatted {
             view: View::empty(),
+            outline: Default::default(),
             snippets: checks.clone(),
             checks,
             commands: Vec::new(),
@@ -1982,6 +1983,7 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
     checks.push("uptime".into());
     page.turns[0].formatted.get_or_init(|| Formatted {
         view: View::empty(),
+        outline: Default::default(),
         snippets: checks.clone(),
         checks,
         commands: Vec::new(),

@@ -61,6 +61,38 @@ function Test-StreamViewport {
     }
 }
 
+function Test-ReplyJumps {
+    $menu = 'Jump in analysis'
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $start = (Find-Element $menu $button -Visible).Current.BoundingRectangle.Top
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction $menu "2${dot}Next steps"
+    $null = Wait-Until 'the selected Markdown heading and navigation button are visible' {
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $elements | Where-Object { !$_.Current.IsOffscreen -and ([string]$_.Current.Name).TrimEnd() -eq 'Next steps' } | Select-Object -First 1
+    }
+    Invoke-NativeMenuAction $menu 'Ask a follow-up'
+    $null = Wait-Until 'jumping to the follow-up focuses the editable question' {
+        $field = Find-Element 'Ask a follow-up' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    $end = (Find-Element $menu $button -Visible).Current.BoundingRectangle.Top
+    if ([Math]::Abs($start - $end) -gt 1) { throw 'Jump menu moved with the document' }
+    Set-Field 'Ask a follow-up' 'draft remains here'
+    Invoke-NativeMenuAction $menu 'Top of analysis'
+    $null = Wait-Until 'the original controls and jump button are reachable again' {
+        (Find-Element 'Model settings' $button -Visible) -and (Find-Element $menu $button -Visible)
+    }
+    Invoke-NativeMenuAction $menu 'Latest reply'
+    $null = Wait-Until 'latest response controls are in the viewport' {
+        Find-Element 'Find in analysis' $button -Visible
+    }
+    if ((Read-AnalysisField 'Ask a follow-up') -cne 'draft remains here') {
+        throw 'Local navigation changed the unsent follow-up'
+    }
+    Set-Field 'Ask a follow-up' ''
+}
+
 function Test-BudgetMonth {
     $today = [DateTime]::Today
     $today.Month -eq $budgetStart.Month -and $today.Year -eq $budgetStart.Year
@@ -353,6 +385,7 @@ try {
     $null = Wait-Until 'discarded preview is excluded from context' {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
+    Test-ReplyJumps
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {
         (Find-Element "$label $($bytes + 8) bytes of 1024 KiB") -and

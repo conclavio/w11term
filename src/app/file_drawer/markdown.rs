@@ -67,6 +67,14 @@ pub(super) fn file_name(name: &str) -> bool {
 
 impl Document {
     pub(in crate::app) fn response(source: &str, tool: &mut CodeTool<'_>) -> Option<View> {
+        Self::response_with_headings(source, tool, &mut |_, block| block)
+    }
+
+    pub(in crate::app) fn response_with_headings(
+        source: &str,
+        tool: &mut CodeTool<'_>,
+        heading: &mut dyn FnMut(&str, View) -> View,
+    ) -> Option<View> {
         let mut doc = Self::parse(source, &TransferCancel::default()).ok()?;
         if let [Node::Group(Tag::Paragraph, children)] = doc.0.as_slice()
             && children
@@ -88,7 +96,7 @@ impl Document {
             }
         }
         disable_links(&mut doc.0);
-        Some(block_stack(render_blocks(&doc.0, tool)))
+        Some(block_stack(top_level_blocks(&doc.0, tool, heading)))
     }
 
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
@@ -139,6 +147,14 @@ impl Document {
 }
 
 fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
+    top_level_blocks(nodes, tool, &mut |_, block| block)
+}
+
+fn top_level_blocks(
+    nodes: &[Node],
+    tool: &mut CodeTool<'_>,
+    heading: &mut dyn FnMut(&str, View) -> View,
+) -> Vec<View> {
     let mut blocks = Vec::new();
     let mut start = 0;
     for (position, node) in nodes.iter().enumerate() {
@@ -151,7 +167,10 @@ fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
                     "sftp-markdown-paragraph",
                 ));
             }
-            blocks.push(block);
+            blocks.push(match node {
+                Node::Group(Tag::Heading { .. }, children) => heading(&plain(children), block),
+                _ => block,
+            });
             start = position + 1;
         }
     }

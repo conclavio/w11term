@@ -45,6 +45,10 @@ If the reply finishes while scrolling is paused, the text stays in place. Choose
 
 **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
 
+After a reply, the **Jump in analysis** menu stays beside the title while you scroll. Choose **Top of analysis**, **Latest reply**, **Ask a follow-up**, or a numbered heading. Jumping to the question puts the cursor in the existing draft. These actions are local and never send a request.
+
+The menu lists up to 100 top-level Markdown headings in the latest reply. Longer lists are grouped by tens. Numbering distinguishes repeated titles. Headings inside code or block quotes are excluded. Use **Find in analysis** to search earlier replies or text beyond the list.
+
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
 
 Use the book icon beside a complete, single-line shell code block to [look up its manual offline](system.md#offline-command-reference). Bash, Zsh, Fish and related shell blocks use Linux pages. PowerShell and batch blocks use Windows pages. Each command uses its longest matching subcommand page. For a simple Bash or PowerShell pipeline, **Manuals on this line** lets you switch between matching pages. For example, try `Get-ChildItem | Sort-Object Length | Out-String`. Batch blocks use the first command only. You can check the current line again after editing it in **Review command**. Looking up a manual keeps the question, edits and follow-up choice intact. It works without a linked shell and sends no input to the terminal or model.

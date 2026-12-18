@@ -34,6 +34,7 @@ mod matches;
 mod memory;
 mod models;
 mod opinion;
+mod outline;
 mod output;
 pub(super) mod packets;
 mod passage;
@@ -105,6 +106,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    Jump(TabId, Arc<()>, String),
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
@@ -457,6 +459,7 @@ struct Turn {
 
 struct Formatted {
     view: View,
+    outline: outline::Outline,
     snippets: Vec<Arc<str>>,
     checks: Vec<Arc<str>>,
     commands: Vec<Arc<str>>,
@@ -520,7 +523,8 @@ impl Turn {
                 let mut checks = Vec::new();
                 let mut snippets = Vec::new();
                 let mut commands = Vec::new();
-                let view = file_drawer::markdown::Document::response(
+                let mut outline = outline::Outline::default();
+                let view = file_drawer::markdown::Document::response_with_headings(
                     &self.reply.text,
                     &mut |code, lang| {
                         let snippet = Arc::<str>::from(code);
@@ -573,10 +577,12 @@ impl Turn {
                                 )),
                         )
                     },
+                    &mut |text, block| outline.mark(text, block),
                 )
                 .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
                 Formatted {
                     view,
+                    outline,
                     snippets,
                     checks,
                     commands,
@@ -670,6 +676,7 @@ pub(super) struct PageState {
     show_settings: bool,
     pending: Option<Pending>,
     paused_reply: Option<(Arc<()>, streaming::Preview)>,
+    anchors: outline::Anchors,
     status: Option<String>,
 }
 
@@ -1858,6 +1865,7 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Jump(id, ..)
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
@@ -1908,6 +1916,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::Jump(..)
                 | Action::ReplyLimit(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
@@ -1938,6 +1947,7 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Jump(_, ticket, label) => page.jump(&ticket, &label),
             Action::ReplyLimit(_, sequence, opinion, index) => {
                 if sequence == page.sequence
                     && opinion == page.opinion.is_some()
@@ -3463,6 +3473,7 @@ impl PageState {
                 "question",
                 TextBox::new()
                     .automation_name(label)
+                    .element_ref(&self.anchors.question)
                     .placeholder_text(if let Some(question) = suggested {
                         question.text
                     } else if self.turns.is_empty() {
@@ -3862,7 +3873,17 @@ impl PageState {
             return panel.view(self, id, ctx);
         }
         let mut fields = vec![
-            KeyedView::new("heading", self.heading(id, app, ctx)),
+            KeyedView::new(
+                "heading",
+                if self.turns.is_empty() {
+                    self.heading(id, app, ctx)
+                } else {
+                    Grid::new()
+                        .element_ref(&self.anchors.top)
+                        .height(1.0)
+                        .into()
+                },
+            ),
             KeyedView::new(
                 "controls",
                 StackPanel::new()
@@ -3981,6 +4002,7 @@ impl PageState {
                 .max_width(900.0)
                 .keyed_children(fields),
         );
+        let body = self.with_outline(id, app, ctx, body, idle);
         self.scratchpad.with_bar(id, ctx, body, self)
     }
 }
