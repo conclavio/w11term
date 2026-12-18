@@ -7029,6 +7029,9 @@ impl Component for TerminalApp {
             Message::Shortcut(Shortcut::NavigateBack) => {
                 self.toolbar_back().unwrap_or(Message::ControlIdle)
             }
+            Message::Shortcut(Shortcut::NavigateForward) => {
+                self.toolbar_forward().unwrap_or(Message::ControlIdle)
+            }
             message => message,
         };
         let health_was_open = self.health.open;
@@ -9162,7 +9165,9 @@ impl Component for TerminalApp {
                     self.refresh_notification_visibility();
                     self.caret_interval = crate::cursor_blink::system_interval();
                 }
-                Shortcut::DrawerFocusChanged | Shortcut::NavigateBack => {}
+                Shortcut::DrawerFocusChanged
+                | Shortcut::NavigateBack
+                | Shortcut::NavigateForward => {}
                 Shortcut::RememberWindow => {
                     if let Err(error) = self.windows.borrow().refresh_drop_down() {
                         log::warn!("Drop-down placement: {error:#}");
@@ -10345,17 +10350,19 @@ impl Component for TerminalApp {
             header.drawer == drawer && header.back_enabled == self.toolbar_back().is_some()
         });
         let CachedHeader {
-            back_enabled: _,
+            back_enabled,
             drawer: _,
             bar: header,
             sidebar,
             connections,
         } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
-            self.keyboard.set_back_enabled(header.back_enabled);
             *self.header.borrow_mut() = Some(header.clone());
             header
         });
+        // Forward availability changes independently of the cached Back arrow.
+        self.keyboard
+            .set_navigation_enabled(back_enabled, self.toolbar_forward().is_some());
         let content = if let Some(id) = self.tabs.active_id() {
             match &self.tabs.get(id).unwrap().page {
                 Page::Terminal(tab) => match self.tabs.active_layout() {

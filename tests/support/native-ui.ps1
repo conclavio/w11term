@@ -828,6 +828,13 @@ function Enable-SftpFileOption([string]$Name) {
     $null = Wait-CheckBox $Name ([System.Windows.Automation.ToggleState]::On)
     Set-SftpOptionsExpansion $false
 }
+function Send-NavigationButton([ValidateSet('Back','Forward')][string]$Direction) {
+    # WM_APPCOMMAND with FAPPCOMMAND_MOUSE, targeted at the test HWND.
+    $command = if ($Direction -eq 'Back') { 0x8001 } else { 0x8002 }
+    if (![FixtureMessages]::PostMessage($window, 0x319, [UIntPtr]::Zero, [IntPtr]($command -shl 16))) {
+        throw "Could not post mouse $Direction to the fixture window"
+    }
+}
 function Post-Key([uint32]$Message, [uint32]$Key) {
     # Address this process's window. This never types into the foreground application.
     if (-not [FixtureMessages]::PostKey($window, $Message, $Key)) {

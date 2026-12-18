@@ -134,7 +134,8 @@ function Test-LiveFolderHistory {
     Invoke-HealthButton 'Up'
     $null = Wait-Until 'unfiltered parent folder' { (Find-Element '/usr') -and (Find-Element 'bin/' $button) } 25
     Invoke-HealthButton 'bin/'
-    Invoke-HealthButton 'Back'
+    $null = Wait-Until 'selected bin folder' { (Find-Element 'Open folder' $button).Current.IsEnabled }
+    Send-NavigationButton Back
     $null = Wait-Until 'Back restores the filtered binary and selection' {
         (Find-Element '/usr/bin') -and (Find-Element 'true' $button) -and
             (Find-Element 'Selected entry actions' $button).Current.IsEnabled
@@ -143,7 +144,10 @@ function Test-LiveFolderHistory {
     $field = Wait-Until 'restored filename filter' { Find-Element 'Filter filenames' $edit }
     if ($field.GetCurrentPattern($value).Current.Value -cne 'true') { throw 'Lost filename filter' }
     Invoke-HealthButton 'Done'
-    Invoke-HealthButton 'Forward'
+    $null = Wait-Until 'folder navigation after filter editing' {
+        !(Find-Element 'Filter filenames' $edit) -and (Find-Element 'Forward' $button).Current.IsEnabled
+    }
+    Send-NavigationButton Forward
     $null = Wait-Until 'Forward restores the selected folder' {
         (Find-Element '/usr') -and (Find-Element 'bin/' $button) -and
             (Find-Element 'Open folder' $button).Current.IsEnabled

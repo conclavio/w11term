@@ -94,13 +94,13 @@ try {
     Listing $parent "$child/"
     History-Buttons $false $true
     $null = Control @('sftp','--pane',"$pane",'rename','/held-child',"$parent/$child")
-    Click 'Forward'
+    Send-NavigationButton Forward
     Listing "$parent/$child" 'witness.txt'
     History-Buttons $true $false
     Folder-Filter 'witness'
     if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Forward lost the selected file' }
 
-    Click 'Back'
+    Send-NavigationButton Back
     Listing $parent "$child/"
     Enter-Path '/'
     Listing '/' 'moved/'

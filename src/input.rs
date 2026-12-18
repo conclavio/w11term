@@ -129,6 +129,7 @@ struct State {
     zoom_remainder: i32,
     modal: bool,
     back_enabled: bool,
+    forward_enabled: bool,
     drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
@@ -320,6 +321,7 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     NavigateBack,
+    NavigateForward,
     SessionSearch(u64, u64, u64, SessionSearchKey),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
@@ -1187,11 +1189,12 @@ impl KeyboardBridge {
             ime::cancel();
         }
     }
-    pub fn set_back_enabled(&self, enabled: bool) {
+    pub fn set_navigation_enabled(&self, back: bool, forward: bool) {
         let _native = self.scope.enter();
         with_input_mut(|state| {
             if let Some(state) = state {
-                state.back_enabled = enabled;
+                state.back_enabled = back;
+                state.forward_enabled = forward;
             }
         });
     }
@@ -1813,6 +1816,7 @@ impl State {
             zoom_remainder: 0,
             modal: false,
             back_enabled: false,
+            forward_enabled: false,
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
@@ -2022,18 +2026,21 @@ impl State {
     }
 
     fn app_command(&self, detail: LPARAM) -> bool {
-        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
-        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
-        if self.back_enabled
-            && !self.modal
-            && !self.switcher
-            && self.picker.is_none()
-            && command == APPCOMMAND_BROWSER_BACKWARD.0
-        {
-            (self.shortcut)(Shortcut::NavigateBack);
-            return true;
+        use windows::Win32::System::SystemServices::{
+            APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+        };
+        if self.modal || self.switcher || self.picker.is_some() {
+            return false;
         }
-        false
+        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
+        if self.back_enabled && command == APPCOMMAND_BROWSER_BACKWARD.0 {
+            (self.shortcut)(Shortcut::NavigateBack);
+        } else if self.forward_enabled && command == APPCOMMAND_BROWSER_FORWARD.0 {
+            (self.shortcut)(Shortcut::NavigateForward);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn handle(&mut self, message: &MSG) -> bool {
@@ -3480,7 +3487,7 @@ mod tests {
     }
 
     #[test]
-    fn back_app_commands_require_a_destination_and_leave_forward_alone() {
+    fn navigation_app_commands_require_their_own_destination_and_no_overlay() {
         use windows::Win32::System::SystemServices::{
             APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
         };
@@ -3490,19 +3497,36 @@ mod tests {
         let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         state.back_enabled = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        state.forward_enabled = true;
         state.modal = true;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         state.modal = false;
         state.switcher = true;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         state.switcher = false;
         state.picker = Some(PickerStage::Palette);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
-        state.picker = None;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        state.picker = None;
         assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
-        assert_eq!(*actions.borrow(), [Shortcut::NavigateBack; 2]);
+        state.back_enabled = false;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_FORWARD.0 << 16) as isize)));
+        assert!(!state.app_command(mouse(0)));
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::NavigateBack,
+                Shortcut::NavigateBack,
+                Shortcut::NavigateForward,
+                Shortcut::NavigateForward,
+            ]
+        );
     }
 
     #[test]

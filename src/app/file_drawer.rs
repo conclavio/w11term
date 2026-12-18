@@ -1838,6 +1838,22 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn forward_message(&self, pane: u64, generation: u64) -> Option<Message> {
+        if self.entry_dialog_open()
+            || self.filter_editing()
+            || self.picking.is_some()
+            || self.search.is_some()
+        {
+            return None;
+        }
+        let revision = self.listing_revision;
+        let direction = HistoryDirection::Forward;
+        self.history_target(generation, revision, direction)?;
+        Some(Message::Files(FileAction::History(
+            pane, generation, revision, direction,
+        )))
+    }
+
     pub(super) fn back_message(&self, pane: u64, has_parent: bool) -> Option<Message> {
         if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
             return None;
@@ -6599,6 +6615,31 @@ mod tests {
             Some(Message::Files(FileAction::Close(2)))
         ));
         assert_eq!(drawer.history.target(Back), Some("/prior"));
+    }
+
+    #[test]
+    fn mouse_forward_only_follows_an_available_listing_on_the_same_connection() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.accept_listing(None, "/srv".into(), vec![]);
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.accept_listing(Some(HistoryDirection::Back), "/work".into(), vec![]);
+        assert!(matches!(drawer.forward_message(5, 3),
+            Some(Message::Files(FileAction::History(5, 3, revision, HistoryDirection::Forward)))
+                if revision == drawer.listing_revision));
+        assert!(drawer.forward_message(5, 4).is_none());
+        drawer.filter_input = Some(ElementRef::new());
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.end_filter_edit();
+        drawer.parsing = true;
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.parsing = false;
+        drawer.open = false;
+        assert!(drawer.forward_message(5, 3).is_none());
     }
 
     #[test]

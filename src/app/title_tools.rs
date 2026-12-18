@@ -247,6 +247,23 @@ impl TerminalApp {
 
     /// Resolve again on activation. Cached title bars must never keep an
     /// action bound to an earlier pane, connection or diagnostic visit.
+    pub(super) fn toolbar_forward(&self) -> Option<Message> {
+        if !matches!(self.active_drawer(), Some(ActiveDrawer::Files))
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || !self.can_open_window_dialog()
+        {
+            return None;
+        }
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        live.files.forward_message(
+            live.session.pane_id,
+            live.session.ssh_connection_generation()?,
+        )
+    }
+
     pub(super) fn toolbar_back(&self) -> Option<Message> {
         if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
             return None;
