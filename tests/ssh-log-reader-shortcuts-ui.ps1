@@ -14,12 +14,20 @@ $longEntry = 'event needle two ' + ('z' * 9000) + ' needle at end of full entry'
 $jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false],"request_id":"Req.abc-123"}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
+# The reader defaults to the Windows clock, including when reopening a file
+# saved with the server's timestamps. Cross a repeated hour in the source.
+$startStamp = '2026-11-01T01:59:59.500-04:00'
+$endStamp = '2026-11-01T01:00:00.750-05:00'
+function Get-ReaderTimestamp([string]$Stamp) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    [DateTimeOffset]::Parse($Stamp, $culture).ToLocalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffzzz', $culture)
+}
 $lines = @(
     'w11term SSH log snapshot', 'SSH test@example:2222', 'System journal',
     'Recent entries', 'Original log timestamps', '',
-    '2026-11-01T01:59:59.375-07:00 event start',
-    '2026-11-01T01:59:59.500-07:00 event warming up', $jsonEntry,
-    '2026-11-01T01:00:00.750-08:00 event intervening context',
+    '2026-11-01T01:59:59.375-04:00 event start',
+    "$startStamp event warming up", $jsonEntry,
+    "$endStamp event intervening context",
     'event running request_id=Req.abc-123', $longEntry, 'event finished ReqXabc-123', ''
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
@@ -124,7 +132,9 @@ try {
             (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
         }
         Invoke-ReaderCopy 'Copy all matches with elapsed times'
-        Wait-ReaderCopy "Time from line 2 (2026-11-01T01:59:59.500-07:00)`r`n4`t+1.25 s`t2026-11-01T01:00:00.750-08:00 event intervening context"
+        $localStart = Get-ReaderTimestamp $startStamp
+        $localEnd = Get-ReaderTimestamp $endStamp
+        Wait-ReaderCopy "Time from line 2 ($localStart)`r`n4`t+1.25 s`t$localEnd event intervening context"
         $null = Wait-Until 'confirmed copying a single complete result' { Find-ReaderItem 'Copied the matching line' }
         Invoke-ReaderAction '4'
         $null = Wait-Until 'elapsed time on a full entry' { Find-ReaderItem '+1.25 s from line 2' }
@@ -140,16 +150,16 @@ try {
         Invoke-ReaderAction 'Clear time reference'
         $null = Wait-ReaderPage 'Match 1 of 1' '4' 'intervening'
         if (Find-ReaderItem 'Longest gaps between matches') { throw 'Offered gaps for a single line' }
-        Set-ReaderFilter '2026-11-01T'
-        $timed = Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-11-01T'
+        Set-ReaderFilter '2026-'
+        $timed = Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-'
         Invoke-ReaderGap "1.250 s${dot}End at line 4"
-        $end = Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-11-01T'
+        $end = Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-'
         Invoke-ReaderGap "1.250 s${dot}Start at line 2"
-        $null = Wait-ReaderPage "Match 2 of 3${dot}Line 2" '1,2,3,4,5,6,7' '2026-11-01T'
+        $null = Wait-ReaderPage "Match 2 of 3${dot}Line 2" '1,2,3,4,5,6,7' '2026-'
         Invoke-ReaderAction 'Back to previous log location'
-        if ((Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-11-01T') -cne $end) { throw 'Back lost the end of the gap' }
+        if ((Wait-ReaderPage "Match 3 of 3${dot}Line 4" '2,3,4,5,6,7' '2026-') -cne $end) { throw 'Back lost the end of the gap' }
         Invoke-ReaderAction 'Back to previous log location'
-        if ((Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-11-01T') -cne $timed) { throw 'Back lost the timed matches' }
+        if ((Wait-ReaderPage "Matches 1${dash}3 of 3" '1,2,4' '2026-') -cne $timed) { throw 'Back lost the timed matches' }
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
         Invoke-ReaderAction '6'
