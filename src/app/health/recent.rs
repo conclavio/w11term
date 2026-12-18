@@ -21,6 +21,7 @@ struct Measurements {
     history: resource_history::History,
     sampling: live_sampling::Schedule,
     reading: Option<Box<Reading>>,
+    matched: Option<Box<process_list::Browser>>,
     network: Option<network::InterfaceId>,
     disk: Option<disk::Device>,
     lists: inventory::Preferences,
@@ -39,9 +40,9 @@ impl Connections {
             if !connected(watch) {
                 return false;
             }
-            // Older measurements still belong in the graph, but never use an
-            // old list of PIDs or compare counters across a long gap.
-            if !state.history.fresh_at(now) {
+            // A match is an explicitly paused record. Only show that older
+            // reading alongside its frozen list, never as a fresh sample.
+            if state.matched.is_none() && !state.history.fresh_at(now) {
                 state.reading = None;
             }
             true
@@ -74,12 +75,17 @@ impl Panel {
     ) {
         // Remove the destination before evicting anything, so switching to
         // the oldest of four connected hosts still restores its history.
-        let saved = self.recent.take(transport);
+        let mut saved = self.recent.take(transport);
         if let Some(watch) = self.recent.active.take()
             && connected(&watch)
             && Some(watch.borrow().id) == self.transport
         {
+            let matched = match self.suspended_view.take() {
+                Some(SharedView::MatchedList(list)) => Some(list),
+                _ => self.take_matched_list(),
+            };
             let previous = Measurements {
+                matched,
                 history: mem::take(&mut self.history),
                 sampling: mem::take(&mut self.sampling),
                 reading: self
@@ -99,12 +105,18 @@ impl Panel {
         self.suspended_reading = None;
         self.suspended_view = None;
         self.pending = None;
+        let matched = saved.matched.take().filter(|_| {
+            self.processes.is_some() && self.inventory.is_none() && connection.is_some()
+        });
+        if matched.is_none() && !saved.history.fresh_at(Instant::now()) {
+            saved.reading = None;
+        }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
-        // Older readings expire in the recent-host cache. Resume sampling
-        // on a return from another transport even when that cache was empty.
-        self.sampling.resume();
+        if matched.is_none() {
+            self.sampling.resume();
+        }
         self.network_history = saved.network;
         self.disk_history = saved.disk;
         self.inventory_preferences = saved.lists;
@@ -114,6 +126,9 @@ impl Panel {
         // select_health_connection rebinds mount actions to this pane as well.
         self.connection = None;
         self.reset_pane(connection, endpoint);
+        if let Some(list) = matched {
+            self.processes = Some(*list);
+        }
     }
 }
 

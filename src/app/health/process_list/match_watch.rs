@@ -20,6 +20,29 @@ impl Watch {
     }
 }
 
+impl Panel {
+    // Retain only a frozen result. An inspector can own a request or a
+    // navigation target tied to a specific pane, and must never be cached.
+    pub(in crate::app::health) fn take_matched_list(&mut self) -> Option<Box<Browser>> {
+        let list = self.processes.as_mut()?;
+        if !self.sampling.paused()
+            || self.inventory.is_some()
+            || self.saved.is_some()
+            || !matches!(list.watch, Watch::Held(_))
+            || list.inspection.is_some()
+            || !list.inspection_path.is_empty()
+            || list.triage_return.is_some()
+        {
+            return None;
+        }
+        let mut list = Box::new(std::mem::take(list));
+        list.visit = Arc::new(());
+        list.revision = Arc::new(());
+        list.copy_note = None;
+        Some(list)
+    }
+}
+
 impl Browser {
     pub(super) fn can_watch(&self) -> bool {
         let query = self.query.trim();
@@ -99,6 +122,72 @@ impl Browser {
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn held_list_follows_only_its_transport_and_retires_old_controls() {
+        use tokio::sync::watch;
+        use w11term::ssh::SshTransport;
+        let (login, membership) = watch::channel(Arc::new(SshTransport {
+            id: 10,
+            pane_ids: [1, 2].into(),
+        }));
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let sibling = Connection {
+            pane: 2,
+            generation: 1,
+        };
+        panel.select_live(first, "same@host:22".into(), 10);
+        panel.recent.observe(membership.clone());
+        let mut list = Browser {
+            rows: [row(42, "worker", 10, None)].into(),
+            ..Browser::default()
+        };
+        list.filter("42".into());
+        list.watch_match("42", true);
+        assert!(list.hold_match());
+        let visit = list.visit.clone();
+        panel.processes = Some(list);
+        panel.set_sampling_paused(true);
+        panel.suspend_live();
+        panel.select_live(sibling, "same@host:22".into(), 10);
+        let restored = panel.processes.as_ref().unwrap();
+        assert!(matches!(restored.watch, Watch::Held(1)));
+        assert!(!Arc::ptr_eq(&visit, &restored.visit));
+        panel.suspend_live();
+        panel.select_live(first, "same@host:22".into(), 11);
+        assert!(!panel.sampling.paused());
+        assert!(panel.processes.as_ref().unwrap().query.is_empty());
+        panel.select_live(first, "same@host:22".into(), 10);
+        assert!(panel.sampling.paused());
+        let restored = panel.processes.as_ref().unwrap();
+        assert_eq!(restored.query, "42");
+        assert_eq!(restored.rows[0].name, "worker");
+        panel.recent.observe(membership);
+        panel.change_transport(None, None, None);
+        drop(login);
+        panel.select_live(first, "same@host:22".into(), 10);
+        assert!(!panel.sampling.paused());
+        assert!(panel.processes.as_ref().unwrap().query.is_empty());
+    }
+
+    #[test]
+    fn manual_pause_and_pending_watches_do_not_retain_process_lists() {
+        let mut list = Browser::default();
+        list.filter("worker".into());
+        list.watch_match("worker", true);
+        let mut panel = Panel {
+            processes: Some(list),
+            ..Panel::default()
+        };
+        assert!(panel.take_matched_list().is_none());
+        panel.set_sampling_paused(true);
+        panel.processes.as_mut().unwrap().clear_watch();
+        assert!(panel.take_matched_list().is_none());
+    }
 
     #[test]
     fn watch_waits_for_known_metrics_then_stops_once_without_counting_tree_context() {

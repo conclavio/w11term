@@ -249,6 +249,24 @@ try {
             !(Find-Element 'Cancel process match watch' $button)
     } 20
     $held = Get-ProcessProbeCount
+    # Make a fresh probe return different rows. Only the retained sample
+    # can still show the match when we come back to this exact login.
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $sample)
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Wait-Until 'PowerShell does not show paused processes from the SSH connection' {
+        (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element 'Paused on 1 matching process') -and !(Find-Element 'PID 222')
+    }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'the original SSH login still has the held process and filter' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'pid:222 state:Z' -and
+            (Find-Element 'Paused on 1 matching process') -and (Find-Element 'PID 222') -and
+            (Find-Element 'Resume SSH Health sampling' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $changed)
     Start-Sleep -Seconds 6
     if ((Get-ProcessProbeCount) -ne $held) { throw 'Sampling continued after a process match' }
     Invoke-Button (Find-Element 'Resume SSH Health sampling' $button)

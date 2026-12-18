@@ -16,6 +16,8 @@ To catch a spike, enter a filter such as `cpu:>=80%`, `state:blocked` or `worker
 
 Choose **Resume SSH Health sampling** to continue. The watch runs once. Editing the filter, opening process details, leaving the list or pausing manually cancels a pending watch. It uses the normal sampling interval and can miss a process that starts and exits between readings. A partial scan can trigger on a process it saw.
 
+After a match, you can check PowerShell or another SSH tab and return to the same paused rows. Leave **Processes** selected. The filter, sort order and pinned memory baseline come back with the sample. Health keeps results for up to three inactive SSH connections. Closing Health, disconnecting the last shell on that connection or leaving the list discards the result. A separate login to the same host starts fresh.
+
 Choose **Copy process table** beside the count to paste the filtered list into a spreadsheet or text editor. The tab-separated text includes every page in the current order and the local sample time with its UTC offset. In tree view, collapsed descendants stay out of the copy. A **Row** column distinguishes matching processes from parents shown for context.
 
 CPU is a percentage and resident memory is in bytes. The RSS change, storage I/O and major page fault views add their own measurements. Blank values mean unavailable. If the list changes before the copy completes, pause sampling and try again. Narrow the filter if the text exceeds the 1 MiB clipboard limit.

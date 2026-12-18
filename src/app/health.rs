@@ -247,6 +247,7 @@ struct Rankings {
 enum SharedView {
     Inventory(inventory::SharedView, Option<SharedProcessTool>),
     Process(Box<process_list::details::SharedProcess>),
+    MatchedList(Box<process_list::Browser>),
     Disk(Box<disk::SharedDisk>),
 }
 
@@ -479,6 +480,9 @@ impl Panel {
             return Some(SharedView::Inventory(view, child));
         }
         if self.processes.is_some() {
+            if let Some(list) = self.take_matched_list() {
+                return Some(SharedView::MatchedList(list));
+            }
             return self.take_shared_process().map(SharedView::Process);
         }
         self.take_shared_disk().map(SharedView::Disk)
@@ -507,6 +511,11 @@ impl Panel {
                     if self.inventory.is_none() && self.processes.is_some() =>
                 {
                     self.restore_shared_process(*process, connection);
+                }
+                Some(SharedView::MatchedList(list))
+                    if self.inventory.is_none() && self.processes.is_some() =>
+                {
+                    self.processes = Some(*list);
                 }
                 Some(SharedView::Disk(disk))
                     if self.inventory.is_none() && self.processes.is_none() =>
