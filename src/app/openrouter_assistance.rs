@@ -45,6 +45,7 @@ mod redaction;
 mod scratchpad;
 mod source;
 mod startup;
+mod streaming;
 mod suggestion;
 mod terminal_output;
 pub(crate) use suggestion::ExampleReview;
@@ -207,6 +208,7 @@ pub enum Action {
     BackToSource(TabId),
     ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>, String),
+    ScrollPreview(TabId, Arc<()>, bool),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -241,16 +243,8 @@ pub enum Outcome {
 struct Pending {
     ticket: Arc<()>,
     cancel: Option<Arc<AtomicBool>>,
-    preview: Option<String>,
+    preview: Option<streaming::Preview>,
     preview_timer: Option<crate::ui_timer::RetryTimer>,
-}
-
-fn preview_tail(text: &str) -> &str {
-    let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
-    let tail = &text[start..];
-    tail.rmatch_indices('\n')
-        .nth(11)
-        .map_or(tail, |(i, _)| &tail[i + 1..])
 }
 
 struct ModelPicker {
@@ -1865,6 +1859,7 @@ impl TerminalApp {
             Action::Ready(id, ..)
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
+            | Action::ScrollPreview(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -1954,8 +1949,17 @@ impl TerminalApp {
             Action::Preview(_, ticket, text) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
+                    && let Some(preview) = &mut pending.preview
                 {
-                    pending.preview = Some(display_safe(&text));
+                    preview.append(&text);
+                }
+            }
+            Action::ScrollPreview(_, ticket, follow) => {
+                if let Some(pending) = &mut page.pending
+                    && Arc::ptr_eq(&ticket, &pending.ticket)
+                    && let Some(preview) = &mut pending.preview
+                {
+                    preview.follow(follow);
                 }
             }
             Action::Ready(_, ticket, result) => {
@@ -2771,12 +2775,12 @@ impl PageState {
                 let cancel = cancel.unwrap();
                 // Replace a single pending update, even when the UI is busy. The
                 // final result travels independently through the normal worker.
-                let latest = Arc::new(std::sync::Mutex::new(None::<String>));
+                let latest = Arc::new(std::sync::Mutex::new(streaming::Updates::default()));
                 let reader = latest.clone();
                 let sender = ctx.sender();
                 let request = ticket.clone();
                 let pending = self.pending.as_mut().unwrap();
-                pending.preview = Some(String::new());
+                pending.preview = Some(streaming::Preview::default());
                 pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
                     let next = reader.lock().unwrap().take();
                     if let Some(text) = next {
@@ -2789,9 +2793,7 @@ impl PageState {
                     let reply = review
                         .submit_with_preview(
                             || stopped() || cancel.load(Ordering::Acquire),
-                            |text| {
-                                *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
-                            },
+                            |text| latest.lock().unwrap().receive(text),
                         )
                         .map_err(|error| billing::account_empty_answer(provider, error))?;
                     // Account once, after the full reply, even if this tab goes
@@ -3844,41 +3846,10 @@ impl PageState {
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
         let button = panel_button(id, ctx);
-        if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
-            let caption = if preview.is_empty() {
-                self.waiting_label()
-            } else {
-                "Receiving reply · latest text"
-            };
-            return ScrollViewer::new().content(
-                StackPanel::new()
-                    .margin(12.0)
-                    .max_width(900.0)
-                    .spacing(12.0)
-                    .children((
-                        TextBlock::new()
-                            .text(self.assistance_title())
-                            .font_size(22.0),
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(12.0)
-                            .children((
-                                button("Stop waiting", true, Action::Cancel),
-                                TextBlock::new()
-                                    .text(caption)
-                                    .vertical_alignment(VerticalAlignment::Center),
-                            )),
-                        Border::new()
-                            .padding(Thickness::uniform(14.0))
-                            .background(Color::rgb(35, 37, 41))
-                            .content(
-                                TextBlock::new()
-                                    .automation_id("openrouter-preview")
-                                    .text(preview)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
-                    )),
-            );
+        if let Some(pending) = &self.pending
+            && let Some(preview) = &pending.preview
+        {
+            return preview.view(self, id, &pending.ticket, ctx);
         }
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);
@@ -4139,15 +4110,6 @@ mod conversation_tests {
             assert_eq!(shown, format!("before{}after", c.escape_default()));
             assert_eq!(display_safe(&shown), shown);
         }
-    }
-
-    #[test]
-    fn preview_tracks_recent_lines_without_splitting_utf8() {
-        let text = format!("{}end", "雪".repeat(500));
-        assert!(preview_tail(&text).len() <= 1024);
-        assert!(preview_tail(&text).ends_with("雪end"));
-        let lines = format!("hidden\n{}end", "line\n".repeat(11));
-        assert_eq!(preview_tail(&lines), &lines[7..]);
     }
 
     #[test]

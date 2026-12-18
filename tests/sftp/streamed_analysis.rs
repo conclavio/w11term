@@ -133,14 +133,37 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 first["usage"] = json!({"total_tokens":43,"cost":1.25});
             }
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: OPENROUTER PROCESSING\n\ndata: {first}\n\n").unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(25);
-            while !path.join(gate).is_file() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "UI never saw the stream"
-                );
-                std::thread::sleep(Duration::from_millis(30));
+            let wait_for = |stage: &str| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(25);
+                while !path.join(stage).is_file() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "UI never reached stream stage {stage}"
+                    );
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            };
+            if gate == "cancelled" {
+                for (stage, delta) in [
+                    (
+                        "short-visible",
+                        format!(
+                            "\n{}\n{}Long reply marker",
+                            "x".repeat(400),
+                            "a short line\n".repeat(85)
+                        ),
+                    ),
+                    (
+                        "reading",
+                        format!("\n{}Buffered marker", "another line\n".repeat(22)),
+                    ),
+                ] {
+                    wait_for(stage);
+                    let next = json!({"choices":[{"delta":{"content":delta}}]});
+                    write!(client, "data: {next}\n\n").unwrap();
+                }
             }
+            wait_for(gate);
             let last = json!({"choices":[{"delta":{"content":"\n\nComplete text"},"finish_reason":"stop"}]});
             // Repeated cumulative usage frames still belong to a single reply.
             let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":18,"total_tokens":78,"cost":0.012345}});

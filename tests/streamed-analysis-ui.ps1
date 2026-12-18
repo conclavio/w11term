@@ -13,6 +13,54 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '-
 $command = 'Draft a Bash command with OpenRouter'
 $budgetStart = [DateTime]::Today
 
+function Get-StreamControl([string]$Id) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+    Find-NativeFixtureElement $condition
+}
+
+function Test-StreamViewport {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $viewport = Get-StreamControl 'openrouter-stream-viewport'
+    $frame = $root.Current.BoundingRectangle
+    $short = $viewport.Current.BoundingRectangle
+    $origin = (Get-StreamControl 'openrouter-preview').Current.BoundingRectangle.Left
+    if ($short.Width -lt $frame.Width * 0.88 -or $short.Height -lt $frame.Height * 0.55) {
+        throw "The streaming viewport does not fill the tab. Frame $frame, viewport $short"
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'short-visible'), '')
+    $scroll = $viewport.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    $null = Wait-Until 'long, wrapping preview retains its first line and follows the latest line' {
+        $text = (Get-StreamControl 'openrouter-preview').Current.Name
+        $text -like 'Discard this*Long reply marker*' -and $scroll.Current.VerticallyScrollable -and
+            $scroll.Current.VerticalScrollPercent -ge 97
+    }
+    $long = (Get-StreamControl 'openrouter-stream-viewport').Current.BoundingRectangle
+    $left = (Get-StreamControl 'openrouter-preview').Current.BoundingRectangle.Left
+    if ([Math]::Abs($long.Left - $short.Left) -gt 1 -or [Math]::Abs($left - $origin) -gt 1 -or
+        [Math]::Abs($long.Width - $short.Width) -gt 1 -or [Math]::Abs($long.Height - $short.Height) -gt 1 -or
+        [Math]::Abs($long.Top - $short.Top) -gt 1 -or $scroll.Current.HorizontallyScrollable) {
+        throw "Preview moved or overflowed horizontally. $short / $origin changed to $long / $left"
+    }
+    Click 'Pause scrolling'
+    $null = Wait-Until 'the reader is paused' { Find-Element 'Resume scrolling' $button }
+    $scroll.SetScrollPercent(-1, 0)
+    $null = Wait-Until 'reading the beginning while the reply is paused' { $scroll.Current.VerticalScrollPercent -le 1 }
+    [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
+    $null = Wait-Until 'an update arrived while the previous text stayed in place' {
+        Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
+    }
+    if ($scroll.Current.VerticalScrollPercent -gt 1 -or
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
+        throw 'Reading was interrupted by an incoming chunk'
+    }
+    Click 'Resume scrolling'
+    $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like 'Discard this*Long reply marker*Buffered marker*' -and
+            $scroll.Current.VerticalScrollPercent -ge 97 -and (Find-Element 'Stop waiting' $button -Visible)
+    }
+}
+
 function Test-BudgetMonth {
     $today = [DateTime]::Today
     $today.Month -eq $budgetStart.Month -and $today.Year -eq $budgetStart.Year
@@ -255,6 +303,7 @@ try {
     if ((Find-Element 'Copy response' $button) -or (Find-Element 'private thoughts')) {
         throw 'Preview exposed private reasoning or a completed response action'
     }
+    Test-StreamViewport
     Click 'Stop waiting'
     $null = Wait-Until 'cancel drops the preview' {
         (Find-Element 'Stopped waiting for OpenRouter.') -and !(Find-Element 'Discard this')
