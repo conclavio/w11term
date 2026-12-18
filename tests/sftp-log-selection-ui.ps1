@@ -13,6 +13,7 @@ $command = 'Open SFTP log' + [char]0x2026
 $diagnostic = 'src/trace.rs:11:1'
 
 function Open-SelectedFile([switch]$Preview) {
+    $expected = if ($Preview) { '11:1' } else { '11' }
     $pathLabel = if ($Preview) { 'Remote file path' } else { 'Remote log path' }
     $action = if ($Preview) { 'Preview SFTP file' + [char]0x2026 } else { $command }
     Select-NativeTerminalText 'palette-ssh' $diagnostic
@@ -22,7 +23,7 @@ function Open-SelectedFile([switch]$Preview) {
         $line = Find-Element 'Open at line'
         if ($path -and $line -and (Find-Element 'Line number') -and
             $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs' -and
-            $line.GetCurrentPattern($value).Current.Value -ceq '11') { $line }
+            $line.GetCurrentPattern($value).Current.Value -ceq $expected) { $line }
     }
 }
 
@@ -44,24 +45,33 @@ try {
     }
     $line = Open-SelectedFile -Preview
     $path = Find-Element 'Remote file path'
-    $path.GetCurrentPattern($value).SetValue('/shell directory/src/trace.rs:7')
+    $path.GetCurrentPattern($value).SetValue('/shell directory/src/trace.rs:7:4')
     $null = Wait-Until 'preserve an explicit line and literal path until asked' {
-        $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs:7' -and
-            $line.GetCurrentPattern($value).Current.Value -ceq '11' -and !(Find-Element 'Use line 7' $button)
+        $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs:7:4' -and
+            $line.GetCurrentPattern($value).Current.Value -ceq '11:1' -and !(Find-Element 'Use line 7:4' $button)
     }
     $line.GetCurrentPattern($value).SetValue('')
-    Invoke-Button (Wait-Until 'offer to split a copied source location' { Find-Element 'Use line 7' $button })
+    Invoke-Button (Wait-Until 'offer to split a copied source location' { Find-Element 'Use line 7:4' $button })
     $null = Wait-Until 'review path and line together before opening' {
         $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs' -and
-            $line.GetCurrentPattern($value).Current.Value -ceq '7' -and !(Find-Element 'Use line 7' $button)
+            $line.GetCurrentPattern($value).Current.Value -ceq '7:4' -and !(Find-Element 'Use line 7:4' $button)
     }
+    $line.GetCurrentPattern($value).SetValue('7:0')
+    $null = Wait-Until 'an invalid column explains why the preview is disabled' {
+        (Find-Element 'Enter a positive line and column, such as 42:8') -and !(Find-Element 'Preview file' $button).Current.IsEnabled
+    }
+    $line.GetCurrentPattern($value).SetValue('7:5')
     Invoke-Button (Wait-Until 'preview the selected file at a different line' {
         $preview = Find-Element 'Preview file' $button
-        if ($preview -and $preview.Current.IsEnabled -and $line.GetCurrentPattern($value).Current.Value -ceq '7') { $preview }
+        if ($preview -and $preview.Current.IsEnabled -and $line.GetCurrentPattern($value).Current.Value -ceq '7:5') { $preview }
     })
     $null = Wait-Until 'show the selected source in context' {
-        (Find-Element 'Source line 7') -and
+        (Find-Element ('Source line 7 ' + [char]0xb7 + ' Column 5')) -and
             (Find-Element 'source line 7').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Copy source location' $button)
+    $null = Wait-Until 'the reviewed column is on the isolated clipboard' {
+        (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:7:5'
     }
     Invoke-Button (Find-Element 'Close preview' $button)
     Invoke-Button (Wait-Until 'close the file drawer after preview' { Find-Element 'Close files' $button })

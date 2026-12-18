@@ -159,11 +159,21 @@ impl DocumentView {
         self == Self::File && image_preview_name(path)
     }
 
-    fn parse_line(self, path: &str, text: &str) -> Result<Option<NonZeroUsize>> {
+    fn parse_position(self, path: &str, text: &str) -> Result<Option<SourcePosition>> {
         if self.is_image(path) || matches!(self, Self::Compare(_)) {
             return Ok(None);
         }
-        document_line_number(text)
+        if self == Self::File {
+            return document_position(text);
+        }
+        Ok(document_line_number(text)?.map(Into::into))
+    }
+
+    fn editable_position(self, mut position: SourcePosition) -> SourcePosition {
+        if self != Self::File {
+            position.column = None;
+        }
+        position
     }
 
     pub(super) fn preview(self, path: &str, position: Option<SourcePosition>) -> PreviewKind {
@@ -255,7 +265,7 @@ pub enum FileAction {
     ShowFullPreview(u64, u64, u64, bool),
     MovePreviewMatch(u64, u64, u64, bool),
     FindInPreview(u64, u64, u64, String),
-    CopySourceLocation(u64, u64, u64, usize),
+    CopySourceLocation(u64, u64, u64, SourcePosition),
     CopyChecksum(u64, u64, u64),
     VerifyChecksum(u64, u64, u64),
     ComparisonReady(
@@ -693,7 +703,7 @@ impl EditAction {
 impl EntryDialog {
     // Colons are valid in a remote name. Only split a location on explicit
     // request, and never reinterpret a separately entered line number.
-    fn suggested_location(&self) -> Option<(&str, NonZeroUsize)> {
+    fn suggested_location(&self) -> Option<(&str, SourcePosition)> {
         let EditAction::OpenFile {
             view, base, line, ..
         } = &self.action
@@ -704,23 +714,34 @@ impl EntryDialog {
         {
             return None;
         }
-        let (path, number) = match w11term::hints::selected_file_location(&self.name) {
-            Some((path, Some(number))) => (path, number),
+        let (path, position) = match w11term::hints::selected_file_position(&self.name) {
+            Some((path, Some(position))) => (path, position),
             // Explicit SFTP paths also include bare filenames and literal
             // characters that the terminal's automatic hints deliberately skip.
             _ => {
                 let (path, digits) = self.name.rsplit_once(':')?;
-                if !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
+                let last = decimal_position(digits)?;
+                if let Some((base, preceding)) = path.rsplit_once(':')
+                    && !preceding.is_empty()
+                    && preceding.bytes().all(|b| b.is_ascii_digit())
+                {
+                    (
+                        base,
+                        SourcePosition {
+                            line: decimal_position(preceding)?,
+                            column: Some(last),
+                        },
+                    )
+                } else {
+                    (path, last.into())
                 }
-                (path, digits.parse().ok()?)
             }
         };
         if path.starts_with('~') || view.is_image(path) {
             return None;
         }
         document_path(path, base.as_deref()).ok()?;
-        Some((path, number))
+        Some((path, view.editable_position(position)))
     }
 
     fn use_source_location(&mut self, original: &str) {
@@ -785,7 +806,7 @@ impl EntryDialog {
                 view, base, line, ..
             } => {
                 let path = document_path(&self.name, base.as_deref())?;
-                view.parse_line(&path, line)?;
+                view.parse_position(&path, line)?;
                 Ok(path)
             }
             EditAction::CompareFolder { base, .. } => {
@@ -1318,14 +1339,31 @@ fn entry_path(parent: &str, name: &str) -> Result<String> {
     remote_child(parent, name)
 }
 
+fn decimal_position(number: &str) -> Option<NonZeroUsize> {
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn document_position(text: &str) -> Result<Option<SourcePosition>> {
+    let Some((line, column)) = text.trim().split_once(':') else {
+        return Ok(document_line_number(text)?.map(Into::into));
+    };
+    const INVALID: &str = "Enter a positive line and column, such as 42:8";
+    Ok(Some(SourcePosition {
+        line: decimal_position(line).context(INVALID)?,
+        column: Some(decimal_position(column).context(INVALID)?),
+    }))
+}
+
 fn document_line_number(text: &str) -> Result<Option<NonZeroUsize>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
     const INVALID: &str = "Enter a positive line number or leave it blank";
-    ensure!(text.bytes().all(|b| b.is_ascii_digit()), INVALID);
-    text.parse().map(Some).context(INVALID)
+    decimal_position(text).map(Some).context(INVALID)
 }
 
 fn absolute_document_path(input: &str, base: Option<&str>) -> Result<String> {
@@ -2479,7 +2517,7 @@ impl FileDrawer {
                                 .automation_name("Open at line")
                                 .placeholder_text(match view {
                                     DocumentView::Log => "Newest page",
-                                    DocumentView::File | DocumentView::Compare(_) => "Full file",
+                                    DocumentView::File | DocumentView::Compare(_) => "42 or 42:8",
                                 })
                                 .text(line)
                                 .on_text_changed(context.callback(move |text| {
@@ -4209,7 +4247,12 @@ impl TerminalApp {
             ])
     }
 
-    fn selected_document_location(&self, id: TabId, generation: u64) -> Option<(String, String)> {
+    fn selected_document_location(
+        &self,
+        id: TabId,
+        generation: u64,
+        view: DocumentView,
+    ) -> Option<(String, String)> {
         let super::Page::Terminal(tab) = &self.tabs.get(id)?.page else {
             return None;
         };
@@ -4223,7 +4266,7 @@ impl TerminalApp {
         let text = self
             .terminal_selection(tab, &frame)?
             .visible_logical_line(&frame, 4096)?;
-        let (path, line) = w11term::hints::selected_file_location(&text)?;
+        let (path, position) = w11term::hints::selected_file_position(&text)?;
         if path.starts_with('~') || path.contains(':') {
             return None;
         }
@@ -4231,7 +4274,9 @@ impl TerminalApp {
         let cwd = shell_directory(frame.reported_directory.as_deref(), &ssh.host);
         Some((
             document_path(path, cwd.as_deref()).ok()?,
-            line.map(|n| n.to_string()).unwrap_or_default(),
+            position
+                .map(|p| view.editable_position(p).to_string())
+                .unwrap_or_default(),
         ))
     }
 
@@ -4354,8 +4399,10 @@ impl TerminalApp {
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
         let selected_document = match &action {
-            OpenFilePath(_, generation, DocumentView::File | DocumentView::Log) if visible => {
-                self.selected_document_location(id, *generation)
+            OpenFilePath(_, generation, view @ (DocumentView::File | DocumentView::Log))
+                if visible =>
+            {
+                self.selected_document_location(id, *generation, *view)
             }
             _ => None,
         };
@@ -5012,9 +5059,9 @@ impl TerminalApp {
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
                 }
-                CopySourceLocation(_, generation, serial, line) => {
+                CopySourceLocation(_, generation, serial, position) => {
                     if may_open_dialog && generation == files.generation {
-                        files.copy_source_location(serial, line);
+                        files.copy_source_location(serial, position);
                     }
                 }
                 CopyChecksum(_, _, serial) => {
@@ -5691,10 +5738,9 @@ impl TerminalApp {
                                         Some(reference) => {
                                             DocumentRequest::Compare(Arc::downgrade(reference))
                                         }
-                                        None => DocumentRequest::Preview(view.preview(
-                                            &path,
-                                            view.parse_line(&path, &line)?.map(Into::into),
-                                        )),
+                                        None => DocumentRequest::Preview(
+                                            view.preview(&path, view.parse_position(&path, &line)?),
+                                        ),
                                     };
                                 files.open = true;
                                 self.initial_grid.set(None);
@@ -7392,6 +7438,30 @@ mod tests {
     }
 
     #[test]
+    fn source_position_fields_require_positive_decimal_numbers() {
+        assert_eq!(document_position(" ").unwrap(), None);
+        for (text, expected) in [("42", "42"), (" 0042:03 ", "42:3")] {
+            assert_eq!(
+                document_position(text).unwrap().unwrap().to_string(),
+                expected
+            );
+        }
+        for invalid in [
+            "+1:2",
+            "-4:5",
+            ":3",
+            "3:",
+            "3:0",
+            "0:3",
+            "1: 2",
+            "4:2:1",
+            "1:999999999999999999999",
+        ] {
+            assert!(document_position(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn pasted_source_locations_are_explicit_and_leave_the_review_editable() {
         for view in [DocumentView::File, DocumentView::Log] {
             let mut files = FileDrawer::default();
@@ -7405,22 +7475,39 @@ mod tests {
                 },
             );
             let draft = files.dialog.as_mut().unwrap();
-            for (input, path, line) in [
-                ("/srv/night shift/雪.log:42", "/srv/night shift/雪.log", 42),
-                ("src/lib.rs:12:2", "src/lib.rs", 12),
-                ("README:8", "README", 8),
-                ("./foo=a:6", "./foo=a", 6),
-                ("src/test.cs(23,4)", "src/test.cs", 23),
+            for (input, path, line, column) in [
+                (
+                    "/srv/night shift/雪.log:42",
+                    "/srv/night shift/雪.log",
+                    42,
+                    0,
+                ),
+                ("src/lib.rs:12:2", "src/lib.rs", 12, 2),
+                ("README:8", "README", 8, 0),
+                ("README:8:12", "README", 8, 12),
+                ("./foo=a:6", "./foo=a", 6, 0),
+                ("src/test.cs(23,4)", "src/test.cs", 23, 4),
                 (
                     r#"File "src/task runner.py", line 7, in main"#,
                     "src/task runner.py",
                     7,
+                    0,
                 ),
             ] {
                 draft.name = input.to_owned();
                 assert_eq!(
                     draft.suggested_location(),
-                    Some((path, NonZeroUsize::new(line).unwrap()))
+                    Some((
+                        path,
+                        SourcePosition {
+                            line: NonZeroUsize::new(line).unwrap(),
+                            column: if view == DocumentView::File {
+                                NonZeroUsize::new(column)
+                            } else {
+                                None
+                            },
+                        }
+                    ))
                 );
             }
             for input in [
@@ -7455,16 +7542,16 @@ mod tests {
         let line = NonZeroUsize::new(5).map(SourcePosition::from);
         for name in ["chart.PNG", "/tmp/二.jpg", "a b.Jpeg", "/tmp/test.GIF"] {
             assert_eq!(file.preview(name, line), PreviewKind::Image);
-            assert_eq!(file.parse_line(name, "0").unwrap(), None);
+            assert_eq!(file.parse_position(name, "0").unwrap(), None);
             assert_eq!(
                 DocumentView::Log.preview(name, line),
                 PreviewKind::Log(LogStart::Page(NonZeroUsize::new(5)))
             );
-            assert!(DocumentView::Log.parse_line(name, "0").is_err());
+            assert!(DocumentView::Log.parse_position(name, "0").is_err());
         }
         for name in ["chart.PNG.txt", "/tmp.jpg/log", "image.svg", "foo"] {
             assert_eq!(file.preview(name, line), PreviewKind::Text(line));
-            assert!(file.parse_line(name, "0").is_err());
+            assert!(file.parse_position(name, "0").is_err());
         }
     }
 

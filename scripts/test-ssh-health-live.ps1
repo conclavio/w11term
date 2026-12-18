@@ -353,6 +353,41 @@ function Test-LiveFolderHistory {
     Write-Output 'Verified SFTP navigation, the selection after Up, independent filters and selected entries on Back and Forward.'
 }
 
+function Test-LiveSourcePosition {
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    Run-Palette ('Preview SFTP file' + [char]0x2026)
+    $path = Wait-Until 'editable SFTP preview path' { Find-Element 'Remote file path' $edit }
+    $path.GetCurrentPattern($value).SetValue('/etc/services:11:2')
+    Invoke-HealthButton 'Use line 11:2'
+    $null = Wait-Until 'separate file and position fields' {
+        (Find-Element 'Remote file path' $edit).GetCurrentPattern($value).Current.Value -ceq '/etc/services' -and
+            (Find-Element 'Open at line' $edit).GetCurrentPattern($value).Current.Value -ceq '11:2'
+    }
+    Invoke-HealthButton 'Preview file'
+    $box = Wait-Until 'reported source position over SFTP' {
+        if (Find-Element ('Source line 11 ' + [char]0xb7 + ' Column 2')) { Find-Element 'Find in preview' $edit }
+    } 25
+    foreach ($jump in @(':3:4','')) {
+        $box.GetCurrentPattern($value).SetValue($jump)
+        $line, $column = if ($jump) { 3, 4 } else { 11, 2 }
+        $null = Wait-Until "source position $line and $column" {
+            Find-Element ("Source line $line " + [char]0xb7 + " Column $column")
+        }
+        if ($env:W11TERM_TEST_COPY_FILE) {
+            Invoke-HealthButton 'Copy source location'
+            $null = Wait-Until 'only the selected source position was copied' {
+                (Read-ClipboardFixture) -ceq ("/etc/services:{0}:{1}" -f $line, $column)
+            }
+        }
+    }
+    Invoke-HealthButton 'Close preview'
+    $null = Wait-Until 'close the source preview' { !(Find-Element 'Close preview' $button) }
+    Invoke-HealthButton 'Close files'
+    $null = Wait-Until 'leave Files before opening Health' { !(Find-Element 'Close files' $button) }
+    Write-Output 'Verified a pasted SFTP source location, line and column jump, and original position after clearing Find.'
+}
+
 function Test-LiveArguments {
     Invoke-HealthButton "Inspect PID $worker"
     $null = Wait-Until 'complete arguments from the disposable Python worker' {
@@ -512,6 +547,7 @@ function Test-LiveMemory {
     if (!$remote) { throw 'The temporary SSH session did not open.' }
     Wait-Focus $remote
     $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
+    if ($InspectOnly) { Test-LiveSourcePosition }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     if ($RankingOnly) { Test-LiveRanking; return }
     Invoke-HealthButton 'Processes'

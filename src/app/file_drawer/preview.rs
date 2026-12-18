@@ -27,9 +27,9 @@ impl PreviewKind {
         matches!(self, Self::Text(_))
     }
 
-    fn source_line(self) -> Option<std::num::NonZeroUsize> {
+    fn source_position(self) -> Option<SourcePosition> {
         match self {
-            Self::Text(position) => position.map(|p| p.line),
+            Self::Text(position) => position,
             _ => None,
         }
     }
@@ -527,13 +527,11 @@ impl EntryPreview {
     // match on the original line need not refer to the same character.
     fn selected_position(&self) -> Option<SourcePosition> {
         let line = self.selected_line()?;
-        if self.find.is_none()
-            && let PreviewKind::Text(Some(position)) = self.kind
-            && position.line == line
-        {
-            return Some(position);
-        }
-        Some(line.into())
+        Some(
+            self.current_position()
+                .filter(|p| p.line == line)
+                .unwrap_or_else(|| line.into()),
+        )
     }
 
     pub(super) fn log_capture_cancel(&self) -> TransferCancel {
@@ -642,7 +640,8 @@ impl EntryPreview {
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
                             let hit = hits.lines[hits.selected];
-                            let title = if let Some(column) = self.selected_position().and_then(|p| p.column) {
+                            let position = self.selected_position()?;
+                            let title = if let Some(column) = position.column {
                                 format!("Source line {} · Column {column}", hit.line)
                             } else if let Some(line) = self.current_line() {
                                 format!("Source line {line}")
@@ -664,7 +663,7 @@ impl EntryPreview {
                                 .is_enabled(!picking)
                                 .on_click(context.callback(move |_| {
                                     Message::Files(FileAction::CopySourceLocation(
-                                        pane, generation, serial, hit.line,
+                                        pane, generation, serial, position,
                                     ))
                                 }))
                                 .content(StackPanel::new()
@@ -1520,11 +1519,13 @@ impl FileDrawer {
         let preview = self.preview.as_mut().unwrap();
         preview.content = match content {
             Ok(content) => {
-                if let Some(line) = preview.kind.source_line()
+                if let Some(position) = preview.kind.source_position()
                     && let Contents::Ready(text) = &content
                 {
                     preview.text_match = Some(MatchPreview {
-                        lines: FileTextMatch::at_line(text, line).into_iter().collect(),
+                        lines: FileTextMatch::at_line(text, position.line)
+                            .into_iter()
+                            .collect(),
                         selected: 0,
                     });
                 } else if preview.kind.is_text()
@@ -2526,7 +2527,7 @@ impl FileDrawer {
         }
     }
 
-    fn source_location(&self, serial: u64, line: usize) -> Option<String> {
+    fn source_location(&self, serial: u64, expected: SourcePosition) -> Option<String> {
         let preview = self.preview.as_ref()?;
         let position = preview.selected_position()?;
         if !self.open
@@ -2534,7 +2535,7 @@ impl FileDrawer {
             || preview.serial != serial
             || !preview.searchable()
             || preview.full_text
-            || position.line.get() != line
+            || position != expected
         {
             return None;
         }
@@ -2542,8 +2543,8 @@ impl FileDrawer {
         Some(format!("{path}:{position}"))
     }
 
-    pub(super) fn copy_source_location(&mut self, serial: u64, line: usize) {
-        let Some(location) = self.source_location(serial, line) else {
+    pub(super) fn copy_source_location(&mut self, serial: u64, position: SourcePosition) {
+        let Some(location) = self.source_location(serial, position) else {
             return;
         };
         let status =
@@ -2551,7 +2552,7 @@ impl FileDrawer {
                 "Cannot copy a source location containing control characters or line breaks".into()
             } else {
                 match w11term::clipboard::write(&location) {
-                    Ok(()) => format!("Copied location for line {line}"),
+                    Ok(()) => format!("Copied location for line {}", position.line),
                     Err(error) => format!("Could not copy source location. {error}"),
                 }
             };
@@ -2702,24 +2703,68 @@ mod tests {
             .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(serial, Ok(json!({"text":"hit\nskip\nhit"})));
-        assert_eq!(files.source_location(serial, 1), None);
+        let at = |n| SourcePosition::from(NonZeroUsize::new(n).unwrap());
+        assert_eq!(files.source_location(serial, at(1)), None);
         files.find_in_preview(serial, "hit".into());
         assert_eq!(
-            files.source_location(serial, 1).as_deref(),
+            files.source_location(serial, at(1)).as_deref(),
             Some("/srv/雪/résumé 100% [pilot].txt:1")
         );
         files.move_preview_match(serial, true);
-        assert_eq!(files.source_location(serial, 1), None);
-        assert_eq!(files.source_location(serial.wrapping_add(1), 3), None);
+        assert_eq!(files.source_location(serial, at(1)), None);
+        assert_eq!(files.source_location(serial.wrapping_add(1), at(3)), None);
         assert_eq!(
-            files.source_location(serial, 3).as_deref(),
+            files.source_location(serial, at(3)).as_deref(),
             Some("/srv/雪/résumé 100% [pilot].txt:3")
         );
         files.show_full_preview(serial, true);
-        assert_eq!(files.source_location(serial, 3), None);
+        assert_eq!(files.source_location(serial, at(3)), None);
         files.show_full_preview(serial, false);
         files.listing_revision += 1;
-        assert_eq!(files.source_location(serial, 3), None);
+        assert_eq!(files.source_location(serial, at(3)), None);
+    }
+
+    #[test]
+    fn manual_positions_and_local_matches_do_not_inherit_each_others_columns() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let path = entry_path(&entry.parent, &entry.name).unwrap();
+        let (serial, _) = files
+            .begin_preview(
+                FileTarget::Listed(entry),
+                PreviewKind::Text(document_position("2:5").unwrap()),
+            )
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"first\nsecond :2:3\nthird\n"})));
+        let original = document_position("2:5").unwrap().unwrap();
+        for (query, expected) in [
+            ("second", "2"),
+            (":2:3", "2:3"),
+            ("::2:3", "2"),
+            (":2", "2"),
+            ("", "2:5"),
+        ] {
+            files.find_in_preview(serial, query.into());
+            let position = document_position(expected).unwrap().unwrap();
+            if position != original {
+                assert!(files.source_location(serial, original).is_none());
+            }
+            assert_eq!(
+                files.source_location(serial, position),
+                Some(format!("{path}:{expected}")),
+                "{query}"
+            );
+        }
+        for invalid in [":0:3", ":2:0", ":2:", ":99:5"] {
+            files.find_in_preview(serial, invalid.into());
+            assert!(files.source_location(serial, original).is_none());
+        }
+        files.find_in_preview(serial, ":3:4".into());
+        let position = document_position("3:4").unwrap();
+        assert_eq!(files.take_preview_for_edit(serial).unwrap().2, position);
+        assert_eq!(
+            files.history.recent_preview(&path),
+            Some(PreviewKind::Text(position))
+        );
     }
 
     #[test]

@@ -6,21 +6,26 @@ use w11term::sftp::FilenameFilter;
 pub(super) struct PreviewFind {
     query: String,
     previous_full: bool,
-    line: Option<NonZeroUsize>,
+    position: Option<SourcePosition>,
     matches: MatchPreview,
     pub(super) notice: Option<String>,
 }
 
 impl PreviewFind {
     fn new(query: String, text: &str, previous_full: bool) -> Self {
-        let mut line = None;
+        let mut position = None;
         let result = if let Some(number) = query.strip_prefix(':')
-            && !number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit())
+            && number.starts_with(|c: char| c.is_ascii_digit())
+            && number.bytes().all(|b| b.is_ascii_digit() || b == b':')
+            && number.matches(':').count() <= 1
         {
-            line = number.parse().ok();
-            line.map(|n| FileTextMatch::at_line(text, n).into_iter().collect())
-                .ok_or_else(|| anyhow!("Enter a positive line number"))
+            document_position(number).map(|parsed| {
+                position = parsed;
+                parsed
+                    .and_then(|p| FileTextMatch::at_line(text, p.line))
+                    .into_iter()
+                    .collect()
+            })
         } else {
             // Double the leading colon to find literal strings like :443.
             let literal = if query.starts_with("::") {
@@ -35,7 +40,7 @@ impl PreviewFind {
             .match_file_text_lines(text)
         };
         let (lines, notice) = match result {
-            Ok(lines) if lines.is_empty() && line.is_none() => {
+            Ok(lines) if lines.is_empty() && position.is_none() => {
                 (lines, Some("No matching lines".into()))
             }
             Ok(lines) => (lines, None),
@@ -44,7 +49,7 @@ impl PreviewFind {
         Self {
             query,
             previous_full,
-            line,
+            position,
             matches: MatchPreview { lines, selected: 0 },
             notice,
         }
@@ -74,11 +79,15 @@ impl EntryPreview {
             .or(self.text_match.as_mut())
     }
 
-    pub(super) fn current_line(&self) -> Option<NonZeroUsize> {
+    pub(super) fn current_position(&self) -> Option<SourcePosition> {
         match &self.find {
-            Some(find) => find.line,
-            None => self.kind.source_line(),
+            Some(find) => find.position,
+            None => self.kind.source_position(),
         }
+    }
+
+    pub(super) fn current_line(&self) -> Option<NonZeroUsize> {
+        self.current_position().map(|position| position.line)
     }
 
     pub(super) fn find_bar(
@@ -111,7 +120,7 @@ impl EntryPreview {
                 TextBox::new()
                     .automation_name("Find in preview")
                     .automation_id(crate::input::FILE_PREVIEW_QUERY_TAG)
-                    .placeholder_text("Find in file or type :42 for a line")
+                    .placeholder_text("Find text, :42 or :42:8")
                     .text(self.find.as_ref().map_or("", |find| &find.query))
                     .on_text_changed(context.callback(move |query| {
                         Message::Files(FileAction::FindInPreview(pane, generation, serial, query))

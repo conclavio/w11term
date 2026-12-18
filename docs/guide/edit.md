@@ -13,9 +13,9 @@
 
 Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. The top row groups **Edit**, **Snapshot**, **Dotfiles** and **Local diff…**. **Dotfiles** opens eligible source text in the saved profile’s dotfiles editor. **Close preview** returns to the listing.
 
-**Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `::443` to find the literal text `:443`. Clear the field to return to the original diagnostic, folder search match or full file.
+**Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `:42:8` to keep column 8 for copying and editing. Double the first colon to search literally, as in `::443` or `::42:8`. Clear the field to return to the original diagnostic, folder search match or full file.
 
-Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. A diagnostic opened with Ctrl+click or keyboard hints also keeps its reported column, as in `/srv/app/src/main.rs:42:8`. The preview highlights the line and displays the column. **Edit → Open in VS Code** passes both coordinates to the [editor](https://code.visualstudio.com/docs/configure/command-line) for the original text.
+Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. When the location includes a column, the preview highlights the line, displays the column and copies both coordinates, as in `/srv/app/src/main.rs:42:8`. **Edit → Open in VS Code** passes the position to the [editor](https://code.visualstudio.com/docs/configure/command-line) for the original text.
 
 A search match or line jump has its own line number. Clear **Find in preview** to restore the original diagnostic, including its column. Reopening a recent preview keeps the location you left selected.
 
@@ -113,7 +113,7 @@ Choose **Follow tail** to refresh about once a second and keep new output in vie
 
 Run **Preview SFTP file…** from the command palette to read a remote file by path. PNG, JPEG and GIF paths switch to **Preview image** and hide the line field. Choose **Open SFTP log…** for the full log viewer. Enter a line number to see that line in context. Leave it blank for the entire text preview or the newest log page.
 
-You can also paste a location such as `/srv/app/main.rs:42` or `src/trace.rs:11:1` into either path field. Leave **Line number** empty and choose **Use line 42** or **Use line 11** to split the location into editable fields. Skip that action to keep a literal filename such as `server.log:12`.
+For text previews, **Line number** accepts a line such as `42` or a line and column such as `42:8`. Both numbers start at one. To paste a complete location like `src/trace.rs:11:3`, leave the line field empty, paste into the path field and choose **Use line 11:3**. The log viewer offers **Use line 11** because logs navigate by line. Skip this action to keep a literal filename such as `server.log:12`.
 
 Select a path such as `src/trace.rs:11:1` in the terminal before running either command to prefill the path and line. Selected relative paths use the shell’s reported directory. For paths you type, the open drawer’s folder takes precedence. The dialog shows the host and base directory. You can edit both fields or cancel before w11term reads anything. **Preview file** or **Open log** lists the parent directory over SFTP and opens the exact regular file. Spaces and shell metacharacters are literal. You need permission to list the folder and read the file.
 
