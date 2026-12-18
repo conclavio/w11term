@@ -23,6 +23,7 @@ mod network;
 mod oom;
 mod oom_comparison;
 mod pressure;
+mod process_arguments;
 mod process_executable;
 mod process_handles;
 mod process_inspection;
@@ -91,6 +92,7 @@ pub enum Action {
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
     InspectedShell(Arc<()>),
+    ProcessArguments(Arc<()>, process_arguments::Edit),
     ShowExecutable(Arc<()>, String),
     ExecutableChecked(Arc<()>, Result<(String, String), String>),
     ProcessHandles(process_handles::Action),
@@ -303,6 +305,7 @@ pub(super) struct Panel {
     processes: Option<process_list::Browser>,
     process_preferences: process_list::Preferences,
     executable: Option<process_executable::Check>,
+    arguments: Option<process_arguments::Listing>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
     inventory_control: inventory_control::Operations,
@@ -1430,6 +1433,7 @@ impl TerminalApp {
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
             Action::InspectedShell(owner) => self.open_inspected_shell(&owner, ctx),
+            Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit),
             Action::ReviewTriage(source) => self.review_health_triage(source),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::ShowExecutable(owner, path) => self.check_executable(owner, path, ctx),

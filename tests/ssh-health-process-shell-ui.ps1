@@ -5,10 +5,30 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'argument.txt'
+[IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'many-arguments')
 $shellAction = 'Open shell in working directory'
 $filesAction = 'Open working directory in Files'
 $executableAction = 'Show executable in Files'
 $target = Join-Path $fixture 'process-executable-target'
+
+function Test-ArgumentCopy([int]$Index, [string]$Action, [string]$Expected) {
+    $argumentButton = "Copy argument $Index"
+    $argumentScroll = @{scroll = $null}
+    $reveal = { Move-NativeControlIntoView (Find-Element $argumentButton $button) $argumentScroll -HalfPage }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before copy')
+    $choice = Get-NativeMenuAction $argumentButton $Action -Reveal $reveal -VisibleItem
+    if ($Index -eq 3) {
+        # Cross a dashboard timer tick with the menu open.
+        Start-Sleep -Milliseconds 1150
+        if ($choice.Current.IsOffscreen -or !$choice.Current.IsEnabled) { throw 'Argument menu closed during a sample' }
+    }
+    Invoke-Button $choice
+    $null = Wait-Until "clipboard value for argument $Index" { (Read-ClipboardFixture) -ceq $Expected }
+    if ($argumentScroll.scroll -and $argumentScroll.scroll.Current.VerticallyScrollable) {
+        $argumentScroll.scroll.SetScrollPercent(-1,0)
+    }
+}
 
 function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker) {
     $null = Wait-Until "verified directory for $Executable" {
@@ -16,6 +36,7 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
             (Find-Element $filesAction $button) -and (Find-Element $shellAction $button).Current.IsEnabled
     }
     $null = Assert-ProcessToolRow
+    Test-ArgumentCopy 2 'Copy value' 'two words'
     [IO.File]::WriteAllText($target, $Executable)
     Click $executableAction
     $name = $Executable.Split('/')[-1]
@@ -60,6 +81,18 @@ try {
         (Find-Element '/work area') -and !(Find-Element $filesAction $button) -and
             !(Find-Element $shellAction $button)
     }
+    $null = Wait-Until 'argument page preserves word boundaries and empty values' {
+        (Find-Element 'Page 1 of 2') -and (Find-Element 'two words') -and
+        (Find-Element 'Empty argument') -and !(Find-Element 'Copy argument 8' $button)
+    }
+    Test-ArgumentCopy 3 'Copy for shell' "''"
+    Click 'Next arguments'
+    $null = Wait-Until 'later arguments retain indices and forbid unsafe copies' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Copy argument 8' $button) -and
+        (Find-Element 'Copy argument 9' $button) -and !(Find-Element 'Copy argument 9' $button).Current.IsEnabled -and
+        (Find-Element 'Copy argument 10' $button) -and !(Find-Element 'Copy argument 10' $button).Current.IsEnabled
+    }
+    Test-ArgumentCopy 8 'Copy for shell' ("'it'\''s " + '$literal' + "'")
     [IO.File]::WriteAllText($target, '/usr/bin/different')
     Click $executableAction
     $null = Wait-Until 'a changed executable cannot select a different binary' {
@@ -68,6 +101,10 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'same-directory')
     Click 'Refresh process details'
+    $null = Wait-Until 'refresh discards the previous argument page and copy status' {
+        (Find-Element 'Copy argument 0' $button) -and !(Find-Element 'Copy argument 8' $button) -and
+        !(Find-Element 'Copied argument 8 for a POSIX shell')
+    }
     Test-InspectorShell '/usr/bin/worker' 'Back to processes' 'process-live'
 
     Click 'Systemd services'

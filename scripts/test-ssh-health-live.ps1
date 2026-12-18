@@ -6,6 +6,9 @@ Checks the Windows SSH Health UI against a disposable process on a real Linux ho
 Use Windows PowerShell on an unlocked desktop. A second SSH login runs a bounded
 Python worker. No commands are typed into the interactive terminal. The host
 must already be trusted, and the identity must work without prompting.
+.PARAMETER InspectOnly
+Inspect just the disposable worker's arguments and working directory.
+With a ui-smoke build, W11TERM_TEST_COPY_FILE enables isolated copy checks.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
@@ -31,11 +34,13 @@ param(
     [Parameter(Mandatory)][string]$Identity,
     [ValidateRange(1,65535)][int]$Port = 22,
     [switch]$FilesOnly,
+    [switch]$InspectOnly,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
 )
 $ErrorActionPreference = 'Stop'
+if ($FilesOnly -and $InspectOnly) { throw 'Choose either FilesOnly or InspectOnly.' }
 if ($LogRequestId -and (!$FilesOnly -or !$LogPath)) {
     throw 'LogRequestId requires FilesOnly and LogPath.'
 }
@@ -85,9 +90,10 @@ function Start-MemoryWorker {
     ) -join ';'
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
+    $examples = if ($InspectOnly) { " 'two words' '' /etc/services" } else { '' }
     $start.Arguments = '-F none -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes ' +
         '-o ConnectTimeout=10 -i "' + $key + '" -p ' + $Port + ' -l ' + $User + ' ' + $Server +
-        ' "timeout 180 python3 -u -c ''' + $python + '''"'
+        ' "timeout 180 python3 -u -c ''' + $python + '''' + $examples + '"'
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
@@ -327,6 +333,39 @@ function Test-LiveFolderHistory {
     Write-Output 'Verified SFTP navigation, the selection after Up, independent filters and selected entries on Back and Forward.'
 }
 
+function Test-LiveArguments {
+    Invoke-HealthButton "Inspect PID $worker"
+    $null = Wait-Until 'complete arguments from the disposable Python worker' {
+        (Find-Element 'two words') -and (Find-Element 'Empty argument') -and
+        (Find-Element '/etc/services') -and (Find-Element 'Copy argument 6' $button)
+    } 25
+    if ($env:W11TERM_TEST_COPY_FILE) {
+        foreach ($index in 4,5) {
+            $trigger = "Copy argument $index"
+            $seek = @{scroll = $null}
+            $reveal = { Move-NativeControlIntoView (Find-Element $trigger $button) $seek -HalfPage }
+            Invoke-Button (Get-NativeMenuAction $trigger 'Copy for shell' -Reveal $reveal -VisibleItem)
+            $expected = if ($index -eq 4) { "'two words'" } else { "''" }
+            $null = Wait-Until "worker argument $index copied as a single shell word" {
+                if (Find-Element "Copied argument $index for a POSIX shell") {
+                    if ((Read-ClipboardFixture) -cne $expected) { throw 'The argument on the clipboard differed from the snapshot.' }
+                }
+                (Read-ClipboardFixture) -ceq $expected
+            }
+        }
+    }
+    Invoke-HealthButton 'Open working directory in Files'
+    $null = Wait-Until 'SFTP lists the worker directory' {
+        (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back restores the worker and argument vector' {
+        (Find-Element 'two words') -and (Find-Element 'Copy argument 5' $button) -and
+        ((Get-NativeTextLabels) -match "PID $worker$") -and !(Find-Element 'Close files' $button)
+    } 25
+    Write-Output 'Verified live process argument boundaries and return from Files.'
+}
+
 function Test-LiveMemory {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'measurement').id
@@ -336,6 +375,7 @@ function Test-LiveMemory {
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Invoke-HealthButton 'Processes'
     Set-WorkerFilter $worker $true
+    if ($InspectOnly) { Test-LiveArguments; return }
     Select-NativeComboItem 'Process order' 'Newest first' -Close
     Wait-ProcessLabel 'the age of the worker' "^Age for PID $worker .*Age [0-9]"
     Invoke-HealthButton 'Pause SSH Health sampling'

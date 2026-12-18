@@ -896,7 +896,8 @@ try {
         (Find-Element 'Real UID') -and (Find-Element '1000') -and
             (Find-Element 'Parent PID') -and (Find-Element '10') -and
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
-            (Find-Element '["worker", "--label", "two words", ""]')
+            (Find-Element 'worker') -and (Find-Element '--label') -and (Find-Element 'two words') -and
+            (Find-Element 'Empty argument') -and (Find-Element 'Copy argument 3' $button)
     }
     [IO.File]::WriteAllText((Join-Path $State 'process-toolbar-dpi'), [string](Assert-ProcessToolRow))
     $memoryMode = Join-Path $fixture 'process-memory-mode'

@@ -77,6 +77,17 @@ pub use triage::{
     TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 
+/// Quote one printable argument, including an empty one, for a POSIX shell.
+pub fn posix_shell_argument(value: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !value
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape),
+        "Cannot copy an argument containing invisible or control characters."
+    );
+    Ok(quote(value))
+}
+
 /// Format one absolute remote path for pasting as an argument in a POSIX shell.
 /// Refuse control and invisible characters even when the shell could quote them.
 pub fn posix_shell_path(path: &str) -> anyhow::Result<std::borrow::Cow<'_, str>> {

@@ -3033,7 +3033,13 @@ impl server::Handler for Peer {
                 "",
                 "",
             ];
-            s.data(c, fields.join("\0").into_bytes())?;
+            let mut data = fields.join("\0").into_bytes();
+            if mode == "many-arguments" {
+                data.extend_from_slice(
+                    b"four\0five\0six\0seven\0it's $literal\0line\nbreak\0\xff\0",
+                );
+            }
+            s.data(c, data)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

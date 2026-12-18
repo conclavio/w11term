@@ -257,14 +257,6 @@ pub(in crate::app::health) fn ready_fields(
             caption("This path is unavailable in SSH Files"),
         ));
     }
-    let arguments = match details.arguments.as_deref() {
-        Some([]) => "No arguments reported".into(),
-        Some(args) => {
-            let arguments: Vec<_> = args.iter().map(|arg| display_bytes(arg)).collect();
-            format!("{arguments:?}")
-        }
-        None => "Unavailable".into(),
-    };
     if details.arguments_truncated {
         body.push(KeyedView::new(
             "arguments-limit",
@@ -273,7 +265,9 @@ pub(in crate::app::health) fn ready_fields(
             ),
         ));
     }
-    body.push(field("Command arguments", arguments));
+    body.extend(super::super::process_arguments::rows(
+        details, owner, app, ctx,
+    ));
     body
 }
 
@@ -362,10 +356,17 @@ impl Panel {
     }
 
     pub(in crate::app::health) fn process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        self.process_details(visit)?.files_directory()
+    }
+
+    pub(in crate::app::health) fn process_details(
+        &self,
+        visit: &Arc<()>,
+    ) -> Option<&ProcessDetails> {
         let State::Ready(details) = &self.active_details(visit)?.state else {
             return None;
         };
-        details.files_directory()
+        Some(details)
     }
 
     fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {

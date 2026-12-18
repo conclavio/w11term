@@ -117,6 +117,9 @@ impl Inspection {
             Section::ContainerVolume(panel) => panel.refresh(),
             Section::ContainerImage(panel) => panel.refresh(),
             Section::Process(process) => {
+                // A queued action from an older command line cannot target
+                // the new snapshot, even if the service kept the same PID.
+                process.visit = Arc::new(());
                 process.requested = true;
                 process.result = None;
             }
@@ -601,14 +604,14 @@ impl Inspection {
         (details.invocation_id.as_ref() == Some(id)).then_some(&details.unit)
     }
 
-    pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+    pub fn main_process_details(&self, visit: &Arc<()>) -> Option<&ProcessDetails> {
         let Section::Process(process) = &self.view else {
             return None;
         };
         if !Arc::ptr_eq(&process.visit, visit) {
             return None;
         }
-        process.result.as_ref()?.as_ref().ok()?.files_directory()
+        process.result.as_ref()?.as_deref().ok()
     }
 
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {

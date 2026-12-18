@@ -2222,10 +2222,14 @@ impl Browser {
     }
 
     pub(super) fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        self.main_process_details(visit)?.files_directory()
+    }
+
+    pub(super) fn main_process_details(&self, visit: &Arc<()>) -> Option<&ProcessDetails> {
         if self.pending() || self.action_review.is_some() {
             return None;
         }
-        self.inspection.as_ref()?.main_process_directory(visit)
+        self.inspection.as_ref()?.main_process_details(visit)
     }
 
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {

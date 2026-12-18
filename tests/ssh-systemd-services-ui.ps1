@@ -429,7 +429,8 @@ try {
             (Find-Element '/usr/bin/service-worker') -and
             (Find-Element 'Profile this process' $button) -and
             !(Find-Element 'Open process service journal' $button) -and
-            (Find-Element '["service-worker", "--label", "two words"]') -and
+            (Find-Element 'service-worker') -and (Find-Element '--label') -and
+            (Find-Element 'two words') -and (Find-Element 'Copy argument 2' $button) -and
             (Find-Element 'Open working directory in Files' $button)
     }
     $null = Assert-ProcessToolRow
