@@ -4858,6 +4858,23 @@ impl TerminalApp {
                     }
                 }
                 Log(_, generation, serial, action) if generation == files.generation => {
+                    if matches!(
+                        action,
+                        log_document::Action::Submit(
+                            crate::input::LogNavigation::Back
+                                | crate::input::LogNavigation::Forward
+                        )
+                    ) && (!may_open_dialog
+                        || covered
+                        || self.disconnect_review.is_some()
+                        || self.close_review.is_some()
+                        || self.saved_file_comparison.is_some()
+                        || self.saved_folder_comparison.is_some()
+                        || self.offline_copies.is_some()
+                        || session.ssh_connection_generation() != Some(generation))
+                    {
+                        return Ok(());
+                    }
                     if matches!(action, log_document::Action::Poll) {
                         if visible && may_open_dialog {
                             files.poll_log(pane, session, serial, context);

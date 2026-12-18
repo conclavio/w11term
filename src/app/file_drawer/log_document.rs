@@ -420,6 +420,8 @@ impl Document {
         let action = match action {
             Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
                 match navigation {
+                    LogNavigation::Back => Action::Back,
+                    LogNavigation::Forward => Action::Forward,
                     LogNavigation::Find { previous } if self.has_current_match() => {
                         self.show_match_list = false;
                         if previous {
@@ -630,7 +632,7 @@ impl Document {
                     _ => Travel::Visit,
                 };
                 let operation = match action {
-                    Action::Back | Action::Forward if !self.show_match_list && !self.following => {
+                    Action::Back | Action::Forward if self.can_travel() => {
                         let active = self.active_query.as_ref().filter(|q| *q == &self.query);
                         let Some(read) = self.history.destination(travel, active) else {
                             return;
@@ -756,6 +758,34 @@ impl Document {
             },
             rejected_read(),
         );
+    }
+
+    fn can_travel(&self) -> bool {
+        self.snapshot.is_some()
+            && self.page.is_some()
+            && !self.working
+            && !self.show_match_list
+            && !self.following
+    }
+
+    pub(super) fn navigation_buttons(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+    ) -> crate::input::NavigationButtons {
+        use crate::input::{LogNavigation, NavigationButtons, Shortcut};
+        if !self.can_travel() {
+            return NavigationButtons::default();
+        }
+        let submit = |direction| Shortcut::SubmitFileLog(pane, generation, serial, direction);
+        NavigationButtons {
+            back: self.history.can_back().then(|| submit(LogNavigation::Back)),
+            forward: self
+                .history
+                .can_forward()
+                .then(|| submit(LogNavigation::Forward)),
+        }
     }
 
     fn has_current_match(&self) -> bool {
@@ -1102,12 +1132,12 @@ impl Document {
                                     .children((
                                         button(
                                             "Back",
-                                            ready && self.history.can_back(),
+                                            self.can_travel() && self.history.can_back(),
                                             Action::Back,
                                         ),
                                         button(
                                             "Forward",
-                                            ready && self.history.can_forward(),
+                                            self.can_travel() && self.history.can_forward(),
                                             Action::Forward,
                                         ),
                                         icon_button(
@@ -1652,6 +1682,53 @@ mod tests {
                 "tail": digest,
             }))?,
         })
+    }
+
+    #[test]
+    fn mouse_buttons_stay_with_the_paused_file_and_its_position() -> Result<()> {
+        use crate::input::{LogNavigation, NavigationButtons, Shortcut};
+        let cancel = TransferCancel::default();
+        let snapshot = log_snapshot(&cancel)?;
+        let (mut doc, _) = Document::open("test.log".into(), LogStart::Page(None));
+        doc.page = Some(Arc::new(snapshot.index.lock().unwrap().page(
+            0,
+            Some(0),
+            &cancel,
+        )?));
+        doc.snapshot = Some(snapshot);
+        doc.history
+            .commit(Location::Page(0), Travel::Visit, Location::Line(0));
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.working = false;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9).back,
+            Some(Shortcut::SubmitFileLog(5, 2, 9, LogNavigation::Back))
+        );
+        doc.following = true;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.following = false;
+        doc.show_match_list = true;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.show_match_list = false;
+        doc.history
+            .commit(Location::Line(0), Travel::Back, Location::Page(0));
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons {
+                back: None,
+                forward: Some(Shortcut::SubmitFileLog(5, 2, 9, LogNavigation::Forward))
+            }
+        );
+        Ok(())
     }
 
     #[test]

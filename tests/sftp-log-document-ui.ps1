@@ -244,10 +244,10 @@ try {
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'
-    Click 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'go back to the original timestamp jump' { Find-Element 'Showing line 9999' }
     Wait-Log 'late marker'
-    Click 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'go forward to the exact line selection' { Find-Element 'Showing line 5000' }
     Go-ToLine 10001
     $null = Wait-Until 'a line outside the capture reports the available numbers' {
@@ -498,7 +498,7 @@ try {
     }
     Click 'Previous match'
     $null = Wait-Until 'navigate away from the long entry' { Find-Element 'Match on line 1' }
-    Click 'Back in log'
+    Send-NavigationButton Back
     Wait-Log 'same size late marker'
     $null = Wait-Until 'restore the search hit and its context' { Find-Element 'Match on line 2' }
     Click 'Forward in log'
@@ -506,6 +506,9 @@ try {
     Click 'Next match'
     Wait-Log 'same size late marker'
     Click 'Show matches'
+    $null = Wait-Until 'match list has its own navigation' { Find-Element 'Open matching line 2' $button }
+    Send-NavigationButton Back
+    Send-NavigationButton Forward
     Click 'Open matching line 2'
     Wait-Log 'same size late marker'
     Click 'Close log'

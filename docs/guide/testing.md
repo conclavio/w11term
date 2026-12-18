@@ -105,6 +105,8 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 
 Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.
 
+Add `-LogPath /etc/services` to `-FilesOnly` to exercise the log preview on a host with that file. Any readable, non-sensitive text file with at least 70 lines works. The check jumps to lines 2 and 70, retraces both with the mouse buttons and returns to Files.
+
 The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory and arms **Pause on next process match** for `rss-change:>=6MiB`. The worker allocates 8 MiB and the test checks that the list stops on the increase. It pins the new reading, releases the mapping and checks the decrease with `rss-change:<=-6MiB` on one manual refresh.
 
 The worker starts a temporary Python child after a process baseline is pinned. The test checks that `change:new` finds the new child and `change:same` still matches its parent. It opens the child through the parent’s inspector and uses Back to check the expanded parent. From a second child visit it jumps directly to the original filtered list. It pins again while the child is running, arms an earlier process watch and lets the child exit. It checks that sampling pauses and the earlier list shows the old PID and name without offering live actions.

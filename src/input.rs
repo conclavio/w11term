@@ -2043,7 +2043,7 @@ impl State {
         use windows::Win32::System::SystemServices::{
             APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
         };
-        if self.modal || self.switcher || self.picker.is_some() {
+        if self.switcher || self.picker.is_some() {
             return false;
         }
         let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
@@ -2057,6 +2057,19 @@ impl State {
         let Some(action) = action else {
             return false;
         };
+        // Only the exact SFTP reader that owns this modal may navigate.
+        // A prompt, another file or a replaced SSH login invalidates it.
+        match action {
+            Shortcut::SubmitFileLog(pane, generation, serial, _) => {
+                if !self.modal
+                    || self.search_field != Some(SearchField::FileLog(pane, generation, serial))
+                {
+                    return false;
+                }
+            }
+            _ if self.modal => return false,
+            _ => {}
+        }
         (self.shortcut)(action);
         true
     }
@@ -3552,6 +3565,33 @@ mod tests {
                 Shortcut::SubmitHealthLog(7, LogNavigation::Back),
             ]
         );
+    }
+
+    #[test]
+    fn modal_navigation_requires_the_active_sftp_log_identity() {
+        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |action| seen.borrow_mut().push(action));
+        let button = LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize);
+        let action = Shortcut::SubmitFileLog(17, 3, 9, LogNavigation::Back);
+        state.navigation.back = Some(action);
+        state.modal = true;
+        for field in [
+            None,
+            Some(SearchField::HealthLog(9)),
+            Some(SearchField::FileLog(18, 3, 9)),
+            Some(SearchField::FileLog(17, 4, 9)),
+            Some(SearchField::FileLog(17, 3, 10)),
+        ] {
+            state.search_field = field;
+            assert!(!state.app_command(button));
+        }
+        state.search_field = Some(SearchField::FileLog(17, 3, 9));
+        assert!(state.app_command(button));
+        state.modal = false;
+        assert!(!state.app_command(button));
+        assert_eq!(*actions.borrow(), [action]);
     }
 
     #[test]

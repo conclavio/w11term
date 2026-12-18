@@ -8,6 +8,9 @@ Python worker. No commands are typed into the interactive terminal. The host
 must already be trusted, and the identity must work without prompting.
 .PARAMETER FilesOnly
 Check folder navigation using just SFTP, with no worker or separate SSH login.
+.PARAMETER LogPath
+With FilesOnly, also check mouse history using a readable text file of at
+least 70 lines. This test does not print its contents or modify the file.
 #>
 [CmdletBinding()]
 param(
@@ -16,7 +19,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$')][string]$User,
     [Parameter(Mandatory)][string]$Identity,
     [ValidateRange(1,65535)][int]$Port = 22,
-    [switch]$FilesOnly
+    [switch]$FilesOnly,
+    [ValidatePattern('^/[^\r\n]+$')][string]$LogPath
 )
 $ErrorActionPreference = 'Stop'
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -162,6 +166,32 @@ function Test-LiveFolderHistory {
     } 25
     Invoke-HealthButton 'Open folder'
     $null = Wait-Until 'the restored selection opens the original directory' { Find-Element '/usr/bin' } 25
+    if ($LogPath) {
+        Invoke-HealthButton 'Close files'
+        $null = Wait-Until 'Files closes before opening a log by path' { !(Find-Element 'Close files' $button) }
+        Run-Palette ('Open SFTP log' + [char]0x2026)
+        $field = Wait-Until 'remote log path' { Find-Element 'Remote log path' $edit }
+        $field.GetCurrentPattern($value).SetValue($LogPath)
+        Invoke-HealthButton 'Open log'
+        foreach ($line in 2, 70) {
+            $field = Wait-Until 'log line number editor' {
+                $box = Find-Element 'Log line number' $edit
+                if ($box -and $box.Current.IsEnabled) { $box }
+            } 25
+            $field.GetCurrentPattern($value).SetValue("$line")
+            Invoke-HealthButton 'Go to line'
+            $null = Wait-Until "selected line $line" { Find-Element "Showing line $line" }
+        }
+        Send-NavigationButton Back
+        $null = Wait-Until 'mouse Back to line 2' { Find-Element 'Showing line 2' }
+        Send-NavigationButton Forward
+        $null = Wait-Until 'mouse Forward to line 70' { Find-Element 'Showing line 70' }
+        Invoke-HealthButton 'Close log'
+        $null = Wait-Until 'leave the log in the Files drawer' {
+            (Find-Element 'Close files' $button) -and !(Find-Element 'Close log' $button)
+        }
+        Write-Output 'Verified SFTP log history between lines 2 and 70.'
+    }
     Write-Output 'Verified SFTP navigation, the selection after Up, independent filters and selected entries on Back and Forward.'
 }
 

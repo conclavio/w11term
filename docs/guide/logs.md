@@ -58,7 +58,7 @@ In SSH Health and saved log snapshots, type a line number and press **Enter** or
 
 After a jump, use the **Back in log** and **Forward in log** arrows to revisit up to 32 positions in the current snapshot. These include page changes, matches, bookmarks, and jumps to a line or time. Returning to a match restores its place in the current search. If the query has changed, the old line stays selected without replacing your new query. Refreshing the snapshot or starting live follow clears the history.
 
-In SSH Health and saved log snapshots, the mouse Back and Forward buttons retrace these same jumps. They stop at the ends of the log history and stay inactive while searching, reading a page, showing the match list or following live output. Use the title-bar **Back** arrow to return to the view that opened the log.
+In SSH Health, saved log snapshots and SFTP log previews, the mouse Back and Forward buttons retrace these same jumps. They stop at the ends of the log history and stay inactive while searching, reading a page, showing the match list or following live output. Use the title-bar **Back** arrow to leave a Health log or **Close log** to return to the SFTP folder.
 
 With the cursor in **Find** in an SSH Health log or saved snapshot, press **Enter** to search and move to the next matching line. **Shift+Enter** starts from the last match or moves to the previous one. Both wrap at the ends. Searching pauses a live follow.
 

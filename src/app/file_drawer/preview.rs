@@ -1246,6 +1246,12 @@ impl FileDrawer {
         }
     }
 
+    pub(in crate::app) fn log_buttons(&self, pane: u64) -> Option<crate::input::NavigationButtons> {
+        let preview = self.preview.as_ref()?;
+        let document = preview.log.as_ref()?;
+        Some(document.navigation_buttons(pane, self.generation, preview.serial))
+    }
+
     pub(super) fn log_preview_serial(&self) -> Option<u64> {
         self.preview
             .as_ref()
