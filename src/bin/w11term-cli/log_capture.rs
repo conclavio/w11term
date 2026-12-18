@@ -7,6 +7,7 @@ use w11term::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit,
         group::watch::JournalWindow,
         log_snapshot::capture::{Bounds, JournalChoice, Options, Source},
+        parse_log_time,
     },
 };
 
@@ -71,10 +72,11 @@ pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
     "[--invocation ID] [--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
-    "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
+    "[--from TIME --before TIME | --around TIME [--window DURATION] | --last DURATION | --today | --command-id ID] ",
     "[--original-timestamps]\n",
     "Use --boot and --severity with --journal, --kernel, --service, or --timer.\n",
     "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
+    "Use --around for a five-minute capture centered on a timestamp. --window sets the total duration.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
 
@@ -375,6 +377,8 @@ fn parse_log(
     let mut from = None;
     let mut before = None;
     let mut last = None;
+    let mut around = None;
+    let mut window = None;
     let mut today = false;
     let mut command_id = None;
     let mut original_timestamps = false;
@@ -445,6 +449,8 @@ fn parse_log(
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),
             "--last" => last = Some(duration(&value()?, &flag)?),
+            "--around" => around = Some(value()?),
+            "--window" => window = Some(duration(&value()?, &flag)?),
             "--today" => today = true,
             "--command-id" => {
                 command_id = Some(
@@ -492,7 +498,13 @@ fn parse_log(
     };
     if wait {
         ensure!(
-            from.is_none() && before.is_none() && last.is_none() && !today && command_id.is_none(),
+            from.is_none()
+                && before.is_none()
+                && last.is_none()
+                && !today
+                && command_id.is_none()
+                && around.is_none()
+                && window.is_none(),
             "A live log wait cannot select a historical range or command"
         );
         let request = WaitForSshLog {
@@ -509,13 +521,28 @@ fn parse_log(
         request.validate()?;
         return Ok(Request::WaitForSshLog(request));
     }
-    let range = match (from, before, last, today) {
-        (None, None, None, false) => None,
-        (None, None, Some(duration), false) => Some(LogRange::last(Utc::now(), duration)?.into()),
-        (None, None, None, true) => Some(LogRange::today(Utc::now(), &Local)?.into()),
-        (Some(from), Some(before), None, false) => Some(Bounds::parse(&from, &before)?),
-        (_, _, None, false) => bail!("Specify --from and --before together"),
-        _ => bail!("Choose one of --last, --today, or --from with --before"),
+    ensure!(
+        window.is_none() || around.is_some(),
+        "--window requires --around TIME"
+    );
+    let range = match (from, before, last, today, around) {
+        (None, None, None, false, None) => None,
+        (None, None, Some(duration), false, None) => {
+            Some(LogRange::last(Utc::now(), duration)?.into())
+        }
+        (None, None, None, true, None) => Some(LogRange::today(Utc::now(), &Local)?.into()),
+        (Some(from), Some(before), None, false, None) => Some(Bounds::parse(&from, &before)?),
+        (None, None, None, false, Some(time)) => {
+            let center = parse_log_time(&time, &Local).context("Invalid --around timestamp")?;
+            let range = match window {
+                Some(width) => LogRange::centered_on(center, u64::try_from(width.num_seconds())?),
+                None => LogRange::around_sample(center),
+            }
+            .context("The window around this timestamp falls outside supported dates")?;
+            Some(range.into())
+        }
+        (_, _, None, false, None) => bail!("Specify --from and --before together"),
+        _ => bail!("Choose one of --around, --last, --today, or --from with --before"),
     };
     if command_id.is_some() {
         ensure!(
@@ -619,6 +646,8 @@ mod tests {
             &["--boot", "0123456789abcdef0123456789abcdef", "x"],
             &["--container", "short", "x"],
             &["--last", "1m", "x"],
+            &["--around", "2026-07-01T00:05:00Z", "x"],
+            &["--window", "10s", "x"],
             &["--command-id", "1", "x"],
             &["one", "two"],
             &["--match-case", "--match-case", "x"],
@@ -827,6 +856,44 @@ mod tests {
     }
 
     #[test]
+    fn centered_capture_resolves_offsets_and_window_width_before_sending() -> Result<()> {
+        for (stamp, extra, start, before) in [
+            (
+                "2026-11-01 01:30:00 -07:00",
+                &[][..],
+                1793521650,
+                1793521950,
+            ),
+            (
+                "2026-11-01T01:30:00.900-08:00",
+                &["--window", "7s"][..],
+                1793525397,
+                1793525404,
+            ),
+            (
+                "2026-11-01T08:30:00Z",
+                &["--window", "2h"][..],
+                1793518200,
+                1793525400,
+            ),
+            ("1970-01-01T00:00:01Z", &["--window", "5s"][..], 0, 4),
+        ] {
+            let args = ["--output-file", "log.txt", "--kernel", "--around", stamp]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(str::to_owned);
+            let value = serde_json::to_value(parse(args, Some(7))?)?;
+            assert_eq!(value["options"]["source"]["kind"], "kernel");
+            assert_eq!(
+                value["options"]["range"],
+                serde_json::json!({"from": start, "before": before})
+            );
+            let _: Request = serde_json::from_value(value)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn serializes_relative_windows_without_changing_the_pipe_request() -> Result<()> {
         let base = ["--output-file", "log.txt"];
         for (option, expected_seconds) in
@@ -997,6 +1064,27 @@ mod tests {
             ],
             vec!["--from", "2026-11-01T08:30:00Z"],
             vec!["--today", "--last", "15m"],
+            vec!["--window", "5m"],
+            vec!["--around", "unknown"],
+            vec!["--around", "1969-12-31T23:59:59Z"],
+            vec!["--around", "9999-12-31T23:59:59Z"],
+            vec!["--around", "2026-07-01T00:05:00Z", "--today"],
+            vec!["--around", "2026-07-01T00:05:00Z", "--window", "0s"],
+            vec!["--around", "2026-07-01T00:05:00Z", "--last", "5m"],
+            vec![
+                "--around",
+                "2026-07-01T00:05:00Z",
+                "--from",
+                "2026-07-01T00:00:00Z",
+            ],
+            vec![
+                "--around",
+                "2026-07-01T00:05:00Z",
+                "--connection-generation",
+                "2",
+                "--command-id",
+                "1",
+            ],
             vec!["--today", "--from", "2026-11-01T08:30:00Z"],
             vec!["--last", "15m", "--before", "2026-11-01T08:30:00Z"],
             vec![

@@ -43,7 +43,7 @@ impl LogRange {
     }
 
     /// Use the sample's whole second. With odd widths, the extra second follows the midpoint.
-    pub(super) fn centered_on(time: DateTime<impl TimeZone>, seconds: u64) -> Option<Self> {
+    pub fn centered_on(time: DateTime<impl TimeZone>, seconds: u64) -> Option<Self> {
         let second = time.timestamp();
         if second < 0 {
             return None;

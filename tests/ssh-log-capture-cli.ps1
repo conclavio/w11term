@@ -294,6 +294,26 @@ try {
     Expect-CaptureFailure $missing ($generation + 1) 'connection generation changed' ($source + @('--command-id',"$($command.id)"))
     if (Test-Path -LiteralPath $missing) { throw 'A missing or stale command produced a capture' }
 
+    # The repeated Windows hour resolves differently on each side of the
+    # offset change. The CLI must send the resolved --since/--until pair.
+    foreach ($center in @(
+        @{ At = '2026-11-01 01:30:00 -07:00'; Options = @(); From = 1793521650; Before = 1793521950 },
+        @{ At = '2026-11-01T01:30:00.9-08:00'; Options = @('--window','7s'); From = 1793525397; Before = 1793525404 }
+    )) {
+        $path = Join-Path $State "around-$($center.From).txt"
+        $null = Capture $path ($source + @('--around', $center.At) + $center.Options)
+        $wire = @(Read-LiveLogTrace (Join-Path $fixture 'log-history-trace'))
+        $last = $center.Before - 1
+        $stamp = 'yyyy-MM-ddTHH:mm:sszzz'
+        $startLabel = [DateTimeOffset]::FromUnixTimeSeconds($center.From).ToLocalTime().ToString($stamp, $invariant)
+        $endLabel = [DateTimeOffset]::FromUnixTimeSeconds($center.Before).ToLocalTime().ToString($stamp, $invariant)
+        $snapshot = [IO.File]::ReadAllLines($path)
+        if (!$wire[-1].EndsWith(" --since=@$($center.From) --until=@${last}.999999 --unit='worker@demo.service'") -or
+            $snapshot -cnotcontains "From $startLabel${dot}Before $endLabel" -or $snapshot -cnotcontains 'preset journal result') {
+            throw "Incorrect window around $($center.At)"
+        }
+    }
+
     foreach ($preset in @(
         @{ Options = @('--last','15m'); Label = 'elapsed' },
         @{ Options = @('--today'); Label = 'today' }

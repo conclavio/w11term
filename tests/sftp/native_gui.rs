@@ -12713,7 +12713,16 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let scans = fs::read_to_string(root.join("journal-services-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 10);
+    assert_eq!(ranges.lines().count(), 12);
+    for event in [
+        " --since=@1793521650 --until=@1793521949.999999 --unit='worker@demo.service'",
+        " --since=@1793525397 --until=@1793525403.999999 --unit='worker@demo.service'",
+    ] {
+        assert_eq!(
+            ranges.lines().filter(|line| line.ends_with(event)).count(),
+            1
+        );
+    }
     assert_eq!(scans.lines().count(), 2);
     for line in journal.lines().chain(ranges.lines()).chain(scans.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();

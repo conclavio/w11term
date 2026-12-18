@@ -31,12 +31,15 @@ The default query asks for the latest 200 entries. Supply both `--from` and `--b
 
 Use `--last DURATION` for an elapsed window such as `30s`, `15m`, `2h`, or `1d`. Days are 24 elapsed hours. Use `--today` to start at the beginning of the Windows client's local calendar day. Both options include the current second and save the resolved range in the snapshot. Choose one range option per capture.
 
+Use `--around TIME` to capture five minutes around an incident, matching [Logs around service events](../guide/services.md#inspect-systemd-services). Paste the local timestamp and offset from SSH Health or supply an RFC 3339 timestamp. Set the **total** duration with `--window`. The CLI centers the window on the whole second containing the event. For odd durations the extra second goes on the later side. The earliest possible start is 1970-01-01 UTC.
+
 For a completed shell command, use `--command-id ID` with the pane and connection generation returned by `list-commands` or `wait-command`. w11term captures the whole seconds containing the command's recorded start and finish and includes `command_id` in its receipt. It uses the Windows client's observed command times, so its clock and the server's log clock should agree. The command must still be retained and have a recorded start time. Use either a command ID or explicit range bounds.
 
 ```powershell
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
 w11term-cli ssh-health-log --pane 4 --kernel --severity error --last 15m --output-file kernel.txt
+w11term-cli ssh-health-log --pane 4 --kernel --around '2026-11-01 01:30:00 -07:00' --window 10m --output-file incident.txt
 w11term-cli ssh-health-log --pane 4 --timer apt-daily.timer --last 1h --output-file timer.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --invocation 0123456789abcdef0123456789abcdef --severity warning --output-file run.txt
@@ -45,7 +48,7 @@ w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, `timer`, or `container`. The `service` and `timer` sources require `unit`. A service also accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, `timer`, or `container`. The `service` and `timer` sources require `unit`. A service also accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--around`, `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 ## Wait for a new SSH log line
 

@@ -29,7 +29,8 @@ This mode does not launch a worker or change the service.
 The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
 .PARAMETER ServiceJournal
 Check Recent or Invocation, or check the five-minute service journal at
-Start or Exit using the reported timestamp. The test does not print the log.
+Start or Exit using the reported timestamp. Start and Exit also compare a
+temporary CLI capture against the UI. The test does not print the log.
 .PARAMETER ServiceUser
 Optionally check the configured User for the selected systemd service.
 .PARAMETER ServiceResources
@@ -233,6 +234,25 @@ function Test-LiveServiceJournal {
             $runtime = Get-ServiceDetails 'runtime'
             $runtime -and $runtime.Contains("$field$dot$stamp") -and (Find-Element $ServiceUnit)
         }
+        $path = Join-Path $State 'service-event.txt'
+        $reply = Control @('ssh-health-log','--pane',"$remote",'--connection-generation',"$generation",
+            '--service',$ServiceUnit,'--around',$stamp,'--output-file',$path)
+        $reader = [IO.File]::OpenText($path)
+        try {
+            $header = @(for ($i = 0; $i -lt 8; $i++) {
+                $line = $reader.ReadLine()
+                if ([string]::IsNullOrEmpty($line)) { break }
+                $line
+            })
+        } finally { $reader.Dispose() }
+        $outputFormat = 'yyyy-MM-ddTHH:mm:sszzz'
+        $startLabel = $time.AddSeconds(-150).ToLocalTime().ToString($outputFormat, $culture)
+        $endLabel = $time.AddSeconds(150).ToLocalTime().ToString($outputFormat, $culture)
+        if ($reply.connection_generation -ne $generation -or $reply.pane -ne $remote -or
+            $header -cnotcontains "From $startLabel${dot}Before $endLabel") {
+            throw 'The CLI service event capture differed from the displayed window'
+        }
+        Write-Output 'Verified CLI capture against the service journal window.'
         Write-Output "Verified $ServiceJournal journal scope and return to service details."
         return
     }
@@ -266,7 +286,7 @@ function Test-LiveService {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'measurement').id
     Wait-Focus $remote
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Invoke-HealthButton 'Systemd services'
     $edit = [System.Windows.Automation.ControlType]::Edit
