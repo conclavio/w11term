@@ -9047,6 +9047,8 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
             child, // Forward while the destination is missing.
             child, // Retry after the server restores it.
             child, // Refresh after an independent change on the server.
+            "/",   // One direct jump over the intermediate parent.
+            child, // Back to the exact filtered listing.
             parent,
             "/",
             parent,

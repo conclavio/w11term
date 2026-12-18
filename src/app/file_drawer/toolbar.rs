@@ -270,11 +270,7 @@ impl FileDrawer {
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                     .children((
-                        TextBlock::new()
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text(folder)
-                            .text_trimming(TextTrimming::CharacterEllipsis)
-                            .tooltip_with(title_tools::below(folder)),
+                        self.folder_path_view(pane, context),
                         Border::new().grid_column(1).content(match selected {
                             Some(entry) => button(
                                 "Open folder",

@@ -158,6 +158,17 @@ function Test-LiveFolderHistory {
     $null = Wait-Until 'filtered binary' { Find-Element 'true' $button }
     Invoke-HealthButton 'Done'
     Invoke-HealthButton 'true'
+    Invoke-NativeMenuAction 'Parent folders' ('Up 2 ' + [char]0xb7 + ' /')
+    $null = Wait-Until 'jump from /usr/bin directly to root and select usr' {
+        (Find-Element '/') -and (Find-Element 'usr/' $button) -and
+            (Find-Element 'Open folder' $button).Current.IsEnabled -and !(Find-Element 'Parent folders' $button)
+    } 25
+    Send-NavigationButton Back
+    $null = Wait-Until 'one Back from root restores the filtered selection under /usr/bin' {
+        (Find-Element '/usr/bin') -and (Find-Element 'true' $button) -and
+            (Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    } 25
+    Write-Output 'Verified jumping directly to a remote ancestor and returning to the selected file.'
     Invoke-HealthButton 'Up'
     $null = Wait-Until 'unfiltered parent folder' { (Find-Element '/usr') -and (Find-Element 'bin/' $button) } 25
     $null = Wait-Until 'Up selects the bin folder automatically' { (Find-Element 'Open folder' $button).Current.IsEnabled }

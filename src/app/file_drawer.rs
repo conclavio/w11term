@@ -20,6 +20,7 @@ use w11term::sftp::{
     normalize_sha256, validate_download_name,
 };
 
+mod ancestors;
 mod bookmarks;
 pub(super) mod comparison_archive;
 mod comparison_export;
@@ -563,6 +564,7 @@ fn next_comparison_id() -> u64 {
 pub enum FolderNavigation {
     Refresh,
     Up,
+    Ancestor(usize),
 }
 
 enum RevealTarget {
@@ -6031,6 +6033,17 @@ impl TerminalApp {
                     let path = match navigation {
                         FolderNavigation::Refresh => {
                             files.directory.clone().unwrap_or_else(|| ".".into())
+                        }
+                        FolderNavigation::Ancestor(levels) => {
+                            let Some((folder, _)) = files
+                                .directory
+                                .as_deref()
+                                .and_then(|path| ancestors::target(path, levels))
+                            else {
+                                return Ok(());
+                            };
+                            files.following = false;
+                            folder.to_owned()
                         }
                         FolderNavigation::Up => {
                             let Some(folder) = files.directory.as_deref().filter(|p| *p != "/")

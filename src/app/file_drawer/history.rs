@@ -68,14 +68,12 @@ impl FileDrawer {
             return matches!(navigation, Some(FolderNavigation::Refresh))
                 .then(|| self.take_position());
         }
-        let child = if matches!(navigation, Some(FolderNavigation::Up)) {
-            old.rsplit_once('/').and_then(|(parent, name)| {
-                let parent = if parent.is_empty() { "/" } else { parent };
-                (parent == path && !name.is_empty()).then(|| name.to_owned())
-            })
-        } else {
-            None
-        };
+        let child = match navigation {
+            Some(FolderNavigation::Up) => super::ancestors::target(old, 1),
+            Some(FolderNavigation::Ancestor(levels)) => super::ancestors::target(old, levels),
+            _ => None,
+        }
+        .and_then(|(parent, name)| (parent == path).then(|| name.to_owned()));
         let current = self.history.current;
         if self
             .history

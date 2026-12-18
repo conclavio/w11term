@@ -18,6 +18,8 @@ Select a row and open **Selected entry actions** beside Download for commands su
 
 **Refresh** keeps your place in the current folder. If the selected item disappears, Files stays on the nearest available page. **Up** selects the directory you just left in its parent, so you can see its neighbors or open it again.
 
+Click the path above the list to jump directly to a parent folder. From `/srv/app/logs`, choosing **Up 2 · /srv** selects `app/` in `/srv`. One **Back** returns to the previous folder, filter and selection. The menu shows the nearest 12 parents and always includes the root of an absolute path.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)

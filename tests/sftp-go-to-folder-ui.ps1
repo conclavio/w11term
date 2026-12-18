@@ -109,6 +109,17 @@ try {
     if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Refresh dropped the selected file' }
     if ((Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Refresh selected the new directory' }
 
+    Invoke-NativeMenuAction 'Parent folders' ('Up 2 ' + [char]0xb7 + ' /')
+    Listing '/' 'moved/'
+    $null = Wait-Until 'jump to root selects the ancestor on the path to the old folder' {
+        (Find-Element 'Open folder' $button).Current.IsEnabled -and !(Find-Element 'Parent folders' $button)
+    }
+    Send-NavigationButton Back
+    Listing "$parent/$child" 'witness.txt'
+    History-Buttons $true $true
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Back from the ancestor lost the selection' }
+
     Send-NavigationButton Back
     Listing $parent "$child/"
     Enter-Path '/'
