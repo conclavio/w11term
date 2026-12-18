@@ -10,6 +10,10 @@
 
 ## Find Linux processes
 
+To catch a spike, enter a filter such as `cpu:>=80%`, `state:blocked` or `worker rss:>=512MiB`. Choose **Pause on next process match** beside the count. Keep the list open. The first new sample with a match pauses SSH Health on that reading, even if a row already matched when you started. The match count excludes parents shown for context.
+
+Choose **Resume SSH Health sampling** to continue. The watch runs once. Editing the filter, opening process details, leaving the list or pausing manually cancels a pending watch. It uses the normal sampling interval and can miss a process that starts and exits between readings. A partial scan can trigger on a process it saw.
+
 Choose **Copy process table** beside the count to paste the filtered list into a spreadsheet or text editor. The tab-separated text includes every page in the current order and the local sample time with its UTC offset. In tree view, collapsed descendants stay out of the copy. A **Row** column distinguishes matching processes from parents shown for context.
 
 CPU is a percentage and resident memory is in bytes. The RSS change, storage I/O and major page fault views add their own measurements. Blank values mean unavailable. If the list changes before the copy completes, pause sampling and try again. Narrow the filter if the text exceeds the 1 MiB clipboard limit.

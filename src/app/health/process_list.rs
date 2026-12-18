@@ -5,6 +5,7 @@ use w11term::ssh::health::{StorageRates, memory_activity::Metric};
 mod copy;
 pub(super) mod details;
 mod filter;
+mod match_watch;
 mod resident;
 mod tree;
 
@@ -47,6 +48,7 @@ pub enum Action {
     OpenMajorFaults(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
+    WatchMatch(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
     Order(Arc<()>, Order),
     MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
@@ -497,6 +499,7 @@ pub(super) struct Browser {
     status: Option<&'static str>,
     query: String,
     filter_note: Option<String>,
+    watch: match_watch::Watch,
     metrics: Metrics,
     memory: resident::Memory,
     order: Order,
@@ -599,6 +602,7 @@ impl Browser {
 
     pub(super) fn filter(&mut self, query: String) {
         if self.query != query {
+            self.clear_watch();
             self.query = query;
             self.page = 0;
             self.update_matches();
@@ -807,13 +811,16 @@ impl Browser {
                     )),
             ),
         ]);
+        if let Some(note) = self.watch.note() {
+            body.push(KeyedView::new("match-note", caption(&note)));
+        }
         if let Some(status) = self.status {
             let status = if paused {
                 "Sampling paused · Refresh to collect processes once or resume live readings."
             } else {
                 status
             };
-            body.push(KeyedView::new("state", caption(status)));
+            body.push(KeyedView::new("state", self.count_row(status, paused, ctx)));
             return body;
         }
         let visible = self.visible_count();
@@ -833,7 +840,7 @@ impl Browser {
         } else {
             format!("{visible} of {} processes", self.rows.len())
         };
-        body.push(KeyedView::new("count", self.count_row(&count, ctx)));
+        body.push(KeyedView::new("count", self.count_row(&count, paused, ctx)));
         if let Some(note) = &self.copy_note {
             body.push(KeyedView::new("copy-note", caption(note)));
         }

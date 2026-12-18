@@ -172,6 +172,40 @@ try {
         ((Get-ProcessProbeCount) -ge ($initialCount + 2)) -and
             (Find-Element 'Pause SSH Health sampling' $button)
     }
+    $null = Wait-Until 'filter for a state that is currently absent' {
+        $field = Find-Element 'Filter processes' $edit
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -cne 'state:Z') {
+            $entry.SetValue('state:Z')
+            return
+        }
+        (Find-Element '0 of 3 processes') -and
+            (Find-Element 'Pause on next process match' $button)
+    }
+    Invoke-Button (Find-Element 'Pause on next process match' $button)
+    $null = Wait-Until 'match watch armed' { Find-Element 'Cancel process match watch' $button }
+    $before = Get-ProcessProbeCount
+    $null = Wait-Until 'an empty sample leaves the watch running' {
+        ((Get-ProcessProbeCount) -gt $before) -and (Find-Element 'Cancel process match watch' $button)
+    } 20
+    $sample = [IO.File]::ReadAllText((Join-Path $State 'changed-rss'))
+    $changed = $sample.Replace("replacement`t0`tD`t8", "replacement`t0`tZ`t8")
+    if ($sample -ceq $changed) { throw 'The fixture process to watch is missing' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $changed)
+    $null = Wait-Until 'sampling stops on the matching process' {
+        (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element 'Paused on 1 matching process') -and (Find-Element 'PID 222') -and
+            !(Find-Element 'Cancel process match watch' $button)
+    } 20
+    $held = Get-ProcessProbeCount
+    Start-Sleep -Seconds 6
+    if ((Get-ProcessProbeCount) -ne $held) { throw 'Sampling continued after a process match' }
+    Invoke-Button (Find-Element 'Resume SSH Health sampling' $button)
+    $null = Wait-Until 'a match is one-shot even when the process still matches' {
+        ((Get-ProcessProbeCount) -gt $held) -and (Find-Element 'Pause on next process match' $button) -and
+            !(Find-Element 'Paused on 1 matching process')
+    }
 } finally {
     Close-FixtureApp $app
 }

@@ -635,6 +635,14 @@ impl Panel {
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
                 self.open_processes(Some(process_list::Order::MajorFaults));
             }
+            Action::WatchMatch(visit, query, enabled) => {
+                if self.connection.is_some()
+                    && !self.sampling.paused()
+                    && let Some(browser) = self.process_browser(&visit)
+                {
+                    browser.watch_match(&query, enabled);
+                }
+            }
             Action::CopyTable(visit, revision) => {
                 if let Some(reading) = self.reading.as_ref() {
                     let stamp = reading
@@ -729,6 +737,9 @@ impl Panel {
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
+                    if browser.hold_match() {
+                        self.set_sampling_paused(true);
+                    }
                 }
                 self.error = None;
                 let requested = self.process_scope();
@@ -1323,8 +1334,14 @@ impl TerminalApp {
                 if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
             {
                 self.health.sampling.request_reading();
+                if let Some(browser) = &mut self.health.processes {
+                    browser.release_match();
+                }
             }
             Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+                if let Some(browser) = &mut self.health.processes {
+                    browser.clear_watch();
+                }
                 self.health.set_sampling_paused(paused);
             }
             Action::Expanded(index, open) => self.health.set_expanded(index, open),

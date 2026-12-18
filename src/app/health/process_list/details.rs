@@ -610,6 +610,7 @@ impl TerminalApp {
             }
             Open::Refresh(from_overview) => from_overview,
         };
+        browser.cancel_wait();
         browser.inspection = Some(Inspection {
             visit,
             target: process,

@@ -107,24 +107,33 @@ impl Browser {
         Ok(text)
     }
 
-    pub(super) fn count_row(&self, count: &str, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn count_row(
+        &self,
+        count: &str,
+        paused: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let visit = self.visit.clone();
         let revision = self.revision.clone();
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(6.0)
-            .children((
-                caption(count).vertical_alignment(VerticalAlignment::Center),
-                title_tools::button("Copy process table")
-                    .grid_column(1)
+        let watch = !paused && self.can_watch();
+        let label = caption(count).vertical_alignment(VerticalAlignment::Center);
+        let copy = title_tools::button("Copy process table")
+                    .grid_column(if watch { 2 } else { 1 })
                     .width(32.0)
                     .height(28.0)
                     .is_enabled(self.visible_count() > 0)
                     .on_click(ctx.callback(move |_| message(Action::CopyTable(visit.clone(), revision.clone()))))
                     .content(FontIcon::new().glyph("\u{e8c8}").tooltip_with(title_tools::below(
                         "Copy process table · Tab-separated text across all pages, including visible parents"
-                    ))),
-            ))
+                    )));
+        let grid = Grid::new().column_spacing(6.0);
+        if watch {
+            grid.columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                .children((label, self.watch_button(ctx), copy))
+        } else {
+            grid.columns([GridLength::Star(1.0), GridLength::Auto])
+                .children((label, copy))
+        }
     }
 }
 

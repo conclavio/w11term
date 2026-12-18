@@ -115,7 +115,13 @@ function Test-LiveMemory {
     }
     Invoke-HealthButton 'Resume SSH Health sampling'
     $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }
-    Write-Output 'Verified process age, paused refresh, pinned RSS growth and pinned RSS release on Linux.'
+    Invoke-HealthButton 'Pause on next process match'
+    $null = Wait-Until 'a fresh sample to pause on the worker PID' {
+        (Find-Element 'Paused on 1 matching process') -and
+            (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element "Inspect PID $worker" $button)
+    } 25
+    Write-Output 'Verified process age, paused refresh, pinned RSS growth and release, and automatic pause on a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

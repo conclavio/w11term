@@ -1,0 +1,159 @@
+//! One-shot trigger on the filtered rows of an incoming Health sample.
+use super::*;
+
+#[derive(Default)]
+pub(super) enum Watch {
+    #[default]
+    Off,
+    Waiting,
+    Held(usize),
+}
+
+impl Watch {
+    pub(super) fn note(&self) -> Option<String> {
+        Some(match self {
+            Self::Off => return None,
+            Self::Waiting => "Waiting for a process match…".into(),
+            Self::Held(1) => "Paused on 1 matching process".into(),
+            Self::Held(n) => format!("Paused on {n} matching processes"),
+        })
+    }
+}
+
+impl Browser {
+    pub(super) fn can_watch(&self) -> bool {
+        let query = self.query.trim();
+        !query.is_empty() && ProcessFilter::parse(query).is_ok()
+    }
+
+    pub(in crate::app::health) fn watch_match(&mut self, query: &str, enabled: bool) {
+        if self.query == query && self.can_watch() {
+            self.watch = if enabled { Watch::Waiting } else { Watch::Off };
+        }
+    }
+
+    pub(in crate::app::health) fn clear_watch(&mut self) {
+        self.watch = Watch::Off;
+    }
+
+    pub(super) fn cancel_wait(&mut self) {
+        if matches!(self.watch, Watch::Waiting) {
+            self.clear_watch();
+        }
+    }
+
+    pub(in crate::app::health) fn release_match(&mut self) {
+        if matches!(self.watch, Watch::Held(_)) {
+            self.clear_watch();
+        }
+    }
+
+    // Called only after accepting a sample, never on a sort or filter edit.
+    // A partial scan can establish a match. Missing metrics cannot.
+    pub(in crate::app::health) fn hold_match(&mut self) -> bool {
+        if !matches!(self.watch, Watch::Waiting)
+            || self.status.is_some()
+            || self.inspection.is_some()
+            || self.matches.is_empty()
+        {
+            return false;
+        }
+        self.page = 0;
+        self.watch = Watch::Held(self.matches.len());
+        true
+    }
+
+    pub(super) fn watch_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let waiting = matches!(self.watch, Watch::Waiting);
+        let (name, glyph, tip) = if waiting {
+            (
+                "Cancel process match watch",
+                "\u{e711}",
+                "Cancel waiting and keep sampling",
+            )
+        } else {
+            (
+                "Pause on next process match",
+                "\u{e769}",
+                "Pause on next process match · Editing the filter or leaving the list cancels",
+            )
+        };
+        let visit = self.visit.clone();
+        let query = self.query.clone();
+        title_tools::button(name)
+            .grid_column(1)
+            .width(32.0)
+            .height(28.0)
+            .on_click(ctx.callback(move |_| {
+                message(Action::WatchMatch(visit.clone(), query.clone(), !waiting))
+            }))
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(tip)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::row;
+    use super::*;
+
+    #[test]
+    fn watch_waits_for_known_metrics_then_stops_once_without_counting_tree_context() {
+        let mut list = Browser::default();
+        list.set_tree(true);
+        list.filter("cpu:>=25%".into());
+        list.watch_match("cpu:>=25%", true);
+        list.release_match();
+        list.rows = [row(1, "init", 0, Some(249)), row(2, "worker", 0, None)].into();
+        list.update_matches();
+        assert!(!list.hold_match());
+        list.replace(None);
+        assert!(!list.hold_match());
+        list.status = None;
+        list.partial = true;
+        let mut worker = row(2, "worker", 0, Some(250));
+        worker.parent_pid = Some(1);
+        list.rows = [row(1, "init", 0, None), worker].into();
+        list.update_matches();
+        assert_eq!(list.visible_count(), 2);
+        assert!(list.hold_match());
+        assert!(!list.hold_match());
+        assert!(matches!(list.watch, Watch::Held(1)));
+        list.release_match();
+        assert!(list.watch.note().is_none());
+    }
+
+    #[test]
+    fn watches_exclude_invalid_filters_and_do_not_survive_edits_or_cancellation() {
+        let mut list = Browser {
+            rows: (1..=35).map(|pid| row(pid, "worker", 0, None)).collect(),
+            ..Browser::default()
+        };
+        for query in ["", " ", "age:later"] {
+            list.filter(query.into());
+            list.watch_match(query, true);
+            assert!(list.watch.note().is_none());
+        }
+        list.filter("work".into());
+        list.watch_match("work", true);
+        list.filter("worker".into());
+        list.watch_match("work", true);
+        assert!(!list.hold_match());
+        list.watch_match("worker", true);
+        list.cancel_wait();
+        assert!(!list.hold_match());
+        list.watch_match("worker", true);
+        list.watch_match("worker", false);
+        assert!(!list.hold_match());
+        list.watch_match("worker", true);
+        list.order(Order::Pid);
+        list.page(1);
+        assert!(matches!(list.watch, Watch::Waiting));
+        assert!(list.hold_match());
+        assert_eq!(list.page, 0);
+        assert!(matches!(list.watch, Watch::Held(35)));
+    }
+}
