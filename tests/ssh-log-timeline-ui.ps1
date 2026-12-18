@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
@@ -685,6 +686,19 @@ try {
     Click-Timeline 'Return to SSH log timeline'
     $null = Wait-Until 'return restores the filter and selected entry' {
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 2 saved") -and (Find-Element 'Open original log line' $button)
+    }
+    Click-Timeline ('Review timeline page with OpenRouter' + [char]0x2026)
+    $draft = Read-AnalysisField 'OpenRouter request preview'
+    if (!$draft.Contains("[event:2] Source 1 $dot Line 1 $dot time unknown $dot selected | untimestamped source context") -or
+        !$draft.Contains('A local filter limits this page') -or
+        $draft -match '\[event:1\]|private-label|My local label|Review application context|rvwctxt|application failure|snapshot-02|user@app|/var/log' -or
+        (Find-Element 'Send reviewed request' $button) -or
+        (Control @('list')).sessions.Count -ne 0) {
+        throw 'Timeline review included an unselected row, local metadata, an approval or a shell'
+    }
+    Write-TimelineField 'OpenRouter request preview' @('Manually edited timeline evidence')
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Manually edited timeline evidence') {
+        throw 'Timeline evidence could not be edited before review'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -14,6 +14,7 @@ use w11term::{
 mod export;
 mod filter;
 mod related;
+mod review;
 mod search;
 mod sources;
 
@@ -31,6 +32,7 @@ pub enum Action {
     },
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
+    Review(review::Page),
     OpenSource(Arc<()>, usize),
     OpenSourceAtTime(Arc<()>, usize, usize),
     Save(Arc<()>),
@@ -102,11 +104,16 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        analysis_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let body = match self {
             Self::Loading(_) => caption("Opening SSH log timeline…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(browser) => browser.view(ctx),
+            Self::Ready(browser) => browser.view(analysis_idle, ctx),
             Self::Search(form) => form.view(ctx),
             Self::Comparison(comparison) => comparison.view(ctx),
         };
@@ -268,7 +275,7 @@ impl Browser {
         })
     }
 
-    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, analysis_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
         let count = self.entry_count();
         let total = self.report.timeline.len();
@@ -346,7 +353,16 @@ impl Browser {
         if matches!(self.origin, Origin::Saved(_)) && total > 0 {
             rows.push(KeyedView::new("filter", self.filter.view(&self.visit, ctx)));
         }
-        rows.push(KeyedView::new("range", caption(&range)));
+        rows.push(KeyedView::new(
+            "range",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    caption(&range).vertical_alignment(VerticalAlignment::Center),
+                    self.review_button(analysis_idle, ctx),
+                )),
+        ));
         if matches!(self.origin, Origin::Saved(_)) {
             rows.push(KeyedView::new(
                 "timeline-sources",
@@ -621,6 +637,10 @@ impl TerminalApp {
         };
         let State::Ready(browser) = state else { return };
         match action {
+            Action::Review(page) if self.health.open && page.current(browser) => {
+                let evidence = browser.review_evidence();
+                self.review_detached_text(w11term::openrouter::Task::LogTimeline, evidence, ctx);
+            }
             Action::Continue(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && matches!(browser.origin, Origin::Saved(_))

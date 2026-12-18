@@ -3044,6 +3044,7 @@ impl PageState {
             Task::PacketInterval => "Explain selected packet interval",
             Task::LogEntry => "Review the log excerpt for secrets before sharing it",
             Task::LogComparison => "Review SSH log changes",
+            Task::LogTimeline => "Review timeline messages for secrets before sharing",
             Task::WatchComparison => "Review SSH Health watch changes",
             Task::HealthInterval => "Review SSH Health interval readings",
         }

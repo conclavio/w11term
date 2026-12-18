@@ -137,6 +137,12 @@ Choose **Build SSH log bookmark timeline…** in **Diagnostics → More diagnost
 
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 
+## Review an incident timeline
+
+Open a saved search or bookmark timeline, filter it if needed and select the event you want to investigate. Choose **Review timeline page with OpenRouter…** beside the page count. The editable draft includes only the current page of up to 12 events. Each row identifies the original timeline entry, source number and log line. Offsets are relative to the first timed entry on this page. Untimed events are marked **time unknown**. The selected event is marked even when its timestamp is missing.
+
+Source numbers identify snapshot files. Multiple files may come from one host. The draft excludes bookmark names, query and filter text, source paths, SSH metadata and surrounding lines. It includes up to 2 KiB per matching log message, which can reveal more than the short list preview. Check for secrets, addresses and hostnames in the messages themselves. Edit the draft and review it before choosing **Send reviewed request**. Opening the draft neither sends data nor connects to a server.
+
 ## Reopen and search logs from scripts
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](../control/diagnostics.md#open-ssh-diagnostics)

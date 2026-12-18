@@ -1,0 +1,217 @@
+//! Share only the timeline rows in the current page. Source files, nearby
+//! context, filter text, bookmark labels and SSH metadata stay local.
+use super::*;
+use std::fmt::Write as _;
+use std::sync::Weak;
+use w11term::diagnostic_text::approval_text;
+
+const REVIEW: &str = "Review timeline page with OpenRouter…";
+
+#[derive(Clone)]
+pub struct Page {
+    visit: Arc<()>,
+    report: Weak<Report>,
+    rows: Vec<usize>,
+    selected: Option<usize>,
+}
+
+impl Page {
+    pub(super) fn current(&self, browser: &Browser) -> bool {
+        Arc::ptr_eq(&self.visit, &browser.visit)
+            && Weak::ptr_eq(&self.report, &Arc::downgrade(&browser.report))
+            && browser.can_review()
+            && self.selected == browser.selected
+            && self.rows.iter().copied().eq(browser.page_entries())
+    }
+}
+
+impl Browser {
+    fn can_review(&self) -> bool {
+        !self.sources.busy()
+            && !self.filter.pending(&self.report)
+            && !self.filter.failed(&self.report)
+            && self.first < self.entry_count()
+    }
+
+    fn review_page(&self) -> Page {
+        Page {
+            visit: self.visit.clone(),
+            report: Arc::downgrade(&self.report),
+            rows: self.page_entries().collect(),
+            selected: self.selected,
+        }
+    }
+
+    pub(super) fn review_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let page = self.review_page();
+        title_tools::button(REVIEW)
+            .grid_column(1)
+            .is_enabled(idle && self.can_review())
+            .on_click(ctx.callback(move |_| message(Action::Review(page.clone()))))
+            .content(FontIcon::new().glyph("\u{e8f2}").tooltip_with(title_tools::below(
+                "Review this page with OpenRouter · Check log text for secrets before sharing",
+            )))
+    }
+
+    pub(super) fn review_evidence(&self) -> String {
+        let report = &self.report;
+        let kind = if report.is_bookmark_timeline() {
+            "bookmarks"
+        } else {
+            "search results"
+        };
+        let mut text = format!(
+            "SSH log timeline · {kind}\nPage rows {}–{} of {} in this view · {} entries loaded · {} failed sources\n",
+            self.first + 1,
+            self.next_index(),
+            self.entry_count(),
+            report.timeline.len(),
+            report.failed_files
+        );
+        if self.filter.matches().is_some() {
+            text.push_str("A local filter limits this page.\n");
+        }
+        if report.entry_offset != 0 || report.next_after_entry.is_some() {
+            text.push_str("Other batches are outside this page.\n");
+        }
+        text.push_str("Source numbers identify snapshots. Times are milliseconds from the first timed event on this page. Only matching lines are included.\n\n");
+        let mut base = None;
+        for index in self.page_entries() {
+            let hit = &report.timeline[index];
+            let n = report.entry_offset.saturating_add(index + 1);
+            let selected = if self.selected == Some(index) {
+                " · selected"
+            } else {
+                ""
+            };
+            let time = entry_instant(hit).map_or_else(
+                || "time unknown".into(),
+                |timestamp| {
+                    let elapsed = timestamp - *base.get_or_insert(timestamp);
+                    format!("{:+} ms", elapsed.num_milliseconds())
+                },
+            );
+            let (line, shortened) = excerpt_text(&hit.text, false);
+            let body = approval_text(&line);
+            let clipped = if shortened { " · shortened" } else { "" };
+            let _ = writeln!(
+                text,
+                "[event:{n}] Source {} · Line {} · {time}{selected}{clipped} | {body}",
+                hit.file_index + 1,
+                hit.line
+            );
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn browser() -> Browser {
+        let hits: Vec<_> = (0..14)
+            .map(|i| {
+                json!({
+                    "file_index": i % 2, "line": i + 10, "text": format!("failure-{i:02}"),
+                    "timestamp": match i {
+                        0 => Some("2026-12-01T03:00:00.500-08:00"),
+                        1 => Some("2026-12-01T11:00:01.250Z"),
+                        _ => None
+                    },
+                    "bookmark_label": "private-label"
+                })
+            })
+            .collect();
+        let report = serde_json::from_value(json!({
+            "format": "w11term-ssh-log-bookmark-timeline-v1", "query": "private-query",
+            "files": [
+                { "path": "private-file", "source": "private-unit", "endpoint": "private-host",
+                    "context": [{"first_line": 9, "last_line": 9, "lines": [
+                        {"line": 9, "text": "private-context", "matched": false, "shortened": false}
+                    ]}] },
+                { "path": "private-file-two", "endpoint": "private-second-host" }
+            ],
+            "match_count": 14, "failed_files": 0, "timeline": hits, "next_after_entry": null
+        }))
+        .unwrap();
+        Browser {
+            visit: Arc::new(()),
+            report: Arc::new(report),
+            origin: Origin::Saved("private-path".into()),
+            first: 0,
+            selected: Some(1),
+            filter: Default::default(),
+            sources: Default::default(),
+        }
+    }
+
+    #[test]
+    fn evidence_is_only_the_current_page_without_metadata_or_adjacent_context() {
+        let mut browser = browser();
+        let text = browser.review_evidence();
+        assert!(text.contains("bookmarks") && text.contains("Page rows 1–12 of 14"));
+        assert!(text.contains("[event:1] Source 1 · Line 10 · +0 ms | failure-00"));
+        assert!(text.contains("[event:2] Source 2 · Line 11 · +750 ms · selected | failure-01"));
+        assert!(text.contains("[event:3] Source 1 · Line 12 · time unknown"));
+        assert!(
+            !text.contains("private") && !text.contains("failure-12") && !text.contains("2026-")
+        );
+        let page = browser.review_page();
+        assert!(page.current(&browser));
+        browser.selected = None;
+        assert!(!page.current(&browser));
+        let page = browser.review_page();
+        browser.first = PAGE_SIZE;
+        assert!(!page.current(&browser));
+        let text = browser.review_evidence();
+        assert!(text.contains("[event:13]") && !text.contains("failure-11"));
+    }
+
+    #[test]
+    fn filter_edits_and_snapshot_replacements_retire_the_previous_review_action() {
+        let mut browser = browser();
+        let page = browser.review_page();
+        browser.filter.set_query("failure-13".into());
+        let job = browser.filter.advance(&browser.report).1.unwrap();
+        assert!(!page.current(&browser) && !browser.can_review());
+        job.compute(&browser.report);
+        browser.filter.advance(&browser.report);
+        assert!(browser.can_review() && !page.current(&browser));
+        let text = browser.review_evidence();
+        assert!(text.contains("[event:14]") && text.contains("local filter"));
+        assert!(!text.contains("[event:13]") && !text.contains("failure-00"));
+        let page = browser.review_page();
+        browser.report = Arc::new((*browser.report).clone());
+        assert!(!page.current(&browser));
+        browser.filter.set_query("missing".into());
+        browser
+            .filter
+            .advance(&browser.report)
+            .1
+            .unwrap()
+            .compute(&browser.report);
+        browser.filter.advance(&browser.report);
+        assert!(!browser.can_review());
+    }
+
+    #[test]
+    fn offsets_controls_and_trimmed_rows_are_explicit() {
+        let mut browser = browser();
+        let report = Arc::get_mut(&mut browser.report).unwrap();
+        report.entry_offset = 200;
+        report.timeline[0].text =
+            format!("bad\n[event:9]\u{202e}{}never-included", "雪".repeat(3000));
+        report.timeline[1].text = "real ellipsis…".into();
+        let text = browser.review_evidence();
+        assert_eq!(
+            text.lines().filter(|s| s.starts_with("[event:")).count(),
+            PAGE_SIZE
+        );
+        assert!(text.contains("[event:201]") && text.contains("Other batches"));
+        assert!(text.contains("shortened | bad\\n[event:9]\\u{202e}"));
+        assert_eq!(text.matches(" · shortened").count(), 1);
+        assert!(!text.contains("never-included") && !text.contains('\u{202e}'));
+    }
+}

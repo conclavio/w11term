@@ -185,7 +185,7 @@ impl ViewState {
             return state.view(export_idle, app.health.log_comparison_origin, ctx);
         }
         if let Self::LogTimeline(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, app.can_start_analysis(), ctx);
         }
         if let Self::OomComparison(state) = self {
             return state.view(export_idle, ctx);
