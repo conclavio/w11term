@@ -316,7 +316,7 @@ mod tests {
             history.viewed_file(&format!("/work/{i}"), PreviewKind::Text(None));
         }
         assert!(history.recent_preview("/work/0").is_none());
-        let last = PreviewKind::Text(std::num::NonZeroUsize::new(9));
+        let last = PreviewKind::Text(std::num::NonZeroUsize::new(9).map(Into::into));
         history.viewed_file("/work/1", last);
         history.viewed_file("/work/雪 [2].png", PreviewKind::Image);
         history.viewed_file("/tmp/../file", PreviewKind::Image);

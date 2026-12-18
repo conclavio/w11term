@@ -11,6 +11,7 @@ use tokio::sync::{oneshot, watch};
 use w11term::control::SftpCancelState;
 use w11term::events::{SavedDownload, SftpTransferDetails};
 use w11term::folder_grants::Authority;
+use w11term::hints::SourcePosition;
 use w11term::profiles::{BookmarkPeer, SftpStartFolder};
 pub use w11term::sftp::TransferId;
 use w11term::sftp::{
@@ -165,11 +166,11 @@ impl DocumentView {
         document_line_number(text)
     }
 
-    pub(super) fn preview(self, path: &str, line: Option<NonZeroUsize>) -> PreviewKind {
+    pub(super) fn preview(self, path: &str, position: Option<SourcePosition>) -> PreviewKind {
         match self {
             Self::File if self.is_image(path) => PreviewKind::Image,
-            Self::File | Self::Compare(_) => PreviewKind::Text(line),
-            Self::Log => PreviewKind::Log(LogStart::Page(line)),
+            Self::File | Self::Compare(_) => PreviewKind::Text(position),
+            Self::Log => PreviewKind::Log(LogStart::Page(position.map(|p| p.line))),
         }
     }
 }
@@ -4605,7 +4606,7 @@ impl TerminalApp {
                                 w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
                                 w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
                                 w11term::profiles::SftpFilePin::Text { line } => {
-                                    PreviewKind::Text(line)
+                                    PreviewKind::Text(line.map(Into::into))
                                 }
                             });
                             return files.browse_document(pane, session, &path, request, context);
@@ -5690,9 +5691,10 @@ impl TerminalApp {
                                         Some(reference) => {
                                             DocumentRequest::Compare(Arc::downgrade(reference))
                                         }
-                                        None => DocumentRequest::Preview(
-                                            view.preview(&path, view.parse_line(&path, &line)?),
-                                        ),
+                                        None => DocumentRequest::Preview(view.preview(
+                                            &path,
+                                            view.parse_line(&path, &line)?.map(Into::into),
+                                        )),
                                     };
                                 files.open = true;
                                 self.initial_grid.set(None);
@@ -7450,13 +7452,13 @@ mod tests {
     #[test]
     fn file_preview_ignores_hidden_line_numbers_only_for_supported_images() {
         let file = DocumentView::File;
-        let line = NonZeroUsize::new(5);
+        let line = NonZeroUsize::new(5).map(SourcePosition::from);
         for name in ["chart.PNG", "/tmp/二.jpg", "a b.Jpeg", "/tmp/test.GIF"] {
             assert_eq!(file.preview(name, line), PreviewKind::Image);
             assert_eq!(file.parse_line(name, "0").unwrap(), None);
             assert_eq!(
                 DocumentView::Log.preview(name, line),
-                PreviewKind::Log(LogStart::Page(line))
+                PreviewKind::Log(LogStart::Page(NonZeroUsize::new(5)))
             );
             assert!(DocumentView::Log.parse_line(name, "0").is_err());
         }

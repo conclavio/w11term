@@ -12,6 +12,7 @@ $env:W11TERM_WORD_SELECTION_SMOKE = $State
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
+$rustLocation = 'Source line 11 ' + [char]0xb7 + ' Column 1'
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 
 function Select-FileHint([uint32]$Key, [string]$Expected) {
@@ -82,16 +83,34 @@ try {
     Close-FileDrawer
     Invoke-PathClick 'trace.rs:11'
     $null = Wait-Until 'Ctrl+click previews the source line reported in the terminal' {
-        (Find-Element 'Source line 11') -and
+        (Find-Element $rustLocation) -and
             (Find-Element 'fn at_diagnostic() {}').Current.AutomationId -eq 'sftp-preview-match-line'
     }
-    Invoke-Button (Find-Element 'Close preview' $button)
-    $null = Wait-Until 'close clicked source' { !(Find-Element 'Close preview' $button) }
+    Invoke-Button (Find-Element 'Edit' $button)
+    $launch = Wait-Until 'open the source in VS Code' {
+        $open = Find-Element 'Open in VS Code' $button
+        if ($open -and $open.Current.IsEnabled) { $open }
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_CODE_TRACE) { throw 'Ctrl+click launched the editor automatically' }
+    Invoke-Button $launch
+    $rustCopy = Wait-Until 'VS Code receives both original coordinates' {
+        if (![IO.File]::Exists($env:W11TERM_TEST_CODE_TRACE)) { return }
+        $arg = [IO.File]::ReadAllText($env:W11TERM_TEST_CODE_TRACE)
+        if ($arg.EndsWith('trace.rs:11:1')) { $arg }
+    }
+    # Closing stashes the working copy and intentionally blocks editing a
+    # second preview. Discard only this fixture's unchanged Rust draft.
+    Invoke-Button (Wait-Until 'return from the Rust working copy' {
+        if (Find-Element 'Review saved changes' $button) { Find-Element 'Back to editor' $button }
+    })
+    Invoke-Button (Wait-Until 'release the fixture draft' { Find-Element ('Discard draft' + [char]0x2026) $button })
+    Invoke-Button (Wait-Until 'confirm release of the fixture draft' { Find-Element 'Discard draft' $button })
+    $null = Wait-Until 'close clicked source' { !(Find-Element 'Close editor' $button) -and !(Find-Element 'Resume draft' $button) }
     Close-FileDrawer
     Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
     Press-Key 0x50 # P
     $null = Wait-Until 'highlight line eleven with surrounding source' {
-        (Find-Element 'Source line 11') -and
+        (Find-Element $rustLocation) -and
             (Find-Element 'fn at_diagnostic() {}').Current.AutomationId -eq 'sftp-preview-match-line' -and
             (Find-Element 'fn later() {}') -and (Find-Element 'Show full file' $button)
     }
@@ -121,12 +140,12 @@ try {
     }
     $find.GetCurrentPattern($value).SetValue('')
     $null = Wait-Until 'clearing restores the original diagnostic' {
-        (Find-Element 'Source line 11') -and (Find-Element 'Show full file' $button)
+        (Find-Element $rustLocation) -and (Find-Element 'Show full file' $button)
     }
     Invoke-Button (Find-Element 'Copy source location' $button)
     $null = Wait-Until 'copy the original diagnostic line' {
         (Find-Element 'Copied location for line 11') -and
-            (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:11'
+            (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:11:1'
     }
     Invoke-Button (Find-Element 'Show full file' $button)
     $null = Wait-Until 'preview the source and offer editing' {
@@ -136,7 +155,7 @@ try {
         $text.Contains('fn at_diagnostic() {}') -and $text.Contains('fn later() {}') -and (Find-Element 'Edit' $button).Current.IsEnabled
     }
     Invoke-Button (Find-Element 'Back to source line' $button)
-    $null = Wait-Until 'return to the same source line' { Find-Element 'Source line 11' }
+    $null = Wait-Until 'return to the same source line and column' { Find-Element $rustLocation }
     Invoke-Button (Find-Element 'Close preview' $button)
     $null = Wait-Until 'leave the source visible in its SFTP folder' { Find-Element 'trace.rs' $button }
     Close-FileDrawer
@@ -163,7 +182,7 @@ try {
         $open = Find-Element 'Open in VS Code' $button
         if ($open -and $open.Current.IsEnabled) { $open }
     }
-    if (Test-Path -LiteralPath $env:W11TERM_TEST_CODE_TRACE) { throw 'Preview started the editor automatically' }
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_CODE_TRACE) -cne $rustCopy) { throw 'Preview started the editor automatically' }
     Invoke-Button $launch
     $copy = Wait-Until 'pass a local working copy and source line 4 to VS Code' {
         if (![IO.File]::Exists($env:W11TERM_TEST_CODE_TRACE)) { return }

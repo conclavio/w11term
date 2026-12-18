@@ -391,7 +391,9 @@ impl TerminalApp {
             {
                 let pin = match tab.files.history.recent_preview(path) {
                     Some(PreviewKind::Image) => SftpFilePin::Image,
-                    Some(PreviewKind::Text(line)) => SftpFilePin::Text { line },
+                    Some(PreviewKind::Text(position)) => SftpFilePin::Text {
+                        line: position.map(|p| p.line),
+                    },
                     _ => bail!("The file is no longer in this connection's history"),
                 };
                 (profile, pin, true)

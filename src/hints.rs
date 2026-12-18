@@ -44,11 +44,35 @@ impl Target {
     }
 }
 
+/// One-based coordinates exactly as reported by the diagnostic producer.
+/// A compiler's columns are independent of terminal cell widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourcePosition {
+    pub line: NonZeroUsize,
+    pub column: Option<NonZeroUsize>,
+}
+
+impl From<NonZeroUsize> for SourcePosition {
+    fn from(line: NonZeroUsize) -> Self {
+        Self { line, column: None }
+    }
+}
+
+impl std::fmt::Display for SourcePosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.line)?;
+        if let Some(column) = self.column {
+            write!(f, ":{column}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct Hint {
     pub target: Target,
     /// One-based source location, separate from the literal filename used for copy and reveal.
-    pub diagnostic_line: Option<NonZeroUsize>,
+    pub position: Option<SourcePosition>,
     pub row: usize,
     pub col: usize,
     pub label: String,
@@ -63,7 +87,7 @@ struct Cell {
 
 // MSBuild emits file(line,column) and file(line,column,endLine,endColumn).
 // A lone number needs a trailing colon to distinguish "file(1)" from a diagnostic.
-fn build_location(token: &str) -> Option<(&str, NonZeroUsize)> {
+fn build_location(token: &str) -> Option<(&str, SourcePosition)> {
     let (path, coordinates) = token
         .strip_suffix(':')
         .unwrap_or(token)
@@ -81,7 +105,14 @@ fn build_location(token: &str) -> Option<(&str, NonZeroUsize)> {
     {
         return None;
     }
-    Some((path, coordinates.split(',').next()?.parse().ok()?))
+    let mut fields = coordinates.split(',');
+    Some((
+        path,
+        SourcePosition {
+            line: fields.next()?.parse().ok()?,
+            column: fields.next().and_then(|field| field.parse().ok()),
+        },
+    ))
 }
 
 fn traceback_line(after: &str) -> Option<NonZeroUsize> {
@@ -94,7 +125,7 @@ fn traceback_line(after: &str) -> Option<NonZeroUsize> {
     number.parse().ok()
 }
 
-fn quoted_line(after: &str) -> Option<NonZeroUsize> {
+fn quoted_position(after: &str) -> Option<SourcePosition> {
     if after.starts_with('(') {
         // Only scan this location, even if many quoted paths share a long logical line.
         let suffix = after.split([' ', '\t', '"', '\'', '`']).next()?;
@@ -102,17 +133,28 @@ fn quoted_line(after: &str) -> Option<NonZeroUsize> {
         return prefix.is_empty().then_some(line);
     }
     let Some(suffix) = after.strip_prefix(':') else {
-        return traceback_line(after);
+        return traceback_line(after).map(Into::into);
     };
     let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
     let tail = &suffix[digits..];
     if !tail.is_empty() && !tail.starts_with([':', ',', ';', ')', ']', '}', ' ', '\t']) {
         return None;
     }
-    suffix[..digits].parse().ok()
+    let column = tail.strip_prefix(':').and_then(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, tail) = rest.split_at(digits);
+        if !tail.is_empty() && !tail.starts_with([':', ',', ';', ')', ']', '}', ' ', '\t']) {
+            return None;
+        }
+        number.parse().ok()
+    });
+    Some(SourcePosition {
+        line: suffix[..digits].parse().ok()?,
+        column,
+    })
 }
 
-fn diagnostic_path(token: &str) -> (&str, Option<NonZeroUsize>) {
+fn diagnostic_path(token: &str) -> (&str, Option<SourcePosition>) {
     if let Some((path, line)) = build_location(token) {
         return (path, Some(line));
     }
@@ -124,22 +166,29 @@ fn diagnostic_path(token: &str) -> (&str, Option<NonZeroUsize>) {
         path = path.trim_end_matches('.');
     }
     let mut number = None;
+    let mut column = None;
     for _ in 0..2 {
         if let Some((base, line)) = path.rsplit_once(':')
             && !line.is_empty()
             && line.bytes().all(|b| b.is_ascii_digit())
         {
             // In path:line:column, the second suffix removed is the line.
+            column = number;
             number = line.parse().ok();
             path = base;
         }
     }
-    (path, number)
+    (path, number.map(|line| SourcePosition { line, column }))
 }
 
 /// Interpret one selected path for an editable draft. A selection can include spaces,
 /// but never combine separate lines or treat a URL as a filename.
 pub fn selected_file_location(text: &str) -> Option<(&str, Option<NonZeroUsize>)> {
+    let (path, position) = selected_file_position(text)?;
+    Some((path, position.map(|value| value.line)))
+}
+
+pub fn selected_file_position(text: &str) -> Option<(&str, Option<SourcePosition>)> {
     if text.len() > 4096 || text.chars().any(char::is_control) {
         return None;
     }
@@ -150,7 +199,10 @@ pub fn selected_file_location(text: &str) -> Option<(&str, Option<NonZeroUsize>)
         && let Some((path, after)) = rest.split_once('"')
         && after.starts_with(", line ")
     {
-        return Some((selected_filename(path)?, Some(traceback_line(after)?)));
+        return Some((
+            selected_filename(path)?,
+            Some(traceback_line(after)?.into()),
+        ));
     }
     let (candidate, number) = diagnostic_path(text);
     // Preserve filename punctuation when there is no numeric location suffix.
@@ -261,7 +313,7 @@ fn equivalent_links(left: &Hyperlink, right: &Hyperlink) -> bool {
 pub(crate) struct PathToken {
     pub token: Range<usize>,
     pub path: Range<usize>,
-    pub line: Option<NonZeroUsize>,
+    pub position: Option<SourcePosition>,
 }
 
 /// Keyboard labels and pointer targets must resolve the same filename and
@@ -272,19 +324,19 @@ pub(crate) fn path_tokens(text: &str) -> impl Iterator<Item = PathToken> + '_ {
     });
     TOKENS.captures_iter(text).filter_map(move |captures| {
         let token = captures.iter().skip(1).flatten().next()?;
-        let (path, line) = if captures.get(4).is_some() {
+        let (path, position) = if captures.get(4).is_some() {
             diagnostic_path(token.as_str())
         } else {
             // A quoted path is literal. Only accept a location after its closing quote.
             let after = &text[captures.get(0)?.end()..];
-            (token.as_str(), quoted_line(after))
+            (token.as_str(), quoted_position(after))
         };
         let path = path_token(path)?;
         let start = token.start() + token.as_str().find(path)?;
         Some(PathToken {
             token: token.range(),
             path: start..start + path.len(),
-            line,
+            position,
         })
     })
 }
@@ -297,7 +349,7 @@ fn line_targets(
     hints: &mut Vec<Hint>,
 ) {
     let mut urls: Vec<_> = text_urls(text).collect();
-    let mut add = |range: Range<usize>, target, diagnostic_line| {
+    let mut add = |range: Range<usize>, target, position| {
         let first = cells
             .partition_point(|c| c.start <= range.start)
             .saturating_sub(1);
@@ -308,7 +360,7 @@ fn line_targets(
         {
             hints.push(Hint {
                 target,
-                diagnostic_line,
+                position,
                 row: first.row,
                 col: first.col,
                 label: String::new(),
@@ -339,7 +391,12 @@ fn line_targets(
         }
     }
     let mut next_url = 0;
-    for PathToken { token, path, line } in path_tokens(text) {
+    for PathToken {
+        token,
+        path,
+        position,
+    } in path_tokens(text)
+    {
         while next_url < urls.len() && urls[next_url].0.end <= token.start {
             next_url += 1;
         }
@@ -347,7 +404,7 @@ fn line_targets(
             continue;
         }
         let target = Target::Path(text[path.clone()].to_owned());
-        add(path, target, line);
+        add(path, target, position);
     }
     if detect_urls {
         for (range, uri) in urls.drain(..) {
@@ -384,7 +441,7 @@ pub fn viewport_with_patterns(
                 {
                     hints.push(Hint {
                         target: Target::Url(uri),
-                        diagnostic_line: None,
+                        position: None,
                         row,
                         col,
                         label: String::new(),
@@ -527,6 +584,26 @@ mod tests {
     }
 
     #[test]
+    fn source_coordinates_agree_for_wrapped_hints_and_selected_diagnostics() {
+        for (text, expected) in [
+            ("src/foo.rs:42:8:", "42:8"),
+            ("src/foo.rs:42:0", "42"),
+            ("src/foo.rs:42:9999999999999999999999", "42"),
+            (r#""src/one two.rs":12:3"#, "12:3"),
+            ("src/Program.cs(37,2,37,18)", "37:2"),
+            (r#""build dir/App.cs"(5,9):"#, "5:9"),
+            ("File \"main.py\", line 12, in start", "12"),
+        ] {
+            let (path, position) = selected_file_position(text).unwrap();
+            let hints = viewport(&screen(text, 14, 8), true);
+            assert_eq!(hints.len(), 1, "{text}");
+            assert_eq!(hints[0].target.text(), path);
+            assert_eq!(hints[0].position, position, "{text}");
+            assert_eq!(position.unwrap().to_string(), expected);
+        }
+    }
+
+    #[test]
     fn build_and_traceback_locations_agree_across_wrapped_hints_and_selections() {
         for (text, path, line) in [
             (
@@ -547,7 +624,7 @@ mod tests {
             let hints = viewport(&screen(text, 14, 8), true);
             assert_eq!(hints.len(), 1, "{text}: {hints:?}");
             assert_eq!(hints[0].target.text(), path);
-            assert_eq!(hints[0].diagnostic_line, selected.1);
+            assert_eq!(hints[0].position.map(|p| p.line), selected.1);
         }
     }
 
@@ -578,7 +655,7 @@ mod tests {
         );
         let hints = viewport(&screen(literal, 12, 4), true);
         assert_eq!(hints[0].target.text(), "src/final.cs(7,9)");
-        assert_eq!(hints[0].diagnostic_line, None);
+        assert_eq!(hints[0].position, None);
     }
 
     #[test]
@@ -591,7 +668,7 @@ mod tests {
         let hints = viewport(&f, true);
         let actual: Vec<_> = hints
             .iter()
-            .map(|h| (h.target.text(), h.diagnostic_line.map(NonZeroUsize::get)))
+            .map(|h| (h.target.text(), h.position.map(|p| p.line.get())))
             .collect();
         assert_eq!(
             actual,

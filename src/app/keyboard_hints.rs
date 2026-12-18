@@ -198,7 +198,7 @@ impl Hints {
             }
             Some(target @ Target::Path(path)) => {
                 let actions = self.backend.reveal_instruction(target);
-                if let Some(line) = self.selected().and_then(|hint| hint.diagnostic_line)
+                if let Some(line) = self.selected().and_then(|hint| hint.position)
                     && matches!(self.backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
                     return format!("Enter copy{actions} at line {line} · Esc cancel   {path}");
@@ -393,7 +393,7 @@ impl TerminalApp {
                             } else {
                                 DocumentView::Log
                             };
-                            let kind = view.preview(&file, hint.diagnostic_line);
+                            let kind = view.preview(&file, hint.position);
                             (
                                 vk as u8 as char,
                                 FileAction::RevealPreview(pane, generation, dir, file, kind),

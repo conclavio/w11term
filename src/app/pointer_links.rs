@@ -1,7 +1,7 @@
 //! A path from an SSH grid only opens through that pane's SFTP session.
 use super::*;
-use std::num::NonZeroUsize;
 use w11term::{
+    hints::SourcePosition,
     interaction::{LinkSpans, PointerTarget, pointer_target},
     terminal::Snapshot,
 };
@@ -17,7 +17,7 @@ pub(super) enum Click {
         start: Point,
         directory: String,
         name: Option<String>,
-        line: Option<NonZeroUsize>,
+        position: Option<SourcePosition>,
     },
 }
 
@@ -30,13 +30,13 @@ impl Click {
                 generation,
                 directory,
                 name,
-                line,
+                position,
                 ..
             } => {
                 if !app.can_open_window_dialog() || app.tabs.active_id() != app.tab_for_pane(pane) {
                     return;
                 }
-                let request = match (name, line) {
+                let request = match (name, position) {
                     (Some(name), Some(number)) => {
                         let kind = file_drawer::DocumentView::File.preview(&name, Some(number));
                         FileAction::RevealPreview(pane, generation, directory, name, kind)
@@ -90,7 +90,11 @@ pub(super) fn target(
         && matches!(tab.source, Source::Ssh(_));
     match pointer_target(frame, point, detect, paths) {
         Some(PointerTarget::Url(link)) => Target::Url(link),
-        Some(PointerTarget::Path { path, line, spans }) => {
+        Some(PointerTarget::Path {
+            path,
+            position,
+            spans,
+        }) => {
             let Source::Ssh(ssh) = &tab.source else {
                 return Target::None;
             };
@@ -117,7 +121,7 @@ pub(super) fn target(
                 },
                 directory,
                 name,
-                line,
+                position,
             };
             Target::File(click, spans)
         }

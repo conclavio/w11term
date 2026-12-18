@@ -15,7 +15,9 @@ Select a regular file and choose **Preview text…** to read it over the pane’
 
 **Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `::443` to find the literal text `:443`. Clear the field to return to the original diagnostic, folder search match or full file.
 
-Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. This works for diagnostics, line jumps and search matches. The clipboard receives just the location.
+Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. A diagnostic opened with Ctrl+click or keyboard hints also keeps its reported column, as in `/srv/app/src/main.rs:42:8`. The preview highlights the line and displays the column. **Edit → Open in VS Code** passes both coordinates to the [editor](https://code.visualstudio.com/docs/configure/command-line) for the original text.
+
+A search match or line jump has its own line number. Clear **Find in preview** to restore the original diagnostic, including its column. Reopening a recent preview keeps the location you left selected.
 
 **Find recent SFTP file…** searches the last 32 successful text and image previews in the current SSH pane. Filter by filename or folder, then press **Enter** to read the current remote file and return to the last selected line when available. Closing Files keeps the recent list in memory. Reconnecting or closing the pane clears the history.
 

@@ -14,7 +14,7 @@ use local_find::PreviewFind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
-    Text(Option<std::num::NonZeroUsize>),
+    Text(Option<SourcePosition>),
     Image,
     Tail,
     Log(LogStart),
@@ -29,7 +29,7 @@ impl PreviewKind {
 
     fn source_line(self) -> Option<std::num::NonZeroUsize> {
         match self {
-            Self::Text(line) => line,
+            Self::Text(position) => position.map(|p| p.line),
             _ => None,
         }
     }
@@ -523,6 +523,19 @@ impl EntryPreview {
             .and_then(|hit| NonZeroUsize::new(hit.line))
     }
 
+    // A search result or manual line jump has its own coordinates. Even a
+    // match on the original line need not refer to the same character.
+    fn selected_position(&self) -> Option<SourcePosition> {
+        let line = self.selected_line()?;
+        if self.find.is_none()
+            && let PreviewKind::Text(Some(position)) = self.kind
+            && position.line == line
+        {
+            return Some(position);
+        }
+        Some(line.into())
+    }
+
     pub(super) fn log_capture_cancel(&self) -> TransferCancel {
         self.log
             .as_ref()
@@ -629,7 +642,9 @@ impl EntryPreview {
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
                             let hit = hits.lines[hits.selected];
-                            let title = if let Some(line) = self.current_line() {
+                            let title = if let Some(column) = self.selected_position().and_then(|p| p.column) {
+                                format!("Source line {} · Column {column}", hit.line)
+                            } else if let Some(line) = self.current_line() {
                                 format!("Source line {line}")
                             } else if hits.lines.len() == 1 {
                                 format!("Match on line {}", hit.line)
@@ -1104,7 +1119,7 @@ impl FileDrawer {
     pub(super) fn take_preview_for_edit(
         &mut self,
         serial: u64,
-    ) -> Option<(FileTarget, String, Option<NonZeroUsize>)> {
+    ) -> Option<(FileTarget, String, Option<SourcePosition>)> {
         let preview = self.preview.as_ref()?;
         if !self.open
             || preview.serial != serial
@@ -1115,12 +1130,12 @@ impl FileDrawer {
         }
         let target = preview.target.clone();
         let mut preview = self.take_preview()?;
-        let line = preview.selected_line();
+        let position = preview.selected_position();
         let Contents::Ready(text) = std::mem::replace(&mut preview.content, Contents::Loading)
         else {
             unreachable!()
         };
-        Some((target, text, line))
+        Some((target, text, position))
     }
     pub(super) fn begin_preview(
         &mut self,
@@ -2513,17 +2528,18 @@ impl FileDrawer {
 
     fn source_location(&self, serial: u64, line: usize) -> Option<String> {
         let preview = self.preview.as_ref()?;
+        let position = preview.selected_position()?;
         if !self.open
             || self.picking.is_some()
             || preview.serial != serial
             || !preview.searchable()
             || preview.full_text
-            || preview.selected_line()?.get() != line
+            || position.line.get() != line
         {
             return None;
         }
         let path = self.checked_target_path(&preview.target).ok()?;
-        Some(format!("{path}:{line}"))
+        Some(format!("{path}:{position}"))
     }
 
     pub(super) fn copy_source_location(&mut self, serial: u64, line: usize) {
@@ -2581,7 +2597,7 @@ impl FileDrawer {
         // match chosen during local search wins over the original diagnostic.
         let kind = match (&preview.kind, &preview.content) {
             (PreviewKind::Text(_), Contents::Ready(_)) => {
-                PreviewKind::Text(preview.selected_line())
+                PreviewKind::Text(preview.selected_position())
             }
             (PreviewKind::Image, Contents::Image(_)) => PreviewKind::Image,
             _ => return Some(preview),
@@ -2659,7 +2675,7 @@ mod tests {
 
         for (number, found) in [(3, true), (4, false)] {
             let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
-            let kind = PreviewKind::Text(std::num::NonZeroUsize::new(number));
+            let kind = PreviewKind::Text(NonZeroUsize::new(number).map(Into::into));
             let (serial, _) = files
                 .begin_preview(FileTarget::Listed(entry), kind)
                 .unwrap();
@@ -2672,7 +2688,10 @@ mod tests {
             assert_eq!(files.preview.as_ref().unwrap().full_text, found);
             let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
             assert_eq!(original, text);
-            assert_eq!(source_line, NonZeroUsize::new(number).filter(|_| found));
+            assert_eq!(
+                source_line,
+                NonZeroUsize::new(number).filter(|_| found).map(Into::into)
+            );
         }
     }
 
@@ -2710,7 +2729,7 @@ mod tests {
         let (serial, _) = files
             .begin_preview(
                 FileTarget::Listed(entry),
-                PreviewKind::Text(NonZeroUsize::new(2)),
+                PreviewKind::Text(NonZeroUsize::new(2).map(Into::into)),
             )
             .unwrap();
         let text = "\u{feff}Écho [a] :443\r\nunrelated\nécho [a] again\n";
@@ -2746,7 +2765,7 @@ mod tests {
         assert!(!files.preview.as_ref().unwrap().full_text);
         let (_, original, line) = files.take_preview_for_edit(serial).unwrap();
         assert_eq!(original, text);
-        assert_eq!(line, NonZeroUsize::new(3));
+        assert_eq!(line, NonZeroUsize::new(3).map(Into::into));
         assert_eq!(
             files.history.recent_preview(&path),
             Some(PreviewKind::Text(line))
@@ -2811,7 +2830,7 @@ mod tests {
         files.move_preview_match(serial, true);
         let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
         assert_eq!(original, text);
-        assert_eq!(source_line, NonZeroUsize::new(4));
+        assert_eq!(source_line, NonZeroUsize::new(4).map(Into::into));
     }
 
     #[test]

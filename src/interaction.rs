@@ -592,7 +592,7 @@ pub enum PointerTarget {
     Url(Link),
     Path {
         path: String,
-        line: Option<std::num::NonZeroUsize>,
+        position: Option<crate::hints::SourcePosition>,
         spans: LinkSpans,
     },
 }
@@ -760,7 +760,7 @@ pub fn pointer_target(
     if text_urls(&text).any(|(range, _)| overlaps(&range, &location.token)) {
         return None;
     }
-    let hit = if location.line.is_some() {
+    let hit = if location.position.is_some() {
         &location.token
     } else {
         &location.path
@@ -770,7 +770,7 @@ pub fn pointer_target(
     }
     Some(PointerTarget::Path {
         path: text[location.path.clone()].to_owned(),
-        line: location.line,
+        position: location.position,
         spans: spans(hit, true)?,
     })
 }
@@ -1063,13 +1063,16 @@ mod tests {
                 col: 3,
             },
         ] {
-            let Some(PointerTarget::Path { path, line, spans }) =
-                pointer_target(&frame, point, true, true)
+            let Some(PointerTarget::Path {
+                path,
+                position,
+                spans,
+            }) = pointer_target(&frame, point, true, true)
             else {
                 panic!("missing wrapped file location at {point:?}");
             };
             assert_eq!(path, "src/界.rs");
-            assert_eq!(line.unwrap().get(), 12);
+            assert_eq!(position.unwrap().to_string(), "12:3");
             assert!(spans.contains(&(row, 4..6)));
             assert!(spans.contains(&(row + 1, 3..4)));
             assert!(pointer_target(&frame, point, false, true).is_none());
@@ -1081,7 +1084,7 @@ mod tests {
             col: 17,
         };
         assert!(matches!(pointer_target(&frame, point, true, true),
-            Some(PointerTarget::Path {path, line: Some(n), ..}) if path == "src/task runner.py" && n.get() == 4));
+            Some(PointerTarget::Path {path, position: Some(n), ..}) if path == "src/task runner.py" && n.to_string() == "4"));
     }
 
     #[test]

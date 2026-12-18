@@ -74,7 +74,7 @@ In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **C
 
 ## Keyboard hints and links
 
-In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12. A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
+In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
 
 Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and SSH paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
 
