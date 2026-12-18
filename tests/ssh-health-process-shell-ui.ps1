@@ -12,6 +12,13 @@ $filesAction = 'Open working directory in Files'
 $executableAction = 'Show executable in Files'
 $target = Join-Path $fixture 'process-executable-target'
 
+function Set-ArgumentFilter([string]$Query) {
+    $box = Wait-Until 'argument filter' {
+        Find-Element 'Filter command arguments' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Test-ArgumentCopy([int]$Index, [string]$Action, [string]$Expected) {
     $argumentButton = "Copy argument $Index"
     $argumentScroll = @{scroll = $null}
@@ -86,6 +93,24 @@ try {
         (Find-Element 'Empty argument') -and !(Find-Element 'Copy argument 8' $button)
     }
     Test-ArgumentCopy 3 'Copy for shell' "''"
+    Set-ArgumentFilter 'cfg'
+    $null = Wait-Until 'fuzzy match across argument pages' {
+        (Find-Element 'Argument 11 actions' $button) -and !(Find-Element 'Copy argument 0' $button) -and
+        !(Find-Element 'Next arguments' $button)
+    }
+    Set-ArgumentFilter '#8'
+    $null = Wait-Until 'original index selected from the second page' {
+        (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 11 actions' $button)
+    }
+    Test-ArgumentCopy 8 'Copy value' 'it''s $literal'
+    Set-ArgumentFilter '#99'
+    $null = Wait-Until 'empty filtered list has no old copy actions' {
+        (Find-Element 'No matching arguments') -and !(Find-Element 'Copy argument 8' $button)
+    }
+    Set-ArgumentFilter ''
+    $null = Wait-Until 'clearing the argument filter restores page one' {
+        (Find-Element 'Page 1 of 2') -and (Find-Element 'Copy argument 0' $button)
+    }
     Click 'Next arguments'
     $null = Wait-Until 'later arguments retain indices and forbid unsafe copies' {
         (Find-Element 'Page 2 of 2') -and (Find-Element 'Copy argument 8' $button) -and

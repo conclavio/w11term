@@ -254,6 +254,8 @@ Choose a process’s name to see its parent PID, real UID, executable, working d
 
 **Command arguments** shows up to eight numbered values per page, starting with argument 0. The same list appears under a service’s **Main PID**. Open the copy menu on one row and choose **Copy value** for the literal text or **Copy for shell** to paste it as a single POSIX shell argument. The latter also preserves an empty argument as `''`. Neither choice sends input to the terminal. Check for secrets before sharing an argument.
 
+When there are more than eight arguments, **Filter command arguments** searches every captured page. Type `cfg` to match `--config`, `^--config !old` to exclude an old option, or `#11` to see argument 11. Filtering preserves the original order and indices. Clear the field to return to the first page. Searches use the current snapshot and stay local.
+
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
 
 For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page.

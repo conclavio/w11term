@@ -351,9 +351,11 @@ impl Panel {
                         .as_ref()
                         .is_some_and(process_inspection::Browser::has_filter)
                     || self.inventory.as_ref().map_or(
-                        self.processes
-                            .as_ref()
-                            .is_some_and(|browser| browser.inspection().is_none()),
+                        self.processes.as_ref().is_some_and(|browser| {
+                            browser
+                                .inspection()
+                                .is_none_or(|view| view.has_search_field())
+                        }),
                         |browser| browser.has_search_field(app),
                     )))
     }

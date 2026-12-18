@@ -103,7 +103,11 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 .\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
 ```
 
+Add `-InspectOnly` to test command arguments and **Back** with a temporary Python worker. The test checks argument boundaries, filters across pages, selects `/etc/services` in Files and returns to the same filter. It also opens the worker’s working directory. Use a host where both locations are visible over SFTP.
+
 Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.
+
+Both modes skip clipboard checks by default. To include them, build with `--features ui-smoke` and set `W11TERM_TEST_COPY_FILE` to a fresh disposable file path for that run. Only that feature redirects clipboard writes. The Files check also requires `/usr/bin/bash` and `/usr/bin/gzip` to be regular files that can be marked together.
 
 Add `-LogPath /etc/services` to `-FilesOnly` to exercise the log preview on a host with that file. Any readable, non-sensitive text file with at least 70 lines works. The check jumps to lines 2 and 70, retraces both with the mouse buttons and returns to Files.
 

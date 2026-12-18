@@ -119,6 +119,10 @@ impl Inspection {
         self.target.source
     }
 
+    pub(in crate::app::health) fn has_search_field(&self) -> bool {
+        matches!(&self.state, State::Ready(details) if super::super::process_arguments::has_filter(details))
+    }
+
     pub(in crate::app::health) fn loading(&self) -> bool {
         matches!(self.state, State::Loading { .. })
     }

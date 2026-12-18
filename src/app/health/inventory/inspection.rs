@@ -280,7 +280,8 @@ impl Inspection {
     }
 
     pub fn has_search_field(&self, app: &TerminalApp) -> bool {
-        matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
+        matches!(&self.view, Section::Process(process) if matches!(&process.result, Some(Ok(details)) if super::super::process_arguments::has_filter(details)))
+            || matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
             || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerFilesystemChanges(_))

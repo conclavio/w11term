@@ -3,15 +3,16 @@
 use super::*;
 use w11term::ssh::health::ProcessDetails;
 
+mod filter;
 mod path;
 
 const PAGE: usize = 8;
 const PLAIN: &str = "Copy value";
 const SHELL: &str = "Copy for shell";
 
-#[derive(Clone, Copy)]
 pub enum Edit {
     Page(usize),
+    Filter(String),
     Copy(usize, Format),
     Reveal(usize),
 }
@@ -24,6 +25,7 @@ pub enum Format {
 
 pub(super) struct Listing {
     owner: std::sync::Weak<()>,
+    filter: filter::Filter,
     page: usize,
     status: Option<String>,
 }
@@ -49,8 +51,11 @@ fn copy_value(raw: &[u8], format: Format) -> Option<String> {
     }
 }
 
-fn page_for(index: usize, count: usize) -> Option<usize> {
-    (index < count).then_some(index / PAGE)
+pub(super) fn has_filter(details: &ProcessDetails) -> bool {
+    details
+        .arguments
+        .as_ref()
+        .is_some_and(|args| args.len() > PAGE)
 }
 
 impl TerminalApp {
@@ -72,13 +77,20 @@ impl TerminalApp {
         let Some(args) = details.arguments.as_deref() else {
             return;
         };
-        let mut page = panel.argument_listing(owner).map_or(0, |view| view.page);
+        let listing = panel.argument_listing(owner);
+        let mut filter = listing.map(|view| view.filter.clone()).unwrap_or_default();
+        let mut page = listing.map_or(0, |view| view.page);
         let status = match edit {
-            Edit::Page(next) if next < args.len().div_ceil(PAGE) => {
+            Edit::Filter(query) if has_filter(details) && query != filter.text => {
+                filter = filter::Filter::new(query, args);
+                page = 0;
+                None
+            }
+            Edit::Page(next) if next < filter.count(args.len()).div_ceil(PAGE) => {
                 page = next;
                 None
             }
-            Edit::Reveal(index) if page_for(index, args.len()) == Some(page) => {
+            Edit::Reveal(index) if filter.page_for(index, args.len()) == Some(page) => {
                 let Some(source) = panel
                     .process_inspection_source()
                     .filter(|source| self.can_reveal_health_path(*source))
@@ -100,7 +112,7 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Edit::Copy(index, format) if page_for(index, args.len()) == Some(page) => {
+            Edit::Copy(index, format) if filter.page_for(index, args.len()) == Some(page) => {
                 let Some(value) = copy_value(&args[index], format) else {
                     return;
                 };
@@ -116,6 +128,7 @@ impl TerminalApp {
         };
         self.health.arguments = Some(Listing {
             owner: Arc::downgrade(owner),
+            filter,
             page,
             status,
         });
@@ -129,12 +142,17 @@ pub(super) fn rows(
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
     let args = details.arguments.as_deref().unwrap_or_default();
-    let count = args.len();
+    let total = args.len();
     let listing = app.health.argument_listing(owner);
+    let empty = filter::Filter::default();
+    let filter = listing.map_or(&empty, |l| &l.filter);
+    let count = filter.count(total);
     let page = listing.map_or(0, |view| view.page);
     let first = page * PAGE;
     let end = (first + PAGE).min(count);
-    let title = if details.arguments.is_none() {
+    let title = if count < total {
+        format!("Command arguments · {count} of {total}")
+    } else if details.arguments.is_none() {
         "Command arguments · Unavailable".to_owned()
     } else if details.arguments_truncated {
         format!("Command arguments · {count} complete")
@@ -142,6 +160,26 @@ pub(super) fn rows(
         format!("Command arguments · {count}")
     };
     let mut body = vec![KeyedView::new("argv-header", caption(&title))];
+    if has_filter(details) {
+        let visit = owner.clone();
+        body.push(KeyedView::new(
+            "argv-filter",
+            TextBox::new()
+                .automation_name("Filter command arguments")
+                .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                .placeholder_text("Fuzzy filter or #index")
+                .text(&filter.text)
+                .on_text_changed(ctx.callback(move |query| {
+                    Message::Health(Action::ProcessArguments(visit.clone(), Edit::Filter(query)))
+                })),
+        ));
+        if count == 0 {
+            body.push(KeyedView::new(
+                "argv-empty",
+                caption("No matching arguments"),
+            ));
+        }
+    }
     if count > PAGE {
         let change = |label, glyph, enabled, next| {
             let owner = owner.clone();
@@ -175,7 +213,9 @@ pub(super) fn rows(
     if let Some(text) = listing.and_then(|state| state.status.as_deref()) {
         body.push(KeyedView::new("argv-status", caption(text)));
     }
-    for (index, raw) in args.iter().enumerate().take(end).skip(first) {
+    for offset in first..end {
+        let index = filter.at(offset);
+        let raw = &args[index];
         let reveal = path::destination(raw, details.files_directory()).map(|_| {
             app.health
                 .process_inspection_source()
@@ -350,14 +390,16 @@ mod tests {
         let panel = Panel {
             arguments: Some(Listing {
                 owner: Arc::downgrade(&owner),
+                filter: filter::Filter::default(),
                 page: 1,
                 status: Some("Copied".into()),
             }),
             ..Default::default()
         };
-        assert_eq!(page_for(PAGE, PAGE + 1), Some(1));
-        assert_eq!(page_for(PAGE + 1, PAGE + 1), None);
-        assert_eq!(page_for(0, 0), None);
+        let filter = filter::Filter::default();
+        assert_eq!(filter.page_for(PAGE, PAGE + 1), Some(1));
+        assert_eq!(filter.page_for(PAGE + 1, PAGE + 1), None);
+        assert_eq!(filter.page_for(0, 0), None);
         assert_eq!(panel.argument_listing(&owner).unwrap().page, 1);
         assert!(panel.argument_listing(&Arc::new(())).is_none());
     }

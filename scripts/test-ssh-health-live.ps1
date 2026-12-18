@@ -90,7 +90,7 @@ function Start-MemoryWorker {
     ) -join ';'
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
-    $examples = if ($InspectOnly) { " 'two words' '' /etc/services" } else { '' }
+    $examples = if ($InspectOnly) { " 'two words' '' /etc/services --demo=one --demo=two" } else { '' }
     $start.Arguments = '-F none -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes ' +
         '-o ConnectTimeout=10 -i "' + $key + '" -p ' + $Port + ' -l ' + $User + ' ' + $Server +
         ' "timeout 180 python3 -u -c ''' + $python + '''' + $examples + '"'
@@ -354,6 +354,18 @@ function Test-LiveArguments {
             }
         }
     }
+    $argEdit = [System.Windows.Automation.ControlType]::Edit
+    $pattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $query = Wait-Until 'argument filter on a real process' { Find-Element 'Filter command arguments' $argEdit }
+    $query.GetCurrentPattern($pattern).SetValue('^--demo')
+    $null = Wait-Until 'the filter spans pages without renumbering arguments' {
+        (Find-Element '--demo=one') -and (Find-Element '--demo=two') -and
+        (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 6 actions' $button)
+    }
+    (Find-Element 'Filter command arguments' $argEdit).GetCurrentPattern($pattern).SetValue('#6')
+    $null = Wait-Until 'one path by its original argument index' {
+        (Find-Element 'Argument 6 actions' $button) -and !(Find-Element 'Copy argument 8' $button)
+    }
     $pathScroll = @{scroll = $null}
     $pathReveal = { Move-NativeControlIntoView (Find-Element 'Argument 6 actions' $button) $pathScroll -HalfPage }
     Invoke-Button (Get-NativeMenuAction 'Argument 6 actions' 'Show path in SSH Files' -Reveal $pathReveal -VisibleItem)
@@ -365,6 +377,12 @@ function Test-LiveArguments {
     $null = Wait-Until 'Back from an argument restores the inspected worker' {
         (Find-Element 'Argument 6 actions' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")
     } 25
+    $query = Find-Element 'Filter command arguments' $argEdit
+    if ($query.GetCurrentPattern($pattern).Current.Value -cne '#6') { throw 'Back lost the local argument filter' }
+    $query.GetCurrentPattern($pattern).SetValue('')
+    $null = Wait-Until 'clearing the filter restores the first argument page' {
+        (Find-Element 'two words') -and (Find-Element 'Empty argument')
+    }
     Invoke-HealthButton 'Open working directory in Files'
     $null = Wait-Until 'SFTP lists the worker directory' {
         (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button)
