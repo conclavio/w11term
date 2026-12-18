@@ -645,6 +645,14 @@ impl Panel {
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
                 self.open_processes(Some(process_list::Order::MajorFaults));
             }
+            Action::WatchEarlier(visit, query, enabled) => {
+                if self.connection.is_some()
+                    && !self.sampling.paused()
+                    && let Some(browser) = self.process_browser(&visit)
+                {
+                    browser.watch_earlier(&query, enabled);
+                }
+            }
             Action::WatchMatch(visit, query, enabled) => {
                 if self.connection.is_some()
                     && !self.sampling.paused()

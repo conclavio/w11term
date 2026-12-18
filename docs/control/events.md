@@ -271,7 +271,7 @@ The event omits application names, titles and messages.
 The bell in **Find** records one `pane-match` event with `{"connection":1}`
 when a completed line matches. The event omits the query and terminal text.
 
-**Pause on next process match** in [SSH Health](../guide/processes.md#find-linux-processes) records one `ssh-process-match` event when the list pauses. The data contains only the SSH connection generation and the number of matching processes, for example `{"connection":1,"count":2}`. Parent rows shown for context are excluded. A manual pause, viewing a retained result or resuming does not emit another event.
+**Pause on next process match** and **Pause on next earlier process match** in [SSH Health](../guide/processes.md#find-linux-processes) record one `ssh-process-match` event when the list pauses. The data contains only the SSH connection generation and the number of matching processes, for example `{"connection":1,"count":2}`. The count covers the watched list only. Parent rows shown for context are excluded. A manual pause, viewing a retained result or resuming does not emit another event.
 
 ```powershell
 w11term-cli --pid 12345 events --pane 3 --kind ssh-process-match --since 0 --timeout 30

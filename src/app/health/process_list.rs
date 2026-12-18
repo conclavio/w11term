@@ -55,6 +55,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
+    WatchEarlier(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
     Earlier(Arc<()>, departed::Edit),
     ReviewPage(Arc<()>, Arc<()>, usize, Option<(TabId, u64)>),
@@ -580,6 +581,9 @@ impl Browser {
             Action::Earlier(visit, edit)
                 if self.metrics.identities && Arc::ptr_eq(&visit, &self.visit) =>
             {
+                if self.memory.departed.changes_watch(&edit) {
+                    self.watch.clear_earlier();
+                }
                 self.memory.departed.edit(edit);
                 return;
             }
@@ -644,6 +648,7 @@ impl Browser {
     }
 
     fn cancel_change_watch(&mut self) {
+        self.watch.clear_earlier();
         if ProcessFilter::parse(&self.query)
             .is_ok_and(|filter| filter.includes_rss_change() || filter.includes_identity())
         {
@@ -768,6 +773,9 @@ impl Browser {
             age: matches!(self.order, Order::Newest | Order::Oldest)
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
         };
+        if !self.metrics.identities {
+            self.watch.clear_earlier();
+        }
         self.memory.measure(&self.rows, self.metrics);
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
@@ -930,7 +938,12 @@ impl Browser {
             ));
         }
         if self.metrics.identities {
-            body.extend(self.memory.departed.view(&self.visit, ctx));
+            let watch = if paused {
+                None
+            } else {
+                self.earlier_button(ctx)
+            };
+            body.extend(self.memory.departed.view(&self.visit, watch, ctx));
         }
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));

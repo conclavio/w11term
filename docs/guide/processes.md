@@ -54,6 +54,10 @@ Choose **Process changes** to rank reused PIDs first, followed by newly listed a
 
 Expand **No longer listed** to see the earlier names, PIDs and resident memory in descending order of earlier memory use. These rows have no live process actions. **PID reused** means another process now occupies that PID. **Absent** means the later scan did not see it. A partial later scan shows only confirmed replacements. The earlier list has its own name or exact PID filter. **Copy earlier processes** copies all its filtered pages, separate from the current table.
 
+To catch a process leaving the list, pin a sample that includes it. Expand **No longer listed**, enter its PID or name and choose **Pause on next earlier process match** while sampling is live. The next comparison showing a match pauses Health, even if a matching row was already absent. A partial scan can trigger only on confirmed PID reuse. With no pin, only consecutive comparable readings count.
+
+You can arm one process filter at a time. Changing either filter, collapsing the earlier list, changing the baseline or leaving the comparison cancels a pending earlier watch. It uses the same alert and event as a live process match.
+
 To catch new children of a supervisor, enter `ppid:42 change:new` and choose **Pause on next process match**. A partial baseline can confirm an earlier PID it saw. A PID missing from that partial scan stays **Unknown** and cannot trigger a change filter. A newly listed process might have become visible between scans. PID reuse alone does not establish a service restart.
 
 To look for a recent restart, choose **Newest first** and type a name such as `worker age:<5m`. **Oldest first** puts long-running processes first. Tree view orders siblings within each branch. Ages update with each sample and use the host’s [uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) and [process start time](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html). If a process starts during a scan, its age may be unavailable until the next sample.

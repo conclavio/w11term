@@ -157,17 +157,27 @@ function Test-LiveMemory {
     $null = Wait-Until 'the process pin to clear' { Find-Element 'Pin current process baseline' $button }
     Invoke-HealthButton 'Pin current process baseline'
     $null = Wait-Until 'the second baseline to include the child' { Find-Element 'Clear process baseline' $button }
-    $child.StandardInput.WriteLine('retire')
-    if ((Read-WorkerLine) -ne '0') { throw 'The child worker did not exit cleanly.' }
     Invoke-HealthButton 'Refresh processes'
     Set-NativeExpansion 'No longer listed' $true
-    $null = Wait-Until 'filtering previous rows to the retired child' {
+    $null = Wait-Until 'filtering previous rows to the running child' {
         $field = Find-Element 'Filter earlier processes' ([System.Windows.Automation.ControlType]::Edit)
         if (!$field) { return }
         $edit = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         if ($edit.Current.Value -cne $helper) { $edit.SetValue($helper); return }
         $true
     } 25
+    $null = Wait-Until 'the running child is still present' { Find-Element 'No earlier processes match' }
+    Invoke-HealthButton 'Resume SSH Health sampling'
+    Invoke-HealthButton 'Pause on next earlier process match'
+    $null = Wait-Until 'the earlier process watch is armed' {
+        Find-Element 'Cancel earlier process watch' $button
+    }
+    $child.StandardInput.WriteLine('retire')
+    if ((Read-WorkerLine) -ne '0') { throw 'The child worker did not exit cleanly.' }
+    $null = Wait-Until 'the child leaving the list pauses SSH Health' {
+        (Find-Element 'Paused on 1 earlier process') -and
+            (Find-Element 'Resume SSH Health sampling' $button)
+    } 35
     Wait-ProcessLabel 'the retired Python process in the baseline only' "^Earlier PID $helper .*python"
     if (Find-Element "Inspect PID $helper" $button) { throw 'The retired PID exposed a live action' }
     Set-NativeExpansion 'No longer listed' $false
@@ -203,7 +213,7 @@ function Test-LiveMemory {
     } 35
     Wait-ProcessLabel 'both measured zero rates for the worker' "^Storage I/O for PID $worker .*Read 0 B/s .*Write 0 B/s$"
     $events = @((Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')).journal.events)
-    if ($events.Count -ne 3 -or ($events | Where-Object {
+    if ($events.Count -ne 4 -or ($events | Where-Object {
         $_.kind -cne 'ssh-process-match' -or $_.data.count -ne 1 -or $_.data.connection -ne $generation
     })) { throw 'Expected one match event per armed watch on this login' }
     Invoke-HealthButton ('Review process page with OpenRouter' + [char]0x2026)
@@ -251,7 +261,7 @@ function Test-LiveMemory {
     Invoke-HealthButton 'Inspect process for [row:1]'
     Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
     if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
-    Write-Output 'Verified process age, pinned RSS and identity changes, the second thread, measured idle storage, three one-shot match events, review navigation and inspection before and after the Linux worker exited.'
+    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

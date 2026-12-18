@@ -105,6 +105,28 @@ impl List {
         self.matches.len().div_ceil(PAGE_SIZE).max(1)
     }
 
+    pub(super) fn watch_query(&self) -> Option<&str> {
+        (self.expanded && self.ready() && !self.query.trim().is_empty())
+            .then_some(self.query.as_str())
+    }
+
+    pub(super) fn changes_watch(&self, edit: &Edit) -> bool {
+        match edit {
+            Edit::Expand(false) => true,
+            Edit::Filter(query) => self.query != *query,
+            _ => false,
+        }
+    }
+
+    pub(super) fn hold_matches(&mut self) -> Option<usize> {
+        self.watch_query()?;
+        if self.matches.is_empty() {
+            return None;
+        }
+        self.page = 0;
+        Some(self.matches.len())
+    }
+
     pub(super) fn edit(&mut self, edit: Edit) {
         if !self.ready() {
             return;
@@ -162,6 +184,7 @@ impl List {
     pub(super) fn view(
         &self,
         visit: &Arc<()>,
+        watch: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let entries = self.entries.as_ref()?;
@@ -171,7 +194,7 @@ impl List {
             format!("{TITLE} · {}", entries.len())
         };
         let content = if self.expanded {
-            self.rows(entries, visit, ctx)
+            self.rows(entries, visit, watch, ctx)
         } else {
             View::empty()
         };
@@ -192,7 +215,13 @@ impl List {
         ))
     }
 
-    fn rows(&self, entries: &[Entry], visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    fn rows(
+        &self,
+        entries: &[Entry],
+        visit: &Arc<()>,
+        watch: Option<View>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let filter = visit.clone();
         let copy = visit.clone();
         let revision = self.revision.clone();
@@ -208,7 +237,7 @@ impl List {
             KeyedView::new(
                 "search",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(5.)
                     .children((
                         TextBox::new()
@@ -219,8 +248,9 @@ impl List {
                             .on_text_changed(ctx.callback(move |query| {
                                 message(Action::Earlier(filter.clone(), Edit::Filter(query)))
                             })),
+                        watch.unwrap_or_else(View::empty),
                         title_tools::button("Copy earlier processes")
-                            .grid_column(1)
+                            .grid_column(2)
                             .width(32.)
                             .height(32.)
                             .is_enabled(!self.matches.is_empty())
@@ -335,6 +365,71 @@ mod tests {
         assert_eq!(replaced(ProcessBaseline::Continuing(0)), None);
         assert_eq!(replaced(ProcessBaseline::Reused), Some(true));
         assert_eq!(replaced(ProcessBaseline::NewlyListed), Some(false));
+    }
+
+    fn watching() -> Browser {
+        let mut browser = Browser::default();
+        browser.filter("pid:42 change:same".into());
+        let list = &mut browser.memory.departed;
+        list.entries = Some(Vec::new());
+        list.edit(Edit::Expand(true));
+        list.edit(Edit::Filter("worker".into()));
+        browser.watch_earlier("worker", true);
+        browser
+    }
+
+    #[test]
+    fn missing_watch_needs_a_comparison_and_ignores_the_live_filter() {
+        let mut browser = watching();
+        assert!(!browser.can_watch());
+        browser.watch_match("pid:42 change:same", true);
+        assert_eq!(browser.hold_match(), None);
+        browser.memory.departed.clear_sample();
+        assert_eq!(browser.hold_match(), None);
+        let list = &mut browser.memory.departed;
+        list.entries = Some(
+            (1..=12)
+                .map(|pid| Entry {
+                    pid,
+                    name: "Worker".into(),
+                    bytes: 1024,
+                    reused: pid == 1,
+                })
+                .collect(),
+        );
+        list.apply_filter();
+        list.page = 1;
+        assert!(browser.matches.is_empty());
+        assert_eq!(browser.hold_match(), Some(12));
+        assert_eq!(browser.memory.departed.page, 0);
+        assert_eq!(browser.hold_match(), None);
+        assert_eq!(
+            browser.watch.note().as_deref(),
+            Some("Paused on 12 earlier processes")
+        );
+        browser.release_match();
+        assert!(browser.watch.note().is_none());
+    }
+
+    #[test]
+    fn an_earlier_watch_belongs_to_one_filter_and_baseline_only() {
+        for edit in [Edit::Expand(false), Edit::Filter("other".into())] {
+            let mut browser = watching();
+            let visit = browser.visit.clone();
+            browser.edit(Action::Earlier(visit, edit), &mut Preferences::default());
+            assert!(browser.watch.note().is_none());
+            browser.watch_earlier("worker", true);
+            assert!(browser.watch.note().is_none());
+        }
+        let mut browser = watching();
+        browser.cancel_change_watch();
+        assert!(browser.watch.note().is_none());
+        browser.watch_earlier("worker", true);
+        browser.watch_earlier("worker", false);
+        assert!(browser.watch.note().is_none());
+        browser.watch_earlier("worker", true);
+        browser.cancel_wait();
+        assert!(browser.watch.note().is_none());
     }
 
     #[test]

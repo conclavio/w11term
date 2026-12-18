@@ -6,14 +6,29 @@ pub(super) enum Watch {
     #[default]
     Off,
     Waiting,
+    WaitingEarlier,
     Held(usize),
+    HeldEarlier(usize),
 }
 
 impl Watch {
+    pub(super) fn clear_earlier(&mut self) {
+        if matches!(self, Self::WaitingEarlier | Self::HeldEarlier(_)) {
+            *self = Self::Off;
+        }
+    }
+
+    fn held(&self) -> bool {
+        matches!(self, Self::Held(_) | Self::HeldEarlier(_))
+    }
+
     pub(super) fn note(&self) -> Option<String> {
         Some(match self {
             Self::Off => return None,
             Self::Waiting => "Waiting for a process match…".into(),
+            Self::WaitingEarlier => "Waiting for a process to leave the list…".into(),
+            Self::HeldEarlier(1) => "Paused on 1 earlier process".into(),
+            Self::HeldEarlier(n) => format!("Paused on {n} earlier processes"),
             Self::Held(1) => "Paused on 1 matching process".into(),
             Self::Held(n) => format!("Paused on {n} matching processes"),
         })
@@ -28,7 +43,7 @@ impl Panel {
         if !self.sampling.paused()
             || self.inventory.is_some()
             || self.saved.is_some()
-            || !(matches!(list.watch, Watch::Held(_)) || list.review.upgrade().is_some())
+            || !(list.watch.held() || list.review.upgrade().is_some())
             || list.inspection.is_some()
             || !list.inspection_path.is_empty()
             || list.triage_return.is_some()
@@ -46,7 +61,9 @@ impl Panel {
 impl Browser {
     pub(super) fn can_watch(&self) -> bool {
         let query = self.query.trim();
-        !query.is_empty() && ProcessFilter::parse(query).is_ok()
+        !matches!(self.watch, Watch::WaitingEarlier)
+            && !query.is_empty()
+            && ProcessFilter::parse(query).is_ok()
     }
 
     pub(in crate::app::health) fn watch_match(&mut self, query: &str, enabled: bool) {
@@ -55,18 +72,65 @@ impl Browser {
         }
     }
 
+    pub(in crate::app::health) fn watch_earlier(&mut self, query: &str, enabled: bool) {
+        if self.metrics.identities
+            && self.memory.departed.watch_query() == Some(query)
+            && matches!(self.watch, Watch::Off | Watch::WaitingEarlier)
+        {
+            self.watch = if enabled {
+                Watch::WaitingEarlier
+            } else {
+                Watch::Off
+            };
+        }
+    }
+
+    pub(super) fn earlier_button(&self, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        let query = self.memory.departed.watch_query()?.to_owned();
+        let (label, glyph, tip, enable) = match self.watch {
+            Watch::Off => (
+                "Pause on next earlier process match",
+                "\u{e769}",
+                "Pause when a new sample shows a matching earlier process absent or replaced",
+                true,
+            ),
+            Watch::WaitingEarlier => (
+                "Cancel earlier process watch",
+                "\u{e711}",
+                "Cancel waiting and keep sampling",
+                false,
+            ),
+            _ => return None,
+        };
+        let visit = self.visit.clone();
+        Some(
+            title_tools::button(label)
+                .grid_column(1)
+                .width(32.)
+                .height(32.)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::WatchEarlier(visit.clone(), query.clone(), enable))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(tip)),
+                ),
+        )
+    }
+
     pub(in crate::app::health) fn clear_watch(&mut self) {
         self.watch = Watch::Off;
     }
 
     pub(super) fn cancel_wait(&mut self) {
-        if matches!(self.watch, Watch::Waiting) {
+        if matches!(self.watch, Watch::Waiting | Watch::WaitingEarlier) {
             self.clear_watch();
         }
     }
 
     pub(in crate::app::health) fn release_match(&mut self) {
-        if matches!(self.watch, Watch::Held(_)) {
+        if self.watch.held() {
             self.clear_watch();
         }
     }
@@ -74,11 +138,15 @@ impl Browser {
     // Called only after accepting a sample, never on a sort or filter edit.
     // A partial scan can establish a match. Missing metrics cannot.
     pub(in crate::app::health) fn hold_match(&mut self) -> Option<usize> {
-        if !matches!(self.watch, Watch::Waiting)
-            || self.status.is_some()
-            || self.inspection.is_some()
-            || self.matches.is_empty()
-        {
+        if self.status.is_some() || self.inspection.is_some() {
+            return None;
+        }
+        if matches!(self.watch, Watch::WaitingEarlier) {
+            let count = self.memory.departed.hold_matches()?;
+            self.watch = Watch::HeldEarlier(count);
+            return Some(count);
+        }
+        if !matches!(self.watch, Watch::Waiting) || self.matches.is_empty() {
             return None;
         }
         self.page = 0;
