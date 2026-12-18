@@ -39,7 +39,11 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 ## Read replies and review shell commands
 
-While a reply streams, the text fills the available tab and follows the newest line. Choose **Pause scrolling** to read earlier lines or select text while the provider continues responding. **Resume scrolling** reveals any buffered text and jumps to the latest line. The completed response appears as Markdown. **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
+While a reply streams, the text fills the available tab and follows the newest line. Choose **Pause scrolling** to read earlier lines or select text while the provider continues responding. **Resume scrolling** reveals any buffered text and jumps to the latest line.
+
+If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
+
+**Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
 

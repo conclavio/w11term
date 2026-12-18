@@ -669,6 +669,7 @@ pub(super) struct PageState {
     recent_panel: Option<Box<recent::Panel>>,
     show_settings: bool,
     pending: Option<Pending>,
+    paused_reply: Option<(Arc<()>, streaming::Preview)>,
     status: Option<String>,
 }
 
@@ -1955,12 +1956,7 @@ impl TerminalApp {
                 }
             }
             Action::ScrollPreview(_, ticket, follow) => {
-                if let Some(pending) = &mut page.pending
-                    && Arc::ptr_eq(&ticket, &pending.ticket)
-                    && let Some(preview) = &mut pending.preview
-                {
-                    preview.follow(follow);
-                }
+                page.scroll_preview(&ticket, follow);
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
@@ -2177,6 +2173,7 @@ impl PageState {
     }
 
     fn dismiss_analysis_panels(&mut self) {
+        self.paused_reply = None;
         self.scratchpad.dismiss();
         // Saved analyses can open over an existing draft without switch_away.
         // Retire the importer's credentials and callbacks before a library read.
@@ -2194,6 +2191,7 @@ impl PageState {
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && self.paused_reply.is_none()
             && !self.scratchpad.busy()
             && self.terminal_output.is_none()
             && self.find.is_none()
@@ -2421,6 +2419,7 @@ impl PageState {
     }
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
+        self.paused_reply = None;
         let ticket = Arc::new(());
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
@@ -2434,13 +2433,12 @@ impl PageState {
     }
 
     fn finish(&mut self, ticket: Arc<()>, result: Result<Outcome, String>) {
-        if self
+        let Some(pending) = self
             .pending
             .take_if(|pending| Arc::ptr_eq(&ticket, &pending.ticket))
-            .is_none()
-        {
+        else {
             return;
-        }
+        };
         self.status = None;
         if result.is_err()
             && let Some(panel) = &mut self.terminal_output
@@ -2561,6 +2559,12 @@ impl PageState {
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                // Commit the actual reply immediately. Only the reader stays
+                // on the paused preview, without a worker or timer attached.
+                self.paused_reply = pending
+                    .preview
+                    .and_then(|preview| preview.finish(reply.truncated))
+                    .map(|preview| (ticket, preview));
                 if unrecorded {
                     self.status = Some(
                         "Reply received. Its usage could not be added to local totals.".into(),
@@ -2773,7 +2777,7 @@ impl PageState {
                 };
                 let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
-                // Replace a single pending update, even when the UI is busy. The
+                // Batch new text for a single UI update per timer tick. The
                 // final result travels independently through the normal worker.
                 let latest = Arc::new(std::sync::Mutex::new(streaming::Updates::default()));
                 let reader = latest.clone();
@@ -3850,6 +3854,9 @@ impl PageState {
             && let Some(preview) = &pending.preview
         {
             return preview.view(self, id, &pending.ticket, ctx);
+        }
+        if let Some((ticket, preview)) = &self.paused_reply {
+            return preview.view(self, id, ticket, ctx);
         }
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);

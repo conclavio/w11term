@@ -115,7 +115,11 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
     .unwrap();
     let path = dir.to_owned();
     let server = std::thread::spawn(move || {
-        for (gate, preview) in [("cancelled", "Discard this"), ("received", "## New answer")] {
+        let long = format!(
+            "## New answer\n\n{}\n## Next steps",
+            "An early observation.\n".repeat(100)
+        );
+        for (gate, preview) in [("cancelled", "Discard this"), ("received", long.as_str())] {
             let (mut client, _) = listener.accept().unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -193,7 +197,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 assert!(!request.to_string().contains("Complete text"));
             } else {
                 assert_eq!(messages.len(), 2 * index);
-                assert_eq!(messages[2]["content"], "## New answer\n\nComplete text");
+                assert_eq!(messages[2]["content"], format!("{long}\n\nComplete text"));
                 assert_eq!(
                     messages.last().unwrap()["content"],
                     format!("check {index}")

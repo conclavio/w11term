@@ -311,10 +311,31 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
-    $null = Wait-Until 'only the second request is visible' {
-        (Find-Element '## New answer') -and !(Find-Element 'Discard this')
+    $prefix = "## New answer`n`n" + ("An early observation.`n" * 100) + "`n## Next steps"
+    $scroll = Wait-Until 'only the second request is visible and scrollable' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }
+        $viewer = Get-StreamControl 'openrouter-stream-viewport'
+        $pattern = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if ($pattern.Current.VerticallyScrollable) { $pattern }
+    }
+    Click 'Pause scrolling'
+    $null = Wait-Until 'the second reply is paused' { Find-Element 'Resume scrolling' $button }
+    $scroll.SetScrollPercent(-1, 35)
+    $position = Wait-Until 'reading in the middle of the reply' {
+        $at = $scroll.Current.VerticalScrollPercent
+        if ($at -ge 32 -and $at -le 38) { $at }
     }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
+    $null = Wait-Until 'the completed reply waits for the reader' {
+        (Find-Element 'Show formatted reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+    }
+    if ([Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -gt 1 -or
+        (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -cne $prefix -or
+        (Find-Element 'Copy response' $button)) {
+        throw 'Finishing the reply changed the paused text, position or controls'
+    }
+    Click 'Show formatted reply'
     $null = Wait-Until 'preview becomes Markdown with final usage' {
         $separator = [char]0xb7
         if (!(Find-Element "Tokens 60 input $separator 18 output $separator 78 total") -or !(Find-Element 'Copy response' $button)) { return $false }
@@ -328,7 +349,7 @@ try {
     }
     $sep = [char]0xb7
     $label = "Context with original input $sep 1 of 12 prior replies $sep"
-    $bytes = [Text.Encoding]::UTF8.GetByteCount("show the uptime## New answer`n`nComplete text")
+    $bytes = [Text.Encoding]::UTF8.GetByteCount("show the uptime$prefix`n`nComplete text")
     $null = Wait-Until 'discarded preview is excluded from context' {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
