@@ -1,4 +1,4 @@
-//! RSS differences for a single visit to the live process list.
+//! Process identities and RSS differences for a single visit to the live list.
 use super::*;
 use w11term::diagnostic_text::signed_delta;
 
@@ -8,7 +8,7 @@ pub(super) struct Memory {
     previous: Option<Arc<Snapshot>>,
     pinned: Option<Arc<Snapshot>>,
     interval: Option<Duration>,
-    before: Vec<Option<u64>>,
+    before: Vec<ProcessBaseline>,
     partial: bool,
 }
 
@@ -77,7 +77,7 @@ impl Memory {
         self.partial = previous.partial;
         self.before.extend(
             rows.iter()
-                .map(|row| previous.resident_for(row.pid, row.started)),
+                .map(|row| previous.baseline_for(row.pid, row.started)),
         );
     }
 
@@ -94,19 +94,28 @@ impl Memory {
         (kind, self.interval)
     }
 
-    pub(super) fn previous_bytes(&self, index: usize) -> Option<u64> {
-        self.before.get(index).copied().flatten()
+    pub(super) fn earlier(&self, index: usize) -> ProcessBaseline {
+        self.before.get(index).copied().unwrap_or_default()
     }
 
     pub(super) fn change(&self, index: usize, row: &Row) -> Option<i128> {
-        Some(i128::from(row.resident) - i128::from(self.previous_bytes(index)?))
+        Some(i128::from(row.resident) - i128::from(self.earlier(index).resident_bytes()?))
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        identities: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let pinned = self.pinned.is_some();
         let summary = match self.interval {
             Some(elapsed) => {
-                let matched = self.before.iter().flatten().count();
+                let matched = self
+                    .before
+                    .iter()
+                    .filter(|old| old.resident_bytes().is_some())
+                    .count();
                 let source = if pinned {
                     "Pinned baseline"
                 } else {
@@ -117,19 +126,48 @@ impl Memory {
                 } else {
                     ""
                 };
-                format!(
-                    "{source} · {:.2} s · {matched} of {} matched{note}",
-                    elapsed.as_secs_f64(),
-                    self.before.len()
-                )
+                if identities {
+                    let mut counts = [0; 4];
+                    for &old in &self.before {
+                        counts[rank(old)] += 1;
+                    }
+                    let [reused, new, same, unknown] = counts;
+                    format!(
+                        "{source} · {:.2} s{note}\n{new} new · {reused} reused · {same} continuing · {unknown} unknown",
+                        elapsed.as_secs_f64()
+                    )
+                } else {
+                    format!(
+                        "{source} · {:.2} s · {matched} of {} matched{note}",
+                        elapsed.as_secs_f64(),
+                        self.before.len()
+                    )
+                }
             }
             None if pinned => "Baseline pinned · Waiting for the next sample…".into(),
+            None if identities => "Waiting for two recent process samples…".into(),
             None => "Waiting for two recent RSS samples…".into(),
         };
         let (label, glyph, anchor) = if pinned {
-            ("Clear RSS baseline", "\u{e77a}", None)
+            (
+                if identities {
+                    "Clear process baseline"
+                } else {
+                    "Clear RSS baseline"
+                },
+                "\u{e77a}",
+                None,
+            )
         } else {
-            ("Pin current RSS baseline", "\u{e718}", self.current.clone())
+            (
+                if identities {
+                    "Pin current process baseline"
+                } else {
+                    "Pin current RSS baseline"
+                },
+                "\u{e718}",
+                self.current.clone(),
+            )
         };
         let visit = visit.clone();
         Grid::new()
@@ -154,6 +192,24 @@ impl Memory {
     }
 }
 
+pub(super) fn rank(old: ProcessBaseline) -> usize {
+    match old {
+        ProcessBaseline::Reused => 0,
+        ProcessBaseline::NewlyListed => 1,
+        ProcessBaseline::Continuing(_) => 2,
+        ProcessBaseline::Unknown => 3,
+    }
+}
+
+pub(super) fn identity(old: ProcessBaseline) -> &'static str {
+    match old {
+        ProcessBaseline::Reused => "PID reused",
+        ProcessBaseline::NewlyListed => "Newly listed",
+        ProcessBaseline::Continuing(_) => "Continuing",
+        ProcessBaseline::Unknown => "Unknown",
+    }
+}
+
 pub(super) fn label(before: Option<u64>, current: u64) -> String {
     before.map_or_else(
         || "RSS change unavailable".into(),
@@ -165,6 +221,77 @@ pub(super) fn label(before: Option<u64>, current: u64) -> String {
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn changes_sort_and_filter_distinguish_pid_reuse_from_rss_growth() {
+        use ProcessBaseline::{Continuing, NewlyListed, Reused, Unknown};
+        let mut list = Browser {
+            rows: [
+                row(1, "init", 100, None),
+                row(2, "worker", 0, None),
+                row(3, "worker", 8192, None),
+                row(4, "worker", 2048, None),
+                row(5, "worker", 4096, None),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        list.memory.before = vec![
+            Continuing(1024),
+            Unknown,
+            NewlyListed,
+            Continuing(1024),
+            Reused,
+        ];
+        list.memory.interval = Some(Duration::from_secs(5));
+        list.order(Order::Changes);
+        assert_eq!(list.matches, [4, 2, 0, 3, 1]);
+        list.filter("worker CHANGE:New".into());
+        assert_eq!(list.matches, [4, 2]);
+        let table = list.table_text("now").unwrap();
+        assert!(table.contains("\tProcess change\tBaseline\tInterval s"));
+        assert!(table.contains("\tPID reused\tPrevious\t5"));
+        let (draft, _) = list.review_page(&list.revision, 0).unwrap();
+        assert!(draft.contains(" | Process change"));
+        assert!(draft.contains(" | PID reused"));
+        assert!(draft.contains(" | Newly listed"));
+        assert!(!draft.contains("worker"));
+        list.filter("change:reused".into());
+        list.order(Order::Memory);
+        assert_eq!(list.matches, [4]);
+        list.filter("worker change:same rss-change:>=1KiB".into());
+        assert_eq!(list.matches, [3]);
+        list.filter("change:new rss-change:>=0".into());
+        assert!(list.matches.is_empty());
+        list.filter("change:reused".into());
+        list.watch_match("change:reused", true);
+        list.edit(
+            Action::MemoryBaseline(list.visit.clone(), None),
+            &mut Preferences::default(),
+        );
+        assert_eq!(list.hold_match(), None);
+        assert!(list.watch.note().is_none());
+    }
+
+    #[test]
+    fn missing_comparisons_and_malformed_identity_filters_do_not_trigger() {
+        let mut list = Browser {
+            rows: [row(42, "change:bad", 1, None)].into(),
+            ..Browser::default()
+        };
+        for query in ["change:", "change:bad", "change:same change:new"] {
+            list.filter(query.into());
+            assert!(!list.can_watch());
+            assert!(list.filter_note.is_some());
+            assert!(list.matches.is_empty());
+        }
+        for query in ["change:new", "change:same", "change:reused"] {
+            list.filter(query.into());
+            list.watch_match(query, true);
+            assert!(list.matches.is_empty());
+            assert_eq!(list.hold_match(), None);
+        }
+    }
 
     #[test]
     fn signed_change_filters_use_the_same_baseline_for_matching_and_copying() {
@@ -179,7 +306,14 @@ mod tests {
             .into(),
             ..Browser::default()
         };
-        browser.memory.before = vec![Some(0), Some(u64::MAX), Some(90), None, Some(0)];
+        use ProcessBaseline::{Continuing, Unknown};
+        browser.memory.before = vec![
+            Continuing(0),
+            Continuing(u64::MAX),
+            Continuing(90),
+            Unknown,
+            Continuing(0),
+        ];
         browser.memory.interval = Some(Duration::from_secs(5));
         browser.filter("worker rss-change:>=+1KiB".into());
         assert_eq!(browser.matches, [0, 4]);
@@ -250,7 +384,15 @@ mod tests {
             order: Order::RssChange,
             ..Browser::default()
         };
-        browser.memory.before = vec![Some(u64::MAX), Some(0), Some(100), Some(2), Some(0), None];
+        use ProcessBaseline::{Continuing, Unknown};
+        browser.memory.before = vec![
+            Continuing(u64::MAX),
+            Continuing(0),
+            Continuing(100),
+            Continuing(2),
+            Continuing(0),
+            Unknown,
+        ];
         browser.update_matches();
         assert_eq!(browser.matches, [1, 4, 3, 2, 0, 5]);
         browser.filter("worker".into());

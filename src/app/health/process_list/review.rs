@@ -184,12 +184,18 @@ impl Browser {
             "100% CPU is one logical CPU. RSS includes shared pages. ? means unavailable.".into(),
         ];
         let mut header = String::from("Row | Role | State | CPU % | RSS bytes | Threads | Age s");
-        if self.metrics.rss_change {
+        if self.metrics.uses_baseline() {
             let (source, elapsed) = self.memory.baseline();
             lines.push(format!(
-                "RSS change since {source} baseline · {} s",
+                "Compared with {source} baseline · {} s",
                 value(elapsed.map(|d| d.as_secs_f64()))
             ));
+        }
+        if self.metrics.identities {
+            lines.push("Newly listed means absent from the baseline scan. PID reused means the start time changed. Neither proves a service restart.".into());
+            header.push_str(" | Process change");
+        }
+        if self.metrics.rss_change {
             header.push_str(" | RSS change bytes");
         }
         if self.metrics.storage {
@@ -231,6 +237,9 @@ impl Browser {
                 value(row.threads),
                 value(row.age_seconds),
             ];
+            if self.metrics.identities {
+                cells.push(resident::identity(self.memory.earlier(index)).into());
+            }
             if self.metrics.rss_change {
                 cells.push(value(self.memory.change(index, row)));
             }

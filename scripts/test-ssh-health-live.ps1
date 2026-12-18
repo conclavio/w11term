@@ -32,7 +32,7 @@ function Start-MemoryWorker {
     # A read gates each transition. A disconnected client closes stdin and
     # timeout also bounds the worker's lifetime if a network failure intervenes.
     $python = @(
-        'import mmap,os,sys,threading'
+        'import mmap,os,subprocess,sys,threading'
         'print(os.getpid())'
         'sys.stdin.readline() or sys.exit(0)'
         'region=mmap.mmap(-1, 8*1024**2)'
@@ -41,6 +41,12 @@ function Start-MemoryWorker {
         'sys.stdin.readline() or sys.exit(0)'
         'region.close()'
         'print(2)'
+        'sys.stdin.readline() or sys.exit(0)'
+        'helper=subprocess.Popen([sys.executable],stdin=subprocess.PIPE)'
+        'print(helper.pid)'
+        'sys.stdin.readline()'
+        'helper.stdin.close()'
+        'print(helper.wait())'
         'sys.stdin.readline() or sys.exit(0)'
         'threading.Thread(target=threading.Event().wait, daemon=True).start()'
         'print(3)'
@@ -136,6 +142,22 @@ function Test-LiveMemory {
         $null = Wait-Until 'the RSS pin to clear' { Find-Element 'Pin current RSS baseline' $button }
         Set-WorkerFilter $worker $true
     }
+    Select-NativeComboItem 'Process order' 'Process changes' -Close
+    Invoke-HealthButton 'Pin current process baseline'
+    $null = Wait-Until 'the process baseline to be pinned' { Find-Element 'Clear process baseline' $button }
+    Set-WorkerFilter "ppid:$worker change:new" $false
+    $child.StandardInput.WriteLine('spawn')
+    $helper = Read-WorkerLine
+    if ($helper -notmatch '^[1-9][0-9]*$') { throw 'The child worker did not return a PID.' }
+    Invoke-HealthButton 'Refresh processes'
+    Wait-ProcessLabel 'the new child since the pin' "^Process change for PID $helper .*Newly listed$"
+    Set-WorkerFilter "pid:$worker change:same" $true
+    Wait-ProcessLabel 'the continuing parent since the pin' "^Process change for PID $worker .*Continuing$"
+    Invoke-HealthButton 'Clear process baseline'
+    $null = Wait-Until 'the process pin to clear' { Find-Element 'Pin current process baseline' $button }
+    $child.StandardInput.WriteLine('retire')
+    if ((Read-WorkerLine) -ne '0') { throw 'The child worker did not exit cleanly.' }
+    Set-WorkerFilter $worker $true
     Invoke-HealthButton 'Resume SSH Health sampling'
     $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }
     Select-NativeComboItem 'Process order' 'Threads' -Close
@@ -214,7 +236,7 @@ function Test-LiveMemory {
     Invoke-HealthButton 'Inspect process for [row:1]'
     Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
     if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
-    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events, review navigation and inspection before and after the Linux worker exited.'
+    Write-Output 'Verified process age, pinned RSS and identity changes, the second thread, measured idle storage, three one-shot match events, review navigation and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

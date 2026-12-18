@@ -6,6 +6,7 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("Blocked", "state:blocked"),
     ("Zombie", "state:zombie"),
     ("Started in the last minute", "age:<1m"),
+    ("New or replaced since baseline", "change:new"),
     ("CPU at least 100%", "cpu:>=100%"),
     ("32 or more threads", "threads:>=32"),
     ("RSS at least 1 GiB", "rss:>=1GiB"),

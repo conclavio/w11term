@@ -201,6 +201,26 @@ try {
             $true
         }
     }
+    Select-NativeComboItem 'Process order' 'Process changes' -Close
+    $null = Wait-Until 'the reused PID is distinct from both continuing processes' {
+        $old = Find-Element "Process change for PID 42${dot}Continuing"
+        $new = Find-Element "Process change for PID 222${dot}PID reused"
+        $new -and $old -and ($new.Current.BoundingRectangle.Top -lt $old.Current.BoundingRectangle.Top) -and
+            (Find-Element 'Clear process baseline' $button)
+    }
+    Select-ProcessCondition 'New or replaced since baseline'
+    $null = Wait-Until 'new identities include a reused PID' {
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and !(Find-Element 'PID 42')
+    }
+    Set-ProcessQuery 'change:reused ppid:42'
+    $null = Wait-Until 'the replacement belongs to its original parent' {
+        (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222')
+    }
+    Set-ProcessQuery 'change:same'
+    $null = Wait-Until 'continuing processes exclude the replacement' {
+        (Find-Element '2 of 3 processes') -and !(Find-Element 'PID 222') -and (Find-Element 'PID 142')
+    }
+    Select-NativeComboItem 'Process order' 'RSS change' -Close
     Set-ProcessQuery 'rss-change:>=1MiB'
     $null = Wait-Until 'only the growing process matches' {
         (Find-Element '1 of 3 processes') -and (Find-Element 'PID 42')

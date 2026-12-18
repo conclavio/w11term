@@ -103,7 +103,11 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 .\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
 ```
 
-The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory and arms **Pause on next process match** for `rss-change:>=6MiB`. The worker allocates 8 MiB and the test checks that the list stops on the increase. It pins the new reading, releases the mapping and checks the decrease with `rss-change:<=-6MiB` on one manual refresh. Finally it resumes and arms a watch on the worker PID with `threads:>=2`. The test starts a second thread and checks that sampling stops on that process with both threads visible.
+The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory and arms **Pause on next process match** for `rss-change:>=6MiB`. The worker allocates 8 MiB and the test checks that the list stops on the increase. It pins the new reading, releases the mapping and checks the decrease with `rss-change:<=-6MiB` on one manual refresh.
+
+The worker starts a temporary Python child after a process baseline is pinned. The test checks that `change:new` finds the new child and `change:same` still matches its parent.
+
+Sampling resumes with a watch on the worker PID for `threads:>=2`. The test starts a second thread and checks that sampling stops on that process with both threads visible.
 
 With the worker waiting for input, the test applies `io:0` under name order. It waits for a pair of comparable samples and checks that both measured storage rates are zero. The account needs read access to its worker’s `/proc/<pid>/io`. The test checks the control journal for exactly three match events from this SSH login, one for each armed watch.
 

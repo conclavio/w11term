@@ -66,7 +66,9 @@ pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
-pub use processes::{Process, ProcessSample, ProcessScope, Processes, StorageRates};
+pub use processes::{
+    Process, ProcessBaseline, ProcessSample, ProcessScope, Processes, StorageRates,
+};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
 };

@@ -153,6 +153,26 @@ impl<'a> ProcessReadings<'a, '_> {
     }
 }
 
+/// What a comparable earlier scan establishes about a process visible now.
+/// Absence from a partial scan cannot establish that a process is new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessBaseline {
+    Continuing(u64),
+    Reused,
+    NewlyListed,
+    #[default]
+    Unknown,
+}
+
+impl ProcessBaseline {
+    pub fn resident_bytes(self) -> Option<u64> {
+        match self {
+            Self::Continuing(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
 impl ProcessSample {
     /// A rolling comparison skips gaps. A deliberately pinned sample can
     /// span a longer period, provided both snapshots use the same units.
@@ -173,8 +193,18 @@ impl ProcessSample {
     }
 
     pub fn resident_for(&self, pid: u32, start_ticks: u64) -> Option<u64> {
-        let process = self.processes.get(&pid)?;
-        (process.started == start_ticks).then_some(process.resident_bytes)
+        self.baseline_for(pid, start_ticks).resident_bytes()
+    }
+
+    pub fn baseline_for(&self, pid: u32, start_ticks: u64) -> ProcessBaseline {
+        match self.processes.get(&pid) {
+            Some(old) if old.started == start_ticks => {
+                ProcessBaseline::Continuing(old.resident_bytes)
+            }
+            Some(_) => ProcessBaseline::Reused,
+            None if self.partial => ProcessBaseline::Unknown,
+            None => ProcessBaseline::NewlyListed,
+        }
     }
 
     /// Match a historical observation only if this PID was already alive before it.
@@ -625,6 +655,25 @@ mod tests {
         assert_eq!(after.readings(Some(&basic)).storage_elapsed(), None);
         assert_eq!(late.readings(Some(&after)).storage_elapsed(), None);
         assert_eq!(before.readings(Some(&after)).storage_elapsed(), None);
+    }
+
+    #[test]
+    fn only_a_complete_baseline_can_show_a_newly_listed_pid() {
+        for coverage in ["partial", "complete"] {
+            let old = sample(&format!(
+                "process-units\t100\t100\t4096\nprocess\t7\t12\t1\t1\t0\tworker\nprocess-end\t{coverage}"
+            ));
+            assert_eq!(old.baseline_for(7, 12), ProcessBaseline::Continuing(0));
+            assert_eq!(old.baseline_for(7, 13), ProcessBaseline::Reused);
+            assert_eq!(
+                old.baseline_for(17, 12),
+                if coverage == "partial" {
+                    ProcessBaseline::Unknown
+                } else {
+                    ProcessBaseline::NewlyListed
+                }
+            );
+        }
     }
 
     #[test]

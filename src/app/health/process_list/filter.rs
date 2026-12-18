@@ -1,4 +1,4 @@
-use super::{Row, state_code};
+use super::{ProcessBaseline, Row, state_code};
 use std::num::NonZeroU32;
 
 enum Limit<T = u64> {
@@ -113,12 +113,32 @@ pub(super) struct ProcessFilter {
     cpu: Option<Limit>,
     rss: Option<Limit>,
     rss_change: Option<Limit<i128>>,
+    identity: Option<Identity>,
     read: Option<Limit>,
     write: Option<Limit>,
     io: Option<Limit<u128>>,
     threads: Option<Limit>,
     age: Option<Limit>,
     words: Vec<String>,
+}
+
+enum Identity {
+    New,
+    Reused,
+    Same,
+}
+
+impl Identity {
+    fn matches(&self, earlier: ProcessBaseline) -> bool {
+        match self {
+            Self::New => matches!(
+                earlier,
+                ProcessBaseline::NewlyListed | ProcessBaseline::Reused
+            ),
+            Self::Reused => earlier == ProcessBaseline::Reused,
+            Self::Same => matches!(earlier, ProcessBaseline::Continuing(_)),
+        }
+    }
 }
 
 impl ProcessFilter {
@@ -147,6 +167,19 @@ impl ProcessFilter {
                         return Err(PARENT_HELP);
                     }
                     filter.parent = Some(value.parse().map_err(|_| PARENT_HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("change") => {
+                    const HELP: &str =
+                        "Use one process change, such as change:new, change:reused or change:same.";
+                    if filter.identity.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.identity = Some(match value.to_ascii_lowercase().as_str() {
+                        "new" => Identity::New,
+                        "reused" => Identity::Reused,
+                        "same" => Identity::Same,
+                        _ => return Err(HELP),
+                    });
                 }
                 Some((key, value)) if key.eq_ignore_ascii_case("state") => {
                     if filter.state.is_some() {
@@ -228,8 +261,16 @@ impl ProcessFilter {
         self.rss_change.is_some()
     }
 
-    pub(super) fn matches(&self, row: &Row, change: Option<i128>) -> bool {
+    pub(super) fn includes_identity(&self) -> bool {
+        self.identity.is_some()
+    }
+
+    pub(super) fn matches(&self, row: &Row, old: ProcessBaseline) -> bool {
         self.pid.is_none_or(|pid| row.pid == pid)
+            && self
+                .identity
+                .as_ref()
+                .is_none_or(|identity| identity.matches(old))
             && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
             && self.state.is_none_or(|code| row.state == Some(code))
             && self
@@ -252,10 +293,10 @@ impl ProcessFilter {
                 .rss
                 .as_ref()
                 .is_none_or(|limit| limit.matches(row.resident))
-            && self
-                .rss_change
-                .as_ref()
-                .is_none_or(|limit| change.is_some_and(|n| limit.matches(n)))
+            && self.rss_change.as_ref().is_none_or(|limit| {
+                old.resident_bytes()
+                    .is_some_and(|n| limit.matches(i128::from(row.resident) - i128::from(n)))
+            })
             && self
                 .threads
                 .as_ref()

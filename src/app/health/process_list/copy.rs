@@ -43,11 +43,17 @@ impl Browser {
         let mut text = String::from(
             "Sampled at\tScan\tPID\tPPID\tName\tState\tCPU %\tRSS bytes\tThreads\tAge s",
         );
+        if self.metrics.identities {
+            text.push_str("\tProcess change");
+        }
         if self.metrics.rss_change {
-            text.push_str("\tRSS change bytes\tBaseline\tInterval s");
+            text.push_str("\tRSS change bytes");
+        }
+        if self.metrics.uses_baseline() {
+            text.push_str("\tBaseline\tInterval s");
         }
         if self.metrics.storage {
-            text.push_str(if self.metrics.rss_change {
+            text.push_str(if self.metrics.uses_baseline() {
                 "\tRead B/s\tWrite B/s\tI/O interval s"
             } else {
                 "\tRead B/s\tWrite B/s\tInterval s"
@@ -79,8 +85,13 @@ impl Browser {
                 field(row.threads),
                 field(row.age_seconds),
             ];
+            if self.metrics.identities {
+                cells.push(resident::identity(self.memory.earlier(index)).into());
+            }
             if self.metrics.rss_change {
                 cells.push(field(self.memory.change(index, row)));
+            }
+            if self.metrics.uses_baseline() {
                 let (source, elapsed) = self.memory.baseline();
                 cells.push(source.into());
                 cells.push(field(elapsed.map(|d| d.as_secs_f64())));

@@ -45,7 +45,14 @@ Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8
 | Storage writes | `write:>512KiB/s` | More than 512 KiB per second in accounted writes. |
 | Combined storage | `io:0` | Both measured rates were zero. Use `io:>=4MiB/s` for the sum of reads and writes. |
 | Threads | `threads:>=32` | At least 32 threads, including idle workers. |
+| New since baseline | `change:new` | Newly listed processes and replacements using an earlier PID. |
+| PID reused | `change:reused` | Same PID, different Linux start time. |
+| Continuing | `change:same` | PID and start time matched the earlier sample, even if the name changed. |
 | Age | `age:<5m` | Started less than five minutes ago. Use whole seconds (`s`), minutes (`m`), hours (`h`) or days (`d`). |
+
+Choose **Process changes** to rank reused PIDs first, followed by newly listed and continuing processes. The summary covers the whole scan. By default the list compares two recent samples. Choose **Pin current process baseline** before starting a job to keep the same comparison point across refreshes. You can also pause first and use **Refresh processes** to take a single later sample.
+
+To catch new children of a supervisor, enter `ppid:42 change:new` and choose **Pause on next process match**. A partial baseline can confirm an earlier PID it saw. A PID missing from that partial scan stays **Unknown** and cannot trigger a change filter. A newly listed process might have become visible between scans. PID reuse alone does not establish a service restart.
 
 To look for a recent restart, choose **Newest first** and type a name such as `worker age:<5m`. **Oldest first** puts long-running processes first. Tree view orders siblings within each branch. Ages update with each sample and use the host’s [uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) and [process start time](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html). If a process starts during a scan, its age may be unavailable until the next sample.
 

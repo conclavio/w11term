@@ -1,6 +1,6 @@
 use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
-use w11term::ssh::health::{StorageRates, memory_activity::Metric};
+use w11term::ssh::health::{ProcessBaseline, StorageRates, memory_activity::Metric};
 
 mod copy;
 pub(super) mod details;
@@ -16,7 +16,7 @@ use filter::ProcessFilter;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 10] = [
+const ORDERS: [(Order, &str); 11] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
@@ -27,6 +27,7 @@ const ORDERS: [(Order, &str); 10] = [
     (Order::Newest, "Newest first"),
     (Order::Oldest, "Oldest first"),
     (Order::RssChange, "RSS change"),
+    (Order::Changes, "Process changes"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -40,6 +41,7 @@ pub enum Order {
     Newest,
     Oldest,
     RssChange,
+    Changes,
     Pid,
     Name,
 }
@@ -67,11 +69,18 @@ pub enum Action {
 #[derive(Clone, Copy, Default)]
 struct Metrics {
     order: Order,
-    previous_rss: Option<u64>,
+    previous: ProcessBaseline,
+    identities: bool,
     rss_change: bool,
     storage: bool,
     threads: bool,
     age: bool,
+}
+
+impl Metrics {
+    fn uses_baseline(self) -> bool {
+        self.identities || self.rss_change
+    }
 }
 
 fn age_text(seconds: u64) -> String {
@@ -308,10 +317,16 @@ impl Row {
                 ),
             );
         }
+        if metrics.identities {
+            append(
+                "Process change",
+                resident::identity(metrics.previous).into(),
+            );
+        }
         if metrics.rss_change {
             append(
                 "RSS change",
-                resident::label(metrics.previous_rss, self.resident),
+                resident::label(metrics.previous.resident_bytes(), self.resident),
             );
         }
         if metrics.age {
@@ -561,7 +576,7 @@ impl Browser {
                 prefs.order = order;
             }
             Action::MemoryBaseline(visit, anchor)
-                if self.metrics.rss_change && Arc::ptr_eq(&visit, &self.visit) =>
+                if self.metrics.uses_baseline() && Arc::ptr_eq(&visit, &self.visit) =>
             {
                 self.cancel_change_watch();
                 self.memory.set_baseline(anchor);
@@ -621,7 +636,9 @@ impl Browser {
     }
 
     fn cancel_change_watch(&mut self) {
-        if ProcessFilter::parse(&self.query).is_ok_and(|filter| filter.includes_rss_change()) {
+        if ProcessFilter::parse(&self.query)
+            .is_ok_and(|filter| filter.includes_rss_change() || filter.includes_identity())
+        {
             self.clear_watch();
         }
     }
@@ -723,9 +740,13 @@ impl Browser {
         self.copy_note = None;
         let query = self.query.trim();
         let filter = ProcessFilter::parse(query);
+        let keep_pin = self.memory.pinned() && self.metrics.order == self.order;
         self.metrics = Metrics {
             order: self.order,
-            previous_rss: None,
+            previous: ProcessBaseline::Unknown,
+            identities: self.order == Order::Changes
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_identity)
+                || (keep_pin && self.metrics.identities),
             storage: self.order == Order::Storage
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_storage),
             // Keep a pin when the user is midway through editing a threshold.
@@ -733,13 +754,14 @@ impl Browser {
                 || filter
                     .as_ref()
                     .is_ok_and(ProcessFilter::includes_rss_change)
-                || (self.memory.pinned() && self.metrics.order == self.order),
+                || (keep_pin && self.metrics.rss_change),
             threads: self.order == Order::Threads
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_threads),
             age: matches!(self.order, Order::Newest | Order::Oldest)
                 || filter.as_ref().is_ok_and(ProcessFilter::includes_age),
         };
-        self.memory.measure(&self.rows, self.metrics.rss_change);
+        self.memory
+            .measure(&self.rows, self.metrics.uses_baseline());
         self.filter_note = match &filter {
             Err(help) => Some((*help).into()),
             Ok(filter) => filter.coverage_note(&self.rows, self.tree.enabled),
@@ -752,7 +774,7 @@ impl Browser {
                 filter
                     .as_ref()
                     .ok()?
-                    .matches(row, self.memory.change(index, row))
+                    .matches(row, self.memory.earlier(index))
                     .then_some(index)
             })
             .collect();
@@ -767,6 +789,9 @@ impl Browser {
             let order = match self.order {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
+                Order::Changes => resident::rank(self.memory.earlier(a))
+                    .cmp(&resident::rank(self.memory.earlier(b)))
+                    .then_with(|| right.started.cmp(&left.started)),
                 Order::RssChange => self
                     .memory
                     .change(b, right)
@@ -891,10 +916,10 @@ impl Browser {
         if let Some(note) = &self.copy_note {
             body.push(KeyedView::new("copy-note", caption(note)));
         }
-        if self.metrics.rss_change {
+        if self.metrics.uses_baseline() {
             body.push(KeyedView::new(
                 "rss-baseline",
-                self.memory.view(&self.visit, ctx),
+                self.memory.view(&self.visit, self.metrics.identities, ctx),
             ));
         }
         if self.partial {
@@ -966,7 +991,7 @@ impl Browser {
                     position,
                     can_toggle,
                     Metrics {
-                        previous_rss: self.memory.previous_bytes(index),
+                        previous: self.memory.earlier(index),
                         ..self.metrics
                     },
                     ctx,
