@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'process-storage-watch-trace'
 $manual = "16.0 KiB/s $([char]0xb7) 24.0 KiB total"
@@ -31,7 +32,9 @@ try {
     Click 'Inspect process I/O'
     $null = Wait-Until 'the manual snapshot' { Find-Element $manual }
     Click 'Watch storage I/O'
-    $null = Wait-Until 'the fixture has read the initial counters' { [IO.File]::ReadAllLines($trace).Length -gt 0 }
+    # The fixture appends while we poll. Count only newline-terminated channel
+    # IDs and leave the file open for concurrent writes.
+    $null = Wait-Until 'the fixture has read the initial counters' { @(Read-LiveLogTrace $trace).Count -gt 0 }
     Write-Counters 105 9216 18432
     Wait-History 'Pause storage history'
 
@@ -41,8 +44,8 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
     Wait-Focus $peer
     Wait-History 'Pause storage history'
-    $count = [IO.File]::ReadAllLines($trace).Length
-    $null = Wait-Until 'watch continues on the sibling' { [IO.File]::ReadAllLines($trace).Length -gt $count }
+    $count = @(Read-LiveLogTrace $trace).Count
+    $null = Wait-Until 'watch continues on the sibling' { @(Read-LiveLogTrace $trace).Count -gt $count }
     Click 'Pause storage history'
     Wait-History 'Resume storage history'
     $null = Control @('focus-pane','--pane',"$first")
