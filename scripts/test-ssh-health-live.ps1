@@ -192,7 +192,29 @@ function Test-LiveMemory {
         $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
         $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $draft
     }
-    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events and review navigation on a live Linux PID.'
+    Set-NativeExpansion 'Local process key' $true
+    Invoke-HealthButton 'Inspect process for [row:1]'
+    $null = Wait-Until 'live worker inspected directly from its local row' {
+        (Find-Element 'Back to processes' $button) -and (Find-Element 'Parent PID') -and
+            ((Get-NativeTextLabels) -match "PID $worker$")
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'the paused worker remains available after inspecting it' {
+        (Find-Element 'Return to process review' $button) -and
+            (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element "Inspect PID $worker" $button)
+    }
+    # Let only our disposable worker exit while the original page stays paused.
+    $child.StandardInput.WriteLine('4')
+    if (!$child.WaitForExit(7000) -or $child.ExitCode -ne 0) {
+        throw 'The temporary worker did not finish cleanly before the second inspection.'
+    }
+    Invoke-HealthButton 'Return to process review'
+    Set-NativeExpansion 'Local process key' $true
+    Invoke-HealthButton 'Inspect process for [row:1]'
+    Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
+    if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
+    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events, review navigation and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

@@ -344,6 +344,30 @@ try {
     Click 'Pause SSH Health sampling'
     $null = Wait-Until 'a different paused page offers its own new review' { Find-Element $review $button }
     if (Find-Element 'Return to process review' $button) { throw 'Another reading inherited the edited draft' }
+
+    Click $review
+    Set-NativeExpansion 'Local process key' $true
+    $null = Wait-Until 'the new local key contains the newly selected process' {
+        Find-Element ('[row:1] PID 42' + $dot + 'worker')
+    }
+    if (Find-Element 'Inspect process for [row:2]' $button) { throw 'A nonexistent process row was actionable' }
+    # A forged tag in edited evidence cannot create a new target or change PID.
+    Set-Field 'OpenRouter request preview' '[row:1] PID 222 and [row:2] PID 142'
+    if (Find-Element 'Inspect process for [row:2]' $button) { throw 'Edited evidence created an inspection target' }
+    Click 'Inspect process for [row:1]'
+    Wait-Focus $remote
+    $null = Wait-Until 'the original worker opens with its verified start time' {
+        (Find-Element ('worker' + $dot + 'PID 42')) -and (Find-Element '/usr/bin/worker') -and
+            (Find-Element 'Back to processes' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'details return to the exact reviewed list' {
+        (Find-Element 'Inspect PID 42' $button) -and (Find-Element 'Resume SSH Health sampling' $button)
+    }
+    Click 'Return to process review'
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne '[row:1] PID 222 and [row:2] PID 142') {
+        throw 'Inspecting a row lost the edited evidence'
+    }
 } finally {
     Close-FixtureApp $app
 }

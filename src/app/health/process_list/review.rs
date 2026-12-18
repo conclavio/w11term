@@ -6,7 +6,14 @@ use w11term::diagnostic_text::approval_text;
 // a session, terminal frame or command target on behalf of the conversation.
 pub(in crate::app) struct ReviewedProcesses {
     source: Connection,
-    pub(in crate::app) key: String,
+    pub(in crate::app) key: Vec<ReviewedRow>,
+}
+
+pub(in crate::app) struct ReviewedRow {
+    pub(in crate::app) number: usize,
+    pub(in crate::app) label: String,
+    pid: u32,
+    started: u64,
 }
 
 impl TerminalApp {
@@ -32,6 +39,30 @@ impl TerminalApp {
         self.analysis_source(pane, generation)?;
         self.tab_for_pane(pane)
     }
+
+    pub(in crate::app) fn inspect_reviewed_process(
+        &mut self,
+        review: &Arc<ReviewedProcesses>,
+        number: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        // Selection changed tabs. Restore the correct transport before any
+        // details request, then use the ordinary start-time checked inspector.
+        self.reconcile_health(ctx);
+        if self.health.open
+            && self.health.connection == Some(review.source)
+            && self.health.sampling.paused()
+            && self.health.pending.is_none()
+            && self.health.inventory.is_none()
+            && self.health.saved.is_none()
+            && let Some(list) = &self.health.processes
+            && list.inspection.is_none()
+            && let Some(row) = list.reviewed_row(review, number)
+        {
+            let action = details::Action::Open(list.visit.clone(), row.pid, row.started);
+            self.process_details_action(action, ctx);
+        }
+    }
 }
 
 fn value(n: Option<impl ToString>) -> String {
@@ -42,7 +73,7 @@ impl Browser {
     pub(in crate::app::health) fn link_review(
         &mut self,
         source: Connection,
-        key: String,
+        key: Vec<ReviewedRow>,
     ) -> Arc<ReviewedProcesses> {
         if let Some(review) = self.review.upgrade().filter(|old| old.source == source) {
             return review;
@@ -54,6 +85,19 @@ impl Browser {
 
     pub(in crate::app::health) fn owns_review(&self, review: &Arc<ReviewedProcesses>) -> bool {
         self.review.ptr_eq(&Arc::downgrade(review))
+    }
+
+    // No PID lookup from the edited evidence, reply or even the local label.
+    fn reviewed_row(&self, review: &Arc<ReviewedProcesses>, number: usize) -> Option<&Row> {
+        let offset = number.checked_sub(1)?;
+        if !self.owns_review(review) || offset / PAGE != self.page || offset >= self.visible_count()
+        {
+            return None;
+        }
+        let expected = review.key.iter().find(|entry| entry.number == number)?;
+        let (index, _) = self.visible_row(offset);
+        let row = &self.rows[index];
+        (row.pid == expected.pid && row.started == expected.started).then_some(row)
     }
 
     pub(in crate::app::health) fn unlink_review(&mut self) {
@@ -106,7 +150,7 @@ impl Browser {
         &self,
         revision: &Arc<()>,
         page: usize,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, Vec<ReviewedRow>)> {
         if !Arc::ptr_eq(revision, &self.revision)
             || page != self.page
             || self.status.is_some()
@@ -166,11 +210,12 @@ impl Browser {
             let (index, position) = self.visible_row(offset);
             let row = &self.rows[index];
             let tag = format!("[row:{}]", offset + 1);
-            key.push(format!(
-                "{tag} PID {} · {}",
-                row.pid,
-                approval_text(&row.name)
-            ));
+            key.push(ReviewedRow {
+                number: offset + 1,
+                label: format!("{tag} PID {} · {}", row.pid, approval_text(&row.name)),
+                pid: row.pid,
+                started: row.started,
+            });
             // Only literal labels and numeric counters enter the editable draft.
             let role = if position.is_some() && !self.matches.contains(&index) {
                 "Parent"
@@ -201,7 +246,7 @@ impl Browser {
             }
             lines.push(cells.join(" | "));
         }
-        Some((lines.join("\n"), key.join("\n")))
+        Some((lines.join("\n"), key))
     }
 }
 
@@ -209,6 +254,42 @@ impl Browser {
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn inspect_resolves_an_original_local_row_and_rejects_reused_pids() {
+        let mut list = Browser {
+            rows: [
+                Row {
+                    started: 22,
+                    ..row(8, "worker [row:2] PID 6", 2, None)
+                },
+                Row {
+                    started: 35,
+                    ..row(6, "helper", 1, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        list.order(Order::Memory);
+        let (_, key) = list.review_page(&list.revision, 0).unwrap();
+        let review = list.link_review(
+            Connection {
+                pane: 3,
+                generation: 1,
+            },
+            key,
+        );
+        assert_eq!(list.reviewed_row(&review, 1).unwrap().pid, 8);
+        assert_eq!(list.reviewed_row(&review, 2).unwrap().pid, 6);
+        for invalid in [0, 3, usize::MAX] {
+            assert!(list.reviewed_row(&review, invalid).is_none());
+        }
+        Arc::get_mut(&mut list.rows).unwrap()[0].started += 1;
+        assert!(list.reviewed_row(&review, 1).is_none());
+        list.filter("helper".into());
+        assert!(list.reviewed_row(&review, 2).is_none());
+    }
 
     #[test]
     fn reviewed_manual_pause_survives_only_for_the_original_page_and_transport() {
@@ -243,13 +324,15 @@ mod tests {
         assert!(panel.sampling.paused());
         let list = panel.processes.as_mut().unwrap();
         assert!(list.owns_review(&review));
+        assert!(list.reviewed_row(&review, 1).is_none());
+        assert_eq!(list.reviewed_row(&review, 21).unwrap().pid, 21);
         assert_eq!((list.page, list.query.as_str()), (1, "worker"));
         list.page(0);
         assert!(!list.owns_review(&review));
-        let other = list.link_review(source, String::new());
+        let other = list.link_review(source, Vec::new());
         list.filter("pid:1".into());
         assert!(!list.owns_review(&other));
-        let current = list.link_review(source, String::new());
+        let current = list.link_review(source, Vec::new());
         panel.recent.observe(login.subscribe());
         panel.change_transport(None, None, None);
         assert!(panel.recent.holds_review(9, &current));
@@ -265,7 +348,7 @@ mod tests {
                 pane: 7,
                 generation: 1,
             },
-            "key".into(),
+            Vec::new(),
         );
         let mut panel = Panel {
             processes: Some(list),
@@ -297,8 +380,8 @@ mod tests {
         assert!(text.contains("[row:21] | Match | ? | 150.1 | 1026 | ? | ?"));
         assert!(!text.to_lowercase().contains("secret"));
         assert!(!text.contains("9876"));
-        assert!(key.starts_with("[row:21] PID 987602 · SecretWorker"));
-        assert_eq!(key.lines().count(), 3);
+        assert_eq!(key[0].label, "[row:21] PID 987602 · SecretWorker");
+        assert_eq!(key.len(), 3);
         list.order(Order::Cpu);
         list.page(1);
         assert!(list.review_page(&revision, 1).is_none());
@@ -330,7 +413,8 @@ mod tests {
         assert!(!text.contains("7123"));
         assert!(!text.contains("spoof"));
         assert!(!text.contains("sensitive"));
-        assert_eq!(key.lines().count(), 2);
-        assert!(key.contains("PID 71235 · sensitive"));
+        assert_eq!(key.len(), 2);
+        assert_eq!(key[0].label.lines().count(), 1);
+        assert!(key[1].label.contains("PID 71235 · sensitive"));
     }
 }

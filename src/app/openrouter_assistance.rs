@@ -38,6 +38,7 @@ mod output;
 pub(super) mod packets;
 mod passage;
 mod performance;
+mod processes;
 mod provider;
 mod recent;
 mod redaction;
@@ -204,7 +205,7 @@ pub enum Action {
     Copy(TabId),
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
-    BackToProcesses(TabId, u64),
+    ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>, String),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
@@ -1112,53 +1113,6 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn existing_process_review(
-        &self,
-        key: &Arc<health::ReviewedProcesses>,
-    ) -> Option<(TabId, u64)> {
-        self.tabs.entries().iter().find_map(|tab| {
-            let Page::OpenRouter(page) = &tab.value.page else {
-                return None;
-            };
-            (page.task == Some(Task::ProcessPage)
-                && page
-                    .process_key
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, key)))
-            .then_some((tab.id, page.sequence))
-        })
-    }
-
-    pub(super) fn review_process_page(
-        &mut self,
-        text: String,
-        local_key: Arc<health::ReviewedProcesses>,
-        target: Option<(TabId, u64)>,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if !self.can_start_analysis()
-            || self.incoming.is_some()
-            || self.outgoing.is_some()
-            || self.existing_process_review(&local_key) != target
-        {
-            return;
-        }
-        if let Some((tab, _)) = target {
-            self.tabs.select(tab);
-            self.sync_selection(ctx);
-            self.activate(ctx);
-        } else {
-            self.show_openrouter(
-                Task::ProcessPage,
-                Evidence::ProcessPage {
-                    text,
-                    local_key: Some(local_key),
-                },
-                ctx,
-            );
-        }
-    }
-
     pub(super) fn review_detached_text(
         &mut self,
         task: Task,
@@ -1890,21 +1844,8 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::BackToProcesses(id, sequence) => {
-                if self.tabs.active_id() == Some(*id)
-                    && self.can_open_window_dialog()
-                    && self.picker.is_none()
-                    && self.switcher.is_none()
-                    && self.incoming.is_none()
-                    && self.outgoing.is_none()
-                    && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|t| &t.page)
-                    && page.sequence == *sequence
-                    && let Some(tab) = page.paused_process_tab(self)
-                {
-                    self.tabs.select(tab);
-                    self.sync_selection(ctx);
-                    self.activate(ctx);
-                }
+            Action::ShowProcesses(id, sequence, row) => {
+                self.show_reviewed_processes(*id, *sequence, *row, ctx);
                 return;
             }
             Action::BackToSource(id) => {
@@ -2177,22 +2118,6 @@ impl TerminalApp {
 }
 
 impl PageState {
-    pub(super) fn has_process_key(&self) -> bool {
-        self.task == Some(Task::ProcessPage) && self.process_key.is_some()
-    }
-
-    fn paused_process_tab(&self, app: &TerminalApp) -> Option<TabId> {
-        if !self.has_process_key() || !self.conversation_visible() {
-            return None;
-        }
-        app.process_review_tab(self.process_key.as_ref()?)
-    }
-
-    pub(super) fn process_back(&self, id: TabId, app: &TerminalApp) -> Option<Message> {
-        self.paused_process_tab(app)?;
-        Some(message(Action::BackToProcesses(id, self.sequence)))
-    }
-
     pub(super) fn back_source(&self) -> Option<TabId> {
         self.source_tab
     }
@@ -3998,28 +3923,7 @@ impl PageState {
             self.billing.fields(id, ctx, idle, &mut fields);
         }
         fields.push(line("purpose", task.purpose()));
-        if task == Task::ProcessPage
-            && let Some(key) = &self.process_key
-        {
-            fields.push(KeyedView::new(
-                "process-key",
-                self.expander(id, Section::ProcessKey, ctx)
-                    .automation_name("Local process key")
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .slots([
-                        SlotView::new(
-                            ExpanderSlot::Header,
-                            TextBlock::new().text("Local process key · Original rows · Never sent"),
-                        ),
-                        SlotView::new(
-                            ExpanderSlot::Content,
-                            ScrollViewer::new()
-                                .max_height(200.0)
-                                .content(selectable_text(&key.key, "")),
-                        ),
-                    ]),
-            ));
-        }
+        fields.extend(self.process_key_field(id, app, ctx));
         self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);

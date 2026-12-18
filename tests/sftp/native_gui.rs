@@ -2289,6 +2289,7 @@ async fn native_selected_pid_filters_ssh_health_processes() {
         ("quiet-resize", ""),
         ("session-channel-trace", ""),
         ("copy-history.vt", "worker PID 42\r\nselected-pid-ready\r\n"),
+        ("process-details-mode", "same-directory"),
         (
             "health-process-sample",
             concat!(
@@ -2328,6 +2329,14 @@ async fn native_selected_pid_filters_ssh_health_processes() {
             .lines()
             .any(|line| line.starts_with("process-probe "))
     );
+    // The fixture accepts this inspection only for PID 42 at start tick 7.
+    assert_eq!(
+        health
+            .lines()
+            .filter(|line| line.starts_with("process-details "))
+            .count(),
+        1
+    );
     let channels = fs::read_to_string(root.join("session-channel-trace")).unwrap();
     assert!(channels.lines().any(|line| line.starts_with("exec ")));
     for id in channels
@@ -2337,7 +2346,8 @@ async fn native_selected_pid_filters_ssh_health_processes() {
         assert!(
             health
                 .lines()
-                .any(|line| line.strip_prefix("probe ") == Some(id)),
+                .any(|line| line.strip_prefix("probe ") == Some(id)
+                    || line.strip_prefix("process-details ") == Some(id)),
             "unexpected command on channel {id}: {channels}, health probes: {health}"
         );
     }

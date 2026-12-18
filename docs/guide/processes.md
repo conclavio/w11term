@@ -22,6 +22,8 @@ Pause sampling yourself or wait for a match, then choose **Review process page w
 
 Open **Local process key** to look up the original PID and name for each row tag. The generated draft omits identities, host details and filter text. The key stays in the local analysis tab and its recent entries and is excluded from saved conversations. Check any edits before sending. Opening the preview makes no model request and gives the analysis no command access to the SSH session.
 
+To investigate a row, select the magnifier beside it in **Local process key**. This requests current details over the original SSH connection and checks the process start time in case Linux reused its PID. Only the local key supplies inspection targets. Editing a row tag or receiving a suggestion from the model cannot change the target. The live details stay out of the draft. Use **Back** to return to the paused list.
+
 Use the toolbar **Back** arrow in the review to return to the paused page on its original SSH pane. This also works for a manual pause. Choose **Return to process review** beside the count to reopen the same draft or conversation with your edits intact. Changing the page, filter or sort, refreshing or resuming sampling, closing Health or losing the login retires the link. You can still read the original key.
 
 You can check PowerShell or another SSH tab and return to the same paused rows. Leave **Processes** selected. The filter, sort order and pinned memory baseline come back with the sample. Health keeps results for up to three inactive SSH connections. Closing Health, disconnecting the last shell on that connection or leaving the list discards the result. A separate login to the same host starts fresh.
