@@ -46,7 +46,11 @@ try {
     $directory = 'Open configured working directory in Files'
     $null = Wait-Until 'a stopped service has a configured path and no live PID' {
         $config = Get-ServiceDetails 'configuration'
+        $runtime = Get-ServiceDetails 'runtime'
         $dot = " $([char]0xb7) "
+        $runtime -and $runtime.Contains("Main process exit code${dot}200") -and
+            $runtime.Contains("Possible systemd startup failure${dot}200/CHDIR") -and
+            $runtime.Contains("Check WorkingDirectory") -and
         $config -and $config.Contains("Service user${dot}cache") -and
             $config.Contains("Service group${dot}workers") -and $config.Contains("DynamicUser${dot}yes") -and
         (Find-Element '/opt/cache service') -and (Find-Element $directory $button) -and

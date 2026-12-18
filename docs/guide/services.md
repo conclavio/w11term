@@ -21,6 +21,8 @@ Choose **Open unit file in Files** to preview the reported main unit file over S
 
 Close Files to return to the service or timer you were inspecting. Health keeps your list filter and the details you already loaded. Opening the main process’s working directory also returns you to that process when you close Files.
 
+When **Last result** is `exit-code`, **Runtime** keeps the original exit number and suggests what to check for common [systemd startup failures](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Process%20Exit%20Codes). For example, `200/CHDIR` points to the working directory and `203/EXEC` to the executable or its interpreter. Programs can also return these numbers themselves. Confirm the cause in the service journal.
+
 **Configured working directory** shows the unit’s explicit [WorkingDirectory setting](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#WorkingDirectory=) even when there is no main PID. Choose the folder icon to list that path in SSH Files. **Back** brings the directory back into view in service details. A second **Back** returns to the list or dependency view you came from.
 
 Use the terminal icon next to the folder to open a **New tab**, **Split right of source pane** or **Split below source pane** in that directory. The shell shares your SSH login. You can inspect a stopped service this way without starting it.

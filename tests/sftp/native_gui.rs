@@ -823,7 +823,8 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     fs::write(
         root.join("related-service-details-output"),
         concat!(
-            "Id=cache.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nDescription=Fixture cache service\n",
+            "Id=cache.service\nLoadState=loaded\nActiveState=failed\nMainPID=0\nDescription=Fixture cache service\n",
+            "Result=exit-code\nExecMainCode=1\nExecMainStatus=200\n",
             "User=cache\nGroup=workers\nDynamicUser=yes\n",
             "WorkingDirectory=/opt/cache service\nRootDirectory=\nRootImage=\n"
         ),

@@ -1,3 +1,5 @@
+mod startup;
+
 use super::{inspection, *};
 use w11term::ssh::health::MainExit;
 
@@ -145,6 +147,9 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
             MainExit::Killed(signal) => format!("Main process killed by signal · {signal}"),
             MainExit::Dumped(signal) => format!("Main process dumped core on signal · {signal}"),
         });
+        if let Some(hint) = startup::hint(details.result.as_deref(), exit) {
+            runtime.push(hint);
+        }
     }
     if let Some(restarts) = details.restarts {
         runtime.push(format!("Automatic restarts · {restarts}"));
