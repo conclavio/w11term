@@ -288,8 +288,8 @@ try {
     if (Find-Element 'Use first capture as pane text reference' $button) { throw 'A standalone viewer cannot retain a pin' }
     $history = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'only the comparison path is saved in Diagnostics' {
-        if (![IO.File]::Exists($history)) { return }
-        $raw = [IO.File]::ReadAllText($history)
+        $raw = Read-AtomicFixtureText $history
+        if ($null -eq $raw) { return }
         $item = ($raw | ConvertFrom-Json).entries[0]
         $item.kind -ceq 'file-comparison' -and $item.paths[0] -eq $paneCapture -and !$raw.Contains('release A')
     }
@@ -306,8 +306,8 @@ try {
     }
     $history = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the launched report is remembered under its absolute path' {
-        if (![IO.File]::Exists($history)) { return }
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $recent.entries[0].paths[0] -eq (Join-Path $State 'saved CPU.folded')
     }
     Invoke-Button (Find-Element 'Close CPU flame graph' $button)
@@ -329,7 +329,8 @@ try {
         '--compare-with','"candidate packets.pcapng"','--after-report','"candidate packet digest.json"') 'Packet capture'
     Wait-VerifiedPacketComparison
     $null = Wait-Until 'both captures are remembered with their verified reports' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $before = Find-RecentArtifact $recent.entries @('baseline packets.pcap')
         $after = Find-RecentArtifact $recent.entries @('candidate packets.pcapng')
         $before.capture_report -and $after.capture_report -and
@@ -354,7 +355,8 @@ try {
             (Find-Element "2 of 2 changed stacks${dot}Page 1 of 1") -and (Find-Element $differentCpuSampling)
     }
     $null = Wait-Until 'both newly opened CPU inputs appear in history' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $before = Find-RecentArtifact $recent.entries @('baseline CPU.folded')
         $after = Find-RecentArtifact $recent.entries @('candidate CPU.folded')
         $before.capture_report -and $after.capture_report -and
@@ -376,7 +378,8 @@ try {
         Find-Element "2 seconds${dot}79 Hz${dot}Frame pointers${dot}cpu-clock:u"
     }
     $null = Wait-Until 'comparison history has both verified CPU reports' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $pair = $recent.comparisons | Where-Object { $_.kind -eq 'cpu-profile' } | Select-Object -First 1
         $pair -and $pair.capture_reports[0] -and $pair.capture_reports[1] -and
             [FixtureDialog]::SameFile($pair.capture_reports[0], $beforeCpuReport) -and
@@ -401,7 +404,8 @@ try {
         Move-NativeControlIntoView (Find-Element $comparisonActions $button) $search
     })
     $null = Wait-Until 'forgetting removes the comparison and keeps its saved files' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         (-not ($recent.comparisons | Where-Object { $_.kind -eq 'cpu-profile' })) -and
             (Find-RecentArtifact $recent.entries @('baseline CPU.folded')) -and
             (Find-RecentArtifact $recent.entries @('candidate CPU.folded')) -and
@@ -426,7 +430,8 @@ try {
             (Find-Element "${firstResultDivergence}${dot}Working PID 600${dot}Failing PID 700")
     }
     $null = Wait-Until 'recent history retains both split trace sets' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $working = Find-RecentArtifact $recent.entries @('working trace.600','working trace.601')
         $failing = Find-RecentArtifact $recent.entries @('failing trace.700','failing trace.701')
         $pair = $recent.comparisons | Where-Object { $_.kind -eq 'syscall-trace' } | Select-Object -First 1
@@ -524,7 +529,8 @@ try {
             (Find-Element "${firstResultDivergence}${dot}Working PID 710${dot}Failing PID 810")
     }
     $null = Wait-Until 'both picked split sets enter history and the cancelled baseline stays out' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $working = Find-RecentArtifact $recent.entries @('picker working.710', 'picker working.711')
         $failing = Find-RecentArtifact $recent.entries @('picker failing.810', 'picker failing.811')
         $cancelled = Find-RecentArtifact $recent.entries @('cancelled CPU.folded')
@@ -605,7 +611,8 @@ try {
         }
         Invoke-Button (Wait-Until 'dismiss failed comparison' { Find-Element 'Close comparison' $button })
         $null = Wait-Until 'invalid comparison dismissed' { !(Find-Element 'Close comparison' $button) }
-        if ([IO.File]::ReadAllText($history).Contains('broken.w11diff')) { throw 'A failed open changed history' }
+        $saved = Wait-Until 'available diagnostics after failed open' { Read-AtomicFixtureText $history }
+        if ($saved.Contains('broken.w11diff')) { throw 'A failed open changed history' }
         $foreground = [FixtureMessages]::GetForegroundWindow()
         $details = Control ($open + @('--kind','cpu-profile','--file',(Join-Path $State 'baseline CPU.folded'),
             '--compare-with',(Join-Path $State 'candidate CPU.folded')))
@@ -779,7 +786,8 @@ try {
         Open-Artifact @('--open-packet-capture',('"' + [IO.Path]::GetFileName($capture) + '"')) 'Packet capture'
         Verify-PacketDigest $capture $packetReports[$index]
         $null = Wait-Until 'history stores the manually verified packet report' {
-            $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+            $recent = Read-AtomicFixtureJson $history
+            if (!$recent) { return }
             $entry = Find-RecentArtifact $recent.entries @([IO.Path]::GetFileName($capture))
             $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $packetReports[$index])
         }
@@ -866,15 +874,18 @@ try {
     Open-Artifact @('--open-packet-excerpts','"Copied packet pair"') 'Packet capture'
     Wait-ExcerptComparison
     $null = Wait-Until 'the imported pair enters history in order' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         $entry = Find-RecentArtifact $recent.entries @('Copied packet pair\before.pcap','Copied packet pair\after.pcapng')
         $entry -and [FixtureDialog]::SameFile($entry.paths[0], (Join-Path $folder 'before.pcap'))
     }
     Close-Artifact
     Open-Artifact @('--open-packet-capture','"saved packets.pcap"') 'Packet capture'
     $null = Wait-Until 'the original capture is the most recent picker location' {
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         (Find-Element "PCAP${dot}24 bytes") -and [FixtureDialog]::SameFile(
-            ([IO.File]::ReadAllText($history) | ConvertFrom-Json).entries[0].paths[0],
+            $recent.entries[0].paths[0],
             (Join-Path $State 'saved packets.pcap'))
     }
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
@@ -918,7 +929,8 @@ try {
     $pairLabel = "Before + After${dot}Copied packet pair"
     Choose-DiagnosticFileAction $pairLabel 'Pin'
     $null = Wait-Until 'the original copied pair is pinned for the palette test' {
-        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $recent = Read-AtomicFixtureJson $history
+        if (!$recent) { return }
         (Find-RecentArtifact $recent.entries @('Copied packet pair\before.pcap','Copied packet pair\after.pcapng')).pinned
     }
     Close-Artifact

@@ -136,7 +136,7 @@ function Read-ExplorerTrace {
     Read-AtomicFixtureJson $env:W11TERM_TEST_EXPLORER_TRACE
 }
 
-function Read-AtomicFixtureJson([string]$Path) {
+function Read-AtomicFixtureText([string]$Path) {
     try {
         # The app publishes this JSON with an atomic rename on NTFS.
         $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
@@ -149,7 +149,12 @@ function Read-AtomicFixtureJson([string]$Path) {
         throw
     }
     $reader = [IO.StreamReader]::new($trace)
-    try { $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
+function Read-AtomicFixtureJson([string]$Path) {
+    $raw = Read-AtomicFixtureText $Path
+    if ($null -ne $raw) { $raw | ConvertFrom-Json }
 }
 
 function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$Element) {
