@@ -67,6 +67,19 @@ try {
             $usage.Contains("Tasks${dot}3 / 6 effective max${dot}50%") -and
             $usage.Contains("Tasks unit max${dot}10")
     }
+    if (Find-Element 'Journal for this invocation' $button) { throw 'No invocation was reported' }
+    Click 'Recent service journal'
+    $null = Wait-Until 'recent entries for the selected dependency without a recursive inspector' {
+        $log = Find-Element 'Service journal'
+        $log -and (Find-Element 'Back to service details' $button) -and
+            !(Find-Element 'Inspect service' $button) -and
+            $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('Earlier cache run')
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the same failed dependency without another lookup' {
+        (Find-Element 'Fixture cache service') -and (Find-Element $directory $button) -and
+            (Find-Element 'Back to dependencies' $button)
+    }
     Click $directory
     $null = Wait-Until 'list the configured directory without opening its files' {
         (Find-Element '/opt/cache service') -and (Find-Element 'cache.conf' $button) -and

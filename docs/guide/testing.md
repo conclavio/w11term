@@ -107,6 +107,8 @@ Add `-InspectOnly` to test command arguments and **Back** with a temporary Pytho
 
 The test opens a split at the folder containing the `/etc/services` argument and a tab at the worker’s working directory. It prints `$PWD` in each new shell to verify the directory, then checks that the argument filter follows the shared SSH connection. It opens the working directory in Files and returns to the filtered process list. The SSH server must allow exec and multiple session channels. Use a host where the working directory and a services file with at least eleven lines are visible over SFTP.
 
+Use `-ServiceUnit worker.service -ServiceJournal Recent` on a unit without an invocation ID. Use `-ServiceJournal Invocation` on one with an ID. The check opens the expected journal, verifies its scope and returns to the inspected service without printing the log.
+
 Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service whose configured working directory is accessible to your SSH login. Add `-ServiceUser worker` to check an explicit service account. This checks the service filter, the directory listing, `$PWD` in a new split and both Back steps. It skips the Python worker and leaves the service unchanged.
 
 On an active service, add `-ServiceResources` to verify peak memory and usage against effective memory and task limits. Use a host that reports `MemoryPeak`, `EffectiveMemoryMax` and `EffectiveTasksMax` as finite values.

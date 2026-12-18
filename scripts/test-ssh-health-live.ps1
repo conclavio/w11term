@@ -23,11 +23,13 @@ With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
 file path to check shell copies without using the Windows clipboard.
 The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
 .PARAMETER ServiceUnit
-Inspect a specific systemd service, list its folder over SFTP and check the
-working directory of a new shell on the same connection.
+Inspect a specific systemd service and check its journal or directory.
 This mode does not launch a worker or change the service.
 .PARAMETER ServiceDirectory
 The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
+.PARAMETER ServiceJournal
+Check the Recent service journal without an invocation ID or the Invocation
+journal when an ID is available. The test does not print the log.
 .PARAMETER ServiceUser
 Optionally check the configured User for the selected systemd service.
 .PARAMETER ServiceResources
@@ -58,6 +60,7 @@ param(
     [switch]$RankingOnly,
     [switch]$KeepSampling,
     [ValidatePattern('^[a-zA-Z0-9_.@:-]+\.service$')][string]$ServiceUnit,
+    [ValidateSet('Recent','Invocation')][string]$ServiceJournal,
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
     [switch]$ServiceResources,
@@ -67,12 +70,12 @@ param(
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
 )
 $ErrorActionPreference = 'Stop'
-if ([bool]$ServiceUnit -ne [bool]$ServiceDirectory) {
-    throw 'Specify both ServiceUnit and ServiceDirectory.'
+if ([bool]$ServiceUnit -ne [bool]($ServiceDirectory -or $ServiceJournal)) {
+    throw 'Specify ServiceUnit with ServiceDirectory or ServiceJournal.'
 }
-if ($ServiceUser -and !$ServiceUnit) { throw 'ServiceUser requires ServiceUnit.' }
-if ($ServiceResources -and !$ServiceUnit) { throw 'ServiceResources requires ServiceUnit.' }
-if ($ServiceProcessId -and !$ServiceUnit) { throw 'ServiceProcessId requires ServiceUnit.' }
+if (!$ServiceDirectory -and ($ServiceUser -or $ServiceProcessId -or $ServiceResources)) {
+    throw 'ServiceUser, ServiceProcessId and ServiceResources require ServiceDirectory.'
+}
 if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
 if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
@@ -196,7 +199,34 @@ function Set-WorkerFilter([string]$Query, [bool]$Expected) {
     } 25
 }
 
-function Test-LiveServiceDirectory {
+function Test-LiveServiceJournal {
+    $recent = 'Recent service journal'
+    $specific = 'Journal for this invocation'
+    $scoped = $ServiceJournal -eq 'Invocation'
+    $action = if ($scoped) { $specific } else { $recent }
+    $other = if ($scoped) { $recent } else { $specific }
+    $null = Wait-Until "only the $ServiceJournal journal action" {
+        (Find-Element $action $button) -and !(Find-Element $other $button)
+    } 25
+    Invoke-HealthButton $action
+    $null = Wait-Until "the expected $ServiceJournal journal scope" {
+        if (!(Find-Element 'Back to service details' $button)) { return }
+        $hasId = [bool](Get-NativeTextLabels | Where-Object { $_ -match '^Invocation ID [0-9a-f]{32}$' })
+        if ($scoped) {
+            return $hasId -and ((Find-Element 'Invocation journal') -or
+                (Find-Element 'No journal entries for this service invocation'))
+        }
+        !$hasId -and !(Find-Element 'Inspect service' $button) -and
+            ((Find-Element 'Service journal') -or (Find-Element 'No journal entries available for this service'))
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back restores the same inspected service' {
+        (Find-Element $ServiceUnit) -and (Find-Element $action $button) -and (Get-ServiceDetails 'runtime')
+    }
+    Write-Output "Verified $ServiceJournal journal scope and return to service details."
+}
+
+function Test-LiveService {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'measurement').id
     Wait-Focus $remote
@@ -208,6 +238,10 @@ function Test-LiveServiceDirectory {
     $box = Wait-Until 'service filter' { Find-Element 'Filter systemd services' $edit } 25
     $box.GetCurrentPattern($value).SetValue($ServiceUnit)
     Invoke-HealthButton "Inspect service $ServiceUnit"
+    if ($ServiceJournal) {
+        Test-LiveServiceJournal
+        if (!$ServiceDirectory) { return }
+    }
     $action = 'Open configured working directory in Files'
     $null = Wait-Until 'service reports the expected working directory' {
         (Find-Element $ServiceDirectory) -and (Find-Element $action $button)
@@ -951,7 +985,7 @@ try {
     if ($FilesOnly -or $ServiceUnit) {
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try {
-            if ($ServiceUnit) { Test-LiveServiceDirectory } else { Test-LiveFolderHistory }
+            if ($ServiceUnit) { Test-LiveService } else { Test-LiveFolderHistory }
         }
         finally { Close-FixtureApp $app }
         return

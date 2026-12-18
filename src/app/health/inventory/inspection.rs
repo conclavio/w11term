@@ -601,6 +601,11 @@ impl Inspection {
         self.current_service()?.main_process()
     }
 
+    pub(super) fn recent_journal_unit(&self) -> Option<&ServiceUnit> {
+        let details = self.current_service()?;
+        (details.invocation_id.is_none() && details.unit.has_journal()).then_some(&details.unit)
+    }
+
     pub fn invocation_unit(&self, id: &InvocationId) -> Option<&ServiceUnit> {
         if let Section::Runs(runs) = &self.view {
             return runs.contains(id).then_some(&runs.unit);
@@ -1031,22 +1036,34 @@ impl Inspection {
                             .content("Inspect main process"),
                     ));
                 }
-                if let Some(id) = self
+                let journal = self
                     .current_service()
                     .and_then(|details| details.invocation_id.as_ref())
-                {
+                    .map(|id| ServiceJournal::Invocation(id.clone()))
+                    .or_else(|| {
+                        let unit = self.recent_journal_unit()?;
+                        app.health
+                            .inventory
+                            .as_ref()?
+                            .offers_recent_journal()
+                            .then(|| ServiceJournal::Recent(unit.clone()))
+                    });
+                if let Some(journal) = journal {
                     let visit = self.visit.clone();
-                    let id = id.clone();
+                    let label = match journal {
+                        ServiceJournal::Invocation(_) => "Journal for this invocation",
+                        ServiceJournal::Recent(_) => "Recent service journal",
+                    };
                     fields.push(KeyedView::new(
-                        "invocation-journal",
+                        "service-journal",
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .horizontal_alignment(HorizontalAlignment::Left)
                             .is_enabled(pending.is_none())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::OpenInvocation(visit.clone(), id.clone()))
+                                message(Action::OpenServiceJournal(visit.clone(), journal.clone()))
                             }))
-                            .content("Journal for this invocation"),
+                            .content(label),
                     ));
                 }
                 if self.current_service().is_some() {

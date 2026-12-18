@@ -832,6 +832,12 @@ impl LogSource {
     }
 }
 
+#[derive(Clone)]
+pub enum ServiceJournal {
+    Invocation(InvocationId),
+    Recent(ServiceUnit),
+}
+
 pub enum Action {
     Open(Kind),
     Back,
@@ -869,7 +875,7 @@ pub enum Action {
             directory_split::Destination,
         )>,
     ),
-    OpenInvocation(Arc<()>, InvocationId),
+    OpenServiceJournal(Arc<()>, ServiceJournal),
     OpenServiceRuns(Arc<()>),
     EditServiceRunComparison(Arc<()>, service_runs::Change),
     CompareServiceRuns(Arc<()>),
@@ -2182,8 +2188,24 @@ impl Browser {
         matches!(self.selected, Some((LogSource::Invocation(..), _)))
     }
 
-    fn direct_container_log(&self) -> bool {
-        self.kind == Kind::Docker && self.direct
+    fn hides_target_inspector(&self) -> bool {
+        // Back from a log opened by an inspection already restores that
+        // inspector. Never build a cycle of log and inspection browsers.
+        if self.kind == Kind::Docker {
+            return self.direct;
+        }
+        let Some((LogSource::Target(InventoryTarget::Service(unit), _), _)) = &self.selected else {
+            return false;
+        };
+        self.return_browser
+            .as_ref()
+            .and_then(|parent| parent.inspection.as_ref())
+            .and_then(inspection::Inspection::recent_journal_unit)
+            == Some(unit)
+    }
+
+    fn offers_recent_journal(&self) -> bool {
+        self.kind == Kind::Systemd && self.selected.is_none() && self.return_browser.is_none()
     }
 
     fn showing_historical_events(&self) -> bool {
@@ -2745,7 +2767,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
-                        && !self.direct_container_log()
+                        && !self.hides_target_inspector()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -3737,8 +3759,8 @@ impl TerminalApp {
             }
             return;
         }
-        if let Action::OpenInvocation(visit, id) = action {
-            return self.open_invocation_journal(&visit, id);
+        if let Action::OpenServiceJournal(visit, journal) = action {
+            return self.open_service_journal(&visit, journal);
         }
         if let Action::CompareServiceRuns(visit) = action {
             return self.compare_service_runs(&visit, ctx);
@@ -4190,7 +4212,7 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
-                    && !browser.direct_container_log()
+                    && !browser.hides_target_inspector()
                     && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
@@ -4587,18 +4609,43 @@ impl TerminalApp {
         );
     }
 
-    fn open_invocation_journal(&mut self, visit: &Arc<()>, id: InvocationId) {
-        let Some(unit) = self
-            .health
-            .inventory
+    fn open_service_journal(&mut self, visit: &Arc<()>, journal: ServiceJournal) {
+        let Some(parent) = self.health.inventory.as_ref().filter(|browser| {
+            !browser.pending() && browser.action_review.is_none() && !browser.invocation_journal()
+        }) else {
+            return;
+        };
+        let Some(inspection) = parent
+            .inspection
             .as_ref()
-            .filter(|browser| !browser.pending() && !browser.invocation_journal())
-            .and_then(|browser| browser.inspection.as_ref())
             .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
-            .and_then(|inspection| inspection.invocation_unit(&id))
-            .cloned()
         else {
             return;
+        };
+        // Recheck the exact scope at click time. A stale invocation action
+        // must never broaden its query to all service runs.
+        let (source, name) = match journal {
+            ServiceJournal::Invocation(id) => {
+                let Some(unit) = inspection.invocation_unit(&id) else {
+                    return;
+                };
+                (
+                    LogSource::Invocation(unit.clone(), id, JournalFilter::default()),
+                    unit.name().to_owned(),
+                )
+            }
+            ServiceJournal::Recent(unit) => {
+                if !parent.offers_recent_journal()
+                    || inspection.recent_journal_unit() != Some(&unit)
+                {
+                    return;
+                }
+                let name = unit.name().to_owned();
+                (
+                    LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
+                    name,
+                )
+            }
         };
         let mut parent = self
             .health
@@ -4623,11 +4670,7 @@ impl TerminalApp {
             return_label,
             ..Browser::new(Kind::Systemd)
         };
-        let name = unit.name().to_owned();
-        browser.select_log(
-            LogSource::Invocation(unit, id, JournalFilter::default()),
-            name,
-        );
+        browser.select_log(source, name);
         self.health.inventory = Some(browser);
     }
 

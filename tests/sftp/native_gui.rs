@@ -833,6 +833,7 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
         ),
     ).unwrap();
     let working = root.join("opt/cache service");
+    fs::write(root.join("timer-service-journal"), "Earlier cache run\n").unwrap();
     fs::create_dir_all(&working).unwrap();
     fs::write(working.join("cache.conf"), "cache configuration").unwrap();
     let exec = root.join("workspace-exec.bin");
@@ -874,6 +875,7 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
             "details",
             "dependencies",
             "related-details",
+            "timer-journal",
             "services",
             "details",
             "services"
