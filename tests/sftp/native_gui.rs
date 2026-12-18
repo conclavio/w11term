@@ -825,6 +825,7 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
         concat!(
             "Id=cache.service\nLoadState=loaded\nActiveState=failed\nMainPID=0\nDescription=Fixture cache service\n",
             "Result=exit-code\nExecMainCode=1\nExecMainStatus=200\n",
+            "StatusText=Cache = offline\u{202e}\nStatusErrno=2\nNeedDaemonReload=yes\n",
             "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
             "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
             "User=cache\nGroup=workers\nDynamicUser=yes\n",

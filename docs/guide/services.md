@@ -17,6 +17,10 @@ If a recent journal exceeds the 256 KiB snapshot budget, the viewer keeps the ne
 
 Use the inspect icon beside a service or **Inspect service** from its journal to see the main PID, last process exit, automatic restarts, resource accounting, and unit file. Start and exit times use the client’s Windows time zone. When a listed name is an alias, the inspector shows the canonical unit. **Refresh service details** checks the selected unit again. **Back** returns to the same list filter or journal search. [systemctl show](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
+**Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
+
+If **Configuration** says **Unit files changed on disk**, check the unit file and its drop-ins against the loaded settings. The warning reflects systemd’s `NeedDaemonReload` flag. [Reloading the system manager](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#daemon-reload) affects the host. Viewing details never triggers a reload.
+
 Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. When the unit has overrides, **Drop-ins** lists them in the order systemd reports. Select any path to preview that file. Close the read-only preview to browse the containing folder with the file selected. [systemd drop-in files](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
 
 **Resources** compares current memory and task counts with their effective maximums. A parent slice can share its limit across services, so the percentage alone cannot tell you how much more a service can allocate. When the unit sets a different maximum, both values appear. Older hosts may report only the unit setting. [systemd resource controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemoryMax=)

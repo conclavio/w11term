@@ -21,6 +21,9 @@ pub struct ServiceDetails {
     pub active: Option<String>,
     pub sub: Option<String>,
     pub result: Option<String>,
+    pub status_text: Option<String>,
+    pub status_errno: Option<NonZeroU32>,
+    pub needs_daemon_reload: Option<bool>,
     pub main_pid: Option<NonZeroU32>,
     pub invocation_id: Option<InvocationId>,
     pub main_exit: Option<MainExit>,
@@ -170,6 +173,11 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         "Systemd no longer reports the selected service"
     );
     let string = |name| property(name).map(str::to_owned);
+    let boolean = |name| match property(name) {
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => None,
+    };
     let number = |name| {
         property(name)
             .and_then(|value| value.parse::<u64>().ok())
@@ -197,6 +205,11 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         active: string("ActiveState"),
         sub: string("SubState"),
         result: string("Result"),
+        status_text: string("StatusText").filter(|s| !s.trim().is_empty()),
+        status_errno: property("StatusErrno")
+            .and_then(|value| value.parse::<NonZeroU32>().ok())
+            .filter(|v| v.get() <= i32::MAX as u32),
+        needs_daemon_reload: boolean("NeedDaemonReload"),
         main_pid: property("MainPID").and_then(|value| value.parse().ok()),
         invocation_id: property("InvocationID").and_then(InvocationId::parse),
         main_exit: main_exit(),
@@ -206,11 +219,7 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         service_type: string("Type"),
         user: string("User"),
         group: string("Group"),
-        dynamic_user: match property("DynamicUser") {
-            Some("yes") => Some(true),
-            Some("no") => Some(false),
-            _ => None,
-        },
+        dynamic_user: boolean("DynamicUser"),
         restart_policy: string("Restart"),
         unit_state: string("UnitFileState"),
         unit_file: string("FragmentPath"),
@@ -305,6 +314,40 @@ mod tests {
             "EffectiveTasksMax",
         ] {
             assert!(PROBE.contains(key), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_report_is_distinct_from_main_exit_and_manager_reload_state() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let details = parse(&unit, b"Id=worker.service\nStatusText=Loading = 75%\nStatusErrno=5\nNeedDaemonReload=yes\nExecMainCode=1\nExecMainStatus=17\n")?;
+        assert_eq!(details.status_text.as_deref(), Some("Loading = 75%"));
+        assert_eq!(details.status_errno, NonZeroU32::new(5));
+        assert_eq!(details.needs_daemon_reload, Some(true));
+        assert!(matches!(details.main_exit, Some(MainExit::Exited(17))));
+        for field in ["StatusText", "StatusErrno", "NeedDaemonReload"] {
+            assert!(PROBE.contains(field));
+        }
+        for (properties, expected) in [
+            ("", None),
+            (
+                "StatusText=\nStatusErrno=0\nNeedDaemonReload=no",
+                Some(false),
+            ),
+            (
+                "StatusText=  \nStatusErrno=-5\nNeedDaemonReload=unknown",
+                None,
+            ),
+            ("StatusErrno=2147483648", None),
+        ] {
+            let details = parse(
+                &unit,
+                format!("Id=worker.service\n{properties}\n").as_bytes(),
+            )?;
+            assert!(details.status_text.is_none());
+            assert!(details.status_errno.is_none());
+            assert_eq!(details.needs_daemon_reload, expected);
         }
         Ok(())
     }

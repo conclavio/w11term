@@ -34,6 +34,8 @@ Start or Exit using the reported timestamp. The test does not print the log.
 Optionally check the configured User for the selected systemd service.
 .PARAMETER ServiceResources
 Check an active service on a host with peak memory and effective task and memory limits.
+.PARAMETER ServiceStatus
+Require a nonempty service message, without printing its contents.
 .PARAMETER ServiceProcessId
 Also open this service directly from one of its running processes and return to the PID filter.
 .PARAMETER LogPath
@@ -64,6 +66,7 @@ param(
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
     [switch]$ServiceResources,
+    [switch]$ServiceStatus,
     [ValidateRange(1,2147483647)][int]$ServiceProcessId,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
@@ -76,6 +79,7 @@ if ([bool]$ServiceUnit -ne [bool]($ServiceDirectory -or $ServiceJournal)) {
 if (!$ServiceDirectory -and ($ServiceUser -or $ServiceProcessId -or $ServiceResources)) {
     throw 'ServiceUser, ServiceProcessId and ServiceResources require ServiceDirectory.'
 }
+if ($ServiceStatus -and !$ServiceUnit) { throw 'ServiceStatus requires ServiceUnit.' }
 if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
 if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
@@ -270,6 +274,15 @@ function Test-LiveService {
     $box = Wait-Until 'service filter' { Find-Element 'Filter systemd services' $edit } 25
     $box.GetCurrentPattern($value).SetValue($ServiceUnit)
     Invoke-HealthButton "Inspect service $ServiceUnit"
+    if ($ServiceStatus) {
+        $prefix = "Service message $([char]0xb7) "
+        $null = Wait-Until 'the service reports its own status' {
+            (Get-ServiceDetails 'runtime') -split '\r?\n' | Where-Object {
+                $_ -and $_.StartsWith($prefix) -and $_.Length -gt $prefix.Length
+            }
+        } 25
+        Write-Output 'Verified service-supplied status in Runtime.'
+    }
     if ($ServiceJournal) {
         Test-LiveServiceJournal
         if (!$ServiceDirectory) { return }

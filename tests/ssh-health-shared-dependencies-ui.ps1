@@ -74,7 +74,10 @@ try {
         $runtime -and $runtime.Contains("Main process exit code${dot}200") -and
             $runtime.Contains("Possible systemd startup failure${dot}200/CHDIR") -and
             $runtime.Contains("Check WorkingDirectory") -and
+            $runtime.Contains("Service message${dot}Cache = offline\u{202e}") -and
+            $runtime.Contains("Service-reported errno${dot}2") -and
         $config -and $config.Contains("Service user${dot}cache") -and
+            $config.Contains("Unit files changed on disk") -and $config.Contains("systemctl daemon-reload") -and
             $config.Contains("Service group${dot}workers") -and $config.Contains("DynamicUser${dot}yes") -and
         (Find-Element '/opt/cache service') -and (Find-Element $directory $button) -and
             !(Find-Element 'Inspect main process' $button)
@@ -135,6 +138,10 @@ try {
             $runtime.Contains('StartLimitBurst') -and !$runtime.Contains('200/CHDIR')
     }
     if (Find-Element 'Logs around service events' $button) { throw 'Stale service event after refresh' }
+    if ((Get-ServiceDetails 'runtime') -match 'Service message|Service-reported errno' -or
+        (Get-ServiceDetails 'configuration') -match 'daemon-reload') {
+        throw 'Service messages or reload warning survived a refresh with no reported properties'
+    }
     [IO.File]::WriteAllText($path, $identity + "ActiveState=inactive`nResult=success`n")
     Click 'Refresh service details'
     $null = Wait-Until 'a clean exit clears the previous hint' {

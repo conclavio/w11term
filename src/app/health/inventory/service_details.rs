@@ -177,6 +177,15 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
     if let Some(hint) = result_hint(details.result.as_deref()) {
         runtime.push(hint.to_owned());
     }
+    // The service supplies this message. Keep its text visually separate
+    // from systemd's result and from the main process exit status.
+    if let Some(status) = &details.status_text {
+        let preview = w11term::diagnostic_text::approval_text_preview(status, 240);
+        runtime.push(format!("Service message · {preview}"));
+    }
+    if let Some(errno) = details.status_errno {
+        runtime.push(format!("Service-reported errno · {errno}"));
+    }
     if let Some(pid) = details.main_pid {
         runtime.push(format!("Main PID · {pid}"));
     }
@@ -204,6 +213,12 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
 
     let usage = resources::lines(details);
     let configuration = [
+        (
+            "Unit files changed on disk",
+            (details.needs_daemon_reload == Some(true)).then_some(
+                "Review the changes before running systemctl daemon-reload. The loaded settings may differ.",
+            ),
+        ),
         ("Type", details.service_type.as_deref()),
         ("Service user", details.user.as_deref()),
         ("Service group", details.group.as_deref()),
