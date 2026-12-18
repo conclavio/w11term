@@ -100,6 +100,15 @@ try {
     Folder-Filter 'witness'
     if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Forward lost the selected file' }
 
+    # Observe a new server row so this cannot pass by reading the old listing.
+    $null = Control @('sftp','--pane',"$pane",'mkdir',"$parent/$child/witness-new")
+    Click 'Refresh'
+    Listing "$parent/$child" 'witness-new/'
+    History-Buttons $true $false
+    Folder-Filter 'witness'
+    if (!(Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'Refresh dropped the selected file' }
+    if ((Find-Element 'Open folder' $button).Current.IsEnabled) { throw 'Refresh selected the new directory' }
+
     Send-NavigationButton Back
     Listing $parent "$child/"
     Enter-Path '/'
@@ -128,6 +137,11 @@ try {
     History-Buttons $true $false
     Folder-Filter ''
     if ((Find-Element 'Selected entry actions' $button).Current.IsEnabled) { throw 'A fresh visit reused state from the old branch' }
+    Click 'Up'
+    Listing $parent "$child/"
+    $null = Wait-Until 'Up selects the directory just exited' { (Find-Element 'Open folder' $button).Current.IsEnabled }
+    Click 'Back'
+    Listing "$parent/$child" 'witness.txt'
     Click 'Back'
     Listing '/' 'moved/'
     Run-Palette 'SFTP files'

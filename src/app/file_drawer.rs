@@ -194,7 +194,7 @@ pub enum FileAction {
     RevealPreview(u64, u64, String, String, PreviewKind),
     Close(u64),
     CancelTransfer(TransferId),
-    Browse(u64, u64, String),
+    Browse(u64, u64, u64, FolderNavigation),
     History(u64, u64, u64, HistoryDirection),
     GoToFolder(u64, u64, u64),
     ShowFolderReport(u64, u64, u64, folder_report::Kind),
@@ -559,7 +559,14 @@ fn next_comparison_id() -> u64 {
     NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy)]
+pub enum FolderNavigation {
+    Refresh,
+    Up,
+}
+
 enum RevealTarget {
+    Navigation(FolderNavigation),
     Existing(String),
     Preview(String, DocumentRequest),
     CompareFolder {
@@ -572,7 +579,7 @@ impl RevealTarget {
     fn name(&self) -> Option<&str> {
         Some(match self {
             Self::Existing(name) | Self::Preview(name, _) => name,
-            Self::CompareFolder { .. } => return None,
+            Self::CompareFolder { .. } | Self::Navigation(_) => return None,
             Self::Changed(change) => change.name(),
         })
     }
@@ -1934,7 +1941,7 @@ impl FileDrawer {
             None
         };
         self.cancel_preview();
-        let position = self.leave_folder(&path, direction);
+        let position = self.listing_position(&path, direction);
         self.history.listed(&path, direction);
         self.opening_target = None;
         self.end_filter_edit();
@@ -1943,20 +1950,23 @@ impl FileDrawer {
             self.filter_fuzzy = false;
         }
         self.entries = entries;
-        self.update_matches();
         self.listing_revision = self.listing_revision.wrapping_add(1);
         self.directory = Some(path);
         self.selected = None;
         self.marked_downloads = marks;
-        if let Some(refresh) = move_refresh {
-            self.set_page(self.page);
-            self.status = refresh.note;
-        } else if let Some(position) = position
+        if let Some(position) = position
             && self.reveal.is_none()
+            && move_refresh.is_none()
         {
             position.restore(self);
         } else {
-            self.page = 0;
+            self.update_matches();
+            if let Some(refresh) = move_refresh {
+                self.set_page(self.page);
+                self.status = refresh.note;
+            } else {
+                self.page = 0;
+            }
         }
         if self.status == "Reading directory…" {
             self.status.clear();
@@ -4454,7 +4464,7 @@ impl TerminalApp {
             }
             return;
         }
-        if matches!(&action, Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, ..) if *r != files.listing_revision)
+        if matches!(&action, Browse(_, _, r, _) | Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, ..) if *r != files.listing_revision)
         {
             return;
         }
@@ -5975,11 +5985,25 @@ impl TerminalApp {
                 }
                 NewFolder(..) | Rename(..) | MoveEntry(..) | CopyEntry(..)
                 | StartFolderBatch(..) | Delete(..) => {}
-                Browse(_, _, path) => {
-                    if files.directory.as_ref() != Some(&path) {
-                        files.following = false;
+                Browse(_, _, _, navigation) => {
+                    if !files.open || files.busy() || !may_open_dialog {
+                        return Ok(());
                     }
+                    let path = match navigation {
+                        FolderNavigation::Refresh => {
+                            files.directory.clone().unwrap_or_else(|| ".".into())
+                        }
+                        FolderNavigation::Up => {
+                            let Some(folder) = files.directory.as_deref().filter(|p| *p != "/")
+                            else {
+                                return Ok(());
+                            };
+                            files.following = false;
+                            format!("{}/..", folder.trim_end_matches('/'))
+                        }
+                    };
                     files.browse(pane, session, path, None, context)?;
+                    files.reveal = Some(RevealTarget::Navigation(navigation));
                 }
                 Choose(_, _, entry) => {
                     if files.marked_downloads.is_none() && files.has_entry(&entry) {
@@ -6416,7 +6440,7 @@ impl TerminalApp {
             10 => {
                 assert!(files.entries.iter().any(|entry| entry.name == "trace.rs"));
                 self.file_action(
-                    FileAction::Browse(pane, files.generation, "/".into()),
+                    FileAction::Reveal(pane, files.generation, "/".into(), None),
                     context,
                 );
                 11
@@ -6939,6 +6963,70 @@ mod tests {
         assert!(files.selected.is_none());
         files.observe_connection(8);
         assert!(files.filter.is_empty() && files.history.target(Forward).is_none());
+    }
+
+    #[test]
+    fn explicit_refresh_follows_a_selection_and_clamps_the_page_after_removal() {
+        let mut files = FileDrawer::default();
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter("pln".into());
+        files.set_filter_fuzzy(true);
+        files.set_page(1);
+        files.selected = Some("71 plain".into());
+
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(
+            None,
+            "/logs".into(),
+            listing().into_iter().skip(30).collect(),
+        );
+        assert_eq!(files.filter, "pln");
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.page, 0);
+        assert_eq!(files.selected.as_deref(), Some("71 plain"));
+        assert!(files.history.target(HistoryDirection::Back).is_none());
+
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(None, "/logs".into(), listing());
+        assert_eq!(files.page, 1);
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(
+            None,
+            "/logs".into(),
+            listing().into_iter().take(8).collect(),
+        );
+        assert_eq!(files.page, 0);
+        assert!(files.selected.is_none());
+
+        files.selected = Some("01 plain".into());
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(None, "/redirect".into(), listing());
+        assert!(files.filter.is_empty() && files.selected.is_none());
+    }
+
+    #[test]
+    fn up_finds_the_actual_child_directory_only_in_its_canonical_parent() {
+        for (from, to, is_directory, expected) in [
+            ("/srv/71 plain", "/srv", true, true),
+            ("/71 plain", "/", true, true),
+            ("/srv/71 plain", "/srv", false, false),
+            ("/srv/71 plain", "/elsewhere", true, false),
+        ] {
+            let mut files = FileDrawer::default();
+            files.accept_listing(None, from.into(), listing());
+            files.set_filter("雪".into());
+            let mut parent = listing();
+            if is_directory {
+                parent[71].kind = ListedKind::Known(EntryKind::Directory);
+            }
+            files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Up));
+            files.accept_listing(None, to.into(), parent);
+            assert!(files.filter.is_empty());
+            assert_eq!(files.selected.as_deref(), expected.then_some("71 plain"));
+            assert_eq!(files.page, if expected { 2 } else { 0 });
+            files.accept_listing(Some(HistoryDirection::Back), from.into(), listing());
+            assert_eq!(files.filter, "雪");
+        }
     }
 
     #[test]

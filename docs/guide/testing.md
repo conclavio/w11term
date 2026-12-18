@@ -103,7 +103,7 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 .\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
 ```
 
-Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks that Back and Forward restore separate filters and selections. It starts no remote worker.
+Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.
 
 The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory and arms **Pause on next process match** for `rss-change:>=6MiB`. The worker allocates 8 MiB and the test checks that the list stops on the increase. It pins the new reading, releases the mapping and checks the decrease with `rss-change:<=-6MiB` on one manual refresh.
 

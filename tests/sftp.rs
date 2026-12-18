@@ -5221,6 +5221,22 @@ impl russh_sftp::server::Handler for Files {
         Ok(status(id))
     }
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
+        // The Files Up action asks the server to resolve a canonical folder
+        // followed by one parent component. Keep ".." out of local paths.
+        if let Some(directory) = path.strip_suffix("/..")
+            && directory.starts_with('/')
+            && directory
+                .split('/')
+                .skip(1)
+                .all(|part| !matches!(part, "" | "." | ".."))
+            && let Some((parent, _)) = directory.rsplit_once('/')
+        {
+            let parent = if parent.is_empty() { "/" } else { parent };
+            return Ok(Name {
+                id,
+                files: vec![russh_sftp::protocol::File::dummy(parent)],
+            });
+        }
         if let Some((_, resolved)) = self.fixture_link(&path) {
             return Ok(Name {
                 id,

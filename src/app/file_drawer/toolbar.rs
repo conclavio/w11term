@@ -174,17 +174,13 @@ impl FileDrawer {
                     "Up",
                     "\u{e74a}",
                     writable && folder != "/",
-                    Browse(
-                        pane,
-                        generation,
-                        format!("{}/..", folder.trim_end_matches('/')),
-                    ),
+                    Browse(pane, generation, revision, FolderNavigation::Up),
                 ),
                 button(
                     "Refresh",
                     "\u{e72c}",
                     ready,
-                    Browse(pane, generation, folder.into()),
+                    Browse(pane, generation, revision, FolderNavigation::Refresh),
                 ),
             ));
         let download = match &selected {

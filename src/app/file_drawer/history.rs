@@ -1,4 +1,6 @@
-use super::{FileDrawer, ListedKind, PAGE_SIZE, PreviewKind};
+use super::{
+    EntryKind, FileDrawer, FolderNavigation, ListedKind, PAGE_SIZE, PreviewKind, RevealTarget,
+};
 use std::collections::VecDeque;
 
 const HISTORY_LIMIT: usize = 32;
@@ -31,30 +33,65 @@ pub(super) struct Position {
 }
 
 impl FileDrawer {
-    // Commit the old view only once the new listing has succeeded. A failed
-    // REALPATH or READDIR leaves both the visible state and history untouched.
-    pub(super) fn leave_folder(
-        &mut self,
-        path: &str,
-        direction: Option<HistoryDirection>,
-    ) -> Option<Position> {
-        let old = self.directory.as_deref()?;
-        if old == path {
-            return None;
-        }
+    fn take_position(&mut self) -> Position {
         let selected = self.selected.as_ref().and_then(|name| {
             self.page_entries()
                 .find(|entry| entry.name == *name)
                 .map(|entry| (name.clone(), entry.kind))
         });
-        if let Some(visit) = self.history.directories.get_mut(self.history.current)
-            && visit.path == old
+        Position {
+            filter: std::mem::take(&mut self.filter),
+            fuzzy: self.filter_fuzzy,
+            page: self.page,
+            selected,
+        }
+    }
+
+    // Commit the old view only once the new listing has succeeded. A failed
+    // REALPATH or READDIR leaves both the visible state and history untouched.
+    pub(super) fn listing_position(
+        &mut self,
+        path: &str,
+        direction: Option<HistoryDirection>,
+    ) -> Option<Position> {
+        let navigation = match self.reveal {
+            Some(RevealTarget::Navigation(action)) => {
+                self.reveal = None;
+                Some(action)
+            }
+            _ => None,
+        };
+        let old = self.directory.as_deref()?;
+        if old == path {
+            // Only the explicit Refresh command should reselect an entry.
+            // An edit or deletion can be followed by an unrelated namesake.
+            return matches!(navigation, Some(FolderNavigation::Refresh))
+                .then(|| self.take_position());
+        }
+        let child = if matches!(navigation, Some(FolderNavigation::Up)) {
+            old.rsplit_once('/').and_then(|(parent, name)| {
+                let parent = if parent.is_empty() { "/" } else { parent };
+                (parent == path && !name.is_empty()).then(|| name.to_owned())
+            })
+        } else {
+            None
+        };
+        let current = self.history.current;
+        if self
+            .history
+            .directories
+            .get(current)
+            .is_some_and(|visit| visit.path == old)
         {
-            visit.position = Some(Position {
-                filter: std::mem::take(&mut self.filter),
-                fuzzy: self.filter_fuzzy,
-                page: self.page,
-                selected,
+            let position = self.take_position();
+            self.history.directories[current].position = Some(position);
+        }
+        if let Some(name) = child {
+            return Some(Position {
+                filter: String::new(),
+                fuzzy: false,
+                page: 0,
+                selected: Some((name, ListedKind::Known(EntryKind::Directory))),
             });
         }
         let index = self.history.neighbor(direction?)?;

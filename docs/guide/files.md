@@ -16,6 +16,8 @@ Select a row and open **Selected entry actions** beside Download for commands su
 
 **Back** and **Forward** reload the remote folder and restore that visit’s filename filter, fuzzy mode and page. You can also use the mouse Back and Forward buttons while browsing folders. Files follows the selected name to its new page if the entry still has the same type. If it disappeared or changed type, nothing is selected. A fresh visit to another folder starts unfiltered. Bulk transfer marks stay with the original listing. Reconnecting clears this history.
 
+**Refresh** keeps your place in the current folder. If the selected item disappears, Files stays on the nearest available page. **Up** selects the directory you just left in its parent, so you can see its neighbors or open it again.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)

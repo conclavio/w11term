@@ -84,17 +84,26 @@ function Read-WorkerLine {
 
 function Wait-ProcessLabel([string]$Description, [string]$Pattern) {
     $null = Wait-Until $Description {
-        $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.Condition]::TrueCondition) |
-            Where-Object { $_.Current.Name -cmatch $Pattern } | Select-Object -First 1
+        # A sample can replace the WinUI provider during FindAll.
+        try {
+            $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -cmatch $Pattern } | Select-Object -First 1
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     } 25
 }
 
 function Invoke-HealthButton([string]$Name) {
     Invoke-Button (Wait-Until $Name {
-        $element = Find-Element $Name $button
-        if ($element -and $element.Current.IsEnabled) { $element }
+        try {
+            $element = Find-Element $Name $button
+            if ($element -and $element.Current.IsEnabled) { $element }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     })
 }
 
@@ -133,8 +142,7 @@ function Test-LiveFolderHistory {
     Invoke-HealthButton 'true'
     Invoke-HealthButton 'Up'
     $null = Wait-Until 'unfiltered parent folder' { (Find-Element '/usr') -and (Find-Element 'bin/' $button) } 25
-    Invoke-HealthButton 'bin/'
-    $null = Wait-Until 'selected bin folder' { (Find-Element 'Open folder' $button).Current.IsEnabled }
+    $null = Wait-Until 'Up selects the bin folder automatically' { (Find-Element 'Open folder' $button).Current.IsEnabled }
     Send-NavigationButton Back
     $null = Wait-Until 'Back restores the filtered binary and selection' {
         (Find-Element '/usr/bin') -and (Find-Element 'true' $button) -and
@@ -152,7 +160,9 @@ function Test-LiveFolderHistory {
         (Find-Element '/usr') -and (Find-Element 'bin/' $button) -and
             (Find-Element 'Open folder' $button).Current.IsEnabled
     } 25
-    Write-Output 'Verified SFTP navigation, independent filename filters and selected entries on Back and Forward.'
+    Invoke-HealthButton 'Open folder'
+    $null = Wait-Until 'the restored selection opens the original directory' { Find-Element '/usr/bin' } 25
+    Write-Output 'Verified SFTP navigation, the selection after Up, independent filters and selected entries on Back and Forward.'
 }
 
 function Test-LiveMemory {

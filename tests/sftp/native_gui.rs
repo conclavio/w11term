@@ -9046,12 +9046,15 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
             parent,
             child, // Forward while the destination is missing.
             child, // Retry after the server restores it.
+            child, // Refresh after an independent change on the server.
             parent,
             "/",
             parent,
             "/",
-            child, // Reopen a previously visited folder from the replaced branch.
-            "/",   // Back returns to the directory the picker opened from.
+            child,  // Reopen a previously visited folder from the replaced branch.
+            parent, // Up selects the child.
+            child,  // Back from the parent.
+            "/",    // Back returns to the directory the picker opened from.
         ]
     );
     assert_eq!(fs::read(trace).unwrap(), b"after-navigation");
