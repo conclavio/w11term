@@ -121,6 +121,34 @@ try {
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
+
+    $field = Wait-Until 'source snapshot search' { Find-Element 'Find in ssh log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
+    Submit-LogField 'Find in ssh log snapshot'
+    $null = Wait-Until 'first source match' { Find-Element "Match 1 of 2${dot}line 3" }
+    Submit-LogField 'Find in ssh log snapshot'
+    $selected = Wait-Until 'second source match with the original neighboring lines' {
+        $body = Read-DisplayedHealthLog $window
+        if ((Find-Element "Match 2 of 2${dot}line 6") -and $body -like '*event needle two*' -and $body -notlike '*event start*') { $body }
+    }
+    $null = Wait-ProfileControl 'Pop out log snapshot' ([System.Windows.Automation.ControlType]::Button) -Invoke
+    $reader = Wait-LogSnapshot '*' 'event needle two'
+    try {
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+        $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '3,4,5,6,7'
+        Assert-ReaderContrast $reader -CheckSearchHighlight
+        Press-ReaderKey 0x72
+        $null = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Lines 3${dash}7 of 7" '3,4,5,6,7' ''
+        if ((Read-DisplayedHealthLog $window) -cne $selected -or !(Find-Element "Match 2 of 2${dot}line 6")) {
+            throw 'The reader changed the original search or selected line'
+        }
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
 } finally {
     Close-FixtureApp $app
 }

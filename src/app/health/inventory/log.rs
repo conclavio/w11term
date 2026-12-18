@@ -118,16 +118,8 @@ impl Lines {
         cancel: &TransferCancel,
     ) -> anyhow::Result<SearchHits> {
         match self {
-            Self::InMemory(lines) => {
-                let hits = find(lines, query, timestamps, cancel)?;
-                let mut tracker = crate::app::log_results::Gaps::tracker();
-                for hit in &hits {
-                    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
-                    tracker.record(hit.line + 1, lines[hit.line].as_bytes());
-                }
-                let gaps = crate::app::log_results::Gaps::finish(tracker, |index| hits[index].byte);
-                Ok(SearchHits::InMemory(hits.into(), gaps))
-            }
+            Self::InMemory(lines) => find(lines, query, timestamps, cancel)
+                .map(|hits| SearchHits::InMemory(Arc::new(hits))),
             Self::Indexed(snapshot) => snapshot
                 .find(query, timestamps, cancel)
                 .map(|hits| SearchHits::Indexed(Arc::new(hits))),
@@ -233,23 +225,29 @@ struct Matches {
     selected: Option<results::Cursor>,
 }
 
+pub struct MemoryMatches {
+    rows: Vec<Hit>,
+    pattern: regex::Regex,
+    gaps: Arc<crate::app::log_results::Gaps>,
+}
+
 #[derive(Clone)]
 pub enum SearchHits {
-    InMemory(Arc<[Hit]>, Arc<crate::app::log_results::Gaps>),
+    InMemory(Arc<MemoryMatches>),
     Indexed(Arc<disk::Matches>),
 }
 
 impl SearchHits {
     fn len(&self) -> usize {
         match self {
-            Self::InMemory(hits, _) => hits.len(),
+            Self::InMemory(hits) => hits.rows.len(),
             Self::Indexed(hits) => hits.lines.len(),
         }
     }
 
     fn first(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits, _) => hits.first().copied(),
+            Self::InMemory(hits) => hits.rows.first().copied(),
             Self::Indexed(hits) => hits.lines.first().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -261,7 +259,7 @@ impl SearchHits {
 
     fn last(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits, _) => hits.last().copied(),
+            Self::InMemory(hits) => hits.rows.last().copied(),
             Self::Indexed(hits) => hits.lines.last().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -273,7 +271,7 @@ impl SearchHits {
 
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
         current.adjacent(forward, |index| match self {
-            Self::InMemory(hits, _) => hits.get(index).map(|hit| (hit.line, hit.byte)),
+            Self::InMemory(hits) => hits.rows.get(index).map(|hit| (hit.line, hit.byte)),
             Self::Indexed(hits) => hits
                 .lines
                 .adjacent(current.line, forward)
@@ -1818,9 +1816,21 @@ fn find(
     query: &Query,
     timestamps: TimestampFormat,
     cancel: &TransferCancel,
-) -> anyhow::Result<Vec<Hit>> {
+) -> anyhow::Result<MemoryMatches> {
     let pattern = query.compile().context("Invalid log search")?;
-    Ok(scan(lines, 0, &pattern, timestamps, cancel))
+    let rows = scan(lines, 0, &pattern, timestamps, cancel);
+    let mut tracker = crate::app::log_results::Gaps::tracker();
+    for hit in &rows {
+        anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+        tracker.record(hit.line + 1, lines[hit.line].as_bytes());
+    }
+    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+    let gaps = crate::app::log_results::Gaps::finish(tracker, |index| rows[index].byte);
+    Ok(MemoryMatches {
+        rows,
+        pattern,
+        gaps,
+    })
 }
 
 fn scan(
@@ -1851,10 +1861,17 @@ mod tests {
 
     #[test]
     fn keyboard_match_navigation_wraps_in_both_directions() {
-        let mut matches = Matches::new(SearchHits::InMemory(
-            Arc::from([Hit { line: 3, byte: 1 }, Hit { line: 11, byte: 7 }]),
-            Default::default(),
-        ));
+        let snapshot = Snapshot::new("a\nb\nc\n-x\nd\ne\nf\ng\nh\ni\nj\n-------x");
+        let query = Query {
+            text: "x".into(),
+            ..Default::default()
+        };
+        let mut matches = Matches::new(
+            snapshot
+                .lines
+                .find(&query, TimestampFormat::Server, &TransferCancel::default())
+                .unwrap(),
+        );
         assert_eq!(matches.selected.unwrap().line, 3);
         matches.move_to_adjacent(false);
         assert_eq!(matches.selected.unwrap().line, 11);
@@ -1891,14 +1908,14 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            let SearchHits::InMemory(hits, _) = snapshot
+            let SearchHits::InMemory(hits) = snapshot
                 .lines
                 .find(query, TimestampFormat::Windows, &cancel)
                 .unwrap()
             else {
                 panic!("expected a short in-memory log");
             };
-            hits.iter().map(|hit| hit.line).collect::<Vec<_>>()
+            hits.rows.iter().map(|hit| hit.line).collect::<Vec<_>>()
         };
         assert_eq!(matching_lines(&query), [0, 2]);
         query.match_case = true;
@@ -1928,12 +1945,14 @@ mod tests {
         assert_eq!(
             find(&lines, &query, TimestampFormat::Server, &cancel)
                 .unwrap()
+                .rows
                 .len(),
             1
         );
         assert!(
             find(&lines, &query, TimestampFormat::Windows, &cancel)
                 .unwrap()
+                .rows
                 .is_empty()
         );
     }

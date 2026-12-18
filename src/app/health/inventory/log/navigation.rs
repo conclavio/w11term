@@ -105,15 +105,17 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::health::inventory::log::{Hit, Matches, SearchHits, Snapshot};
-    use std::sync::Arc;
+    use crate::app::health::inventory::log::{Hit, Matches, Snapshot};
 
     fn document() -> Document {
         let mut doc = Document::new(Snapshot::new("first\nsecond\nthird\n"));
-        doc.matches = Some(Matches::new(SearchHits::InMemory(
-            Arc::from([Hit { line: 0, byte: 2 }, Hit { line: 2, byte: 3 }]),
-            Default::default(),
-        )));
+        doc.query.text = "r".into();
+        doc.matches = Some(Matches::new(
+            doc.snapshot
+                .lines
+                .find(&doc.query, doc.timestamps, &Default::default())
+                .unwrap(),
+        ));
         doc
     }
 

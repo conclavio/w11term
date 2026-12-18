@@ -8,7 +8,7 @@ pub(super) struct Location {
     destination: Option<usize>,
     query: Query,
     first: usize,
-    return_to: Option<usize>,
+    context: Option<MatchContext>,
 }
 
 impl Location {
@@ -24,11 +24,12 @@ impl Location {
             return Ok(page);
         }
         let filter = Arc::new(Filtered::search(lines, &self.query, timestamps, cancel)?);
-        let read = match self.return_to {
-            Some(return_to) => Read::Context {
+        let read = match self.context {
+            Some(context) => Read::Context {
                 filter,
                 rank: self.first,
-                return_to,
+                return_to: context.return_to,
+                leading: context.leading,
             },
             None => Read::Matches(filter, self.first),
         };
@@ -51,7 +52,7 @@ impl Reader {
                 },
             },
             first: self.page.first,
-            return_to: self.page.context.as_ref().map(|c| c.return_to),
+            context: self.page.context,
         }
     }
 

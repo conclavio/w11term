@@ -206,11 +206,15 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         let mut lines = MatchLines::new(self.len);
+        let mut anchors = Vec::new();
         let mut gaps = Gaps::tracker();
         index.visit_lines(0..self.len, LINE_LIMIT, cancel, |line, bytes, clipped| {
             if clipped {
                 gaps.interrupt();
             } else if pattern.is_match(&timestamps.for_line(&log_line(bytes))) {
+                if lines.len().is_multiple_of(MATCH_STRIDE) {
+                    anchors.push(line);
+                }
                 lines.insert(line);
                 gaps.record(line + 1, bytes);
             }
@@ -218,6 +222,7 @@ impl Snapshot {
         })?;
         Ok(Matches {
             lines,
+            anchors,
             pattern,
             gaps: Gaps::finish(gaps, |_| 0),
         })
@@ -363,10 +368,28 @@ impl Snapshot {
     }
 }
 
+// Collect ranks during the initial scan so a detached reader can share
+// this index and seek by match number without rebuilding it on the UI thread.
+pub(super) const MATCH_STRIDE: usize = 1024;
+
 pub struct Matches {
     pub(super) lines: MatchLines,
+    anchors: Vec<usize>,
     pub(super) pattern: Regex,
     pub(super) gaps: Arc<Gaps>,
+}
+
+impl Matches {
+    pub(super) fn line_at(&self, rank: usize) -> Option<usize> {
+        if rank >= self.lines.len() {
+            return None;
+        }
+        let mut line = self.anchors[rank / MATCH_STRIDE];
+        for _ in 0..rank % MATCH_STRIDE {
+            line = self.lines.adjacent(line, true)?;
+        }
+        Some(line)
+    }
 }
 
 fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Page> {

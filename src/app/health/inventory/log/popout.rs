@@ -58,9 +58,9 @@ struct Source {
 
 struct Opening {
     source: Source,
-    first: usize,
+    position: usize,
     focus: Option<usize>,
-    rows: Rows,
+    page: Page,
 }
 
 fn displayed(
@@ -96,40 +96,72 @@ impl Document {
     fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
         // Preserve the exact range in the drawer, including tail pages that
         // don't start on a multiple of PAGE. Never seek on the UI thread.
-        let (first, rows) = match &self.snapshot.lines {
-            Lines::InMemory(lines) => (
-                self.first,
-                displayed(
-                    self.first,
-                    lines.iter().skip(self.first),
-                    self.timestamps,
-                    None,
-                ),
-            ),
+        let page = match &self.snapshot.lines {
+            Lines::InMemory(lines) => {
+                self.opening(title, self.first, lines.iter().skip(self.first))
+            }
             Lines::Indexed(_) => {
                 let page = self.disk_page.as_ref()?;
-                (
-                    page.first,
-                    displayed(page.first, page.lines.iter(), self.timestamps, None),
-                )
+                self.opening(title, page.first, page.lines.iter())
             }
         };
+        Some(Arc::new(page))
+    }
+
+    fn opening(
+        &self,
+        title: String,
+        first: usize,
+        lines: impl ExactSizeIterator<Item = impl AsRef<str>>,
+    ) -> Opening {
         let focus = self
             .highlighted_line()
-            .filter(|line| (first..first + rows.len()).contains(line));
-        Some(Arc::new(Opening {
+            .filter(|line| (first..first + lines.len().min(PAGE)).contains(line));
+        // A line jump, bookmark or manual page change can leave a search
+        // cursor behind. Carry only an active match on the displayed page.
+        let mut rank = first;
+        let mut filter = None;
+        let mut context = None;
+        if self.selected_line.is_none()
+            && self.page_request.is_none()
+            && self.search.is_none()
+            && let Some(matches) = &self.matches
+            && let Some(cursor) = matches.selected
+            && focus == Some(cursor.line)
+        {
+            rank = cursor.index;
+            filter = Some(Arc::new(Filtered::new(
+                self.query.clone(),
+                matches.hits.clone(),
+                self.timestamps,
+            )));
+            context = Some(MatchContext {
+                line: cursor.line,
+                return_to: rank / PAGE * PAGE,
+                leading: cursor.line - first,
+            });
+        }
+        let rows = displayed(first, lines, self.timestamps, focus.zip(filter.as_deref()));
+        Opening {
             source: Source {
                 title,
                 snapshot: self.snapshot.clone(),
                 timestamps: self.timestamps,
             },
-            first,
+            position: first,
             focus,
-            rows,
-        }))
+            page: Page {
+                first: rank,
+                rows,
+                filter,
+                context,
+                destination: None,
+            },
+        }
     }
 }
 
+#[derive(Clone)]
 struct Page {
     // In context mode this is the match rank, not the first neighboring line.
     // Otherwise it is the offset among results or retained lines.
@@ -142,8 +174,11 @@ struct Page {
     destination: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct MatchContext {
     line: usize,
+    // The drawer and reader can show a different number of lines above a hit.
+    leading: usize,
     // Remember the exact result page, including a non-aligned tail page.
     return_to: usize,
 }
@@ -156,6 +191,7 @@ enum Read {
         filter: Arc<Filtered>,
         rank: usize,
         return_to: usize,
+        leading: usize,
     },
     Lines(usize),
     Jump(Jump),
@@ -221,11 +257,20 @@ impl Read {
                 filter,
                 rank,
                 return_to,
+                leading,
             } => {
                 let line = filter
                     .line_at(rank)
                     .ok_or_else(|| anyhow::anyhow!("No such log match"))?;
-                (rank, Some(filter), Some(MatchContext { line, return_to }))
+                (
+                    rank,
+                    Some(filter),
+                    Some(MatchContext {
+                        line,
+                        return_to,
+                        leading,
+                    }),
+                )
             }
             Self::Lines(first) => (first, None, None),
         };
@@ -236,9 +281,7 @@ impl Read {
                 .as_ref()
                 .zip(filter.as_deref())
                 .map(|(ctx, hits)| (ctx.line, hits));
-            let start = selected.map_or(first, |(line, _)| {
-                line.saturating_sub(log_text::LINE_CONTEXT)
-            });
+            let start = context.map_or(first, |ctx| ctx.line.saturating_sub(ctx.leading));
             match lines {
                 Lines::InMemory(lines) => {
                     displayed(start, lines.iter().skip(start), timestamps, selected)
@@ -304,18 +347,17 @@ impl Reader {
     fn new(source: Arc<Opening>) -> Self {
         Self {
             keys: keys::Bindings::default(),
-            page: Page {
-                first: source.first,
-                rows: source.rows.clone(),
-                filter: None,
-                context: None,
-                destination: None,
-            },
-            position: source.first,
+            page: source.page.clone(),
+            position: source.position,
             focus: source.focus,
             source: source.source.clone(),
             live: live::Live::default(),
-            query: Query::default(),
+            query: source
+                .page
+                .filter
+                .as_ref()
+                .map(|filter| filter.query.clone())
+                .unwrap_or_default(),
             wrap: true,
             jump: String::new(),
             history: History::default(),
@@ -350,6 +392,7 @@ impl Reader {
                 filter: filter.clone(),
                 rank: self.page.first,
                 return_to: self.page.first,
+                leading: log_text::LINE_CONTEXT,
             },
         })
     }
@@ -363,6 +406,7 @@ impl Reader {
                 filter: filter.clone(),
                 rank: first,
                 return_to: context.return_to,
+                leading: log_text::LINE_CONTEXT,
             },
             (Some(filter), None) => Read::Matches(filter.clone(), first),
             (None, _) => Read::Lines(first),

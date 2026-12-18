@@ -23,7 +23,7 @@ pub(super) fn load(
     Page::read(
         first,
         match hits {
-            SearchHits::InMemory(_, gaps) => gaps.clone(),
+            SearchHits::InMemory(hits) => hits.gaps.clone(),
             SearchHits::Indexed(hits) => hits.gaps.clone(),
         },
         |cursor, forward| hits.adjacent(cursor, forward),
