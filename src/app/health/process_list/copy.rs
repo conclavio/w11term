@@ -46,14 +46,15 @@ impl Browser {
         if self.metrics.rss_change {
             text.push_str("\tRSS change bytes\tBaseline\tInterval s");
         }
-        match self.order {
-            Order::Storage => text.push_str(if self.metrics.rss_change {
+        if self.metrics.storage {
+            text.push_str(if self.metrics.rss_change {
                 "\tRead B/s\tWrite B/s\tI/O interval s"
             } else {
                 "\tRead B/s\tWrite B/s\tInterval s"
-            }),
-            Order::MajorFaults => text.push_str("\tMajor faults/s"),
-            _ => {}
+            });
+        }
+        if self.order == Order::MajorFaults {
+            text.push_str("\tMajor faults/s");
         }
         let mut matched = vec![false; self.rows.len()];
         if self.tree.enabled {
@@ -84,21 +85,20 @@ impl Browser {
                 cells.push(source.into());
                 cells.push(field(elapsed.map(|d| d.as_secs_f64())));
             }
-            match self.order {
-                Order::Storage => {
-                    cells.push(field(row.storage.map(|rates| rates.read)));
-                    cells.push(field(row.storage.map(|rates| rates.write)));
-                    cells.push(field(
-                        self.storage
-                            .and_then(|s| s.elapsed)
-                            .map(|d| d.as_secs_f64()),
-                    ));
-                }
-                Order::MajorFaults => cells.push(field(
+            if self.metrics.storage {
+                cells.push(field(row.storage.map(|rates| rates.read)));
+                cells.push(field(row.storage.map(|rates| rates.write)));
+                cells.push(field(
+                    self.storage
+                        .and_then(|s| s.elapsed)
+                        .map(|d| d.as_secs_f64()),
+                ));
+            }
+            if self.order == Order::MajorFaults {
+                cells.push(field(
                     row.major_millifaults_per_second
                         .map(|n| format!("{}.{:03}", n / 1000, n % 1000)),
-                )),
-                _ => {}
+                ));
             }
             if let Some(position) = position {
                 cells.push(position.depth.to_string());

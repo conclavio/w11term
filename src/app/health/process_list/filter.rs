@@ -72,6 +72,15 @@ fn resident_bytes(value: &str) -> Option<u64> {
     decimal(number)?.checked_mul(scale)
 }
 
+fn byte_rate(value: &str) -> Option<u64> {
+    resident_bytes(
+        value
+            .strip_suffix("/s")
+            .or_else(|| value.strip_suffix("/S"))
+            .unwrap_or(value),
+    )
+}
+
 fn signed_bytes(value: &str) -> Option<i128> {
     if let Some(amount) = value.strip_prefix(['-', '−']) {
         Some(-i128::from(resident_bytes(amount)?))
@@ -104,6 +113,9 @@ pub(super) struct ProcessFilter {
     cpu: Option<Limit>,
     rss: Option<Limit>,
     rss_change: Option<Limit<i128>>,
+    read: Option<Limit>,
+    write: Option<Limit>,
+    io: Option<Limit<u128>>,
     threads: Option<Limit>,
     age: Option<Limit>,
     words: Vec<String>,
@@ -164,6 +176,29 @@ impl ProcessFilter {
                     }
                     filter.rss_change = Some(Limit::parse(value, signed_bytes).ok_or(HELP)?);
                 }
+                Some((key, value))
+                    if key.eq_ignore_ascii_case("read") || key.eq_ignore_ascii_case("write") =>
+                {
+                    const HELP: &str =
+                        "Use one threshold per direction, such as read:>=1MiB/s write:0.";
+                    let rate = if key.eq_ignore_ascii_case("read") {
+                        &mut filter.read
+                    } else {
+                        &mut filter.write
+                    };
+                    if rate.is_some() {
+                        return Err(HELP);
+                    }
+                    *rate = Some(Limit::parse(value, byte_rate).ok_or(HELP)?);
+                }
+                Some((key, value)) if key.eq_ignore_ascii_case("io") => {
+                    const HELP: &str = "Use one total storage rate, such as io:>512KiB/s.";
+                    if filter.io.is_some() {
+                        return Err(HELP);
+                    }
+                    filter.io =
+                        Some(Limit::parse(value, |v| byte_rate(v).map(u128::from)).ok_or(HELP)?);
+                }
                 Some((key, value)) if key.eq_ignore_ascii_case("threads") => {
                     const HELP: &str = "Use one thread count, for example threads:>=8.";
                     if filter.threads.is_some() {
@@ -185,6 +220,10 @@ impl ProcessFilter {
         Ok(filter)
     }
 
+    pub(super) fn includes_storage(&self) -> bool {
+        self.read.is_some() || self.write.is_some() || self.io.is_some()
+    }
+
     pub(super) fn includes_rss_change(&self) -> bool {
         self.rss_change.is_some()
     }
@@ -193,6 +232,18 @@ impl ProcessFilter {
         self.pid.is_none_or(|pid| row.pid == pid)
             && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
             && self.state.is_none_or(|code| row.state == Some(code))
+            && self
+                .read
+                .as_ref()
+                .is_none_or(|limit| row.storage.is_some_and(|rates| limit.matches(rates.read)))
+            && self
+                .write
+                .as_ref()
+                .is_none_or(|limit| row.storage.is_some_and(|rates| limit.matches(rates.write)))
+            && self.io.as_ref().is_none_or(|limit| {
+                row.storage_activity()
+                    .is_some_and(|rate| limit.matches(rate))
+            })
             && self
                 .cpu
                 .as_ref()

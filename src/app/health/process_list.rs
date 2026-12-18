@@ -65,6 +65,7 @@ struct Metrics {
     order: Order,
     previous_rss: Option<u64>,
     rss_change: bool,
+    storage: bool,
     threads: bool,
     age: bool,
 }
@@ -271,19 +272,6 @@ impl Row {
             View::empty()
         };
         let mut extra = match metrics.order {
-            Order::Storage => Some((
-                "Storage I/O",
-                self.storage.map_or_else(
-                    || "Storage I/O unavailable".into(),
-                    |rates| {
-                        format!(
-                            "Read {}/s · Write {}/s",
-                            bytes(rates.read),
-                            bytes(rates.write)
-                        )
-                    },
-                ),
-            )),
             Order::MajorFaults => Some((
                 Metric::MajorFaults.label(),
                 self.major_millifaults_per_second.map_or_else(
@@ -301,6 +289,21 @@ impl Row {
                 extra = Some((label, value));
             }
         };
+        if metrics.storage {
+            append(
+                "Storage I/O",
+                self.storage.map_or_else(
+                    || "Storage I/O unavailable".into(),
+                    |rates| {
+                        format!(
+                            "Read {}/s · Write {}/s",
+                            bytes(rates.read),
+                            bytes(rates.write)
+                        )
+                    },
+                ),
+            );
+        }
         if metrics.rss_change {
             append(
                 "RSS change",
@@ -630,7 +633,7 @@ impl Browser {
     }
 
     pub(super) fn wants_storage(&self) -> bool {
-        self.order == Order::Storage
+        self.metrics.storage
     }
 
     fn storage_coverage(&self) -> String {
@@ -707,6 +710,8 @@ impl Browser {
         self.metrics = Metrics {
             order: self.order,
             previous_rss: None,
+            storage: self.order == Order::Storage
+                || filter.as_ref().is_ok_and(ProcessFilter::includes_storage),
             // Keep a pin when the user is midway through editing a threshold.
             rss_change: self.order == Order::RssChange
                 || filter
@@ -802,7 +807,7 @@ impl Browser {
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Use an exact PID or combine filters. Try pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or rss-change:>=8MiB. State codes are case sensitive.",
+                        "Combine filters like pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or rss-change:>=8MiB. Storage rates include read:>1MiB/s, write:0 and io:>512KiB/s. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -1125,6 +1130,80 @@ mod tests {
         assert!(!browser.wants_storage());
         browser.filter("worker".into());
         assert_eq!(browser.matches, [3, 2]);
+    }
+
+    #[test]
+    fn storage_terms_select_rates_under_any_sort_and_control_the_probe() {
+        let mut panel = Panel {
+            processes: Some(Browser {
+                rows: [
+                    Row {
+                        storage: Some(StorageRates {
+                            read: 1024,
+                            write: 4096,
+                        }),
+                        ..row(42, "worker", 1, None)
+                    },
+                    Row {
+                        storage: Some(StorageRates { read: 0, write: 0 }),
+                        ..row(43, "idle", 0, None)
+                    },
+                    row(44, "unknown", 1, None),
+                    Row {
+                        storage: Some(StorageRates {
+                            read: u64::MAX,
+                            write: 1,
+                        }),
+                        ..row(45, "large", 0, None)
+                    },
+                ]
+                .into(),
+                ..Browser::default()
+            }),
+            ..Panel::default()
+        };
+        let list = panel.processes.as_mut().unwrap();
+        list.filter("pid:42 read:>=1KiB/s WRITE:<=4KiB/s io:5KiB/s".into());
+        assert_eq!(list.matches, [0]);
+        assert!(list.order == Order::Cpu);
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        let list = panel.processes.as_mut().unwrap();
+        list.order(Order::MajorFaults);
+        assert!(list.wants_storage());
+        let table = list.table_text("now").unwrap();
+        assert!(table.contains("Read B/s\tWrite B/s\tInterval s\tMajor faults/s"));
+        assert!(table.contains("\t1024\t4096\t"));
+        list.filter("io:>18446744073709551615".into());
+        assert_eq!(list.matches, [3]);
+        list.filter("io:0".into());
+        assert_eq!(list.matches, [1]);
+        list.filter("read:0 write:0".into());
+        assert_eq!(list.matches, [1]);
+        list.filter("write:>1KB/s".into());
+        assert_eq!(list.matches, [0]);
+        list.filter("worker".into());
+        assert!(panel.process_scope() == ProcessScope::Basic);
+    }
+
+    #[test]
+    fn incomplete_storage_terms_do_not_start_probes_or_arm_a_watch() {
+        let mut list = Browser::default();
+        for query in [
+            "read:",
+            "io:-1",
+            "write:3MB/m",
+            "read:1MB read:1MB",
+            "io:1 IO:1",
+            "write:0 WRITE:3",
+            "io:18446744073709551615KiB/s",
+            "read:1 write:",
+        ] {
+            list.filter(query.into());
+            assert!(list.filter_note.is_some() && !list.can_watch(), "{query}");
+            assert!(!list.wants_storage(), "{query}");
+        }
+        list.order(Order::Storage);
+        assert!(list.wants_storage());
     }
 
     #[test]

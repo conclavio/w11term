@@ -27,12 +27,17 @@ Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8
 | CPU usage | `cpu:>100%` | More than one logical CPU over the sample interval. Percentages accept one decimal place. The percent sign is optional. |
 | Resident memory | `rss:>=2GiB` | At least 2 GiB resident. Use whole bytes or a whole number with KB through TB or KiB through TiB. |
 | RSS change | `rss-change:>=8MiB` | Resident memory grew by at least 8 MiB. Use `rss-change:<=-8MiB` for a drop or `rss-change:0` for no change. |
+| Storage reads | `read:>=1MiB/s` | At least 1 MiB per second read from storage. |
+| Storage writes | `write:>512KiB/s` | More than 512 KiB per second in accounted writes. |
+| Combined storage | `io:0` | Both measured rates were zero. Use `io:>=4MiB/s` for the sum of reads and writes. |
 | Threads | `threads:>=32` | At least 32 threads, including idle workers. |
 | Age | `age:<5m` | Started less than five minutes ago. Use whole seconds (`s`), minutes (`m`), hours (`h`) or days (`d`). |
 
 To look for a recent restart, choose **Newest first** and type a name such as `worker age:<5m`. **Oldest first** puts long-running processes first. Tree view orders siblings within each branch. Ages update with each sample and use the host’s [uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) and [process start time](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html). If a process starts during a scan, its age may be unavailable until the next sample.
 
 Unknown readings cannot satisfy a threshold, including `cpu:0`. Wait for two comparable samples before filtering by CPU. Filtering uses the latest sample and keeps the selected sort order.
+
+To catch a busy reader, type `read:>=1MiB/s write:0` and choose **Pause on next process match**. A valid storage filter requests I/O counters under any sort order and adds both rates to the list and copied table. Rates accept the same units as RSS with an optional `/s`. Wait for two comparable readings. Unreadable counters and reused PIDs cannot match `io:0`. To stop collecting these counters, remove the storage filters and choose a sort other than **Storage I/O**.
 
 The letter beside each PID shows the [Linux process state](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) at the instant of the sample. Try `state:blocked` for tasks in uninterruptible sleep (`D`), `state:zombie` for exited children waiting to be reaped (`Z`), or `state:running` for runnable tasks (`R`). A single blocked sample can be brief. Check successive readings before investigating a stall.
 

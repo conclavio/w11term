@@ -105,6 +105,8 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 
 The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory and arms **Pause on next process match** for `rss-change:>=6MiB`. The worker allocates 8 MiB and the test checks that the list stops on the increase. It pins the new reading, releases the mapping and checks the decrease with `rss-change:<=-6MiB` on one manual refresh. Finally it resumes and arms a watch on the worker PID with `threads:>=2`. The test starts a second thread and checks that sampling stops on that process with both threads visible.
 
+With the worker waiting for input, the test applies `io:0` under name order. It waits for a pair of comparable samples and checks that both measured storage rates are zero. The account needs read access to its worker’s `/proc/<pid>/io`.
+
 The worker runs in memory. The test closes both connections and removes its temporary settings. Hosted CI uses the local SSH fixture and requires no live host credentials.
 
 ## Test login sync on real Linux

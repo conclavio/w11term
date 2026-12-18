@@ -153,7 +153,19 @@ function Test-LiveMemory {
             (Find-Element "Inspect PID $worker" $button)
     } 25
     Wait-ProcessLabel 'the second thread on the held sample' "^Threads for PID $worker .*2 threads$"
-    Write-Output 'Verified process age, automatic pause on pinned RSS growth, filtered RSS release on refresh, and automatic pause on the second thread of a live Linux PID.'
+    # The worker is now waiting on stdin. Only a pair of readable, comparable
+    # process I/O readings can establish a measured zero.
+    Select-NativeComboItem 'Process order' 'Name' -Close
+    Set-WorkerFilter "pid:$worker io:0" $false
+    Invoke-HealthButton 'Resume SSH Health sampling'
+    Invoke-HealthButton 'Pause on next process match'
+    $null = Wait-Until 'pause on measured idle storage under name order' {
+        (Find-Element 'Paused on 1 matching process') -and
+            (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element "Inspect PID $worker" $button)
+    } 35
+    Wait-ProcessLabel 'both measured zero rates for the worker' "^Storage I/O for PID $worker .*Read 0 B/s .*Write 0 B/s$"
+    Write-Output 'Verified process age, pinned RSS changes, the second thread and measured idle storage on a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

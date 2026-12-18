@@ -19,6 +19,19 @@ function Count-StorageRequests {
     @(Get-Content -LiteralPath $trace | Where-Object { $_ -like 'process-io-probe *' }).Count
 }
 
+function Set-StorageFilter([string]$Query) {
+    $null = Wait-Until "process filter '$Query'" {
+        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($entry.Current.Value -cne $Query) {
+            $entry.SetValue($Query)
+            return
+        }
+        $true
+    }
+}
+
 function Assert-StorageSnapshot($Report) {
     $rows = $Report.processes.entries
     $coverage = $Report.processes.storage_io
@@ -72,6 +85,8 @@ try {
             (Find-Element "Storage I/O for PID 101${dot}Storage I/O unavailable") -and
             (Find-Element 'Partial process sample')
     }
+    Invoke-Button (Find-Element 'Pause SSH Health sampling' $button)
+    $null = Wait-Until 'hold measured rates while saving and filtering' { Find-Element 'Resume SSH Health sampling' $button }
     $save = 'Save SSH Health snapshot' + $ellipsis
     Invoke-Button (Wait-Until 'save the ranked live sample' { Find-Element $save $button -Visible })
     $dialog = Wait-OwnedDialog 'Save SSH Health snapshot'
@@ -83,14 +98,33 @@ try {
     $null = Wait-Until 'the live storage evidence was published' { [IO.File]::Exists($panelPath) }
     Assert-StorageSnapshot ([IO.File]::ReadAllText($panelPath) | ConvertFrom-Json)
 
+    Set-StorageFilter 'read:>=1KiB/s write:0'
+    $null = Wait-Until 'only the reader meets both rate thresholds' {
+        (Find-Element '1 of 4 processes') -and (Find-Element 'Inspect PID 42' $button)
+    }
     Select-NativeComboItem 'Process order' 'CPU usage' -Close
+    Set-StorageFilter 'io:>=4KiB/s'
+    $null = Wait-Until 'the combined rate identifies the writer under CPU order' {
+        (Find-Element '1 of 4 processes') -and
+            (Find-Element "Storage I/O for PID 60${dot}Read 0 B/s${dot}Write 4.0 KiB/s")
+    }
+    Set-StorageFilter 'io:0'
+    $null = Wait-Until 'neither inaccessible rates nor PID reuse count as measured zero' {
+        Find-Element '0 of 4 processes'
+    }
+    Set-StorageFilter ''
+    $null = Wait-Until 'clearing the final I/O threshold removes the rate columns' {
+        (Find-Element '4 of 4 processes') -and
+            !(Find-Element "Storage I/O for PID 60${dot}Read 0 B/s${dot}Write 4.0 KiB/s")
+    }
     $reads = Count-StorageRequests
-    $null = Wait-Until 'changing order restores the basic process probe and removes storage rates' {
+    Invoke-Button (Find-Element 'Resume SSH Health sampling' $button)
+    $null = Wait-Until 'clearing the filter restores basic process sampling' {
         (Get-Content -LiteralPath $trace | Where-Object { $_ -like 'process-probe *' }) -and
             !(Find-Element "Storage I/O for PID 42${dot}Read 1.0 KiB/s${dot}Write 0 B/s") -and
             (Find-Element '1 of 1 processes')
     }
-    if ((Count-StorageRequests) -ne $reads) { throw 'Storage counters were sampled after changing order' }
+    if ((Count-StorageRequests) -ne $reads) { throw 'Storage counters were sampled after clearing the filter' }
     Invoke-Button (Wait-Until 'close Health before collecting a new snapshot' {
         Find-Element 'Close SSH Health' $button -Visible
     })
