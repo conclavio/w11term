@@ -171,7 +171,21 @@ try {
         (Find-Element 'discarded-branch') -and (Find-Element 'private-question') -and
             (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq ''
     }
+    $null = Wait-Until 'Show in chat scrolls the return action into view' {
+        Find-Element 'Back to chat match' $button -Visible
+    }
+    $null = Wait-Until 'Show in chat reveals the matched reply below the return action' {
+        Find-Element 'discarded-branch' -Visible
+    }
     (Wait-CheckBox 'Include chat message 15' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 15' Off
+    Click 'Back to chat match'
+    $null = Wait-Until 'return restores the branch query and focus' {
+        $field = Find-Element $find $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'DISCARDED-BRANCH' -and
+            (Find-Element ('Match 1 of 1' + $dot + 'Message 15 of 15') -Visible)
+    }
     $null = Wait-CheckBox 'Include chat message 15' Off
     Click 'Browse chat branches'
     Set-Field $across 'QuEuE[1]'
@@ -197,6 +211,15 @@ try {
     }
     Click 'Previous chat match'
     $null = Wait-Until 'other occurrence in the same message' { Find-Element ('Match 2 of 3' + $dot + 'Message 10 of 15') }
+    Click 'Show in chat'
+    $null = Wait-Until 'the matched message is visible in its page' {
+        (Find-Element 'Back to chat match' $button -Visible) -and
+            (Find-Element ('Message 10' + $dot + 'Line 1') -Visible)
+    }
+    Click 'Back to chat match'
+    $null = Wait-Until 'return keeps the earlier of two occurrences in the same message' {
+        Find-Element ('Match 2 of 3' + $dot + 'Message 10 of 15') -Visible
+    }
     Click 'Previous chat match'
     $null = Wait-Until 'a match on the earlier page' { Find-Element ('Match 1 of 3' + $dot + 'Message 1 of 15') }
     (Wait-CheckBox 'Include chat message 1' Off).Toggle()
@@ -228,6 +251,7 @@ try {
     Click 'Later messages'
     Assert-Idle 3
     $null = Wait-CheckBox 'Include chat message 14' 'Off'
+    if (Find-Element 'Back to chat match' $button) { throw 'Return link followed a page change' }
     $null = Wait-CheckBox 'Include chat message 15' 'On'
     Click 'Review checked messages'
     Click 'Clear all checked messages'
@@ -252,6 +276,7 @@ try {
     Click 'Review OpenRouter request'
     $null = Wait-Until 'destination review' { Find-Element 'Send reviewed request' $button }
     Assert-Idle 3
+    [IO.File]::WriteAllText((Join-Path $State 'selection-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed excerpt submitted' { Find-Element 'Selected excerpt reviewed' }
     Set-Field 'Ask a follow-up' 'unsent-local-draft'

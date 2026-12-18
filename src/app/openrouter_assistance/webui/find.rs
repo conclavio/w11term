@@ -8,20 +8,28 @@ pub enum Edit {
     Text(String),
     FromBranches(String),
     Step(Arc<()>, bool),
-    Reveal(Arc<()>),
+    Reveal(Arc<()>, Hit),
+    Return(Arc<()>),
     Quote(Arc<()>, Hit),
+}
+
+// Keep only navigation state. Changes to checked messages still belong to Reader.
+pub(super) struct Context {
+    search: Find,
+    page: usize,
+    anchor: ElementRef<Grid>,
 }
 
 impl Reader {
     pub(super) fn find_message(&mut self, edit: Edit) {
         let previous = self.visible();
         match edit {
-            Edit::Text(text) if self.find.phrase != text => self
-                .find
-                .refresh(text, self.messages.iter().map(|m| m.text.as_str())),
-            Edit::FromBranches(text) => self
-                .find
-                .refresh(text, self.messages.iter().map(|m| m.text.as_str())),
+            Edit::Text(text) if self.find.phrase == text => return,
+            Edit::Text(text) | Edit::FromBranches(text) => {
+                self.context = None;
+                self.find
+                    .refresh(text, self.messages.iter().map(|m| m.text.as_str()));
+            }
             Edit::Step(revision, later) => {
                 if !self.find.step(&revision, later) {
                     return;
@@ -33,12 +41,25 @@ impl Reader {
             {
                 self.quote_hit(hit.index(), hit.span());
             }
-            Edit::Reveal(revision) if Arc::ptr_eq(&revision, &self.find.revision) => {
-                let Some(hit) = self.find.current() else {
-                    return;
-                };
+            Edit::Reveal(revision, hit)
+                if Arc::ptr_eq(&revision, &self.find.revision)
+                    && self.find.current() == Some(hit) =>
+            {
+                self.context = Some(Context {
+                    search: std::mem::take(&mut self.find),
+                    page: self.page,
+                    anchor: Default::default(),
+                });
                 self.page = (self.messages.len() - hit.index() - 1) / Self::PER_PAGE;
-                self.find = Find::default();
+            }
+            Edit::Return(revision)
+                if Arc::ptr_eq(&revision, &self.find.revision)
+                    && let Some(context) = self.context.take() =>
+            {
+                self.page = context.page;
+                self.find = context.search;
+                self.find.revision = Arc::new(());
+                let _ = self.find_input.request_focus();
             }
             _ => return,
         }
@@ -46,6 +67,57 @@ impl Reader {
         for i in previous.filter(|i| !visible.contains(i)) {
             self.messages[i].rendered.take();
         }
+    }
+
+    pub(super) fn with_match_context(
+        &self,
+        index: usize,
+        content: View,
+        id: TabId,
+        idle: bool,
+        ctx: &mut ViewContext<TerminalApp>,
+    ) -> View {
+        let Some(context) = &self.context else {
+            return content;
+        };
+        let Some(hit) = context.search.current().filter(|hit| hit.index() == index) else {
+            return content;
+        };
+        let anchor = context.anchor.clone();
+        ctx.use_effect("show match in chat", anchor.clone(), move || {
+            let _ = anchor.request_bring_into_view();
+            None
+        });
+        let revision = self.find.revision.clone();
+        let ticket = self.ticket.clone();
+        let text = &self.messages[index].text;
+        let line = 1 + text[..hit.span().start].matches('\n').count();
+        let marker = Grid::new()
+            .column_spacing(8.0)
+            .columns([GridLength::Auto, GridLength::STAR])
+            .children((
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(idle)
+                    .automation_name("Back to chat match")
+                    .on_click(ctx.callback(move |_| {
+                        event(
+                            id,
+                            Action::Find(ticket.clone(), Edit::Return(revision.clone())),
+                        )
+                    }))
+                    .content(format!("← Back to match {}", context.search.at + 1)),
+                TextBlock::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .foreground(Color::rgb(121, 207, 255))
+                    .text(format!("Message {} · Line {line}", index + 1)),
+            ));
+        // WinUI scrolls just enough to expose the target. Include the message
+        // so the marker cannot land alone at the bottom of the viewport.
+        Grid::new()
+            .element_ref(&context.anchor)
+            .children((StackPanel::new().spacing(4.0).children((marker, content)),))
     }
 
     pub(super) fn find_fields(
@@ -81,6 +153,7 @@ impl Reader {
                 .column_spacing(6.0)
                 .children((
                     TextBox::new()
+                        .element_ref(&self.find_input)
                         .text(&find.phrase)
                         .is_enabled(idle)
                         .automation_name("Find in this chat")
@@ -145,7 +218,7 @@ impl Reader {
                         .on_click(ctx.callback(move |_| {
                             event(
                                 id,
-                                Action::Find(ticket.clone(), Edit::Reveal(revision.clone())),
+                                Action::Find(ticket.clone(), Edit::Reveal(revision.clone(), hit)),
                             )
                         }))
                         .content("Show in chat"),
@@ -226,11 +299,44 @@ mod tests {
         reader.find_message(Edit::Step(revision.clone(), false));
         assert_eq!(reader.find.at, 1);
         reader.find_message(Edit::Step(revision.clone(), false));
-        reader.find_message(Edit::Reveal(revision));
+        reader.find_message(Edit::Reveal(revision, reader.find.current().unwrap()));
         assert_eq!(reader.page, 2);
         assert_eq!(reader.visible(), 0..1);
         assert!(!reader.find.active());
         assert_eq!(reader.quoted(InputLimit::default()), initial);
+    }
+
+    #[test]
+    fn return_restores_the_exact_occurrence_and_page_but_keeps_selection_changes() {
+        let mut reader = reader();
+        reader.page = 1;
+        reader.find_message(Edit::Text("[io]".into()));
+        let revision = reader.find.revision.clone();
+        let last = reader.find.current().unwrap();
+        reader.find_message(Edit::Step(revision.clone(), false));
+        let second = reader.find.current().unwrap();
+        reader.find_message(Edit::Reveal(revision.clone(), last));
+        assert!(reader.context.is_none());
+        reader.find_message(Edit::Reveal(revision.clone(), second));
+        assert_eq!(reader.visible(), 13..25);
+        assert!(reader.context.as_ref().unwrap().search.current() == Some(second));
+        reader.messages[24].quote = Quote::Omit;
+        let back = reader.find.revision.clone();
+        reader.find_message(Edit::Return(back.clone()));
+        assert_eq!(reader.page, 1);
+        assert!(reader.find.current() == Some(second));
+        assert_eq!(reader.find.phrase, "[io]");
+        assert!(!reader.messages[24].included());
+        reader.find_message(Edit::Reveal(revision, second));
+        assert!(reader.context.is_none());
+        reader.find_message(Edit::Reveal(reader.find.revision.clone(), second));
+        reader.find_message(Edit::Return(back));
+        assert!(reader.context.is_some());
+        let previous = reader.find.revision.clone();
+        reader.find_message(Edit::Text("middle".into()));
+        reader.find_message(Edit::Return(previous));
+        assert!(reader.context.is_none());
+        assert_eq!(reader.visible(), 10..11);
     }
 
     #[test]
@@ -264,7 +370,7 @@ mod tests {
         reader.find_message(Edit::Text("雪".repeat(350)));
         assert!(reader.find.error.is_some() && reader.visible().is_empty());
         reader.find_message(Edit::Text("middle".into()));
-        reader.find_message(Edit::Reveal(old));
+        reader.find_message(Edit::Reveal(old, reader.find.current().unwrap()));
         assert!(reader.find.error.is_none());
         assert_eq!(reader.visible(), 10..11);
         reader.messages[10].quote = Quote::Whole;

@@ -26,7 +26,7 @@ impl Panel {
         &self,
         id: TabId,
         page: &PageState,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
     ) -> View {
         if let Some(prompt) = self.reader.as_ref().and_then(|reader| reader.code.as_ref()) {
             return prompt.view(id, ctx);
@@ -297,7 +297,7 @@ impl Reader {
         id: TabId,
         idle: bool,
         page: &PageState,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
     ) {
         if self.branch_header(fields, id, idle, ctx) {
             return;
@@ -382,24 +382,24 @@ impl Reader {
             let ticket = self.ticket.clone();
             let view =
                 self.render_message(index, idle, |block| block.buttons(id, idle, limit, ctx));
+            let content =
+                StackPanel::new().spacing(4.0).children((
+                    CheckBox::new()
+                        .is_checked(item.included())
+                        .is_enabled(idle)
+                        .automation_name(format!("Include chat message {}", index + 1))
+                        .on_is_checked_changed(ctx.callback(move |on| {
+                            event(id, Action::Include(ticket.clone(), index, on))
+                        }))
+                        .content(item.caption(index)),
+                    view,
+                ));
             fields.push(KeyedView::new(
                 format!("msg-{index}"),
                 Border::new()
                     .padding(12.0)
                     .background(Color::rgb(35, 37, 41))
-                    .content(
-                        StackPanel::new().spacing(4.0).children((
-                            CheckBox::new()
-                                .is_checked(item.included())
-                                .is_enabled(idle)
-                                .automation_name(format!("Include chat message {}", index + 1))
-                                .on_is_checked_changed(ctx.callback(move |on| {
-                                    event(id, Action::Include(ticket.clone(), index, on))
-                                }))
-                                .content(item.caption(index)),
-                            view,
-                        )),
-                    ),
+                    .content(self.with_match_context(index, content, id, idle, ctx)),
             ));
         }
     }
