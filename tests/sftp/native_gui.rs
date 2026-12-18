@@ -874,7 +874,7 @@ async fn native_ssh_health_inspects_parent_processes() {
             .lines()
             .filter(|line| line.starts_with("process-details "))
             .count(),
-        8,
+        12,
         "{reads}"
     );
     assert_eq!(

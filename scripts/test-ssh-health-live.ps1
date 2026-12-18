@@ -171,7 +171,13 @@ function Test-LiveMemory {
     $null = Wait-Until 'Back keeps the expanded parent' {
         (Find-Element 'Back to processes' $button) -and (Find-Element "Inspect child PID $helper" $button)
     }
-    Invoke-HealthButton 'Go back in active view'
+    Invoke-HealthButton "Inspect child PID $helper"
+    $null = Wait-Until 'the second child visit to load' {
+        (Find-Element 'Jump back to process' $button) -and (Find-Element 'Parent PID') -and
+            ((Get-NativeTextLabels) -match "PID $helper$")
+    } 25
+    $origin = Get-ScrollableMenuAction 'Jump back to process' 'Back to processes' -VisibleItem
+    Invoke-Button $origin
     $null = Wait-Until 'the parent filter and baseline survived child navigation' {
         (Find-Element 'Clear process baseline' $button) -and (Find-Element "Inspect PID $worker" $button) -and
             !(Find-Element "Inspect PID $helper" $button)
@@ -307,7 +313,7 @@ function Test-LiveMemory {
     Invoke-HealthButton 'Inspect process for [row:1]'
     Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
     if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
-    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation, Back from the SFTP executable and working directory and inspection before and after the Linux worker exited.'
+    Write-Output 'Verified process age, pinned RSS and identity changes, child inspection and jump to the original list, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation, Back from the SFTP executable and working directory and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

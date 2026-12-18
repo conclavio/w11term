@@ -2,6 +2,7 @@ use super::*;
 use w11term::ssh::health::ProcessDetails;
 
 mod children;
+mod history;
 
 // A detail can contain a command line of up to 16 KiB. Bound the return
 // path even when a remote process list changes during the investigation.
@@ -12,7 +13,7 @@ pub enum Action {
     Ranked(RankedTarget),
     Parent(Arc<()>, u32, u64),
     Children(Arc<()>, children::Edit),
-    Back(Arc<()>),
+    Back(Arc<()>, history::Destination),
     Refresh(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
     Browse(Arc<()>),
@@ -108,7 +109,10 @@ impl Browser {
 
 impl Inspection {
     pub(in crate::app::health) fn back_action(&self) -> super::Action {
-        super::Action::Details(Action::Back(self.visit.clone()))
+        super::Action::Details(Action::Back(
+            self.visit.clone(),
+            history::Destination::Previous,
+        ))
     }
 
     pub(in crate::app::health) fn source(&self) -> Connection {
@@ -159,32 +163,13 @@ impl Inspection {
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let visit = self.visit.clone();
         let title = if self.target.name.is_empty() {
             format!("PID {}", self.target.pid)
         } else {
             format!("{} · PID {}", self.target.name, self.target.pid)
         };
-        let browser = app.health.processes.as_ref();
-        let back = match browser.and_then(|list| list.inspection_path.last()) {
-            Some(child) => format!("Back to PID {}", child.target.pid),
-            None if browser
-                .and_then(|list| list.triage_origin(&app.triage))
-                .is_some() =>
-            {
-                "Back to Linux triage".into()
-            }
-            None if self.from_overview => "Back to Health".into(),
-            None => "Back to processes".into(),
-        };
         let mut body = vec![
-            KeyedView::new(
-                "back",
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
-                    .content(back),
-            ),
+            KeyedView::new("back", history::back_row(self, app, ctx)),
             KeyedView::new(
                 "process",
                 process_tools::heading(title, &self.visit, app, ctx),
@@ -501,15 +486,16 @@ impl TerminalApp {
                     self.inspect_health_process(target, Open::Refresh(from_overview), ctx);
                 }
             }
-            Action::Back(visit) => {
+            Action::Back(visit, destination) => {
                 if let Some(browser) = &mut self.health.processes
                     && let Some(current) = browser.inspection.as_ref()
                     && Arc::ptr_eq(&current.visit, &visit)
+                    && destination.prepare(&mut browser.inspection_path)
                 {
-                    if let Some(mut child) = browser.inspection_path.pop() {
+                    if let Some(mut previous) = browser.inspection_path.pop() {
                         // Retired callbacks cannot act on a restored snapshot.
-                        child.visit = Arc::new(());
-                        browser.inspection = Some(child);
+                        previous.visit = Arc::new(());
+                        browser.inspection = Some(previous);
                         return;
                     } else if let Some(origin) = browser.triage_origin(&self.triage) {
                         if origin

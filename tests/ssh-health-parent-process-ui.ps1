@@ -99,6 +99,20 @@ try {
     Set-Field 'Filter processes' '124'
     Wait-ChildList
     Click 'Inspect PID 124'
+    if (Find-Element 'Jump back to process' $button) { throw 'History was visible without a prior PID' }
+    Click 'Inspect parent PID 222'
+    Click 'Inspect parent PID 42'
+    Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to PID 222' ''
+    $jump = Get-ScrollableMenuAction 'Jump back to process' "PID 124$($dot)Late audit task" -VisibleItem
+    Invoke-Button $jump
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    if (Find-Element 'Jump back to process' $button) { throw 'Jump kept a discarded PID' }
+    Click 'Inspect parent PID 222'
+    Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    $origin = Get-ScrollableMenuAction 'Jump back to process' 'Back to processes' -VisibleItem
+    Invoke-Button $origin
+    Wait-ChildList
+    Click 'Inspect PID 124'
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     $other = (Control @('open','--profile','palette-ssh','--activate')).pane
