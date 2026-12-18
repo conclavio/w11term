@@ -324,16 +324,33 @@ pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<(
 struct ShellInput {
     owner: Arc<()>,
     origin: directory_split::SharedSshOrigin,
+    configured_directory: Option<String>,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for ShellInput {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.owner, &other.owner) && self.origin == other.origin
+        Arc::ptr_eq(&self.owner, &other.owner)
+            && self.origin == other.origin
+            && self.configured_directory == other.configured_directory
     }
 }
 
 struct ShellMenu;
+
+pub(super) fn shell_menu(
+    owner: &Arc<()>,
+    origin: directory_split::SharedSshOrigin,
+    configured_directory: Option<&str>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    View::component::<ShellMenu>(ShellInput {
+        owner: owner.clone(),
+        origin,
+        configured_directory: configured_directory.map(str::to_owned),
+        sender: ctx.sender(),
+    })
+}
 
 pub(super) fn shell_items() -> [MenuItem; 3] {
     command_history::SHELL_TARGETS.map(|(id, label, _)| MenuItem::item(id, label))
@@ -354,25 +371,45 @@ impl Component for ShellMenu {
     }
 
     fn view(&self, input: &ShellInput, _: &mut ViewContext<Self>) -> View {
-        const LABEL: &str = "Working directory shell options";
         let ShellInput {
             owner,
             origin,
+            configured_directory,
             sender,
         } = input.clone();
-        title_tools::button(LABEL)
-            .width(20.)
-            .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
-                "New tab or split in the working directory",
-            )))
-            .menu(Menu::new(
-                shell_items(),
-                sender.callback(move |label: String| {
-                    shell_placement(&label).map_or(Message::ControlIdle, |destination| {
-                        Message::Health(Action::InspectedShell(owner.clone(), origin, destination))
-                    })
-                }),
-            ))
+        let button = if configured_directory.is_some() {
+            const LABEL: &str = "Open shell in configured working directory";
+            title_tools::button(LABEL).content(
+                FontIcon::new()
+                    .glyph("\u{e756}")
+                    .tooltip_with(title_tools::below(LABEL)),
+            )
+        } else {
+            title_tools::button("Working directory shell options")
+                .width(20.)
+                .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
+                    "New tab or split in the working directory",
+                )))
+        };
+        button.menu(Menu::new(
+            shell_items(),
+            sender.callback(move |label: String| {
+                shell_placement(&label).map_or(Message::ControlIdle, |destination| {
+                    match &configured_directory {
+                        Some(path) => inventory::message(inventory::Action::OpenServiceDirectory(
+                            owner.clone(),
+                            path.clone(),
+                            Some((origin, destination)),
+                        )),
+                        None => Message::Health(Action::InspectedShell(
+                            owner.clone(),
+                            origin,
+                            destination,
+                        )),
+                    }
+                })
+            }),
+        ))
     }
 }
 
@@ -384,11 +421,7 @@ pub(super) fn toolbar(
 ) -> View {
     let [memory, threads, io] = process_inspection::buttons(owner, ctx);
     let shell = if let Some((origin, _)) = app.inspected_shell_target(owner) {
-        let options = View::component::<ShellMenu>(ShellInput {
-            owner: owner.clone(),
-            origin,
-            sender: ctx.sender(),
-        });
+        let options = shell_menu(owner, origin, None, ctx);
         let owner = owner.clone();
         let right = button(
             "Open shell in working directory",

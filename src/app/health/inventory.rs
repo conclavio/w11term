@@ -861,7 +861,14 @@ pub enum Action {
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
-    OpenServiceDirectory(Arc<()>, String),
+    OpenServiceDirectory(
+        Arc<()>,
+        String,
+        Option<(
+            directory_split::SharedSshOrigin,
+            directory_split::Destination,
+        )>,
+    ),
     OpenInvocation(Arc<()>, InvocationId),
     OpenServiceRuns(Arc<()>),
     EditServiceRunComparison(Arc<()>, service_runs::Change),
@@ -1378,7 +1385,7 @@ pub(super) struct Browser {
     inventory_refresh: InventoryRefresh,
 }
 
-fn message(action: Action) -> Message {
+pub(super) fn message(action: Action) -> Message {
     Message::Health(super::Action::Inventory(action))
 }
 
@@ -3653,8 +3660,10 @@ impl TerminalApp {
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
-        if let Action::OpenServiceDirectory(visit, expected) = &action {
-            if let Some(source) = self.health.connection
+        if let Action::OpenServiceDirectory(visit, expected, shell) = &action {
+            if self.health.open
+                && self.health.saved.is_none()
+                && let Some(source) = self.health.connection
                 && self.can_reveal_health_path(source)
                 && self
                     .health
@@ -3663,6 +3672,17 @@ impl TerminalApp {
                     .and_then(|b| b.configured_directory(visit))
                     == Some(expected.as_str())
             {
+                if let Some(&(origin, destination)) = shell.as_ref() {
+                    if self.shared_ssh_origin() == Some(origin) {
+                        self.open_on_ssh_connection(
+                            destination,
+                            origin,
+                            Some(expected.clone()),
+                            ctx,
+                        );
+                    }
+                    return;
+                }
                 let request =
                     FileAction::Reveal(source.pane, source.generation, expected.clone(), None);
                 self.show_process_files(

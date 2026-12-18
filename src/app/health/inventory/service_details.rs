@@ -12,7 +12,7 @@ pub(super) fn working_directory(
     let open = path.map_or_else(View::empty, |path| {
         let owner = visit.clone();
         let expected = path.to_owned();
-        Border::new().grid_column(1).content(process_tools::button(
+        let folder = process_tools::button(
             "Open configured working directory in Files",
             "\u{e838}",
             enabled,
@@ -20,9 +20,20 @@ pub(super) fn working_directory(
                 message(Action::OpenServiceDirectory(
                     owner.clone(),
                     expected.clone(),
+                    None,
                 ))
             }),
-        ))
+        );
+        let shell = app
+            .shared_ssh_origin()
+            .filter(|_| enabled)
+            .map_or_else(View::empty, |origin| {
+                process_tools::shell_menu(visit, origin, Some(path), ctx)
+            });
+        StackPanel::new()
+            .grid_column(1)
+            .orientation(Orientation::Horizontal)
+            .children((folder, shell))
     });
     let location = app
         .health

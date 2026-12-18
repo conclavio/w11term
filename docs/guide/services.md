@@ -23,7 +23,9 @@ Close Files to return to the service or timer you were inspecting. Health keeps 
 
 **Configured working directory** shows the unit’s explicit [WorkingDirectory setting](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#WorkingDirectory=) even when there is no main PID. Choose the folder icon to list that path in SSH Files. **Back** brings the directory back into view in service details. A second **Back** returns to the list or dependency view you came from.
 
-The folder icon opens the path as seen by your SSH account. Services can have a different view of the filesystem. A home-directory shortcut, a separate service root or image, or missing root information leaves the value visible as text only. For a running process that has changed directories, use **Inspect main process** to see its current location.
+Use the terminal icon next to the folder to open a **New tab**, **Split right of source pane** or **Split below source pane** in that directory. The shell shares your SSH login. You can inspect a stopped service this way without starting it.
+
+Files and the new shell see the path as your SSH account. Services can have a different view of the filesystem. A home-directory shortcut, a separate service root or image, or missing root information leaves the value visible as text only. For a running process that has changed directories, use **Inspect main process** to see its current location.
 
 Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
 

@@ -20,7 +20,8 @@ With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
 file path to check shell copies without using the Windows clipboard.
 The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
 .PARAMETER ServiceUnit
-Inspect a specific systemd service and open its configured folder over SFTP.
+Inspect a specific systemd service, list its folder over SFTP and check the
+working directory of a new shell on the same connection.
 This mode does not launch a worker or change the service.
 .PARAMETER ServiceDirectory
 The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
@@ -203,13 +204,19 @@ function Test-LiveServiceDirectory {
         (Find-Element $action $button -Visible) -and (Find-Element $ServiceDirectory) -and
             !(Find-Element 'Close files' $button)
     } 25
+    $source = Sessions | Where-Object id -eq $remote
+    Invoke-NativeMenuAction 'Open shell in configured working directory' 'Split below source pane'
+    $child = Wait-DirectoryChild $source 2 'below'
+    Assert-LiveShellDirectory $child.id $ServiceDirectory
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $remote
     Invoke-HealthButton 'Go back in active view'
     $null = Wait-Until 'Back restores the service list filter' {
         $box = Find-Element 'Filter systemd services' $edit
         $box -and $box.GetCurrentPattern($value).Current.Value -ceq $ServiceUnit -and
             (Find-Element "Inspect service $ServiceUnit" $button)
     } 25
-    Write-Output 'Verified configured service working directory, SFTP listing and both Back steps.'
+    Write-Output 'Verified configured service working directory, SFTP listing, shell PWD and both Back steps.'
 }
 
 function Test-LiveFolderHistory {

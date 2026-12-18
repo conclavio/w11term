@@ -827,6 +827,8 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     let working = root.join("opt/cache service");
     fs::create_dir_all(&working).unwrap();
     fs::write(working.join("cache.conf"), "cache configuration").unwrap();
+    let exec = root.join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
     let listings = root.join("listing-trace");
     fs::write(&listings, []).unwrap();
     let transfers = root.join("transfer-trace");
@@ -834,6 +836,11 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("ssh-health-shared-dependencies-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/opt/cache service".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
     assert!(
         fs::read_to_string(listings)
             .unwrap()

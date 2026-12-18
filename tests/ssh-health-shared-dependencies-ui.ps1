@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $canonical = "Canonical unit $([char]0xb7) worker@canonical.service"
@@ -56,6 +57,14 @@ try {
         (Find-Element 'Fixture cache service') -and (Find-Element $directory $button -Visible) -and
             !(Find-Element 'Close files' $button)
     }
+    $source = Sessions | Where-Object id -eq $first
+    Invoke-NativeMenuAction 'Open shell in configured working directory' 'New tab'
+    $child = Wait-DirectoryChild $source 3 'tab'
+    Wait-Text $child.id 'workspace-command-started'
+    Wait-Focus $child.id
+    $null = Wait-Until 'the new shell retains the stopped service' { Find-Element 'Fixture cache service' }
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $first
     Click 'Back to dependencies'
     Wait-Dependency
     Click 'Back to service details'
