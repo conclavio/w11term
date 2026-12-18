@@ -208,7 +208,7 @@ mod tests {
         browser.error = Some("failed refresh".into());
         assert!(browser.take_shared_view().is_none());
         browser.error = None;
-        browser.history.update(history::Action::Open);
+        browser.history.update(history::Action::Open(None));
         assert!(browser.take_shared_view().is_none());
         browser.history.update(history::Action::Cancel);
         browser.loaded_filter.severity = JournalSeverity::Error;
@@ -4456,7 +4456,7 @@ impl TerminalApp {
                     && !browser.pending()
                     && browser.action_review.is_none() =>
             {
-                if matches!(&action, history::Action::Open)
+                if matches!(&action, history::Action::Open(_))
                     && let Some(log) = &mut browser.log
                 {
                     log.pause_follow();

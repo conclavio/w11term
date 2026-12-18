@@ -24,8 +24,9 @@ file path to check shell copies without using the Windows clipboard.
 The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
 .PARAMETER SharedJournal
 Check a completed five-minute system journal across two shells on one
-connection and a separate login to the same account. Requires readable
-recent system journal entries and a second shell channel.
+connection and a separate login to the same account. Check the local event
+time for a highlighted line. Requires recent timestamped system journal
+entries and a second shell channel.
 .PARAMETER ServiceUnit
 Inspect a specific systemd service and check its journal or directory.
 This mode does not launch a worker or change the service.
@@ -368,6 +369,24 @@ function Test-SharedJournal {
                 (Read-DisplayedHealthLog $window) -ceq $original
         }
     }
+    $row = [regex]::Match($original, '(?m)^\s*(\d+)  (\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d))\s')
+    if (!$row.Success) { throw 'No timestamped system journal row to highlight.' }
+    $number = $row.Groups[1].Value
+    $eventTime = [DateTimeOffset]::Parse($row.Groups[2].Value, $culture).ToLocalTime().ToString($format, $culture)
+    (Find-Element 'Log line number').GetCurrentPattern($pattern).SetValue($number)
+    Invoke-HealthButton 'Go to line'
+    $null = Wait-Until 'highlighted journal row' { Find-Element "Showing line $number" }
+    Invoke-HealthButton $rangeButton
+    Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
+    $null = Wait-Until 'the highlighted journal time with the Windows offset' {
+        $field = Find-Element 'Log event time'
+        $field -and $field.GetCurrentPattern($pattern).Current.Value -ceq $eventTime
+    }
+    Invoke-HealthButton 'Cancel'
+    $null = Wait-Until 'the same selection after cancel' {
+        (Find-Element $label) -and (Find-Element "Showing line $number")
+    }
+    Write-Output 'Verified selected journal time in Windows local time and cancellation.'
     $other = (Control @('open','--profile','measurement','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','25')
     Wait-Focus $other

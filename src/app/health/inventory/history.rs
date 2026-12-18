@@ -8,7 +8,7 @@ const DISPLAY_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
 #[derive(Clone, Copy)]
 pub enum Action {
-    Open,
+    Open(Option<DateTime<Utc>>),
     Cancel,
     EditAround(bool),
     Load(Option<Preset>),
@@ -224,10 +224,12 @@ impl History {
 
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
-            Action::Open if self.draft.is_none() => {
-                self.draft = Some(Rc::new(RefCell::new(Draft::new(
-                    self.requested.or(self.loaded),
-                ))));
+            Action::Open(event) if self.draft.is_none() => {
+                let mut draft = Draft::new(self.requested.or(self.loaded));
+                if let Some(event) = event {
+                    draft.at = local_label(event);
+                }
+                self.draft = Some(Rc::new(RefCell::new(draft)));
             }
             Action::Cancel => self.draft = None,
             Action::EditAround(around) => {
@@ -277,6 +279,10 @@ impl History {
         if let Some(draft) = &self.draft {
             return Draft::view(draft, self.loaded, visit, ctx);
         }
+        let event = browser
+            .log
+            .as_ref()
+            .and_then(log::Document::selected_timestamp);
         StackPanel::new().spacing(5.0).children((
             self.loaded
                 .map_or_else(View::empty, |range| browser.range_with_journals(range, ctx)),
@@ -284,7 +290,7 @@ impl History {
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
                 .children((
-                    button("Time range…", available, visit, Action::Open, ctx),
+                    button("Time range…", available, visit, Action::Open(event), ctx),
                     if self.loaded.is_some() || self.requested.is_some() {
                         button("Recent logs", available, visit, Action::Recent, ctx)
                     } else {
@@ -377,25 +383,46 @@ mod tests {
             ..History::default()
         };
         assert!(!history.update(choices[0].0));
-        assert!(!history.update(Action::Open));
+        assert!(!history.update(Action::Open(None)));
         assert!(history.update(choices[0].0));
         assert_eq!(history.requested, range.previous_window());
         assert_eq!(history.loaded, Some(range));
         assert!(!history.editing());
-        assert!(!history.update(Action::Open));
+        assert!(!history.update(Action::Open(None)));
         assert!(history.update(choices[1].0));
         assert_eq!(history.requested, range.next_window());
         history.loaded = history.requested;
-        assert!(!history.update(Action::Open));
+        assert!(!history.update(Action::Open(None)));
         assert!(!history.update(choices[0].0));
         assert!(history.editing());
         assert_eq!(history.requested, range.next_window());
     }
 
     #[test]
+    fn highlighted_events_seed_only_new_drafts_and_keep_the_repeated_hour_distinct() {
+        let mut history = History::default();
+        for hour in [7, 8] {
+            let at = instant(&format!("2026-11-01T01:30:00.999999-0{hour}:00"));
+            assert!(!history.update(Action::Open(Some(at))));
+            let draft = history.draft.clone().unwrap();
+            assert!(!draft.borrow().around);
+            assert_eq!(draft.borrow().at, local_label(at));
+            assert!(!history.update(Action::EditAround(true)));
+            assert!(history.update(Action::Load(None)));
+            assert_eq!(history.requested, LogRange::around_sample(at));
+        }
+        assert!(!history.update(Action::Open(None)));
+        let draft = history.draft.clone().unwrap();
+        assert!(draft.borrow().at.is_empty());
+        draft.borrow_mut().at = "my edit".into();
+        assert!(!history.update(Action::Open(Some(DateTime::UNIX_EPOCH))));
+        assert_eq!(history.draft.as_ref().unwrap().borrow().at, "my edit");
+    }
+
+    #[test]
     fn editing_an_event_preserves_absolute_bounds_and_only_submits_a_valid_window() {
         let mut history = History::default();
-        assert!(!history.update(Action::Open));
+        assert!(!history.update(Action::Open(None)));
         let draft = history.draft.clone().unwrap();
         draft.borrow_mut().from = "2026-01-01T00:01:02Z".to_owned();
         assert!(!history.update(Action::EditAround(true)));

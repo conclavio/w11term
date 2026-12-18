@@ -185,7 +185,7 @@ mod tests {
         let current = browser.log.as_ref().unwrap().visit();
         browser.open_related_journal(&current, HostJournal::Kernel);
         assert!(browser.return_browser.is_none());
-        browser.history.update(history::Action::Open);
+        browser.history.update(history::Action::Open(None));
         browser.open_related_journal(&current, HostJournal::System);
         assert!(browser.return_browser.is_none());
         browser.history.update(history::Action::Cancel);

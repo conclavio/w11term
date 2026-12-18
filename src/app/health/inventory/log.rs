@@ -739,6 +739,12 @@ impl Document {
         .then_some(line)
     }
 
+    pub(super) fn selected_timestamp(&self) -> Option<DateTime<Utc>> {
+        let line = self.line(self.copyable_line()?)?;
+        w11term::ssh::health::log_snapshot::text::leading_timestamp(line.as_bytes())
+            .map(|stamp| stamp.to_utc())
+    }
+
     fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
         let movement = self.movement(Travel::Visit);
         if let Some(filter) = self.live_filter() {
@@ -1870,6 +1876,27 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_anchor_uses_only_a_visible_highlight_with_a_leading_timestamp() {
+        let mut log = Document::new(Snapshot::new(
+            "2026-11-01T01:30:00.123456-07:00 first\nsecond at 2026-11-01T01:30:00-08:00",
+        ));
+        assert_eq!(log.selected_timestamp(), None);
+        log.selected_line = Some(1);
+        assert_eq!(log.selected_timestamp(), None);
+        log.selected_line = Some(0);
+        let expected = "2026-11-01T08:30:00.123456Z".parse().unwrap();
+        for format in [TimestampFormat::Windows, TimestampFormat::Server] {
+            log.timestamps = format;
+            assert_eq!(log.selected_timestamp(), Some(expected));
+        }
+        log.results.visible = true;
+        assert_eq!(log.selected_timestamp(), None);
+        log.results.visible = false;
+        log.first = 1;
+        assert_eq!(log.selected_timestamp(), None);
+    }
 
     #[test]
     fn keyboard_match_navigation_wraps_in_both_directions() {

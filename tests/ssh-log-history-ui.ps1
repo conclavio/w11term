@@ -131,6 +131,18 @@ try {
         (Find-Element "Match 3 of 3${dot}line 20003") -and
             (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
     }
+    Click-History $rangeButton
+    Select-NativeComboItem 'Log range preset' ('Around a timestamp' + [char]0x2026) -Close
+    $expectedEvent = [DateTimeOffset]::Parse('2026-01-01T00:09:59Z', $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $null = Wait-Until 'the highlighted Docker match supplies the local second and offset' {
+        $eventField = Find-Element 'Log event time'
+        $eventField -and $eventField.GetCurrentPattern($valuePattern).Current.Value -ceq $expectedEvent
+    }
+    Click-History 'Cancel'
+    $null = Wait-Until 'cancel keeps the selected match' {
+        (Find-Element $rangeButton $button) -and (Find-Element "Match 3 of 3${dot}line 20003")
+    }
+    if (@(Read-LiveLogTrace $trace).Count -ne 1) { throw 'Previewing the selected time queried SSH' }
     $peer = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
     Wait-Focus $peer
