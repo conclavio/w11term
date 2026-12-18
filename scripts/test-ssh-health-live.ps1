@@ -32,6 +32,8 @@ The absolute WorkingDirectory expected for ServiceUnit on the SSH host.
 Optionally check the configured User for the selected systemd service.
 .PARAMETER ServiceResources
 Check an active service on a host with peak memory and effective task and memory limits.
+.PARAMETER ServiceProcessId
+Also open this service directly from one of its running processes and return to the PID filter.
 .PARAMETER LogPath
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
@@ -59,6 +61,7 @@ param(
     [ValidatePattern('^/[^\r\n]*$')][string]$ServiceDirectory,
     [ValidatePattern('^[^\r\n]+$')][string]$ServiceUser,
     [switch]$ServiceResources,
+    [ValidateRange(1,2147483647)][int]$ServiceProcessId,
     [ValidatePattern('^/[^\r\n]+$')][string]$LogPath,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{2,126}[A-Za-z0-9]$')][string]$LogRequestId,
     [ValidatePattern('^\d+(\.\d{1,9})?$')][string]$LogInterval
@@ -69,6 +72,7 @@ if ([bool]$ServiceUnit -ne [bool]$ServiceDirectory) {
 }
 if ($ServiceUser -and !$ServiceUnit) { throw 'ServiceUser requires ServiceUnit.' }
 if ($ServiceResources -and !$ServiceUnit) { throw 'ServiceResources requires ServiceUnit.' }
+if ($ServiceProcessId -and !$ServiceUnit) { throw 'ServiceProcessId requires ServiceUnit.' }
 if ($KeepSampling -and !$RankingOnly) { throw 'KeepSampling requires RankingOnly.' }
 if (@($FilesOnly, $InspectOnly, $RankingOnly, $ServiceUnit | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose only one of FilesOnly, InspectOnly, RankingOnly and ServiceUnit.'
@@ -247,6 +251,36 @@ function Test-LiveServiceDirectory {
             (Find-Element "Inspect service $ServiceUnit" $button)
     } 25
     Write-Output 'Verified configured service working directory, SFTP listing, shell PWD and both Back steps.'
+    if ($ServiceProcessId) {
+        $worker = "$ServiceProcessId"
+        Invoke-HealthButton 'Processes'
+        Set-WorkerFilter $worker $true
+        Invoke-HealthButton "Inspect PID $worker"
+        Invoke-HealthButton 'Inspect owning service'
+        $null = Wait-Until 'systemd reports the expected owner directly from process details' {
+            (Find-Element "From PID $worker") -and (Find-Element $ServiceUnit) -and
+                (Find-Element $action $button) -and !(Find-Element 'Service journal')
+        } 25
+        Invoke-HealthButton $action
+        $null = Wait-Until 'the owning service opens its configured folder' {
+            (Find-Element 'Close files' $button) -and (Find-Element $ServiceDirectory)
+        } 25
+        Invoke-HealthButton 'Go back in active view'
+        $null = Wait-Until 'Back restores the process service directory' {
+            (Find-Element "From PID $worker") -and (Find-Element $action $button -Visible)
+        }
+        Invoke-HealthButton 'Go back in active view'
+        $null = Wait-Until 'Back to the owning process' {
+            (Find-Element 'Inspect owning service' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")
+        }
+        Invoke-HealthButton 'Go back in active view'
+        $null = Wait-Until 'Back to the same process filter' {
+            $box = Find-Element 'Filter processes' $edit
+            $box -and $box.GetCurrentPattern($value).Current.Value -ceq $worker -and
+                (Find-Element "Inspect PID $worker" $button)
+        }
+        Write-Output 'Verified direct service inspection from a live PID, Files and the full Back path.'
+    }
 }
 
 function Test-LiveFolderHistory {

@@ -1341,6 +1341,19 @@ struct JournalScan {
     capped: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProcessDestination {
+    Journal,
+    Details,
+}
+
+#[derive(Clone, Copy)]
+struct ProcessSource {
+    pid: NonZeroU32,
+    started: u64,
+    destination: ProcessDestination,
+}
+
 pub(super) struct Browser {
     service_status: ServiceStatus,
     service_order: ServiceOrder,
@@ -1370,7 +1383,7 @@ pub(super) struct Browser {
     interval_services: Option<IntervalServices>,
     return_label: &'static str,
     direct: bool,
-    process: Option<(NonZeroU32, u64)>,
+    process: Option<ProcessSource>,
     inspection: Option<inspection::Inspection>,
     inspection_path: Vec<inspection::Inspection>,
     timers: Option<timers::Picker>,
@@ -1554,11 +1567,20 @@ impl Browser {
         }
     }
 
-    pub(super) fn for_process(pid: NonZeroU32, started: u64, return_label: &'static str) -> Self {
+    pub(super) fn for_process(
+        pid: NonZeroU32,
+        started: u64,
+        destination: ProcessDestination,
+        return_label: &'static str,
+    ) -> Self {
         Self {
             return_label,
             direct: true,
-            process: Some((pid, started)),
+            process: Some(ProcessSource {
+                pid,
+                started,
+                destination,
+            }),
             ..Self::new(Kind::Systemd)
         }
     }
@@ -1570,6 +1592,16 @@ impl Browser {
 
     pub(super) fn is_process_service(&self) -> bool {
         self.process.is_some()
+    }
+
+    fn process_details_root(&self) -> bool {
+        self.process
+            .is_some_and(|source| source.destination == ProcessDestination::Details)
+            && self.inspection_path.is_empty()
+            && self
+                .inspection
+                .as_ref()
+                .is_some_and(inspection::Inspection::showing_details)
     }
 
     fn select_log(&mut self, source: LogSource, name: String) {
@@ -1711,8 +1743,8 @@ impl Browser {
                 && let Some((source, _)) = &self.selected
             {
                 Request::Log(source.clone(), self.history.requested)
-            } else if let Some((pid, started)) = self.process {
-                Request::ProcessService(pid, started)
+            } else if let Some(source) = self.process {
+                Request::ProcessService(source.pid, source.started)
             } else if self.lists_journal_services()
                 && let Some(range) = self.start_range
             {
@@ -2503,6 +2535,8 @@ impl Browser {
                 label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
+            } else if self.process_details_root() {
+                self.return_label.into()
             } else if self.docker_usage_ranking.is_some() {
                 "Back to Docker usage".into()
             } else if let Some(disk_usage) = &self.docker_disk_usage {
@@ -2575,6 +2609,14 @@ impl Browser {
         if !eligible {
             return body;
         }
+        if self.process_details_root()
+            && let Some(source) = self.process
+        {
+            body.push(KeyedView::new(
+                "process",
+                caption(&format!("From PID {}", source.pid)),
+            ));
+        }
         if let Some(inspection) = &self.inspection {
             if let Some(review) = &self.action_review {
                 body.push(KeyedView::new(
@@ -2633,7 +2675,7 @@ impl Browser {
             body.extend(dependencies.fields(self.pending(), ctx));
             return body;
         }
-        if let Some((pid, _)) = self.process {
+        if let Some(ProcessSource { pid, .. }) = self.process {
             body.push(KeyedView::new(
                 "process",
                 caption(&format!("From PID {pid}")),
@@ -3742,7 +3784,10 @@ impl TerminalApp {
             {
                 browser.action_review = None;
             }
-            Action::Back if let Some(inspection) = &mut browser.inspection => {
+            Action::Back
+                if !browser.process_details_root()
+                    && let Some(inspection) = &mut browser.inspection =>
+            {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
                 } else if !inspection.close_image_consumers() {
@@ -4339,7 +4384,7 @@ impl TerminalApp {
                         title.push_str(" · ");
                         title.push_str(&name);
                     }
-                    if let Some((pid, _)) = browser.process {
+                    if let Some(ProcessSource { pid, .. }) = browser.process {
                         title.push_str(&format!(" · PID {pid}"));
                     }
                 }
@@ -4439,7 +4484,15 @@ impl TerminalApp {
                     }
                     Ok(Data::ProcessService(unit)) => {
                         let name = unit.name().to_owned();
-                        browser.select_target_log(InventoryTarget::Service(unit), name);
+                        let target = InventoryTarget::Service(unit);
+                        if browser
+                            .process
+                            .is_some_and(|source| source.destination == ProcessDestination::Details)
+                        {
+                            browser.inspection = Some(inspection::Inspection::new(target, name));
+                        } else {
+                            browser.select_target_log(target, name);
+                        }
                     }
                     Err(error) => browser.error = Some(error),
                     Ok(

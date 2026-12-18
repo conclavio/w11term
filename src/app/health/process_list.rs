@@ -1067,6 +1067,7 @@ impl TerminalApp {
             self.open_health_inventory(inventory::Browser::for_process(
                 pid,
                 started,
+                inventory::ProcessDestination::Journal,
                 "Back to processes",
             ));
         }

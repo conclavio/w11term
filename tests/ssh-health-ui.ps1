@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/service-details.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -499,6 +500,42 @@ try {
     $serviceTrace = Join-Path $fixture 'services-trace'
     [IO.File]::WriteAllText($serviceTrace, '')
     [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), "Journal for the ranked process`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-details-mode'), 'ok')
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-details-output'),
+        "Id=worker@canonical.service`nNames=worker@canonical.service worker@demo.service`nLoadState=loaded`nActiveState=active`nMainPID=65`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-dependencies-output'),
+        "Id=worker@canonical.service`nLoadState=loaded`nRequires=cache.service`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'related-service-details-output'),
+        "Id=cache.service`nLoadState=loaded`nDescription=Worker cache`n")
+    $ownerName = "Canonical unit${dot}worker@canonical.service"
+    Click-Health 'Inspect owning service'
+    $null = Wait-Until 'the worker opens its service even when another PID is main' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $runtime -and $runtime.Contains("Main PID${dot}65") -and
+            (Find-Element $ownerName) -and (Find-Element 'From PID 42') -and
+            (Find-Element 'Back to process details' $button) -and !(Find-Element 'Service journal')
+    }
+    $events = @(Get-Content -LiteralPath $serviceTrace)
+    if ($events.Count -ne 2 -or $events[0] -notmatch '^process-service [0-9]+ 42 7$' -or
+        $events[1] -notmatch '^details [0-9]+$' -or $events[1] -eq "details $shell") {
+        throw "Expected one PID check and service inspection without reading the journal. Got $events"
+    }
+    Click-Health 'Dependencies'
+    Click-Health 'Inspect related service cache.service'
+    $null = Wait-Until 'a dependency has its own return path' {
+        (Find-Element 'Worker cache') -and (Find-Element 'Back to dependencies' $button) -and
+            !(Find-Element 'From PID 42')
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores dependencies' { Find-Element 'Inspect related service cache.service' $button }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores the owning unit' {
+        (Find-Element $ownerName) -and (Find-Element 'From PID 42')
+    }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'the owning unit returns to the same ranked process' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element 'Open process service journal' $button)
+    }
     Click-Health 'Open process service journal'
     $null = Wait-Until 'exact service log from the inspected PID' {
         $log = Find-Element 'Service journal'
@@ -514,15 +551,23 @@ try {
         (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '8')
+    Click-Health 'Inspect owning service'
+    $null = Wait-Until 'a reused PID cannot open a different service' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element $ownerName)
+    }
+    Click-Health 'Back to process details'
+    $null = Wait-Until 'the journal shortcut is still available' { Find-Element 'Open process service journal' $button }
     Click-Health 'Open process service journal'
     $null = Wait-Until 'a changed process cannot read another service journal' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
             !(Find-Element 'Service journal')
     }
     $events = Get-Content -LiteralPath $serviceTrace
-    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 2 -or
+    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 4 -or
+        @($events -match '^details ').Count -ne 1 -or
         @($events -match '^journal ').Count -ne 1 -or ($events -contains "journal $shell")) {
-        throw "Expected two identity checks and one separate service journal channel. Got $events"
+        throw "Expected four identity checks, one unit inspection and one service journal. Got $events"
     }
     Click-Health 'Back to process details'
     $null = Wait-Until 'the second memory row opens its own process' {

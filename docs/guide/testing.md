@@ -111,6 +111,8 @@ Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service w
 
 On an active service, add `-ServiceResources` to verify peak memory and usage against effective memory and task limits. Use a host that reports `MemoryPeak`, `EffectiveMemoryMax` and `EffectiveTasksMax` as finite values.
 
+Add `-ServiceProcessId 1234` with a PID that belongs to the chosen unit. The test opens the process, goes directly to its owning unit and verifies that **Back** returns through the process to the original PID filter. The SSH user needs access to the process and the system manager through `busctl`.
+
 Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
 Add `-KeepSampling` to `-RankingOnly` to leave sampling on while you browse Files. Once the worker becomes idle, **Back** should reveal its row or the top of the ranking if the worker dropped out. The test waits for a new reading after returning to Health.

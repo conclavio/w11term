@@ -90,7 +90,7 @@ pub enum Action {
     CaptureInspected(Arc<()>, process_tools::Tool),
     ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
-    InspectedJournal(Arc<()>),
+    InspectedService(Arc<()>, inventory::ProcessDestination),
     InspectedShell(
         Arc<()>,
         directory_split::SharedSshOrigin,
@@ -1464,7 +1464,9 @@ impl TerminalApp {
             Action::ExecutableChecked(ticket, result) => {
                 self.executable_checked(ticket, result, ctx)
             }
-            Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
+            Action::InspectedService(owner, destination) => {
+                self.open_inspected_service(&owner, destination)
+            }
             Action::ProcessHandles(action)
                 if self.health.open || self.health.files_return.is_some() =>
             {

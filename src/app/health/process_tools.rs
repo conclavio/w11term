@@ -235,13 +235,18 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn open_inspected_journal(&mut self, owner: &Arc<()>) {
+    pub(super) fn open_inspected_service(
+        &mut self,
+        owner: &Arc<()>,
+        destination: inventory::ProcessDestination,
+    ) {
         if self.health.inventory.is_none()
             && let Some((_, pid, started)) = self.inspected_process(owner)
         {
             self.open_health_inventory(inventory::Browser::for_process(
                 pid,
                 started,
+                destination,
                 "Back to process details",
             ));
         }
@@ -259,17 +264,30 @@ pub(super) fn heading(
     let actions = if app.inspected_process(owner).is_some() {
         // A service's Main PID is already inside its own inventory. Do not
         // replace that browser with another service lookup.
-        let journal = if app.health.inventory.is_none() {
+        let service_action = |label: &str, glyph: &str, destination| {
+            if app.health.inventory.is_some() {
+                return View::empty();
+            }
             let owner = owner.clone();
             button(
-                "Open process service journal",
-                "\u{e8a5}",
+                label,
+                glyph,
                 true,
-                ctx.callback(move |_| Message::Health(Action::InspectedJournal(owner.clone()))),
+                ctx.callback(move |_| {
+                    Message::Health(Action::InspectedService(owner.clone(), destination))
+                }),
             )
-        } else {
-            View::empty()
         };
+        let details = service_action(
+            "Inspect owning service",
+            "\u{e946}",
+            inventory::ProcessDestination::Details,
+        );
+        let journal = service_action(
+            "Open process service journal",
+            "\u{e8a5}",
+            inventory::ProcessDestination::Journal,
+        );
         let trace_owner = owner.clone();
         let owner = owner.clone();
         StackPanel::new()
@@ -293,6 +311,7 @@ pub(super) fn heading(
                         Message::Health(Action::CaptureInspected(trace_owner.clone(), Tool::Trace))
                     }),
                 ),
+                details,
                 journal,
             ))
     } else {
