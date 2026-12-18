@@ -88,7 +88,7 @@ impl Reader {
         }
     }
 
-    fn log_view(&self) -> View {
+    fn log_view(&self, ctx: &ViewContext<Self>) -> View {
         if self.error.is_some() || self.page.rows.is_empty() {
             return TextBlock::new()
                 .text(self.error.as_deref().unwrap_or(if self.live.following() {
@@ -112,7 +112,7 @@ impl Reader {
             .rows
             .iter()
             .map(|row| (dropped + row.line, &row.text, row.highlight.clone()));
-        let text = log_text::numbered_matches_view(
+        let text = log_text::numbered_lines(
             &self.source.title,
             "ssh-inventory-log",
             rows,
@@ -122,6 +122,7 @@ impl Reader {
                 .map(|c| c.line)
                 .or(self.focus)
                 .map(|line| dropped + line),
+            Some(ctx.callback(Edit::OpenLine)),
         )
         .font_size(14.0)
         .text_wrapping(if self.wrap {
@@ -339,7 +340,7 @@ impl Reader {
             // A fresh scroll viewport on a page change, even for equal-sized pages.
             .content(Grid::new().keyed_children([KeyedView::new(
                 format!("page-{}", self.revision),
-                self.log_view(),
+                self.log_view(ctx),
             )]));
         let first = self.page.first;
         let total = self.total();

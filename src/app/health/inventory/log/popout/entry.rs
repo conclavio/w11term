@@ -11,6 +11,7 @@ mod json;
 pub(super) enum Request {
     Copy(u32),
     Inspect,
+    Line(usize),
 }
 
 pub(super) enum Action {
@@ -57,11 +58,27 @@ impl Reader {
             .then_some(line)
     }
 
+    fn target_line(&self, request: Request) -> Option<usize> {
+        match request {
+            Request::Line(number) => {
+                // A live tail may have advanced between rendering the number
+                // and processing the click. Never reinterpret it as a row index.
+                let line = number.checked_sub(self.source.snapshot.first)?;
+                self.page
+                    .rows
+                    .iter()
+                    .any(|row| row.line == line)
+                    .then_some(line)
+            }
+            Request::Inspect | Request::Copy(_) => self.active_line(),
+        }
+    }
+
     pub(super) fn request_entry(&mut self, request: Request, ctx: &ComponentContext<Self>) {
-        let Some(line) = self.active_line() else {
+        let Some(line) = self.target_line(request) else {
             return;
         };
-        let filter = matches!(request, Request::Inspect)
+        let filter = (!matches!(request, Request::Copy(_)))
             .then(|| self.page.filter.clone())
             .flatten();
         let source = self.source.clone();
@@ -81,7 +98,7 @@ impl Reader {
                     .map(|text| {
                         let hit = filter.and_then(|f| f.match_range(&text));
                         let mut entry = Entry::new(source.snapshot.first + line, text, hit);
-                        if matches!(request, Request::Inspect) {
+                        if !matches!(request, Request::Copy(_)) {
                             entry.formatted = json::format(&entry.original.text)
                                 .map(|text| Content::new(text, None));
                         }
@@ -101,14 +118,14 @@ impl Reader {
         result: Result<Box<Entry>, String>,
     ) {
         self.pending = None;
-        if self.active_line() != Some(line) {
+        if self.target_line(request) != Some(line) {
             return;
         }
         match request {
             Request::Copy(sequence) => {
                 self.finish_copy(line, sequence, result.map(|entry| entry.original.text))
             }
-            Request::Inspect => match result {
+            Request::Inspect | Request::Line(_) => match result {
                 Ok(entry) => self.detail = Some(entry),
                 Err(error) => self.notice = Some(format!("Could not open this entry. {error}")),
             },
@@ -412,6 +429,30 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_actions_only_resolve_visible_original_numbers_and_leave_the_cursor_alone() {
+        let doc = Document::new(Snapshot::from_recent(RecentLogSnapshot {
+            text: "first\nsecond\nthird".into(),
+            dropped: 200,
+            shortened: false,
+        }));
+        let mut reader = Reader::new(doc.popout_source("Events".into()).unwrap());
+        reader.page.rows.remove(1);
+        reader.focus = Some(0);
+        for stale in [0, 199, 201, 203, usize::MAX] {
+            assert_eq!(reader.target_line(Request::Line(stale)), None);
+        }
+        assert_eq!(reader.target_line(Request::Line(202)), Some(2));
+        let open = || Ok(Box::new(Entry::new(202, "third".into(), None)));
+        reader.finish_entry(2, Request::Line(202), open());
+        assert_eq!(reader.detail.as_ref().unwrap().line, 202);
+        reader.update_detail(Edit::Restore(Travel::Back));
+        assert_eq!(reader.active_line(), Some(0));
+        reader.source.snapshot.first += 1;
+        reader.finish_entry(2, Request::Line(202), open());
+        assert!(reader.detail.is_none());
+    }
 
     #[test]
     fn detail_preserves_utf8_and_highlights_across_parts() {

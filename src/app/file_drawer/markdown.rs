@@ -553,6 +553,7 @@ mod tests {
                     links.push(link.uri);
                 }
                 RichTextInline::Run(run) => text.push_str(&run.text),
+                RichTextInline::Action { .. } => panic!("unexpected inline action"),
                 RichTextInline::LineBreak => {}
             }
         }
@@ -585,6 +586,7 @@ mod tests {
                     assert!(!run.text.contains("example"));
                     None
                 }
+                RichTextInline::Action { .. } => panic!("unexpected inline action"),
                 RichTextInline::LineBreak => None,
             })
             .collect();

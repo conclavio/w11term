@@ -365,23 +365,51 @@ pub(super) fn numbered_matches_view(
     lines: impl IntoIterator<Item = (usize, impl AsRef<str>, Option<std::ops::Range<usize>>)>,
     matched_line: Option<usize>,
 ) -> RichTextBlock {
+    numbered_lines(name, id, lines, matched_line, None)
+}
+
+/// An action receives the original zero-based line, never text supplied by a log.
+pub(super) fn numbered_lines(
+    name: &str,
+    id: &str,
+    lines: impl IntoIterator<Item = (usize, impl AsRef<str>, Option<std::ops::Range<usize>>)>,
+    matched_line: Option<usize>,
+    inspect: Option<Callback<usize>>,
+) -> RichTextBlock {
     let mut text = Vec::new();
     for (offset, (number, line, highlight)) in lines.into_iter().enumerate() {
         if offset != 0 {
             text.push(RichTextInline::LineBreak);
         }
         let matched = matched_line == Some(number);
-        text.push(RichTextInline::Run(RichTextRun {
-            text: format!("{:>7}  ", number + 1),
-            is_bold: matched,
-            foreground: Some(if matched { MATCH } else { MUTED }),
-            ..Default::default()
-        }));
+        if inspect.is_some() {
+            let label = (number + 1).to_string();
+            let padding = 7usize.saturating_sub(label.len());
+            if padding > 0 {
+                text.push(RichTextInline::Run(RichTextRun::plain(" ".repeat(padding))));
+            }
+            text.push(RichTextInline::Action {
+                text: label,
+                id: number,
+            });
+            text.push(RichTextInline::Run(RichTextRun::plain("  ")));
+        } else {
+            text.push(RichTextInline::Run(RichTextRun {
+                text: format!("{:>7}  ", number + 1),
+                is_bold: matched,
+                foreground: Some(if matched { MATCH } else { MUTED }),
+                ..Default::default()
+            }));
+        }
         text.extend(
             line_runs(line.as_ref(), matched, highlight)
                 .into_iter()
                 .map(RichTextInline::Run),
         );
+    }
+    let mut paragraph = RichText::single_paragraph(text);
+    if let Some(inspect) = inspect {
+        paragraph = paragraph.on_action(inspect);
     }
     RichTextBlock::new()
         .automation_id(id)
@@ -390,7 +418,7 @@ pub(super) fn numbered_matches_view(
         .font_size(13.0)
         .text_wrapping(TextWrapping::NoWrap)
         .is_text_selection_enabled(true)
-        .paragraphs(RichText::single_paragraph(text))
+        .paragraphs(paragraph)
 }
 
 const MATCH_TEXT: Color = Color::rgb(88, 218, 255);

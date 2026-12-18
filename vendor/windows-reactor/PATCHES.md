@@ -53,3 +53,7 @@ the Windows App SDK 2.4.0 WinMD.
 
 RichTextBlock renders a hyperlink as plain text if the native URI or
 navigation property cannot be set. The rest of the paragraph still renders.
+
+RichTextInline::Action uses the WinUI Hyperlink Click event from the SDK
+2.4.0 WinMD. It queues a local numeric action through RichText::on_action
+without setting NavigateUri. Detached log readers use it for line numbers.

@@ -862,17 +862,28 @@ pub trait CommandBarFlyoutExt: Into<View> + Sized {
 impl<T> CommandBarFlyoutExt for T where T: Into<View> {}
 
 /// Paragraph content for a [`RichTextBlock`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RichText {
     pub(crate) paragraphs: Rc<Vec<RichTextParagraph>>,
+    pub(crate) on_action: Option<Callback<usize>>,
 }
+
+// Local callbacks compare by identity, including when cloned for publication.
+impl Eq for RichText {}
 
 impl RichText {
     /// Creates rich text from paragraphs.
     pub fn new(paragraphs: impl IntoIterator<Item = RichTextParagraph>) -> Self {
         Self {
             paragraphs: Rc::new(paragraphs.into_iter().collect()),
+            on_action: None,
         }
+    }
+
+    /// Handle numeric action IDs locally, without activating a URI.
+    pub fn on_action(mut self, action: Callback<usize>) -> Self {
+        self.on_action = Some(action);
+        self
     }
 
     /// Creates rich text containing one paragraph.
@@ -901,6 +912,8 @@ impl RichTextParagraph {
 pub enum RichTextInline {
     Run(RichTextRun),
     Hyperlink(RichTextHyperlink),
+    /// A local action rendered as plain text when no handler is supplied.
+    Action { text: String, id: usize },
     LineBreak,
 }
 

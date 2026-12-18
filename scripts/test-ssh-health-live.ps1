@@ -193,6 +193,14 @@ function Test-LiveFolderHistory {
         $reader = Wait-LogSnapshot 'SFTP' '70  '
         try {
             $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+            Invoke-Button (Wait-Until 'the SFTP source line number is actionable' { Find-ReaderItem '70' })
+            $null = Wait-Until 'line 70 opens directly from the SFTP snapshot' {
+                (Find-ReaderItem 'Back to log') -and (Find-ReaderItem 'Line 70')
+            }
+            Send-NavigationButton Back -Target $readerWindow
+            $null = Wait-Until 'Back restores the SFTP snapshot before a jump' {
+                (Find-ReaderItem 'Log line number or timestamp') -and (Find-ReaderItem '70')
+            }
             $jump = Find-ReaderItem 'Log line number or timestamp'
             $jump.GetCurrentPattern($value).SetValue('2')
             Invoke-Button (Wait-Until 'line navigation in the detached local snapshot' {

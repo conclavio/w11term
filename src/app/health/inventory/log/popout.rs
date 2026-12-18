@@ -352,6 +352,7 @@ enum Edit {
     Restore(Travel),
     Copy(copy::Choice, u64),
     Inspect(u64),
+    OpenLine(usize),
     Detail(entry::Action),
     EntryReady(
         Arc<()>,
@@ -692,6 +693,9 @@ impl Component for Reader {
             }
             Edit::Inspect(revision) if self.revision == revision && self.ready() => {
                 self.request_entry(entry::Request::Inspect, ctx);
+            }
+            Edit::OpenLine(number) if self.ready() => {
+                self.request_entry(entry::Request::Line(number), ctx);
             }
             Edit::EntryReady(ticket, line, request, result) if self.current(&ticket) => {
                 self.finish_entry(line, request, result);

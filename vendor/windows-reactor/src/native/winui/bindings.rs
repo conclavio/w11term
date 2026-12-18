@@ -9965,6 +9965,31 @@ impl windows_core::RuntimeType for IHyperlink {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl IHyperlink {
+    // A fresh inline owns its delegate. It is released with the inline when
+    // the paragraph is cleared. The closure must not capture the hyperlink.
+    pub(crate) fn on_click<F>(&self, callback: F) -> windows_core::Result<()>
+    where
+        F: Fn(windows_core::Ref<Hyperlink>, windows_core::Ref<HyperlinkClickEventArgs>) + 'static,
+    {
+        type Click = TypedEventHandler<Hyperlink, HyperlinkClickEventArgs>;
+        let handler: Click = {
+            let com = windows_core::imp::DelegateBox::<Click, F>::new(
+                &TypedEventHandlerBox::<Hyperlink, HyperlinkClickEventArgs, F>::VTABLE,
+                callback,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        let mut token = 0;
+        unsafe {
+            (windows_core::Interface::vtable(self).Click)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut token,
+            )
+            .ok()
+        }
+    }
+
     pub(crate) fn SetNavigateUri<P0>(&self, value: P0) -> windows_core::Result<()>
     where
         P0: windows_core::Param<Uri>,
@@ -9986,6 +10011,37 @@ pub struct IHyperlink_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
+    // WinUI 2.4.0 IHyperlink methods 2..=26, get_UnderlineStyle through put_TabIndex.
+    _properties: [usize; 25],
+    pub Click: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+}
+type IHyperlinkClickEventArgs_Vtbl = windows_core::IInspectable_Vtbl;
+windows_core::imp::define_interface!(
+    IHyperlinkClickEventArgs,
+    IHyperlinkClickEventArgs_Vtbl,
+    0xf8f89552_873d_5ef5_82bf_c79a9509b07c
+);
+impl windows_core::RuntimeType for IHyperlinkClickEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HyperlinkClickEventArgs(windows_core::IUnknown);
+unsafe impl windows_core::Interface for HyperlinkClickEventArgs {
+    type Vtable = IHyperlinkClickEventArgs_Vtbl;
+    const IID: windows_core::GUID = <IHyperlinkClickEventArgs as windows_core::Interface>::IID;
+}
+impl windows_core::RuntimeName for HyperlinkClickEventArgs {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Documents.HyperlinkClickEventArgs";
+}
+impl windows_core::RuntimeType for HyperlinkClickEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IHyperlinkClickEventArgs>();
 }
 windows_core::imp::define_interface!(
     IHyperlinkButton,

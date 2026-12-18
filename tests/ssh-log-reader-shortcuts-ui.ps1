@@ -100,8 +100,21 @@ try {
     try {
         $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
         $all = Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' ''
+        Invoke-ReaderAction '2'
+        $null = Wait-Until 'click an unselected line number and read only its original entry' {
+            (Find-ReaderItem 'Line 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*event warming up*'
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' '') -cne $all) { throw 'Line click changed the original page' }
+        if ((Find-ReaderItem 'Back to previous log location').Current.IsEnabled) { throw 'Inspecting a line added an extra history stop' }
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Invoke-ReaderAction '6'
+        $null = Wait-Until 'second filtered result opens original line 6 directly' {
+            (Find-ReaderItem 'Line 6') -and (Find-ReaderItem 'Part 1 of 2')
+        }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Line click changed the filtered results' }
         Assert-ReaderContrast $reader -CheckSearchHighlight
 
         $jump = Find-ReaderItem 'Log line number or timestamp'
