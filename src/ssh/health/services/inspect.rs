@@ -39,8 +39,18 @@ pub struct ServiceDetails {
     pub drop_in_paths: Option<Vec<String>>,
     pub control_group: Option<String>,
     pub memory: Option<u64>,
+    pub memory_peak: Option<u64>,
+    pub memory_high: Option<u64>,
+    pub effective_memory_high: Option<u64>,
+    pub memory_max: Option<u64>,
+    pub effective_memory_max: Option<u64>,
+    pub swap: Option<u64>,
+    pub swap_peak: Option<u64>,
+    pub swap_max: Option<u64>,
     pub cpu_nanos: Option<u64>,
     pub tasks: Option<u64>,
+    pub tasks_max: Option<u64>,
+    pub effective_tasks_max: Option<u64>,
 }
 
 impl ServiceDetails {
@@ -214,8 +224,18 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         drop_in_paths: parse_drop_ins(property("DropInPaths").unwrap_or_default()),
         control_group: string("ControlGroup"),
         memory: number("MemoryCurrent"),
+        memory_peak: number("MemoryPeak"),
+        memory_high: number("MemoryHigh"),
+        effective_memory_high: number("EffectiveMemoryHigh"),
+        memory_max: number("MemoryMax"),
+        effective_memory_max: number("EffectiveMemoryMax"),
+        swap: number("MemorySwapCurrent"),
+        swap_peak: number("MemorySwapPeak"),
+        swap_max: number("MemorySwapMax"),
         cpu_nanos: number("CPUUsageNSec"),
         tasks: number("TasksCurrent"),
+        tasks_max: number("TasksMax"),
+        effective_tasks_max: number("EffectiveTasksMax"),
     })
 }
 
@@ -247,6 +267,45 @@ mod tests {
         assert!(!PROBE.contains("Environment"));
         assert!(!PROBE.contains("ExecStart"));
         assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_limits_distinguish_unit_and_effective_values() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let details = parse(
+            &unit,
+            b"Id=worker.service\nMemoryCurrent=100\nMemoryPeak=128\n\
+            MemoryHigh=160\nEffectiveMemoryHigh=120\nMemoryMax=infinity\nEffectiveMemoryMax=256\n\
+            MemorySwapCurrent=0\nMemorySwapMax=0\nMemorySwapPeak=[not set]\n\
+            TasksCurrent=2\nTasksMax=40\nEffectiveTasksMax=10\n",
+        )?;
+        assert_eq!(details.memory, Some(100));
+        assert_eq!(details.memory_peak, Some(128));
+        assert_eq!(details.memory_high, Some(160));
+        assert_eq!(details.effective_memory_high, Some(120));
+        assert_eq!(details.memory_max, None);
+        assert_eq!(details.effective_memory_max, Some(256));
+        assert_eq!(details.swap, Some(0));
+        assert_eq!(details.swap_max, Some(0));
+        assert_eq!(details.swap_peak, None);
+        assert_eq!(details.tasks_max, Some(40));
+        assert_eq!(details.effective_tasks_max, Some(10));
+        let old = parse(&unit, b"Id=worker.service\nMemoryMax=18446744073709551615\nMemoryPeak=-1\nTasksMax=infinity\n")?;
+        assert_eq!(old.memory_max, None);
+        assert_eq!(old.memory_peak, None);
+        assert_eq!(old.effective_memory_max, None);
+        assert_eq!(old.tasks_max, None);
+        assert_eq!(old.effective_tasks_max, None);
+        for key in [
+            "MemoryPeak",
+            "EffectiveMemoryHigh",
+            "EffectiveMemoryMax",
+            "MemorySwapPeak",
+            "EffectiveTasksMax",
+        ] {
+            assert!(PROBE.contains(key), "{key}");
+        }
         Ok(())
     }
 

@@ -19,6 +19,10 @@ Use the inspect icon beside a service or **Inspect service** from its journal to
 
 Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. When the unit has overrides, **Drop-ins** lists them in the order systemd reports. Select any path to preview that file. Close the read-only preview to browse the containing folder with the file selected. [systemd drop-in files](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
 
+**Resources** compares current memory and task counts with their effective maximums. A parent slice can share its limit across services, so the percentage alone cannot tell you how much more a service can allocate. When the unit sets a different maximum, both values appear. Older hosts may report only the unit setting. [systemd resource controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemoryMax=)
+
+Check **Peak memory** for spikes and **Memory high** for the threshold where the kernel can start slowing allocations. Swap appears when there is activity, a previous peak or a finite unit limit. Refresh service details to take another reading. Missing measurements stay blank.
+
 Close Files to return to the service or timer you were inspecting. Health keeps your list filter and the details you already loaded. Opening the main process’s working directory also returns you to that process when you close Files.
 
 When **Last result** is `exit-code`, **Runtime** keeps the original exit number and suggests what to check for common [systemd startup failures](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Process%20Exit%20Codes). For example, `200/CHDIR` points to the working directory and `203/EXEC` to the executable or its interpreter. Programs can also return these numbers themselves. Confirm the cause in the service journal.

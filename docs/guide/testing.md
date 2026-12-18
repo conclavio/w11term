@@ -109,6 +109,8 @@ The test opens a split at the folder containing the `/etc/services` argument and
 
 Use `-ServiceUnit worker.service -ServiceDirectory /opt/worker` with a service whose configured working directory is accessible to your SSH login. Add `-ServiceUser worker` to check an explicit service account. This checks the service filter, the directory listing, `$PWD` in a new split and both Back steps. It skips the Python worker and leaves the service unchanged.
 
+On an active service, add `-ServiceResources` to verify peak memory and usage against effective memory and task limits. Use a host that reports `MemoryPeak`, `EffectiveMemoryMax` and `EffectiveTasksMax` as finite values.
+
 Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
 Add `-KeepSampling` to `-RankingOnly` to leave sampling on while you browse Files. Once the worker becomes idle, **Back** should reveal its row or the top of the ranking if the worker dropped out. The test waits for a new reading after returning to Health.

@@ -826,6 +826,9 @@ async fn native_ssh_health_keeps_shared_service_dependencies() {
             "Id=cache.service\nLoadState=loaded\nActiveState=failed\nMainPID=0\nDescription=Fixture cache service\n",
             "Result=exit-code\nExecMainCode=1\nExecMainStatus=200\n",
             "User=cache\nGroup=workers\nDynamicUser=yes\n",
+            "MemoryCurrent=67108864\nMemoryPeak=104857600\nMemoryMax=268435456\nEffectiveMemoryMax=134217728\n",
+            "MemoryHigh=100663296\nMemorySwapCurrent=0\nMemorySwapMax=0\n",
+            "TasksCurrent=3\nTasksMax=10\nEffectiveTasksMax=6\n",
             "WorkingDirectory=/opt/cache service\nRootDirectory=\nRootImage=\n"
         ),
     ).unwrap();

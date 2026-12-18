@@ -56,6 +56,17 @@ try {
         (Find-Element '/opt/cache service') -and (Find-Element $directory $button) -and
             !(Find-Element 'Inspect main process' $button)
     }
+    $null = Wait-Until 'effective ceilings, unit settings and peaks are distinct' {
+        $usage = Get-ServiceDetails 'resources'
+        $dot = " $([char]0xb7) "
+        $usage -and $usage.Contains("Memory${dot}64.0 MiB / 128.0 MiB effective max${dot}50%") -and
+            $usage.Contains("Memory unit max${dot}256.0 MiB") -and
+            $usage.Contains("Memory high${dot}96.0 MiB unit setting") -and
+            $usage.Contains("Peak memory${dot}100.0 MiB") -and
+            $usage.Contains("Swap${dot}0 B / 0 B unit max") -and
+            $usage.Contains("Tasks${dot}3 / 6 effective max${dot}50%") -and
+            $usage.Contains("Tasks unit max${dot}10")
+    }
     Click $directory
     $null = Wait-Until 'list the configured directory without opening its files' {
         (Find-Element '/opt/cache service') -and (Find-Element 'cache.conf' $button) -and

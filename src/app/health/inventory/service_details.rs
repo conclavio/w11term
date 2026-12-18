@@ -1,3 +1,4 @@
+mod resources;
 mod startup;
 
 use super::{inspection, *};
@@ -163,19 +164,7 @@ pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
         }
     }
 
-    let mut usage = Vec::new();
-    if let Some(memory) = details.memory {
-        usage.push(format!("Memory · {}", bytes(memory)));
-    }
-    if let Some(nanos) = details.cpu_nanos {
-        usage.push(format!(
-            "CPU time · {:.3} s",
-            Duration::from_nanos(nanos).as_secs_f64()
-        ));
-    }
-    if let Some(tasks) = details.tasks {
-        usage.push(format!("Tasks · {tasks}"));
-    }
+    let usage = resources::lines(details);
     let configuration = [
         ("Type", details.service_type.as_deref()),
         ("Service user", details.user.as_deref()),
