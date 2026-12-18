@@ -2,6 +2,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
+# The CLI writes UTF-8 JSON. Windows PowerShell otherwise decodes the tab
+# label using the console code page before comparing it with the WinUI name.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
@@ -151,6 +154,9 @@ try {
         Remove-Item -LiteralPath $gate
     }
     $ready = (Control (@('wait-ssh-group-ready') + $argsForGroup + @('--timeout','15'))).roster
+    if ($ready.label -cne "SSH group $([char]0xb7) Fleet Ops") {
+        throw 'Expected the UTF-8 group label from the CLI before selecting the tab'
+    }
     if ($ready.counts.ready_checked_shown -ne 2 -or !$ready.selection_ready -or
         ($ready.hosts.pane_id -join ',') -cne ($opened.members.pane_id -join ',')) {
         throw 'The returned group ID or pane IDs did not resolve to the verified ready roster'
@@ -1315,7 +1321,7 @@ try {
     Invoke-Button (Wait-Until 'the policy rules have a second page' {
         $next = Find-Element 'Next policy changes page' $button
         if ($next -and !$next.Current.IsOffscreen) { return $next }
-        Move-NativeControlIntoView $next $policyPagerScroll
+        Move-NativeControlIntoView $next $policyPagerScroll -HalfPage
     })
     $null = Wait-Until 'the final page shows the last added SHA-256 requirement' {
         (Find-Element 'SHA-256 requirement added  version-proof-13.txt') -and
