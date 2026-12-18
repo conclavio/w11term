@@ -29,6 +29,12 @@ impl Document {
             ))
     }
 
+    pub(super) fn event_offset(&self, line: usize) -> Option<String> {
+        let at = self.event?.at;
+        let time = leading_timestamp(self.line(line)?.as_bytes())?.to_utc();
+        Some(distance(time - at, "event"))
+    }
+
     pub(super) fn sample_offset(&self, line: usize, times: LogTimes) -> Option<String> {
         let event = leading_timestamp(self.line(line)?.as_bytes())?.to_utc();
         let mut label = distance(event - times.selected, "sample");

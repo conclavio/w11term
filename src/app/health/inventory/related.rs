@@ -46,21 +46,25 @@ impl Browser {
         let Some(range) = self.history.loaded else {
             return;
         };
+        let Some(log) = self.journal_anchor() else {
+            return;
+        };
         if !self.can_filter_journal()
             || self.host_journal() == Some(scope)
-            || !self
-                .journal_anchor()
-                .is_some_and(|log| log.matches_visit(visit) && !log.reading_snapshot())
+            || !log.matches_visit(visit)
+            || log.reading_snapshot()
         {
             return;
         }
         // A failed refresh can leave different filters and bounds in the editor.
-        let child = Self::historical_host_journal(
+        let mut child = Self::historical_host_journal(
             scope,
             range,
             "Back to original log",
             self.loaded_filter.clone(),
         );
+        let (from, before) = range.bounds();
+        child.history.event = log.related_time().filter(|at| (from..before).contains(at));
         let parent = std::mem::replace(self, child);
         self.return_browser = Some(Box::new(parent));
     }
@@ -146,9 +150,13 @@ mod tests {
     #[test]
     fn follows_displayed_filters_and_range_even_when_another_request_failed() {
         let mut browser = fixture();
+        let at = chrono::DateTime::UNIX_EPOCH + chrono::Duration::hours(2);
+        log::Capture::compose("1970-01-01T02:00:01Z late", false, Some(at))
+            .install(&mut browser.log);
         let visit = browser.log.as_ref().unwrap().visit();
         let loaded = browser.history.loaded.unwrap();
         browser.history.requested = loaded.next_window();
+        browser.history.event = Some(at + chrono::Duration::seconds(7));
         browser.loaded_filter = JournalFilter {
             severity: JournalSeverity::Error,
             boot: Some(
@@ -160,6 +168,7 @@ mod tests {
         assert!(parent.log.as_ref().unwrap().matches_visit(&visit));
         assert!(matches!(browser.host_journal(), Some(HostJournal::System)));
         assert_eq!(browser.history.requested, Some(loaded));
+        assert_eq!(browser.history.event, Some(at));
         assert_eq!(
             browser.selected.as_ref().unwrap().0.journal_filter(),
             Some(&parent.loaded_filter)
@@ -170,6 +179,17 @@ mod tests {
         browser.open_related_journal(&nested, HostJournal::Kernel);
         assert!(browser.journal_anchor().is_none());
         assert!(matches!(browser.host_journal(), Some(HostJournal::System)));
+    }
+
+    #[test]
+    fn ignores_timestamps_outside_the_displayed_interval() {
+        let mut browser = fixture();
+        let exclusive = browser.history.loaded.unwrap().bounds().1;
+        log::Capture::compose("", false, Some(exclusive)).install(&mut browser.log);
+        let visit = browser.log.as_ref().unwrap().visit();
+        browser.open_related_journal(&visit, HostJournal::System);
+        assert!(browser.return_browser.is_some());
+        assert_eq!(browser.history.event, None);
     }
 
     #[test]

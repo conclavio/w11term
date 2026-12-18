@@ -249,18 +249,6 @@ function Test-LiveServiceJournal {
             (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
         } 40
         Write-Output 'Verified seven-second range in the SSH journal editor.'
-        $earlier = $time.AddSeconds(-10).ToLocalTime().ToString($format, $culture)
-        Invoke-HealthButton ('Time range' + [char]0x2026)
-        Select-NativeComboItem 'Log range preset' 'Previous time window'
-        $null = Wait-Until 'previous journal interval abuts the service event window' {
-            Find-Element "From $earlier${dot}Before $shortFrom"
-        } 40
-        Invoke-HealthButton ('Time range' + [char]0x2026)
-        Select-NativeComboItem 'Log range preset' 'Next time window'
-        $null = Wait-Until 'the service event window returns after stepping forward' {
-            (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
-        } 40
-        Write-Output 'Verified adjacent journal windows and the original event interval.'
         $other = 'Other journals for this time window'
         $seek = @{ scroll = $null }
         $reveal = { Move-NativeControlIntoView (Find-Element $other $button) $seek -HalfPage }
@@ -273,12 +261,38 @@ function Test-LiveServiceJournal {
                 ((Find-Element "$kind journal") -or
                     (Find-Element ("No " + $kind.ToLowerInvariant() + " journal entries available to this SSH account")))
         } 40
+        $shown = Read-DisplayedHealthLog $window
+        if ($shown) {
+            $null = Wait-Until 'the selected journal entry and its offset from the original event' {
+                foreach ($row in [regex]::Matches($shown, '(?m)^\s*(\d+)  (\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d))\s')) {
+                    if (!(Find-Element "Showing line $($row.Groups[1].Value)")) { continue }
+                    $seconds = ([DateTimeOffset]::Parse($row.Groups[2].Value, $culture) - $time).TotalSeconds
+                    $offset = if ($seconds -eq 0) { 'At event time' }
+                        elseif ($seconds -lt 0) { "$(-$seconds) s before event" }
+                        else { "$seconds s after event" }
+                    return (Find-Element $offset)
+                }
+            }
+            Write-Output "Verified position and offset in the related $kind journal."
+        }
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back opens the same service log' {
             (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button) -and
                 (Find-Element $other $button)
         }
         Write-Output "Verified related $kind journal and return to the event log."
+        $earlier = $time.AddSeconds(-10).ToLocalTime().ToString($format, $culture)
+        Invoke-HealthButton ('Time range' + [char]0x2026)
+        Select-NativeComboItem 'Log range preset' 'Previous time window'
+        $null = Wait-Until 'previous journal interval abuts the service event window' {
+            Find-Element "From $earlier${dot}Before $shortFrom"
+        } 40
+        Invoke-HealthButton ('Time range' + [char]0x2026)
+        Select-NativeComboItem 'Log range preset' 'Next time window'
+        $null = Wait-Until 'the service event window returns after stepping forward' {
+            (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
+        } 40
+        Write-Output 'Verified adjacent journal windows and the original event interval.'
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back restores the original service event' {
             $runtime = Get-ServiceDetails 'runtime'
@@ -626,7 +640,6 @@ function Test-LiveFolderHistory {
         $null = Wait-Until 'mouse Back to line 2' { Find-Element 'Showing line 2' }
         Send-NavigationButton Forward
         $null = Wait-Until 'mouse Forward to line 70' { Find-Element 'Showing line 70' }
-        . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
         . (Join-Path $PSScriptRoot '../tests/support/log-snapshot.ps1')
         Invoke-HealthButton 'Move to window'
         $reader = Wait-LogSnapshot 'SFTP' '70  '
@@ -1180,10 +1193,10 @@ try {
     $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
     if ($InspectOnly -or $RankingOnly) { $arguments += @('--rows', '24') }
     if ($FilesOnly -or $ServiceUnit -or $SharedJournal) {
+        . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try {
             if ($SharedJournal) {
-                . (Join-Path $PSScriptRoot '../tests/support/ssh-log-follow.ps1')
                 Test-SharedJournal
             } elseif ($ServiceUnit) { Test-LiveService } else { Test-LiveFolderHistory }
         }

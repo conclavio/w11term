@@ -100,14 +100,20 @@ impl Snapshot {
 /// present the right page immediately, without a synthetic navigation step.
 pub struct Capture {
     snapshot: Snapshot,
-    selected: Option<usize>,
+    event: Option<EventPosition>,
+}
+
+#[derive(Clone, Copy)]
+struct EventPosition {
+    at: DateTime<Utc>,
+    nearest: Option<usize>,
 }
 
 impl Capture {
     pub(super) fn recent(snapshot: Snapshot) -> Self {
         Self {
             snapshot,
-            selected: None,
+            event: None,
         }
     }
 
@@ -116,13 +122,16 @@ impl Capture {
             shortened,
             ..Snapshot::new(output)
         };
-        let selected = event.and_then(|time| {
+        let event = event.map(|at| {
             let mut nearest =
-                w11term::ssh::health::log_snapshot::time_lookup::NearestEntry::new(time);
+                w11term::ssh::health::log_snapshot::time_lookup::NearestEntry::new(at);
             nearest.push(output.as_bytes());
-            nearest.finish()
+            EventPosition {
+                at,
+                nearest: nearest.finish(),
+            }
         });
-        Self { snapshot, selected }
+        Self { snapshot, event }
     }
 
     pub(super) fn from_file(
@@ -130,14 +139,17 @@ impl Capture {
         cancel: &mut oneshot::Receiver<()>,
         event: Option<DateTime<Utc>>,
     ) -> anyhow::Result<Self> {
-        let (index, selected) = disk::Snapshot::build(file, cancel, event)?;
+        let (index, nearest) = disk::Snapshot::build(file, cancel, event)?;
         let snapshot = Snapshot {
             lines: Lines::Indexed(Arc::new(index)),
             first: 0,
             shortened: false,
             from_follow: false,
         };
-        Ok(Self { snapshot, selected })
+        Ok(Self {
+            snapshot,
+            event: event.map(|at| EventPosition { at, nearest }),
+        })
     }
 
     pub(super) fn install(self, slot: &mut Option<Document>) {
@@ -148,7 +160,8 @@ impl Capture {
             }
             None => slot.insert(Document::new(self.snapshot)),
         };
-        if let Some(line) = self.selected {
+        log.event = self.event;
+        if let Some(line) = self.event.and_then(|event| event.nearest) {
             log.first = line.saturating_sub(MATCH_CONTEXT);
             log.selected_line = Some(line);
         }
@@ -423,6 +436,7 @@ impl Hit {
 pub(super) struct Document {
     search_id: u64,
     snapshot: Snapshot,
+    event: Option<EventPosition>,
     visit: Arc<()>,
     query: Query,
     search: Option<Pending>,
@@ -460,6 +474,7 @@ impl Document {
         Self {
             search_id: log_text::next_view_id(),
             snapshot,
+            event: None,
             visit: Arc::new(()),
             query: Query::default(),
             search: None,
@@ -546,6 +561,7 @@ impl Document {
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         // The stream replaces the buffer and can reuse its original line numbers.
+        self.event = None;
         self.search_id = log_text::next_view_id();
         self.invalidate_search();
         self.history = History::default();
@@ -788,6 +804,19 @@ impl Document {
         let line = self.line(self.copyable_line()?)?;
         w11term::ssh::health::log_snapshot::text::leading_timestamp(line.as_bytes())
             .map(|stamp| stamp.to_utc())
+    }
+
+    pub(super) fn related_time(&self) -> Option<DateTime<Utc>> {
+        // The first journal may have no entry at the requested instant. Keep
+        // that instant until the reader chooses a different timestamped row.
+        if let Some(event) = self.event
+            && event.nearest.is_some()
+            && self.selected_line == event.nearest
+        {
+            return Some(event.at);
+        }
+        self.selected_timestamp()
+            .or_else(|| self.event.map(|event| event.at))
     }
 
     fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
@@ -1656,7 +1685,10 @@ impl Document {
                 "log-page-status",
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
-            if let Some(offset) = times.and_then(|times| self.sample_offset(line, times)) {
+            if let Some(offset) = times
+                .and_then(|times| self.sample_offset(line, times))
+                .or_else(|| self.event_offset(line))
+            {
                 body.push(KeyedView::new("log-sample-offset", caption(&offset)));
             }
         }
@@ -1921,6 +1953,28 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_journals_keep_the_requested_time_until_another_line_is_chosen() {
+        let at = "2026-11-01T09:00:00Z".parse().unwrap();
+        let rows = "2026-11-01T08:59:59Z before\n2026-11-01T09:00:00.120Z after";
+        let mut slot = None;
+        Capture::compose(rows, false, Some(at)).install(&mut slot);
+        let log = slot.as_mut().unwrap();
+        assert_eq!(log.event_offset(1).as_deref(), Some("120 ms after event"));
+        assert_eq!(log.related_time(), Some(at));
+        log.selected_line = Some(0);
+        assert_eq!(log.related_time(), Some(at - chrono::Duration::seconds(1)));
+        assert_eq!(log.event_offset(0).as_deref(), Some("1 s before event"));
+        Capture::compose("no timestamp", false, Some(at)).install(&mut slot);
+        assert_eq!(slot.as_ref().unwrap().related_time(), Some(at));
+        Capture::compose(rows, false, None).install(&mut slot);
+        let log = slot.as_mut().unwrap();
+        assert_eq!(log.related_time(), None);
+        log.selected_line = Some(0);
+        assert_eq!(log.related_time(), Some(at - chrono::Duration::seconds(1)));
+        assert_eq!(log.event_offset(0), None);
+    }
 
     #[test]
     fn event_ranges_open_at_the_closest_line_on_disk_and_in_compose_logs() -> anyhow::Result<()> {

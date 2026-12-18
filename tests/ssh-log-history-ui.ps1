@@ -266,7 +266,8 @@ try {
     $endLabel = [DateTimeOffset]::FromUnixTimeSeconds(1793525404).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     $null = Wait-Until 'the event window opens at the selected time several pages before the end' {
         (Find-Element "From $startLabel${dot}Before $endLabel") -and
-            (Find-Element 'Showing line 46') -and (Read-DisplayedHealthLog $window) -like '*event marker*'
+            (Find-Element 'Showing line 46') -and (Find-Element 'At event time') -and
+            (Read-DisplayedHealthLog $window) -like '*event marker*'
     }
     [IO.File]::WriteAllText($mode, 'presets')
     $earlier = [DateTimeOffset]::FromUnixTimeSeconds(1793525390).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
@@ -277,6 +278,8 @@ try {
         (Find-Element "From $earlier${dot}Before $startLabel") -and @(Read-LiveLogTrace $trace).Count -eq 8 -and
             !(Find-Element 'Showing line 46')
     }
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "2026-11-01T09:30:00.350+0000 preset journal result`n")
+    [IO.File]::WriteAllText($mode, 'journal-windows')
     Click-History $rangeButton
     Select-NativeComboItem 'Log range preset' 'Next time window'
     $null = Wait-Until 'one window later restores the event' {
@@ -290,17 +293,20 @@ try {
     }
     $bounds = '--since=@1793525397 --until=@1793525403.999999 --system'
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), "$bounds`n$bounds -- _TRANSPORT=kernel")
-    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "system marker`n")
-    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "kernel marker`n")
-    [IO.File]::WriteAllText($mode, 'journal-windows')
+    $early = "2026-11-01T09:29:59+0000 earlier`n" * 39
+    $late = "2026-11-01T09:30:03+0000 later`n" * 75
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), $early + "2026-11-01T09:30:00.340+0000 system marker`n" + $late)
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), $early + "2026-11-01T09:30:00.400+0000 kernel marker`n" + $late)
     $other = 'Other journals for this time window'
     foreach ($kind in 'System','Kernel') {
+        $distance = if ($kind -eq 'System') { '10 ms before event' } else { '50 ms after event' }
         $seek = @{ scroll = $null }
         $reveal = { Move-NativeControlIntoView (Find-Element $other $button) $seek -HalfPage }
         Invoke-Button (Get-NativeMenuAction $other "$kind journal" -Reveal $reveal -VisibleItem)
         $null = Wait-Until "$kind journal keeps the same time range" {
             (Find-Element "From $startLabel${dot}Before $endLabel") -and
                 (Find-Element 'Back to original log' $button) -and !(Find-Element $other $button) -and
+                (Find-Element 'Showing line 40') -and (Find-Element $distance) -and
                 (Read-DisplayedHealthLog $window) -like "*$kind marker*"
         }
         Click-History 'Go back in active view'
