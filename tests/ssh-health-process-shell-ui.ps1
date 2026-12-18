@@ -192,6 +192,21 @@ try {
                 (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
         }
     }
+    # The process cwd is in another mount namespace. An absolute log path
+    # names a folder in the SSH login even when the worker cwd is unavailable.
+    $original = Sessions | Where-Object active
+    $pathScroll = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction 'Argument 12 actions' 'Split below source pane' -Submenu 'Shell in containing folder' -VisibleItem -Reveal $revealPath)
+    $logShell = Wait-DirectoryChild $original 2 'below'
+    Wait-Text $logShell.id 'workspace-command-started'
+    Wait-Focus $logShell.id
+    Send-Remote $logShell.id 'argument-live'
+    $null = Wait-Until 'keep the process and argument page in the log folder split' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button) -and
+            !(Find-Element 'Close files' $button)
+    }
+    $null = Control @('close-pane','--pane',"$($logShell.id)")
+    Wait-Focus $original.id
     [IO.File]::WriteAllText($target, '/usr/bin/different')
     Click $executableAction
     $null = Wait-Until 'a changed executable cannot select a different binary' {

@@ -1787,10 +1787,16 @@ async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
     drive_mixed_gui("ssh-health-process-shell-ui.ps1", &ssh, state.path());
 
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let log_directory = w11term::workspace::SshStartup::new(&ssh, "/var/log".into(), String::new())
+        .unwrap()
+        .exec_request();
     let expected = w11term::workspace::SshStartup::new(&ssh, "/work area".into(), String::new())
         .unwrap()
         .exec_request();
-    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(4));
+    assert_eq!(
+        fs::read_to_string(exec).unwrap(),
+        log_directory + &expected.repeat(4)
+    );
     let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
     let streams: Vec<_> = ptys
         .lines()
@@ -1800,6 +1806,7 @@ async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
         streams,
         [
             "report-currentparent-live",
+            "argument-live",
             "process-live",
             "process-live-tab",
             "service-live",

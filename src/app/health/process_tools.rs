@@ -324,6 +324,16 @@ impl PartialEq for ShellInput {
 
 struct ShellMenu;
 
+pub(super) fn shell_items() -> [MenuItem; 3] {
+    command_history::SHELL_TARGETS.map(|(id, label, _)| MenuItem::item(id, label))
+}
+
+pub(super) fn shell_placement(label: &str) -> Option<directory_split::Destination> {
+    command_history::SHELL_TARGETS
+        .into_iter()
+        .find_map(|(_, text, destination)| (text == label).then_some(destination))
+}
+
 impl Component for ShellMenu {
     type Input = ShellInput;
     type Message = ();
@@ -333,7 +343,6 @@ impl Component for ShellMenu {
     }
 
     fn view(&self, input: &ShellInput, _: &mut ViewContext<Self>) -> View {
-        use command_history::SHELL_TARGETS;
         const LABEL: &str = "Working directory shell options";
         let ShellInput {
             owner,
@@ -346,18 +355,11 @@ impl Component for ShellMenu {
                 "New tab or split in the working directory",
             )))
             .menu(Menu::new(
-                SHELL_TARGETS.map(|(id, label, _)| MenuItem::item(id, label)),
+                shell_items(),
                 sender.callback(move |label: String| {
-                    SHELL_TARGETS
-                        .into_iter()
-                        .find(|(_, text, _)| *text == label)
-                        .map_or(Message::ControlIdle, |(_, _, destination)| {
-                            Message::Health(Action::InspectedShell(
-                                owner.clone(),
-                                origin,
-                                destination,
-                            ))
-                        })
+                    shell_placement(&label).map_or(Message::ControlIdle, |destination| {
+                        Message::Health(Action::InspectedShell(owner.clone(), origin, destination))
+                    })
                 }),
             ))
     }

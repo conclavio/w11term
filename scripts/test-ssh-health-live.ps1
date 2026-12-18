@@ -3,11 +3,12 @@
 .SYNOPSIS
 Checks the Windows SSH Health UI against a disposable process on a real Linux host.
 .DESCRIPTION
-Use Windows PowerShell on an unlocked desktop. A second SSH login runs a bounded
-Python worker. No commands are typed into the interactive terminal. The host
-must already be trusted, and the identity must work without prompting.
+Use Windows PowerShell on an unlocked desktop. The process checks run a bounded
+Python worker over a second SSH login. The host must already be trusted and
+the identity must work without prompting.
 .PARAMETER InspectOnly
-Inspect just the disposable worker's arguments and working directory.
+Inspect the disposable worker's arguments and working directory. Print $PWD
+in the two new test shells to check where they started.
 With a ui-smoke build, W11TERM_TEST_COPY_FILE enables isolated copy checks.
 .PARAMETER RankingOnly
 Check Back from Files through process details to Top CPU processes. The
@@ -415,6 +416,14 @@ function Test-LiveSourcePosition {
     Write-Output 'Verified a pasted SFTP source location, line and column jump, and original position after clearing Find.'
 }
 
+function Assert-LiveShellDirectory([int]$Pane, [string]$Directory) {
+    $null = Control @('wait-ssh-connected','--pane',"$Pane",'--timeout','15')
+    $command = 'printf "w11term-dir=%s\n" "$PWD"' + [char]13
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$bytes)
+    Wait-Text $Pane "w11term-dir=$Directory"
+}
+
 function Test-LiveArguments {
     Invoke-HealthButton "Inspect PID $worker"
     $null = Wait-Until 'complete arguments from the disposable Python worker' {
@@ -484,16 +493,19 @@ function Test-LiveArguments {
     }
     Write-Output 'Verified file preview and a paused log view for the same argument.'
     $source = Sessions | Where-Object id -eq $remote
+    $pathScroll = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction 'Argument 6 actions' 'Split below source pane' -Submenu 'Shell in containing folder' -Reveal $pathReveal -VisibleItem)
+    $etcShell = Wait-DirectoryChild $source 2 'below'
+    Assert-LiveShellDirectory $etcShell.id '/etc'
+    $null = Control @('close-pane','--pane',"$($etcShell.id)")
+    Wait-Focus $remote
+    Write-Output 'Verified an argument shell opens in /etc for the inspected /etc/services.'
     $shellMenu = 'Working directory shell options'
     $seek = @{scroll = $null}
     $reveal = { Move-NativeControlIntoView (Find-Element $shellMenu $button) $seek -HalfPage }
     Invoke-Button (Get-NativeMenuAction $shellMenu 'New tab' -Reveal $reveal -VisibleItem)
     $peer = (Wait-DirectoryChild $source 2 'tab').id
-    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
-    $command = 'printf "w11term-dir=%s\n" "$PWD"' + [char]13
-    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
-    $null = Control @('send-text','--pane',"$peer",'--no-paste','--base64',$bytes)
-    Wait-Text $peer "w11term-dir=$workerCwd"
+    Assert-LiveShellDirectory $peer $workerCwd
     Write-Output 'Verified a new SSH tab starts in the inspected working directory.'
     foreach ($pane in $peer, $remote) {
         if ($pane -eq $remote) { $null = Control @('focus-pane','--pane',"$remote") }

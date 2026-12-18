@@ -15,6 +15,11 @@ pub enum Edit {
     Filter(String),
     Copy(usize, Format),
     Open(usize, path::Action),
+    Shell(
+        usize,
+        directory_split::SharedSshOrigin,
+        directory_split::Destination,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +101,17 @@ impl TerminalApp {
             Edit::Page(next) if next < filter.count(args.len()).div_ceil(PAGE) => {
                 *page = next;
                 *status = None;
+            }
+            Edit::Shell(index, origin, placement)
+                if filter.page_for(index, args.len()) == Some(*page) =>
+            {
+                // Re-resolve from this snapshot. Only the folder is passed to
+                // the ordinary directory launcher, never the executable or option.
+                if let Some(target) = path::destination(&args[index], details.files_directory())
+                    && self.shared_ssh_origin() == Some(origin)
+                {
+                    self.open_on_ssh_connection(placement, origin, Some(target.directory), ctx);
+                }
             }
             Edit::Open(index, action) if filter.page_for(index, args.len()) == Some(*page) => {
                 let Some(target) = path::destination(&args[index], details.files_directory())
@@ -214,11 +230,13 @@ pub(super) fn rows(
     if let Some(text) = listing.status(owner) {
         body.push(KeyedView::new("argv-status", caption(text)));
     }
+    let shell = app.shared_ssh_origin();
     for offset in first..end {
         let index = filter.at(offset);
         let raw = &args[index];
         let files = path::destination(raw, details.files_directory()).map(|target| FileMenu {
             document: target.name.is_some(),
+            shell,
             enabled: app
                 .health
                 .process_inspection_source()
@@ -298,6 +316,7 @@ fn argument_row(
 struct FileMenu {
     document: bool,
     enabled: bool,
+    shell: Option<directory_split::SharedSshOrigin>,
 }
 
 // Preserve the open flyout when the live dashboard updates. The visit changes
@@ -339,12 +358,27 @@ impl Component for ArgumentMenu {
             command_menu_item("value", PLAIN, !input.empty && input.enabled),
             command_menu_item("shell", SHELL, input.enabled),
         ];
-        let (label, glyph) = if let Some(FileMenu { enabled, document }) = input.files {
+        let shell = input.files.and_then(|files| files.shell);
+        let (label, glyph) = if let Some(FileMenu {
+            enabled, document, ..
+        }) = input.files
+        {
             items.push(MenuItem::separator("before-files"));
             items.push(command_menu_item("files", path::LABEL, enabled));
             if document {
                 items.push(command_menu_item("preview", path::PREVIEW, enabled));
                 items.push(command_menu_item("log", path::LOG, enabled));
+            }
+            if shell.is_some() {
+                items.push(MenuItem::submenu(
+                    "argument-shell",
+                    if document {
+                        "Shell in containing folder"
+                    } else {
+                        "Shell in this folder"
+                    },
+                    process_tools::shell_items(),
+                ));
             }
             (format!("Argument {index} actions"), "\u{e712}")
         } else {
@@ -368,7 +402,14 @@ impl Component for ArgumentMenu {
                         path::LABEL => Edit::Open(index, path::Action::Reveal),
                         path::PREVIEW => Edit::Open(index, path::Action::Preview),
                         path::LOG => Edit::Open(index, path::Action::Log),
-                        _ => return Message::ControlIdle,
+                        _ => {
+                            let (Some(origin), Some(placement)) =
+                                (shell, process_tools::shell_placement(&choice))
+                            else {
+                                return Message::ControlIdle;
+                            };
+                            Edit::Shell(index, origin, placement)
+                        }
                     };
                     Message::Health(Action::ProcessArguments(owner.clone(), edit))
                 }),

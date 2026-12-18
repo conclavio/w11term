@@ -105,7 +105,7 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 
 Add `-InspectOnly` to test command arguments and **Back** with a temporary Python worker. The test opens `/etc/services:11:2`, pins it in a temporary profile and checks that Resume and Enter restore distinct positions. It checks argument boundaries, filters across pages, previews `/etc/services` as a file and a log, and returns to the same filter.
 
-The test opens a tab from the worker’s details, prints `$PWD` in the new shell to verify its directory, then checks the filter in both shells. It opens the working directory in Files and returns to the filtered process list. The SSH server must allow exec and multiple session channels. Use a host where the working directory and a services file with at least eleven lines are visible over SFTP.
+The test opens a split at the folder containing the `/etc/services` argument and a tab at the worker’s working directory. It prints `$PWD` in each new shell to verify the directory, then checks that the argument filter follows the shared SSH connection. It opens the working directory in Files and returns to the filtered process list. The SSH server must allow exec and multiple session channels. Use a host where the working directory and a services file with at least eleven lines are visible over SFTP.
 
 Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
