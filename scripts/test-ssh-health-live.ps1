@@ -33,7 +33,13 @@ function Start-MemoryWorker {
     # timeout also bounds the worker's lifetime if a network failure intervenes.
     $python = @(
         'import mmap,os,subprocess,sys,threading'
+        # Use a predictable, readable directory without touching the account home
+        # or creating test files on the host. Typically /usr with a bin/ entry.
+        'prefix,folder=os.path.split(os.path.dirname(os.path.realpath(sys.executable)))'
+        'os.chdir(prefix)'
         'print(os.getpid())'
+        'print(os.getcwd())'
+        'print(folder)'
         'sys.stdin.readline() or sys.exit(0)'
         'region=mmap.mmap(-1, 8*1024**2)'
         'region[::4096]=bytes([1])*2048'
@@ -245,6 +251,18 @@ function Test-LiveMemory {
         (Find-Element 'Back to processes' $button) -and (Find-Element 'Parent PID') -and
             ((Get-NativeTextLabels) -match "PID $worker$")
     } 25
+    Invoke-HealthButton 'Open working directory in Files'
+    $null = Wait-Until 'SFTP lists the worker directory and the Python binary folder' {
+        (Find-Element $workerCwd) -and (Find-Element "$workerFolder/" $button) -and
+            (Find-Element 'Close files' $button)
+    } 25
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'Back from Files restores the same live process inspector' {
+        (Find-Element 'Back to processes' $button) -and
+            (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element $workerCwd) -and ((Get-NativeTextLabels) -match "PID $worker$") -and
+            !(Find-Element 'Close files' $button)
+    } 25
     Invoke-HealthButton 'Go back in active view'
     $null = Wait-Until 'the paused worker remains available after inspecting it' {
         (Find-Element 'Return to process review' $button) -and
@@ -261,7 +279,7 @@ function Test-LiveMemory {
     Invoke-HealthButton 'Inspect process for [row:1]'
     Wait-ProcessLabel 'a stale process warning after the worker exits' '(no longer visible|belongs to a different process)'
     if (Find-Element 'Parent PID') { throw 'Stale details were shown for the retired worker' }
-    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation and inspection before and after the Linux worker exited.'
+    Write-Output 'Verified process age, pinned RSS and identity changes, a child leaving the list, the second thread, measured idle storage, four one-shot match events, review navigation, Back from the SFTP working directory and inspection before and after the Linux worker exited.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR
@@ -278,6 +296,11 @@ try {
     try {
         $worker = Read-WorkerLine
         if ($worker -notmatch '^[1-9][0-9]*$') { throw 'The worker did not return a PID.' }
+        $workerCwd = Read-WorkerLine
+        $workerFolder = Read-WorkerLine
+        if (!$workerCwd.StartsWith('/') -or !$workerFolder -or $workerFolder.Contains('/')) {
+            throw 'Expected Python in a bin directory under a readable prefix.'
+        }
         $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
         $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
         try { Test-LiveMemory }

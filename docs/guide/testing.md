@@ -111,7 +111,9 @@ Sampling resumes with a watch on the worker PID for `threads:>=2`. The test star
 
 With the worker waiting for input, the test applies `io:0` under name order. It waits for a pair of comparable samples and checks that both measured storage rates are zero. The account needs read access to its worker’s `/proc/<pid>/io`. The test checks the control journal for exactly four match events from this SSH login, one for each armed watch.
 
-The last step opens the review preview for the paused worker and checks that both measured zero rates reached the draft without the host, process name or PID filter. The toolbar Back arrow must restore the held worker with both rates intact. **Return to process review** must show the same draft again. The test opens the worker from **Local process key**, checks that Linux returned its details and navigates back to the held list. It then lets the worker exit and checks that inspecting the same row reports the missing process. The test sends no draft and requires no model credentials.
+The review check opens the preview for the paused worker and checks that both measured zero rates reached the draft without the host, process name or PID filter. The toolbar Back arrow must restore the held worker with both rates intact. **Return to process review** must show the same draft again. The test sends no draft and requires no model credentials.
+
+The test opens the worker from **Local process key**, then chooses **Open working directory in Files**. The server must allow SFTP access to the Python installation prefix, typically `/usr`. The test verifies the directory and its binary folder, uses toolbar Back to return to the same PID, then goes back again to the paused list. It lets the worker exit and checks that inspecting the same row reports the missing process.
 
 The worker runs in memory. The test closes both connections and removes its temporary settings. Hosted CI uses the local SSH fixture and requires no live host credentials.
 
