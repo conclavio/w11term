@@ -268,17 +268,18 @@ impl History {
 
     pub(super) fn view(
         &self,
-        visit: &Arc<()>,
-        available: bool,
+        browser: &Browser,
         save: View,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let visit = &browser.visit;
+        let available = !browser.pending();
         if let Some(draft) = &self.draft {
             return Draft::view(draft, self.loaded, visit, ctx);
         }
         StackPanel::new().spacing(5.0).children((
             self.loaded
-                .map_or_else(View::empty, |range| range_caption(range).into()),
+                .map_or_else(View::empty, |range| browser.range_with_journals(range, ctx)),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)

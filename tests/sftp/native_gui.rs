@@ -13206,7 +13206,7 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
             command
         })
         .collect();
-    assert_eq!(commands.len(), 9);
+    assert_eq!(commands.len(), 11);
     assert!(
         commands[6].ends_with(
             " --since=@1793525397 --until=@1793525403.999999 --unit='worker@demo.service'"
@@ -13224,10 +13224,13 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     assert!(commands[0].contains("docker container logs --timestamps --since="));
     assert_eq!(commands[1], commands[0]);
     assert!(commands[2].contains("journalctl --no-pager"));
-    assert!(commands[3..].iter().all(|command| {
+    assert!(commands[3..9].iter().all(|command| {
         command.contains("journalctl --no-pager")
             && command.ends_with("--unit='worker@demo.service'")
     }));
+    let system = commands[6].replace("--unit='worker@demo.service'", "--system");
+    assert_eq!(commands[9], system);
+    assert_eq!(commands[10], format!("{system} -- _TRANSPORT=kernel"));
     assert_eq!(
         commands[3], commands[4],
         "refresh keeps the preset's absolute bounds"

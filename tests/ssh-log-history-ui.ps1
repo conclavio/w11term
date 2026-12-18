@@ -247,6 +247,33 @@ try {
     $null = Wait-Until 'one window later restores the event' {
         (Find-Element "From $startLabel${dot}Before $endLabel") -and @(Read-LiveLogTrace $trace).Count -eq 9
     }
+
+    Set-Field 'Find in service journal' 'preset journal'
+    Click-History 'Find'
+    $null = Wait-Until 'original match before checking related journals' {
+        Find-Element "Match 1 of 1${dot}line 1"
+    }
+    $bounds = '--since=@1793525397 --until=@1793525403.999999 --system'
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), "$bounds`n$bounds -- _TRANSPORT=kernel")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "system marker`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "kernel marker`n")
+    [IO.File]::WriteAllText($mode, 'journal-windows')
+    $other = 'Other journals for this time window'
+    foreach ($kind in 'System','Kernel') {
+        $seek = @{ scroll = $null }
+        $reveal = { Move-NativeControlIntoView (Find-Element $other $button) $seek -HalfPage }
+        Invoke-Button (Get-NativeMenuAction $other "$kind journal" -Reveal $reveal -VisibleItem)
+        $null = Wait-Until "$kind journal keeps the same time range" {
+            (Find-Element "From $startLabel${dot}Before $endLabel") -and
+                (Find-Element 'Back to original log' $button) -and !(Find-Element $other $button) -and
+                (Read-DisplayedHealthLog $window) -like "*$kind marker*"
+        }
+        Click-History 'Go back in active view'
+        $null = Wait-Until 'Back restores the service match without another request' {
+            (Find-Element "Match 1 of 1${dot}line 1") -and (Find-Element $other $button) -and
+                (Read-DisplayedHealthLog $window) -like '*preset journal result*'
+        }
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

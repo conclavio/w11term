@@ -255,6 +255,24 @@ function Test-LiveServiceJournal {
             (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button)
         } 40
         Write-Output 'Verified adjacent journal windows and the original event interval.'
+        $other = 'Other journals for this time window'
+        $seek = @{ scroll = $null }
+        $reveal = { Move-NativeControlIntoView (Find-Element $other $button) $seek -HalfPage }
+        $kind = if ($ServiceJournal -eq 'Start') { 'System' } else { 'Kernel' }
+        Invoke-Button (Get-NativeMenuAction $other "$kind journal" -Reveal $reveal -VisibleItem)
+        $null = Wait-Until "$kind journal for the same seven seconds" {
+            $refresh = Find-Element ("Refresh " + $kind.ToLowerInvariant() + ' journal') $button
+            $refresh -and $refresh.Current.IsEnabled -and (Find-Element 'Back to original log' $button) -and
+                (Find-Element "From $shortFrom${dot}Before $shortEnd") -and
+                ((Find-Element "$kind journal") -or
+                    (Find-Element ("No " + $kind.ToLowerInvariant() + " journal entries available to this SSH account")))
+        } 40
+        Invoke-HealthButton 'Go back in active view'
+        $null = Wait-Until 'Back opens the same service log' {
+            (Find-Element "From $shortFrom${dot}Before $shortEnd") -and (Find-Element 'Back to service details' $button) -and
+                (Find-Element $other $button)
+        }
+        Write-Output "Verified related $kind journal and return to the event log."
         Invoke-HealthButton 'Go back in active view'
         $null = Wait-Until 'Back restores the original service event' {
             $runtime = Get-ServiceDetails 'runtime'

@@ -72,6 +72,8 @@ For a known incident, select **Around a timestamp…**. Paste the time and offse
 
 After loading a range, use **Time range… → Quick range… → Previous time window** or **Next time window** to move by the same elapsed duration. For example, moving forward from 10:00–10:05 loads 10:05–10:10. The two windows share a boundary without repeating entries. These choices use the displayed result, even if you edited the fields or another request failed. A choice disappears if the full window would fall outside the supported dates.
 
+To check what else happened during that interval, select the clock beside the timestamps, **Other journals for this time window**. Choose **System journal** or **Kernel journal**. The new view uses the exact displayed bounds and keeps any boot and severity filters applied to the original result. For example, check the kernel journal for a memory event during a container restart. **Back** returns to your original page and search match without fetching it again. Return there before opening another related journal.
+
 Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 text report with the SSH endpoint, log source, and every line retained when you open the dialog. The report uses the timestamp format selected in the viewer and includes the loaded time range or any limits that affected retained live output. Search and paging leave the export scope unchanged. Live follow continues while the dialog is open.
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.

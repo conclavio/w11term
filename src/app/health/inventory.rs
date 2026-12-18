@@ -45,6 +45,7 @@ mod filter;
 mod history;
 mod inspection;
 mod log;
+mod related;
 mod service_dependencies;
 mod service_details;
 mod service_events;
@@ -923,6 +924,7 @@ pub enum Action {
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
     History(Arc<()>, history::Action),
+    RelatedJournal(Arc<()>, HostJournal),
     SaveOomEvidence(Arc<()>),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
@@ -2807,7 +2809,7 @@ impl Browser {
                     ));
                 body.push(KeyedView::new(
                     "log-history",
-                    self.history.view(&self.visit, !self.pending(), save, ctx),
+                    self.history.view(self, save, ctx),
                 ));
             }
             if let Some(log) = &self.log {
@@ -4381,6 +4383,7 @@ impl TerminalApp {
                     _ => {}
                 }
             }
+            Action::RelatedJournal(visit, scope) => browser.open_related_journal(&visit, scope),
             Action::History(visit, action)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && !browser.listing()

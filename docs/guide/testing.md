@@ -109,7 +109,7 @@ The test opens a split at the folder containing the `/etc/services` argument and
 
 Use `-ServiceUnit worker.service -ServiceJournal Recent` on a unit without an invocation ID. Use `-ServiceJournal Invocation` on one with an ID. The check opens the expected journal, verifies its scope and returns to the inspected service without printing the log.
 
-Choose `-ServiceJournal Start` or `-ServiceJournal Exit` for a unit with the corresponding timestamp. The live check verifies the five-minute service journal, narrows it to seven seconds around the same event, steps one time window earlier and forward again, and checks the original inspection after **Back**. It compares a temporary `ssh-health-log --around` capture with the original five-minute window.
+Choose `-ServiceJournal Start` or `-ServiceJournal Exit` for a unit with the corresponding timestamp. The live check verifies the five-minute service journal, narrows it to seven seconds around the same event and steps one time window earlier and forward again. It opens the system journal for a start or the kernel journal for an exit over those same seconds and uses **Back** twice to check both return points. It compares a temporary `ssh-health-log --around` capture with the original five-minute window.
 
 Add `-ServiceStatus` to a service check when the unit supplies a nonempty `StatusText`. This verifies the message in **Runtime** without printing its contents.
 

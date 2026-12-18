@@ -470,12 +470,12 @@ impl Document {
         self.follow.as_ref().map(Follow::stream)
     }
 
+    pub(super) fn reading_snapshot(&self) -> bool {
+        self.search.is_some() || self.results.request.is_some() || self.page_request.is_some()
+    }
+
     pub(super) fn prepare_for_sibling(&mut self) -> bool {
-        if self.snapshot.index().is_some()
-            || self.search.is_some()
-            || self.results.request.is_some()
-            || self.page_request.is_some()
-        {
+        if self.snapshot.index().is_some() || self.reading_snapshot() {
             return false;
         }
         self.visit = Arc::new(());
