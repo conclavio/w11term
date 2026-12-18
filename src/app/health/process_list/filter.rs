@@ -1,4 +1,5 @@
 use super::{Row, state_code};
+use std::num::NonZeroU32;
 
 enum Limit {
     Equal(u64),
@@ -101,7 +102,7 @@ pub(super) struct ProcessFilter {
 
 impl ProcessFilter {
     // A numeric query on its own still looks up an exact process ID.
-    // Only a complete ppid: term can match a reported parent, including zero.
+    // Use pid: to combine an exact PID with other terms. A parent PID can be zero.
     pub(super) fn parse(query: &str) -> Result<Self, &'static str> {
         const PARENT_HELP: &str = "Use one parent PID, for example ppid:42 worker.";
         const STATE_HELP: &str =
@@ -113,6 +114,13 @@ impl ProcessFilter {
         }
         for word in query.split_whitespace() {
             match word.split_once(':') {
+                Some((key, value)) if key.eq_ignore_ascii_case("pid") => {
+                    const HELP: &str = "Use one positive PID, for example pid:42 threads:>=8.";
+                    if filter.pid.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(HELP);
+                    }
+                    filter.pid = Some(value.parse::<NonZeroU32>().map_err(|_| HELP)?.get());
+                }
                 Some((key, value)) if key.eq_ignore_ascii_case("ppid") => {
                     if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
                         return Err(PARENT_HELP);

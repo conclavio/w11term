@@ -103,7 +103,7 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 .\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
 ```
 
-The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory, allocates 8 MiB and refreshes once to check the increase. It pins the new reading, releases the mapping, checks the decrease and resumes polling. Finally it sets **Pause on next process match** and checks that a new sample stops on the worker PID.
+The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age and pauses sampling. It pins memory, allocates 8 MiB and refreshes once to check the increase. It pins the new reading, releases the mapping, checks the decrease and resumes polling. Finally it sets **Pause on next process match** for the worker PID with `threads:>=2`. The test starts a second thread and checks that sampling stops on that process with both threads visible.
 
 The worker runs in memory. The test closes both connections and removes its temporary settings. Hosted CI uses the local SSH fixture and requires no live host credentials.
 

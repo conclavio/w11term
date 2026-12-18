@@ -18,7 +18,9 @@ Choose **Copy process table** beside the count to paste the filtered list into a
 
 CPU is a percentage and resident memory is in bytes. The RSS change, storage I/O and major page fault views add their own measurements. Blank values mean unavailable. If the list changes before the copy completes, pause sampling and try again. Narrow the filter if the text exceeds the 1 MiB clipboard limit.
 
-Use the filter box to find processes above or below a resource threshold. Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8`. Each term must match. Use each field once with `>`, `>=`, `<`, `<=` or `=`. Omitting the comparison means an exact match.
+Enter a PID alone to find one process, or use `pid:42 threads:>=8` to catch a specific worker reaching eight threads. The filter checks the PID in each sample. If Linux reuses the number, the replacement can also match. Include a name such as `worker pid:42` to narrow the search.
+
+Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8`. Each term must match. Use each field once. The resource and age thresholds below accept `>`, `>=`, `<`, `<=` or `=`. Omitting the comparison means an exact match.
 
 | Filter | Example | Meaning |
 | --- | --- | --- |

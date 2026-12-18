@@ -176,8 +176,8 @@ try {
         $field = Find-Element 'Filter processes' $edit
         if (!$field) { return }
         $entry = $field.GetCurrentPattern($value)
-        if ($entry.Current.Value -cne 'state:Z') {
-            $entry.SetValue('state:Z')
+        if ($entry.Current.Value -cne 'pid:222 state:Z') {
+            $entry.SetValue('pid:222 state:Z')
             return
         }
         (Find-Element '0 of 3 processes') -and

@@ -778,7 +778,7 @@ impl Browser {
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
                     )
                     .tooltip_with(title_tools::below(
-                        "Use an exact PID or combine filters. Try ppid:42 worker, age:<5m, state:blocked, cpu:>=25%, rss:>512MiB or threads:>=8. State codes are case sensitive.",
+                        "Use an exact PID or combine filters. Try pid:42 threads:>=8, ppid:42 worker, age:<5m, state:blocked, cpu:>=25% or rss:>512MiB. State codes are case sensitive.",
                     )),
             ),
             KeyedView::new(
@@ -1270,6 +1270,44 @@ mod tests {
         browser.filter("1".into());
         assert_eq!(browser.matches, [0]);
         assert!(browser.filter_note.is_none());
+    }
+
+    #[test]
+    fn pid_terms_combine_with_thresholds_and_do_not_match_names_or_other_workers() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    parent_pid: Some(1),
+                    ..row(42, "worker 1", 512, Some(250))
+                },
+                row(142, "worker pid:42", 4096, Some(350)),
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.filter("worker PID:42 cpu:>=25% ppid:1".into());
+        assert_eq!(browser.matches, [0]);
+        browser.filter("pid:42 rss:>512".into());
+        assert!(browser.matches.is_empty());
+        browser.filter("42".into());
+        assert_eq!(browser.matches, [0]);
+        browser.filter("worker 42".into());
+        assert_eq!(browser.matches, [1]);
+        for query in [
+            "pid:",
+            "pid:0",
+            "pid:+42",
+            "pid:-1",
+            "pid:4294967296",
+            "pid:42 PID:142",
+        ] {
+            browser.filter(query.into());
+            assert!(
+                browser.matches.is_empty() && browser.filter_note.is_some(),
+                "{query}"
+            );
+            assert!(!browser.can_watch());
+        }
     }
 
     #[test]

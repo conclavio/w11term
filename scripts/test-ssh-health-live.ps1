@@ -32,7 +32,7 @@ function Start-MemoryWorker {
     # A read gates each transition. A disconnected client closes stdin and
     # timeout also bounds the worker's lifetime if a network failure intervenes.
     $python = @(
-        'import mmap,os,sys'
+        'import mmap,os,sys,threading'
         'print(os.getpid())'
         'sys.stdin.readline() or sys.exit(0)'
         'region=mmap.mmap(-1, 8*1024**2)'
@@ -41,6 +41,9 @@ function Start-MemoryWorker {
         'sys.stdin.readline() or sys.exit(0)'
         'region.close()'
         'print(2)'
+        'sys.stdin.readline() or sys.exit(0)'
+        'threading.Thread(target=threading.Event().wait, daemon=True).start()'
+        'print(3)'
         'sys.stdin.readline()'
     ) -join ';'
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -115,13 +118,32 @@ function Test-LiveMemory {
     }
     Invoke-HealthButton 'Resume SSH Health sampling'
     $null = Wait-Until 'sampling to resume' { Find-Element 'Pause SSH Health sampling' $button }
+    Select-NativeComboItem 'Process order' 'Threads' -Close
+    Wait-ProcessLabel 'the single-threaded worker' "^Threads for PID $worker .*1 thread$"
+    $query = "pid:$worker threads:>=2"
+    $null = Wait-Until 'the worker below the thread threshold' {
+        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($entry.Current.Value -cne $query) {
+            $entry.SetValue($query)
+            return
+        }
+        !(Find-Element "Inspect PID $worker" $button) -and (Find-Element 'Pause on next process match' $button)
+    }
     Invoke-HealthButton 'Pause on next process match'
-    $null = Wait-Until 'a fresh sample to pause on the worker PID' {
+    $null = Wait-Until 'the PID and thread threshold watch to start' {
+        Find-Element 'Cancel process match watch' $button
+    }
+    $child.StandardInput.WriteLine('3')
+    if ((Read-WorkerLine) -ne '3') { throw 'The Linux worker did not start its second thread.' }
+    $null = Wait-Until 'a fresh sample to pause when the worker starts a second thread' {
         (Find-Element 'Paused on 1 matching process') -and
             (Find-Element 'Resume SSH Health sampling' $button) -and
             (Find-Element "Inspect PID $worker" $button)
     } 25
-    Write-Output 'Verified process age, paused refresh, pinned RSS growth and release, and automatic pause on a live Linux PID.'
+    Wait-ProcessLabel 'the second thread on the held sample' "^Threads for PID $worker .*2 threads$"
+    Write-Output 'Verified process age, paused refresh, pinned RSS growth and release, and automatic pause on the second thread of a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR
