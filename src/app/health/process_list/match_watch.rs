@@ -73,17 +73,17 @@ impl Browser {
 
     // Called only after accepting a sample, never on a sort or filter edit.
     // A partial scan can establish a match. Missing metrics cannot.
-    pub(in crate::app::health) fn hold_match(&mut self) -> bool {
+    pub(in crate::app::health) fn hold_match(&mut self) -> Option<usize> {
         if !matches!(self.watch, Watch::Waiting)
             || self.status.is_some()
             || self.inspection.is_some()
             || self.matches.is_empty()
         {
-            return false;
+            return None;
         }
         self.page = 0;
         self.watch = Watch::Held(self.matches.len());
-        true
+        Some(self.matches.len())
     }
 
     pub(super) fn watch_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
@@ -148,7 +148,7 @@ mod tests {
         };
         list.filter("42".into());
         list.watch_match("42", true);
-        assert!(list.hold_match());
+        assert_eq!(list.hold_match(), Some(1));
         let visit = list.visit.clone();
         panel.processes = Some(list);
         panel.set_sampling_paused(true);
@@ -198,9 +198,9 @@ mod tests {
         list.release_match();
         list.rows = [row(1, "init", 0, Some(249)), row(2, "worker", 0, None)].into();
         list.update_matches();
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), None);
         list.replace(None);
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), None);
         list.status = None;
         list.partial = true;
         let mut worker = row(2, "worker", 0, Some(250));
@@ -208,8 +208,8 @@ mod tests {
         list.rows = [row(1, "init", 0, None), worker].into();
         list.update_matches();
         assert_eq!(list.visible_count(), 2);
-        assert!(list.hold_match());
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), Some(1));
+        assert_eq!(list.hold_match(), None);
         assert!(matches!(list.watch, Watch::Held(1)));
         list.release_match();
         assert!(list.watch.note().is_none());
@@ -230,18 +230,18 @@ mod tests {
         list.watch_match("work", true);
         list.filter("worker".into());
         list.watch_match("work", true);
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), None);
         list.watch_match("worker", true);
         list.cancel_wait();
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), None);
         list.watch_match("worker", true);
         list.watch_match("worker", false);
-        assert!(!list.hold_match());
+        assert_eq!(list.hold_match(), None);
         list.watch_match("worker", true);
         list.order(Order::Pid);
         list.page(1);
         assert!(matches!(list.watch, Watch::Waiting));
-        assert!(list.hold_match());
+        assert_eq!(list.hold_match(), Some(35));
         assert_eq!(list.page, 0);
         assert!(matches!(list.watch, Watch::Held(35)));
     }

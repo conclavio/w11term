@@ -249,6 +249,12 @@ try {
             !(Find-Element 'Cancel process match watch' $button)
     } 20
     $held = Get-ProcessProbeCount
+    $journal = Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')
+    $entries = @($journal.journal.events)
+    if ($entries.Count -ne 1 -or $entries[0].data.count -ne 1 -or
+        ($entries[0].data.PSObject.Properties.Name -join ',') -notin @('connection,count','count,connection')) {
+        throw 'Expected one count-only SSH process alert'
+    }
     # Make a fresh probe return different rows. Only the retained sample
     # can still show the match when we come back to this exact login.
     [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $sample)
@@ -266,6 +272,14 @@ try {
             (Find-Element 'Paused on 1 matching process') -and (Find-Element 'PID 222') -and
             (Find-Element 'Resume SSH Health sampling' $button)
     }
+    Invoke-Button (Wait-Until 'one alert for the process match' { Find-Element 'Attention inbox, 1 unread' $button -Visible })
+    $notice = @('Unread','palette-ssh',"Pane $remote",'SSH Health paused','1 matching process') -join $dot
+    Invoke-Button (Wait-Until 'visit the process match from Attention' { Find-Element $notice $button -Visible })
+    Wait-Focus $remote
+    $null = Wait-Until 'the inbox returns to the held result and marks it read' {
+        (Find-Element 'Attention inbox, 0 unread' $button) -and
+            (Find-Element 'Paused on 1 matching process') -and (Find-Element 'PID 222')
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $changed)
     Start-Sleep -Seconds 6
     if ((Get-ProcessProbeCount) -ne $held) { throw 'Sampling continued after a process match' }
@@ -274,6 +288,8 @@ try {
         ((Get-ProcessProbeCount) -gt $held) -and (Find-Element 'Pause on next process match' $button) -and
             !(Find-Element 'Paused on 1 matching process')
     }
+    $journal = Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')
+    if (@($journal.journal.events).Count -ne 1) { throw 'Returning to or resuming a match repeated the alert' }
 } finally {
     Close-FixtureApp $app
 }

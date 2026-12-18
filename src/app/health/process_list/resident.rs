@@ -205,7 +205,7 @@ mod tests {
             Action::MemoryBaseline(browser.visit.clone(), None),
             &mut Preferences::default(),
         );
-        assert!(!browser.hold_match());
+        assert_eq!(browser.hold_match(), None);
         assert!(browser.watch.note().is_none());
     }
 

@@ -694,10 +694,9 @@ impl Panel {
         result: Result<Box<Snapshot>, String>,
         pending: Pending,
         ctx: &ComponentContext<TerminalApp>,
-    ) {
-        let Some(connection) = self.connection else {
-            return;
-        };
+    ) -> Option<(Connection, usize)> {
+        let connection = self.connection?;
+        let mut matched = None;
         let now = Instant::now();
         match result {
             Ok(snapshot) => {
@@ -746,7 +745,8 @@ impl Panel {
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
-                    if browser.hold_match() {
+                    if let Some(count) = browser.hold_match() {
+                        matched = Some((connection, count));
                         self.set_sampling_paused(true);
                     }
                 }
@@ -760,6 +760,7 @@ impl Panel {
             Err(_) if pending.source != connection => self.refresh_live_sample(),
             Err(error) => self.sample_failed(error, now),
         }
+        matched
     }
 
     fn sample_failed(&mut self, error: String, now: Instant) {
@@ -1540,7 +1541,15 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let pending = self.health.pending.take().unwrap();
-                self.health.finish(result, pending, ctx);
+                if let Some((source, count)) = self.health.finish(result, pending, ctx)
+                    && let Some(session) = self.triage_session()
+                    && session.pane_id == source.pane
+                    && session.health_connection_generation() == Some(source.generation)
+                {
+                    session
+                        .events
+                        .record_process_match(source.generation, count);
+                }
             }
             _ => {}
         }

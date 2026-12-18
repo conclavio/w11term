@@ -100,7 +100,7 @@ function Test-LiveMemory {
     $remote = (Sessions | Where-Object label -eq 'measurement').id
     if (!$remote) { throw 'The temporary SSH session did not open.' }
     Wait-Focus $remote
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')).connection_generation
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Invoke-HealthButton 'Processes'
     Set-WorkerFilter $worker $true
@@ -165,7 +165,11 @@ function Test-LiveMemory {
             (Find-Element "Inspect PID $worker" $button)
     } 35
     Wait-ProcessLabel 'both measured zero rates for the worker' "^Storage I/O for PID $worker .*Read 0 B/s .*Write 0 B/s$"
-    Write-Output 'Verified process age, pinned RSS changes, the second thread and measured idle storage on a live Linux PID.'
+    $events = @((Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')).journal.events)
+    if ($events.Count -ne 3 -or ($events | Where-Object {
+        $_.kind -cne 'ssh-process-match' -or $_.data.count -ne 1 -or $_.data.connection -ne $generation
+    })) { throw 'Expected one match event per armed watch on this login' }
+    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage and three one-shot match events on a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

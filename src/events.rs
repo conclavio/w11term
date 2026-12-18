@@ -1716,6 +1716,24 @@ impl Events {
         previous_bell.is_none()
     }
 
+    /// Notify only the SSH generation whose accepted sample stopped the list.
+    /// Process names, filters, command lines and PIDs stay out of the journal.
+    pub fn record_process_match(&self, generation: u64, count: usize) {
+        let state = self.state.lock().unwrap();
+        if count == 0
+            || state.connected_generation != Some(generation)
+            || state.ssh_connection_phase != Some(SshConnectionPhase::Connected)
+        {
+            return;
+        }
+        self.append(
+            state,
+            "ssh-process-match",
+            serde_json::json!({"connection": generation, "count": count}),
+            None,
+        );
+    }
+
     pub fn push(&self, kind: &str, data: Value) {
         let data = Self::bounded_data(kind, data);
         self.append(self.state.lock().unwrap(), kind, data, None);
@@ -2290,6 +2308,57 @@ mod tests {
         pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
         assert!(inbox.acknowledge_wake().activity_changed);
         assert_eq!(inbox.unread_count(), 0);
+    }
+
+    #[test]
+    fn process_matches_notify_only_the_current_ssh_login_with_a_count() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, false);
+        pane.record_process_match(1, 1);
+        pane.terminal_connected(2, true);
+        pane.record_process_match(1, 1);
+        pane.record_process_match(2, 0);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_process_match(2, 1);
+        let event = pane
+            .since(0)
+            .events
+            .into_iter()
+            .find(|event| event.kind == "ssh-process-match")
+            .unwrap();
+        assert_eq!(event.data, serde_json::json!({"connection":2,"count":1}));
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, NoticeCategory::Ssh);
+        assert_eq!(rows[0].message, "SSH Health paused · 1 matching process");
+        assert_eq!(
+            rows[0].target,
+            NoticeTarget::Pane {
+                pane: 12,
+                sequence: event.sequence
+            }
+        );
+        pane.set_ssh_connection_phase(SshConnectionPhase::Disconnected);
+        pane.record_process_match(2, 3);
+        pane.terminal_connected(3, true);
+        pane.record_process_match(2, 4);
+        pane.record_process_match(3, 2);
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(
+            inbox.rows()[0].message,
+            "SSH Health paused · 2 matching processes"
+        );
+        assert_eq!(
+            pane.since(0)
+                .events
+                .iter()
+                .filter(|e| e.kind == "ssh-process-match")
+                .count(),
+            2
+        );
     }
 
     #[test]

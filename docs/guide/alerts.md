@@ -8,6 +8,8 @@
 
 ## Find and manage alerts
 
+If you choose **Pause on next process match** in [SSH Health](processes.md#find-linux-processes), the inbox gets one SSH alert when a new reading matches. Select it to acknowledge the alert and return to the source pane. The captured rows stay available while Health retains that result. Resuming sampling leaves the alert in the inbox and releases the paused rows.
+
 The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Times use your Windows time zone. Hover over an alert to see its full date, milliseconds and UTC offset, including when the clocks change. Select a message to mark it read and focus its source pane. To stay in the inbox, right-click an active message and choose **Mark as read** or **Mark as unread**. Changing the read state updates the badges without responding to the remote application. With **Unread only** enabled, a message disappears when marked read. Turn off the filter to find it again. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
 
 Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Expand the tab in the sidebar to see which panes have unread alerts. Hover over the tab or pane for the exact count when its marker shows **9+**. Focusing a pane leaves its alerts unread. Select an alert in the Inbox to acknowledge it.
