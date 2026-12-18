@@ -4,6 +4,7 @@
 
 - [Verify](#verify)
 - [Test the profile editor](#test-the-profile-editor)
+- [Test SSH Health on real Linux](#test-ssh-health-on-real-linux)
 - [Test login sync on real Linux](#test-login-sync-on-real-linux)
 
 ## Verify
@@ -93,6 +94,16 @@ Native profile-editor regression (isolated configuration and loopback SSH only):
 cargo build --features ui-smoke --bin w11term --example echo_server
 .\tests\profile-ui-smoke.ps1
 ```
+
+## Test SSH Health on real Linux
+
+Run this optional check from unelevated Windows PowerShell on an unlocked desktop. Use a test account on a directly reachable Linux host with OpenSSH, Python 3, `timeout` and readable `/proc`. Verify its host key in your Windows OpenSSH `known_hosts` beforehand. Both Windows OpenSSH and w11term must accept the identity file without a prompt. The server argument is a DNS name or IPv4 address. Use `-Port` for a nonstandard SSH port.
+
+```powershell
+.\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
+```
+
+The test opens a w11term window with isolated settings and a temporary profile. A second login runs a disposable Python process with a three-minute timeout. The test finds that PID in **Processes**, checks its age, pins memory, allocates 8 MiB and checks the increase. It pins the new reading, releases the mapping and checks the decrease. The worker runs in memory. The test closes both connections and removes its temporary settings. Hosted CI uses the local SSH fixture and requires no live host credentials.
 
 ## Test login sync on real Linux
 

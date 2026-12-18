@@ -1,0 +1,153 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Checks the Windows SSH Health UI against a disposable process on a real Linux host.
+.DESCRIPTION
+Use Windows PowerShell on an unlocked desktop. A second SSH login runs a bounded
+Python worker. No commands are typed into the interactive terminal. The host
+must already be trusted, and the identity must work without prompting.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$BinaryDirectory,
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')][string]$Server,
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$')][string]$User,
+    [Parameter(Mandatory)][string]$Identity,
+    [ValidateRange(1,65535)][int]$Port = 22
+)
+$ErrorActionPreference = 'Stop'
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run from unelevated Windows PowerShell to use the same known_hosts for both connections.'
+}
+$key = (Resolve-Path -LiteralPath $Identity).ProviderPath
+$binary = (Resolve-Path -LiteralPath $BinaryDirectory).ProviderPath
+$Gui = Join-Path $binary 'w11term.exe'
+$Cli = Join-Path $binary 'w11term-cli.exe'
+if (![IO.File]::Exists($key) -or ![IO.File]::Exists($Gui) -or ![IO.File]::Exists($Cli)) {
+    throw 'Provide a private key and a directory containing both Windows binaries.'
+}
+
+function Start-MemoryWorker {
+    # A read gates each transition. A disconnected client closes stdin and
+    # timeout also bounds the worker's lifetime if a network failure intervenes.
+    $python = @(
+        'import mmap,os,sys'
+        'print(os.getpid())'
+        'sys.stdin.readline() or sys.exit(0)'
+        'region=mmap.mmap(-1, 8*1024**2)'
+        'region[::4096]=bytes([1])*2048'
+        'print(1)'
+        'sys.stdin.readline() or sys.exit(0)'
+        'region.close()'
+        'print(2)'
+        'sys.stdin.readline()'
+    ) -join ';'
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
+    $start.Arguments = '-F none -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes ' +
+        '-o ConnectTimeout=10 -i "' + $key + '" -p ' + $Port + ' -l ' + $User + ' ' + $Server +
+        ' "timeout 180 python3 -u -c ''' + $python + '''"'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    [Diagnostics.Process]::Start($start)
+}
+
+function Read-WorkerLine {
+    $line = $child.StandardOutput.ReadLineAsync()
+    if (!$line.Wait(20000) -or $null -eq $line.Result) {
+        throw 'The test worker did not respond. Check OpenSSH authentication, timeout and python3.'
+    }
+    $line.Result
+}
+
+function Wait-ProcessLabel([string]$Description, [string]$Pattern) {
+    $null = Wait-Until $Description {
+        $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition) |
+            Where-Object { $_.Current.Name -cmatch $Pattern } | Select-Object -First 1
+    } 25
+}
+
+function Invoke-HealthButton([string]$Name) {
+    Invoke-Button (Wait-Until $Name {
+        $element = Find-Element $Name $button
+        if ($element -and $element.Current.IsEnabled) { $element }
+    })
+}
+
+function Test-LiveMemory {
+    $window = Wait-InputWindow
+    $remote = (Sessions | Where-Object label -eq 'measurement').id
+    if (!$remote) { throw 'The temporary SSH session did not open.' }
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','30')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Invoke-HealthButton 'Processes'
+    $null = Wait-Until 'the test PID in SSH Health' {
+        $field = Find-Element 'Filter processes' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($entry.Current.Value -ne $worker) {
+            $entry.SetValue($worker)
+            return
+        }
+        Find-Element "Inspect PID $worker" $button
+    } 25
+    Select-NativeComboItem 'Process order' 'Newest first' -Close
+    Wait-ProcessLabel 'the age of the worker' "^Age for PID $worker .*Age [0-9]"
+    Select-NativeComboItem 'Process order' 'RSS change' -Close
+    foreach ($step in 1, 2) {
+        Invoke-HealthButton 'Pin current RSS baseline'
+        $null = Wait-Until 'the RSS pin to take effect' { Find-Element 'Clear RSS baseline' $button }
+        $child.StandardInput.WriteLine("$step")
+        if ((Read-WorkerLine) -ne "$step") { throw "Unexpected response to worker step $step." }
+        Invoke-HealthButton 'Refresh processes'
+        # Allow small differences in interpreter overhead and RSS accounting.
+        $sign = if ($step -eq 1) { '\+' } else { [char]0x2212 }
+        Wait-ProcessLabel "signed RSS change after step $step" "^RSS change for PID $worker .*RSS $sign[78]\.\d MiB$"
+        Invoke-HealthButton 'Clear RSS baseline'
+    }
+    Write-Output 'Verified process age, pinned RSS growth and pinned RSS release on Linux.'
+}
+
+$originalData = $env:W11TERM_DATA_DIR
+$originalSettings = $env:W11TERM_SETTINGS_PATH
+$base = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$State = Join-Path $base ('w11term-health-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $State
+try {
+    . (Join-Path $PSScriptRoot '../tests/support/mixed-tab-layout.ps1')
+    $profileData = @{ host = $Server; user = $User; port = $Port; auth = 'identity'; identity = $key }
+    $json = @{profiles = @{measurement = $profileData}} | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($profiles, $json)
+    $child = Start-MemoryWorker
+    try {
+        $worker = Read-WorkerLine
+        if ($worker -notmatch '^[1-9][0-9]*$') { throw 'The worker did not return a PID.' }
+        $arguments = @('--profiles', ('"' + $profiles + '"'), '--profile', 'measurement', '--cols', '160')
+        $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $State
+        try { Test-LiveMemory }
+        finally { Close-FixtureApp $app }
+    } finally {
+        try {
+            $child.StandardInput.Close()
+            if (!$child.WaitForExit(7000)) {
+                $child.Kill()
+                throw 'The test SSH channel did not close normally.'
+            }
+        } finally { $child.Dispose() }
+    }
+} finally {
+    $env:W11TERM_DATA_DIR = $originalData
+    $env:W11TERM_SETTINGS_PATH = $originalSettings
+    $actual = (Resolve-Path -LiteralPath $State).ProviderPath
+    if ($actual -ine $State -or [IO.Path]::GetFileName($actual) -notmatch '^w11term-health-[a-f0-9]{32}$' -or
+        (Get-Item -LiteralPath $actual).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected scratch directory.'
+    }
+    Remove-Item -LiteralPath $actual -Recurse -Force
+}
