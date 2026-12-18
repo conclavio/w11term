@@ -119,11 +119,11 @@ try {
         $copy = Find-Element 'Copy log entry' $button
         $copy -and $copy.Current.IsEnabled
     }
-    Click-Journal 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'restore the earlier journal match on the same retained page' {
         (Find-Element "Match 1 of 1${dot}line 3") -and !(Find-Element 'Showing line 2')
     }
-    Click-Journal 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'return to the timestamp with original numbering' { Find-Element 'Showing line 2' }
 
     [IO.File]::WriteAllText($mode, 'denied')
@@ -138,6 +138,10 @@ try {
     Wait-Journal 'recent system warning' 'recent system login'
     if (Find-Element 'Back in log' $button) { throw 'A refreshed journal kept its old history' }
 
+    # Mouse history stops at the current snapshot. Neither button may close
+    # Health or return to the previous service list after a refresh.
+    Send-NavigationButton Back
+    Send-NavigationButton Forward
     Click-Journal 'Follow log'
     $warning = Wait-LiveLogChannel $followTrace 1
     Wait-Journal 'initial warning on follow'

@@ -1081,12 +1081,7 @@ impl Document {
                     Err(error) => self.page_error = Some(error),
                 }
             }
-            Action::Back | Action::Forward
-                if self.search.is_none()
-                    && self.page_request.is_none()
-                    && self.follow.is_none()
-                    && !self.results.visible =>
-            {
+            Action::Back | Action::Forward if self.can_travel() => {
                 let travel = if matches!(action, Action::Back) {
                     Travel::Back
                 } else {
@@ -1646,8 +1641,7 @@ impl Document {
         body.push(self.log_page(name, last));
         let mut controls = Vec::new();
         if self.history.can_back() || self.history.can_forward() {
-            let idle =
-                self.page_request.is_none() && self.search.is_none() && self.follow.is_none();
+            let idle = self.can_travel();
             controls.extend([
                 KeyedView::new(
                     "back",
@@ -1751,14 +1745,25 @@ impl Document {
 }
 
 impl crate::app::health::Panel {
-    fn searchable_log(&self) -> Option<&Document> {
+    fn visible_log(&self) -> Option<&Document> {
+        if !self.open || self.trace_draft.is_some() {
+            return None;
+        }
         let document = match (&self.saved, &self.sftp_review) {
             (Some(saved::ViewState::Log(state)), _) => state.document()?,
             (Some(_), _) => return None,
             (None, Some(source)) => &source.document,
             (None, None) => self.inventory.as_ref()?.log.as_ref()?,
         };
-        (self.open && document.can_search()).then_some(document)
+        Some(document)
+    }
+
+    fn searchable_log(&self) -> Option<&Document> {
+        self.visible_log().filter(|log| log.can_search())
+    }
+
+    pub(in crate::app) fn log_buttons(&self) -> Option<crate::input::NavigationButtons> {
+        self.visible_log().map(Document::navigation_buttons)
     }
 
     pub(in crate::app::health) fn log_search_id(&self) -> Option<u64> {
@@ -1774,6 +1779,14 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         use crate::input::LogNavigation;
+        if matches!(navigation, LogNavigation::Back | LogNavigation::Forward)
+            && (self.active_drawer() != Some(ActiveDrawer::Health)
+                || self.picker.is_some()
+                || self.switcher.is_some()
+                || !self.can_open_window_dialog())
+        {
+            return;
+        }
         let Some(document) = self
             .health
             .searchable_log()
@@ -1782,6 +1795,8 @@ impl TerminalApp {
             return;
         };
         let action = match navigation {
+            LogNavigation::Back => Action::Back,
+            LogNavigation::Forward => Action::Forward,
             LogNavigation::Find { previous } if document.selected().is_some() => {
                 Action::Match(!previous)
             }

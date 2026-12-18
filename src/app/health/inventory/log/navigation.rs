@@ -1,5 +1,6 @@
 use super::{Document, PAGE_LINES, Pending, results::Cursor};
 use crate::app::log_navigation::Travel;
+use crate::input::{LogNavigation, NavigationButtons, Shortcut};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Location {
@@ -21,6 +22,27 @@ pub(super) struct PageRequest {
 }
 
 impl Document {
+    pub(super) fn can_travel(&self) -> bool {
+        self.search.is_none()
+            && self.page_request.is_none()
+            && self.follow.is_none()
+            && !self.results.visible
+    }
+
+    pub(super) fn navigation_buttons(&self) -> NavigationButtons {
+        if !self.can_travel() {
+            return NavigationButtons::default();
+        }
+        let submit = |direction| Shortcut::SubmitHealthLog(self.search_id, direction);
+        NavigationButtons {
+            back: self.history.can_back().then(|| submit(LogNavigation::Back)),
+            forward: self
+                .history
+                .can_forward()
+                .then(|| submit(LogNavigation::Forward)),
+        }
+    }
+
     fn location(&self) -> Location {
         Location {
             first: self.first,
@@ -93,6 +115,42 @@ mod tests {
             Default::default(),
         )));
         doc
+    }
+
+    #[test]
+    fn navigation_buttons_follow_the_document_and_suspend_in_match_results() {
+        let mut doc = document();
+        assert_eq!(doc.navigation_buttons(), NavigationButtons::default());
+        let visit = doc.movement(Travel::Visit);
+        doc.matches.as_mut().unwrap().move_to_adjacent(true);
+        doc.finish_movement(visit);
+        assert_eq!(
+            doc.navigation_buttons(),
+            NavigationButtons {
+                back: Some(Shortcut::SubmitHealthLog(
+                    doc.search_id,
+                    LogNavigation::Back
+                )),
+                forward: None,
+            }
+        );
+        doc.results.visible = true;
+        assert_eq!(doc.navigation_buttons(), NavigationButtons::default());
+        doc.results.visible = false;
+        doc.finish_movement(doc.movement(Travel::Back));
+        assert_eq!(
+            doc.navigation_buttons(),
+            NavigationButtons {
+                back: None,
+                forward: Some(Shortcut::SubmitHealthLog(
+                    doc.search_id,
+                    LogNavigation::Forward
+                )),
+            }
+        );
+        let other = document();
+        assert_ne!(other.search_id, doc.search_id);
+        assert_eq!(other.navigation_buttons(), NavigationButtons::default());
     }
 
     #[test]

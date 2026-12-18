@@ -128,8 +128,7 @@ struct State {
     wheel_remainder: i32,
     zoom_remainder: i32,
     modal: bool,
-    back_enabled: bool,
-    forward_enabled: bool,
+    navigation: NavigationButtons,
     drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
@@ -500,6 +499,23 @@ pub enum LogNavigation {
     Find { previous: bool },
     Line,
     Time,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavigationButtons {
+    pub back: Option<Shortcut>,
+    pub forward: Option<Shortcut>,
+}
+
+impl NavigationButtons {
+    pub fn tools(back: bool, forward: bool) -> Self {
+        Self {
+            back: back.then_some(Shortcut::NavigateBack),
+            forward: forward.then_some(Shortcut::NavigateForward),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1189,12 +1205,11 @@ impl KeyboardBridge {
             ime::cancel();
         }
     }
-    pub fn set_navigation_enabled(&self, back: bool, forward: bool) {
+    pub fn set_navigation_buttons(&self, buttons: NavigationButtons) {
         let _native = self.scope.enter();
         with_input_mut(|state| {
             if let Some(state) = state {
-                state.back_enabled = back;
-                state.forward_enabled = forward;
+                state.navigation = buttons;
             }
         });
     }
@@ -1815,8 +1830,7 @@ impl State {
             wheel_remainder: 0,
             zoom_remainder: 0,
             modal: false,
-            back_enabled: false,
-            forward_enabled: false,
+            navigation: NavigationButtons::default(),
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
@@ -2033,13 +2047,17 @@ impl State {
             return false;
         }
         let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
-        if self.back_enabled && command == APPCOMMAND_BROWSER_BACKWARD.0 {
-            (self.shortcut)(Shortcut::NavigateBack);
-        } else if self.forward_enabled && command == APPCOMMAND_BROWSER_FORWARD.0 {
-            (self.shortcut)(Shortcut::NavigateForward);
+        let action = if command == APPCOMMAND_BROWSER_BACKWARD.0 {
+            self.navigation.back
+        } else if command == APPCOMMAND_BROWSER_FORWARD.0 {
+            self.navigation.forward
         } else {
+            None
+        };
+        let Some(action) = action else {
             return false;
-        }
+        };
+        (self.shortcut)(action);
         true
     }
 
@@ -3496,9 +3514,9 @@ mod tests {
         let mut state = State::new(move |action| seen.borrow_mut().push(action));
         let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
-        state.back_enabled = true;
+        state.navigation = NavigationButtons::tools(true, false);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
-        state.forward_enabled = true;
+        state.navigation = NavigationButtons::tools(true, true);
         state.modal = true;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
@@ -3513,11 +3531,17 @@ mod tests {
         state.picker = None;
         assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
-        state.back_enabled = false;
+        state.navigation = NavigationButtons::tools(false, true);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_FORWARD.0 << 16) as isize)));
         assert!(!state.app_command(mouse(0)));
+        state.navigation = NavigationButtons {
+            back: Some(Shortcut::SubmitHealthLog(7, LogNavigation::Back)),
+            forward: None,
+        };
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         assert_eq!(
             *actions.borrow(),
             [
@@ -3525,6 +3549,7 @@ mod tests {
                 Shortcut::NavigateBack,
                 Shortcut::NavigateForward,
                 Shortcut::NavigateForward,
+                Shortcut::SubmitHealthLog(7, LogNavigation::Back),
             ]
         );
     }

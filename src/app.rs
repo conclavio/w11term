@@ -10360,9 +10360,19 @@ impl Component for TerminalApp {
             *self.header.borrow_mut() = Some(header.clone());
             header
         });
-        // Forward availability changes independently of the cached Back arrow.
+        // A document owns mouse navigation even at the end of its history.
+        // Keep title-bar Back available for leaving the tool in one step.
+        let navigation = match drawer {
+            Some(ActiveDrawer::Health) => self.health.log_buttons(),
+            _ => None,
+        };
         self.keyboard
-            .set_navigation_enabled(back_enabled, self.toolbar_forward().is_some());
+            .set_navigation_buttons(navigation.unwrap_or_else(|| {
+                crate::input::NavigationButtons::tools(
+                    back_enabled,
+                    self.toolbar_forward().is_some(),
+                )
+            }));
         let content = if let Some(id) = self.tabs.active_id() {
             match &self.tabs.get(id).unwrap().page {
                 Page::Terminal(tab) => match self.tabs.active_layout() {

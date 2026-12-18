@@ -16,7 +16,7 @@
 
 The native WinUI tab strip sits in the title bar. Click **+** to open a profile in a new tab. **+** and **More** stay in the toolbar beside the window controls as tabs fill the strip. The other toolbar icons toggle SFTP files in an SSH pane, open **Pane layout**, open scrollback Find, and open the command palette or Attention inbox. When space gets tight, **Terminal tools** groups SFTP, pane layout, Find, and the command palette beside the inbox. **More** (the ellipsis) includes those commands alongside Workspaces, SSH host groups, SFTP transfers, Attention inbox, and Settings.
 
-The **Back** arrow in the full and compact title bars follows the visible tool. The mouse Back button follows the same path, including with a minimal toolbar. The arrow is disabled when there is nowhere to go back to.
+The **Back** arrow in the full and compact title bars follows the visible tool. The mouse Back button follows the same path, including with a minimal toolbar, except in [log readers](logs.md) where it retraces jumps within the document. The arrow is disabled when there is nowhere to go back to.
 
 - In **SSH Health**, Back returns from a process or service to its list. Back from **Largest files** restores the directory results. In **Files**, use the mouse Back and Forward buttons to navigate [folder history](files.md). Forward only works while the folder list is visible and has a later visit.
 - Opening a CPU profile or packet capture from Health pauses sampling. If you switch panes while reviewing a [socket or listener](processes.md#descriptors-and-sockets), interface or CPU profile, choose **Return to source pane** first. Use Back to leave the review, then Back again to restore your Health inspection. Reconnecting ends this route.

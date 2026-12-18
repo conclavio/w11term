@@ -187,11 +187,11 @@ try {
     }
     Click-Snapshot 'Next match'
     $null = Wait-Until 'the match button shares the keyboard selection' { Find-Element "Match 2 of 2${dot}line 20001" }
-    Click-Snapshot 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'back restores the first match and its disk page' {
         (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
     }
-    Click-Snapshot 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'forward restores the last match and its disk page' {
         (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
     }
