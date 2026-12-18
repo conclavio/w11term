@@ -67,6 +67,19 @@ impl Memory {
         );
     }
 
+    pub(super) fn baseline(&self) -> (&'static str, Option<Duration>) {
+        let kind = match (
+            self.pinned.is_some(),
+            self.partial && self.interval.is_some(),
+        ) {
+            (true, true) => "Pinned (partial)",
+            (true, false) => "Pinned",
+            (false, true) => "Previous (partial)",
+            (false, false) => "Previous",
+        };
+        (kind, self.interval)
+    }
+
     pub(super) fn previous_bytes(&self, index: usize) -> Option<u64> {
         self.before.get(index).copied().flatten()
     }

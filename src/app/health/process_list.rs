@@ -2,6 +2,7 @@ use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
 use w11term::ssh::health::{StorageRates, memory_activity::Metric};
 
+mod copy;
 pub(super) mod details;
 mod filter;
 mod resident;
@@ -46,6 +47,7 @@ pub enum Action {
     OpenMajorFaults(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
+    CopyTable(Arc<()>, Arc<()>),
     Order(Arc<()>, Order),
     MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
     Page(Arc<()>, usize),
@@ -488,6 +490,8 @@ impl Preferences {
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) visit: Arc<()>,
+    revision: Arc<()>,
+    copy_note: Option<String>,
     rows: Arc<[Row]>,
     partial: bool,
     status: Option<&'static str>,
@@ -662,6 +666,12 @@ impl Browser {
         }
     }
 
+    fn visible_row(&self, offset: usize) -> (usize, Option<tree::Position>) {
+        let position = self.tree.enabled.then(|| self.tree.visible[offset]);
+        let index = position.map_or_else(|| self.matches[offset], |position| position.index);
+        (index, position)
+    }
+
     fn visible_count(&self) -> usize {
         if self.tree.enabled {
             self.tree.visible.len()
@@ -675,6 +685,8 @@ impl Browser {
     }
 
     fn update_matches(&mut self) {
+        self.revision = Arc::new(());
+        self.copy_note = None;
         let query = self.query.trim();
         let filter = ProcessFilter::parse(query);
         self.metrics = Metrics {
@@ -821,7 +833,10 @@ impl Browser {
         } else {
             format!("{visible} of {} processes", self.rows.len())
         };
-        body.push(KeyedView::new("count", caption(&count)));
+        body.push(KeyedView::new("count", self.count_row(&count, ctx)));
+        if let Some(note) = &self.copy_note {
+            body.push(KeyedView::new("copy-note", caption(note)));
+        }
         if self.order == Order::RssChange {
             body.push(KeyedView::new(
                 "rss-baseline",
@@ -887,8 +902,7 @@ impl Browser {
         ));
         let start = self.page * PAGE;
         body.extend((start..(start + PAGE).min(visible)).map(|offset| {
-            let position = self.tree.enabled.then(|| self.tree.visible[offset]);
-            let index = position.map_or_else(|| self.matches[offset], |position| position.index);
+            let (index, position) = self.visible_row(offset);
             let row = &self.rows[index];
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),

@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'process-table.tsv'
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -144,6 +145,19 @@ try {
             $growth.Current.BoundingRectangle.Top -lt $shrink.Current.BoundingRectangle.Top -and
             $shrink.Current.BoundingRectangle.Top -lt $unknown.Current.BoundingRectangle.Top -and
             (Find-Element "Pinned baseline${dot}5.00 s${dot}2 of 3 matched")
+    }
+    Invoke-Button (Find-Element 'Copy process table' $button)
+    $null = Wait-Until 'copied RSS rows preserve sort order, signs and missing values' {
+        if (!(Find-Element 'Copied 3 process rows')) { return }
+        $table = Read-ClipboardFixture
+        if (!$table) { return }
+        $rows = @($table | ConvertFrom-Csv -Delimiter ([char]9))
+        $rows.Count -eq 3 -and ($rows.PID -join ',') -ceq '42,142,222' -and
+            $rows[0].'RSS change bytes' -ceq '1048576' -and
+            $rows[1].'RSS change bytes' -ceq '-1048576' -and
+            [string]::IsNullOrEmpty($rows[2].'RSS change bytes') -and
+            $rows[0].Baseline -ceq 'Pinned' -and $rows[0].'Interval s' -ceq '5' -and
+            $rows[0].'Sampled at' -match '[+-][0-9]{2}:[0-9]{2}$'
     }
     Invoke-Button (Find-Element 'Clear RSS baseline' $button)
     $null = Wait-Until 'return to rolling RSS comparisons' {

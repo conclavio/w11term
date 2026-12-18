@@ -10,6 +10,10 @@
 
 ## Find Linux processes
 
+Choose **Copy process table** beside the count to paste the filtered list into a spreadsheet or text editor. The tab-separated text includes every page in the current order and the local sample time with its UTC offset. In tree view, collapsed descendants stay out of the copy. A **Row** column distinguishes matching processes from parents shown for context.
+
+CPU is a percentage and resident memory is in bytes. The RSS change, storage I/O and major page fault views add their own measurements. Blank values mean unavailable. If the list changes before the copy completes, pause sampling and try again. Narrow the filter if the text exceeds the 1 MiB clipboard limit.
+
 Use the filter box to find processes above or below a resource threshold. Combine terms with spaces, for example `worker cpu:>=25% rss:>512MiB threads:>=8`. Each term must match. Use each field once with `>`, `>=`, `<`, `<=` or `=`. Omitting the comparison means an exact match.
 
 | Filter | Example | Meaning |

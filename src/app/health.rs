@@ -635,6 +635,19 @@ impl Panel {
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
                 self.open_processes(Some(process_list::Order::MajorFaults));
             }
+            Action::CopyTable(visit, revision) => {
+                if let Some(reading) = self.reading.as_ref() {
+                    let stamp = reading
+                        .timestamp
+                        .format("%Y-%m-%d %H:%M:%S %:z")
+                        .to_string();
+                    if self.connection.is_some()
+                        && let Some(browser) = self.process_browser(&visit)
+                    {
+                        browser.copy_table(&revision, &stamp);
+                    }
+                }
+            }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
                     browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, &visit)
