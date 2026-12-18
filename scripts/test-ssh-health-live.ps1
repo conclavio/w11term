@@ -180,7 +180,14 @@ function Test-LiveMemory {
             $draft -match 'python|pid:|io:0|\[row:2\]' -or $draft.Contains($Server)) {
         throw 'Expected only the held measurement, including both measured zero rates.'
     }
-    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events and a local review preview on a live Linux PID.'
+    Invoke-HealthButton 'Go back in active view'
+    $null = Wait-Until 'the original held worker after review' {
+        (Find-Element 'Paused on 1 matching process') -and
+            (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element "Inspect PID $worker" $button)
+    }
+    Wait-ProcessLabel 'the reviewed rates on return' "^Storage I/O for PID $worker .*Read 0 B/s .*Write 0 B/s$"
+    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events and review navigation on a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

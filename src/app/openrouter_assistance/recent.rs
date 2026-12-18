@@ -104,7 +104,7 @@ pub(super) struct Analysis {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
-    process_key: Option<String>,
+    process_key: Option<Arc<health::ReviewedProcesses>>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,

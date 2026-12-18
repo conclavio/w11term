@@ -3967,7 +3967,7 @@ impl TerminalApp {
             Some(ActiveDrawer::Diagnostics)
         } else if self.command_reference.open {
             Some(ActiveDrawer::CommandReference)
-        } else if self.health.open {
+        } else if self.health.open && !self.process_review_covers_health() {
             Some(ActiveDrawer::Health)
         } else if matches!(self.tabs.active().map(|tab| &tab.page),
             Some(Page::Terminal(tab)) if tab.files.open && matches!(tab.source, Source::Ssh(_)))

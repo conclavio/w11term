@@ -2,11 +2,64 @@
 use super::*;
 use w11term::diagnostic_text::approval_text;
 
+// The analysis owns the local key. A browser holds only a weak link, never
+// a session, terminal frame or command target on behalf of the conversation.
+pub(in crate::app) struct ReviewedProcesses {
+    source: Connection,
+    pub(in crate::app) key: String,
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn process_review_tab(
+        &self,
+        review: &Arc<ReviewedProcesses>,
+    ) -> Option<TabId> {
+        let panel = &self.health;
+        if !panel.open
+            || panel.processes.is_none()
+            || panel.inventory.is_some()
+            || panel.saved.is_some()
+            || panel.connection.is_some()
+        {
+            return None;
+        }
+        let Connection { pane, generation } = review.source;
+        let session = self.history_log_session(pane, generation)?;
+        let transport = session.ssh_connection_at(generation)?.transport_id();
+        if !panel.recent.holds_review(transport, review) {
+            return None;
+        }
+        self.analysis_source(pane, generation)?;
+        self.tab_for_pane(pane)
+    }
+}
+
 fn value(n: Option<impl ToString>) -> String {
     n.map_or_else(|| "?".into(), |n| n.to_string())
 }
 
 impl Browser {
+    pub(in crate::app::health) fn link_review(
+        &mut self,
+        source: Connection,
+        key: String,
+    ) -> Arc<ReviewedProcesses> {
+        if let Some(review) = self.review.upgrade().filter(|old| old.source == source) {
+            return review;
+        }
+        let review = Arc::new(ReviewedProcesses { source, key });
+        self.review = Arc::downgrade(&review);
+        review
+    }
+
+    pub(in crate::app::health) fn owns_review(&self, review: &Arc<ReviewedProcesses>) -> bool {
+        self.review.ptr_eq(&Arc::downgrade(review))
+    }
+
+    pub(in crate::app::health) fn unlink_review(&mut self) {
+        self.review = Default::default();
+    }
+
     pub(super) fn review_button(&self, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = self.visit.clone();
         let revision = self.revision.clone();
@@ -135,6 +188,72 @@ impl Browser {
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn reviewed_manual_pause_survives_only_for_the_original_page_and_transport() {
+        use tokio::sync::watch;
+        use w11term::ssh::SshTransport;
+
+        let (login, membership) = watch::channel(Arc::new(SshTransport {
+            id: 9,
+            pane_ids: [41].into(),
+        }));
+        let source = Connection {
+            pane: 41,
+            generation: 1,
+        };
+        let mut panel = Panel::default();
+        panel.select_live(source, "same@host:22".into(), 9);
+        panel.recent.observe(membership);
+        let mut list = Browser {
+            rows: (1..=21).map(|pid| row(pid, "worker", 256, None)).collect(),
+            ..Browser::default()
+        };
+        list.filter("worker".into());
+        list.page(1);
+        let (_, key) = list.review_page(&list.revision, 1).unwrap();
+        let review = list.link_review(source, key);
+        panel.processes = Some(list);
+        panel.set_sampling_paused(true);
+        panel.change_transport(None, None, None);
+        assert!(panel.recent.holds_review(9, &review));
+        assert!(!panel.recent.holds_review(10, &review));
+        panel.select_live(source, "same@host:22".into(), 9);
+        assert!(panel.sampling.paused());
+        let list = panel.processes.as_mut().unwrap();
+        assert!(list.owns_review(&review));
+        assert_eq!((list.page, list.query.as_str()), (1, "worker"));
+        list.page(0);
+        assert!(!list.owns_review(&review));
+        let other = list.link_review(source, String::new());
+        list.filter("pid:1".into());
+        assert!(!list.owns_review(&other));
+        let current = list.link_review(source, String::new());
+        panel.recent.observe(login.subscribe());
+        panel.change_transport(None, None, None);
+        assert!(panel.recent.holds_review(9, &current));
+        drop(login);
+        assert!(!panel.recent.holds_review(9, &current));
+    }
+
+    #[test]
+    fn closing_a_manual_review_does_not_turn_it_into_a_process_watch() {
+        let mut list = Browser::default();
+        let review = list.link_review(
+            Connection {
+                pane: 7,
+                generation: 1,
+            },
+            "key".into(),
+        );
+        let mut panel = Panel {
+            processes: Some(list),
+            ..Panel::default()
+        };
+        panel.set_sampling_paused(true);
+        drop(review);
+        assert!(panel.take_paused_list().is_none());
+    }
 
     #[test]
     fn only_current_page_measurements_enter_the_draft_and_old_buttons_expire() {

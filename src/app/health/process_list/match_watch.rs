@@ -23,12 +23,12 @@ impl Watch {
 impl Panel {
     // Retain only a frozen result. An inspector can own a request or a
     // navigation target tied to a specific pane, and must never be cached.
-    pub(in crate::app::health) fn take_matched_list(&mut self) -> Option<Box<Browser>> {
+    pub(in crate::app::health) fn take_paused_list(&mut self) -> Option<Box<Browser>> {
         let list = self.processes.as_mut()?;
         if !self.sampling.paused()
             || self.inventory.is_some()
             || self.saved.is_some()
-            || !matches!(list.watch, Watch::Held(_))
+            || !(matches!(list.watch, Watch::Held(_)) || list.review.upgrade().is_some())
             || list.inspection.is_some()
             || !list.inspection_path.is_empty()
             || list.triage_return.is_some()
@@ -183,10 +183,10 @@ mod tests {
             processes: Some(list),
             ..Panel::default()
         };
-        assert!(panel.take_matched_list().is_none());
+        assert!(panel.take_paused_list().is_none());
         panel.set_sampling_paused(true);
         panel.processes.as_mut().unwrap().clear_watch();
-        assert!(panel.take_matched_list().is_none());
+        assert!(panel.take_paused_list().is_none());
     }
 
     #[test]

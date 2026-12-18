@@ -8,7 +8,7 @@ mod filter;
 mod match_watch;
 mod quick_filters;
 mod resident;
-mod review;
+pub(super) mod review;
 mod tree;
 
 use filter::ProcessFilter;
@@ -503,6 +503,7 @@ impl Preferences {
 pub(super) struct Browser {
     pub(super) visit: Arc<()>,
     revision: Arc<()>,
+    review: std::sync::Weak<review::ReviewedProcesses>,
     copy_note: Option<String>,
     rows: Arc<[Row]>,
     partial: bool,
@@ -664,7 +665,11 @@ impl Browser {
     }
 
     pub(super) fn page(&mut self, page: usize) {
-        self.page = page.min(self.pages() - 1);
+        let next = page.min(self.pages() - 1);
+        if next != self.page {
+            self.unlink_review();
+            self.page = next;
+        }
     }
 
     pub(super) fn set_tree(&mut self, enabled: bool) {
@@ -713,6 +718,7 @@ impl Browser {
     }
 
     fn update_matches(&mut self) {
+        self.unlink_review();
         self.revision = Arc::new(());
         self.copy_note = None;
         let query = self.query.trim();

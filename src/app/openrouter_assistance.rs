@@ -204,6 +204,7 @@ pub enum Action {
     Copy(TabId),
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
+    BackToProcesses(TabId, u64),
     Preview(TabId, Arc<()>, String),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
@@ -344,7 +345,7 @@ enum Evidence {
     LogComparison(log_comparison::Source, String),
     ProcessPage {
         text: String,
-        local_key: String,
+        local_key: Option<Arc<health::ReviewedProcesses>>,
     },
     Text(String),
     Command {
@@ -615,7 +616,7 @@ pub(super) struct PageState {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
-    process_key: Option<String>,
+    process_key: Option<Arc<health::ReviewedProcesses>>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
@@ -1114,13 +1115,16 @@ impl TerminalApp {
     pub(super) fn review_process_page(
         &mut self,
         text: String,
-        local_key: String,
+        local_key: Arc<health::ReviewedProcesses>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.can_start_analysis() {
             self.show_openrouter(
                 Task::ProcessPage,
-                Evidence::ProcessPage { text, local_key },
+                Evidence::ProcessPage {
+                    text,
+                    local_key: Some(local_key),
+                },
                 ctx,
             );
         }
@@ -1297,7 +1301,7 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::ProcessPage { local_key, .. } => {
                 // Keep identities on the local page, outside the draft and saved chat.
-                page.process_key = Some(std::mem::take(local_key));
+                page.process_key = local_key.take();
                 None
             }
             Evidence::CpuProfile(profile, _) => {
@@ -1857,6 +1861,23 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::BackToProcesses(id, sequence) => {
+                if self.tabs.active_id() == Some(*id)
+                    && self.can_open_window_dialog()
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && self.incoming.is_none()
+                    && self.outgoing.is_none()
+                    && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|t| &t.page)
+                    && page.sequence == *sequence
+                    && let Some(tab) = page.paused_process_tab(self)
+                {
+                    self.tabs.select(tab);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+                return;
+            }
             Action::BackToSource(id) => {
                 if self.tabs.active_id() == Some(*id)
                     && let Some(source) = self.openrouter_page(*id).and_then(|page| page.source_tab)
@@ -2127,6 +2148,22 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn has_process_key(&self) -> bool {
+        self.task == Some(Task::ProcessPage) && self.process_key.is_some()
+    }
+
+    fn paused_process_tab(&self, app: &TerminalApp) -> Option<TabId> {
+        if !self.has_process_key() || !self.conversation_visible() {
+            return None;
+        }
+        app.process_review_tab(self.process_key.as_ref()?)
+    }
+
+    pub(super) fn process_back(&self, id: TabId, app: &TerminalApp) -> Option<Message> {
+        self.paused_process_tab(app)?;
+        Some(message(Action::BackToProcesses(id, self.sequence)))
+    }
+
     pub(super) fn back_source(&self) -> Option<TabId> {
         self.source_tab
     }
@@ -3949,7 +3986,7 @@ impl PageState {
                             ExpanderSlot::Content,
                             ScrollViewer::new()
                                 .max_height(200.0)
-                                .content(selectable_text(key, "")),
+                                .content(selectable_text(&key.key, "")),
                         ),
                     ]),
             ));

@@ -292,7 +292,8 @@ impl TerminalApp {
             Page::OpenRouter(page) => page
                 .back_source()
                 .filter(|&source| self.tabs.get(source).is_some())
-                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
+                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab)))
+                .or_else(|| page.process_back(tab, self)),
             Page::Terminal(live) if live.files.open => {
                 let pane = live.session.pane_id;
                 let health =

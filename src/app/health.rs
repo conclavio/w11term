@@ -38,6 +38,7 @@ mod saved_logs;
 mod selection;
 mod width;
 pub(super) use inventory::LogDestination;
+pub(super) use process_list::review::ReviewedProcesses;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
 pub(super) use selection::Lookup;
@@ -247,7 +248,7 @@ struct Rankings {
 enum SharedView {
     Inventory(inventory::SharedView, Option<SharedProcessTool>),
     Process(Box<process_list::details::SharedProcess>),
-    MatchedList(Box<process_list::Browser>),
+    PausedList(Box<process_list::Browser>),
     Disk(Box<disk::SharedDisk>),
 }
 
@@ -480,8 +481,8 @@ impl Panel {
             return Some(SharedView::Inventory(view, child));
         }
         if self.processes.is_some() {
-            if let Some(list) = self.take_matched_list() {
-                return Some(SharedView::MatchedList(list));
+            if let Some(list) = self.take_paused_list() {
+                return Some(SharedView::PausedList(list));
             }
             return self.take_shared_process().map(SharedView::Process);
         }
@@ -512,7 +513,7 @@ impl Panel {
                 {
                     self.restore_shared_process(*process, connection);
                 }
-                Some(SharedView::MatchedList(list))
+                Some(SharedView::PausedList(list))
                     if self.inventory.is_none() && self.processes.is_some() =>
                 {
                     self.processes = Some(*list);
@@ -1345,12 +1346,14 @@ impl TerminalApp {
             {
                 self.health.sampling.request_reading();
                 if let Some(browser) = &mut self.health.processes {
+                    browser.unlink_review();
                     browser.release_match();
                 }
             }
             Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
                 if let Some(browser) = &mut self.health.processes {
                     browser.clear_watch();
+                    browser.unlink_review();
                 }
                 self.health.set_sampling_paused(paused);
             }
@@ -1400,7 +1403,8 @@ impl TerminalApp {
                     && let Some(browser) = self.health.process_browser(&visit)
                     && let Some((text, key)) = browser.review_page(&revision, page)
                 {
-                    self.review_process_page(text, key, ctx);
+                    let origin = browser.link_review(source, key);
+                    self.review_process_page(text, origin, ctx);
                 }
             }
             Action::Processes(process_list::Action::Details(action))

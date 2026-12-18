@@ -107,7 +107,7 @@ The test opens a w11term window with isolated settings and a temporary profile. 
 
 With the worker waiting for input, the test applies `io:0` under name order. It waits for a pair of comparable samples and checks that both measured storage rates are zero. The account needs read access to its worker’s `/proc/<pid>/io`. The test checks the control journal for exactly three match events from this SSH login, one for each armed watch.
 
-The last step opens the review preview for the paused worker and checks that both measured zero rates reached the draft without the host, process name or PID filter. The test stops before sending the draft. It requires no model credentials.
+The last step opens the review preview for the paused worker and checks that both measured zero rates reached the draft without the host, process name or PID filter. The toolbar Back arrow must restore the held worker with both rates intact. The test sends no draft and requires no model credentials.
 
 The worker runs in memory. The test closes both connections and removes its temporary settings. Hosted CI uses the local SSH fixture and requires no live host credentials.
 

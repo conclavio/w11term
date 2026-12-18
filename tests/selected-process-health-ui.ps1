@@ -295,6 +295,7 @@ try {
     $review = 'Review process page with OpenRouter' + [char]0x2026
     if (Find-Element $review $button) { throw 'A live list offered a moving review target' }
     Click 'Pause SSH Health sampling'
+    $beforeReview = Get-ProcessProbeCount
     Click $review
     $draft = Wait-Until 'a paused process page in the editable analysis preview' {
         $field = Find-Element 'OpenRouter request preview' $edit
@@ -312,6 +313,22 @@ try {
     }
     Set-Field 'OpenRouter request preview' 'Edited process measurements'
     if (Find-Element 'Attach latest command output' $button) { throw 'Process review inherited a terminal' }
+    if (Find-Element 'Select a connected Linux SSH pane') { throw 'Empty Health drawer obscured the review' }
+    # A different next response makes a silent re-sample detectable.
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $sample)
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back returns to the reviewed manual pause with its original filter' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'pid:222 state:Z' -and
+            (Find-Element 'Resume SSH Health sampling' $button) -and (Find-Element 'Inspect PID 222' $button) -and
+            !(Find-Element 'Paused on 1 matching process')
+    }
+    if ((Get-ProcessProbeCount) -ne $beforeReview) { throw 'Reviewing a pause issued another process probe' }
+    Click 'Resume SSH Health sampling'
+    $null = Wait-Until 'resuming after review accepts the newer reading' {
+        (Get-ProcessProbeCount) -gt $beforeReview -and (Find-Element '0 of 3 processes')
+    }
 } finally {
     Close-FixtureApp $app
 }

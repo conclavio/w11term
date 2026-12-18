@@ -21,7 +21,7 @@ struct Measurements {
     history: resource_history::History,
     sampling: live_sampling::Schedule,
     reading: Option<Box<Reading>>,
-    matched: Option<Box<process_list::Browser>>,
+    paused_list: Option<Box<process_list::Browser>>,
     network: Option<network::InterfaceId>,
     disk: Option<disk::Device>,
     lists: inventory::Preferences,
@@ -40,13 +40,24 @@ impl Connections {
             if !connected(watch) {
                 return false;
             }
-            // A match is an explicitly paused record. Only show that older
+            // A match or review is explicitly paused. Only show that older
             // reading alongside its frozen list, never as a fresh sample.
-            if state.matched.is_none() && !state.history.fresh_at(now) {
+            if state.paused_list.is_none() && !state.history.fresh_at(now) {
                 state.reading = None;
             }
             true
         });
+    }
+
+    pub(super) fn holds_review(&self, transport: u64, review: &Arc<ReviewedProcesses>) -> bool {
+        self.entries.iter().any(|(watch, state)| {
+            connected(watch)
+                && watch.borrow().id == transport
+                && state
+                    .paused_list
+                    .as_ref()
+                    .is_some_and(|list| list.owns_review(review))
+        })
     }
 
     fn take(&mut self, transport: Option<u64>) -> Measurements {
@@ -66,6 +77,18 @@ fn connected(watch: &Membership) -> bool {
     watch.has_changed().is_ok() && !watch.borrow().pane_ids.is_empty()
 }
 
+impl TerminalApp {
+    // Do not leave an empty "Select a connected Linux SSH pane" drawer over
+    // the review. The normal tab reconciliation still parks its paused list.
+    pub(in crate::app) fn process_review_covers_health(&self) -> bool {
+        self.health.processes.is_some()
+            && self.health.saved.is_none()
+            && self.health.inventory.is_none()
+            && matches!(self.tabs.active().map(|tab| &tab.page),
+                Some(Page::OpenRouter(page)) if page.has_process_key())
+    }
+}
+
 impl Panel {
     pub(super) fn change_transport(
         &mut self,
@@ -80,12 +103,12 @@ impl Panel {
             && connected(&watch)
             && Some(watch.borrow().id) == self.transport
         {
-            let matched = match self.suspended_view.take() {
-                Some(SharedView::MatchedList(list)) => Some(list),
-                _ => self.take_matched_list(),
+            let paused_list = match self.suspended_view.take() {
+                Some(SharedView::PausedList(list)) => Some(list),
+                _ => self.take_paused_list(),
             };
             let previous = Measurements {
-                matched,
+                paused_list,
                 history: mem::take(&mut self.history),
                 sampling: mem::take(&mut self.sampling),
                 reading: self
@@ -105,16 +128,16 @@ impl Panel {
         self.suspended_reading = None;
         self.suspended_view = None;
         self.pending = None;
-        let matched = saved.matched.take().filter(|_| {
+        let paused_list = saved.paused_list.take().filter(|_| {
             self.processes.is_some() && self.inventory.is_none() && connection.is_some()
         });
-        if matched.is_none() && !saved.history.fresh_at(Instant::now()) {
+        if paused_list.is_none() && !saved.history.fresh_at(Instant::now()) {
             saved.reading = None;
         }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
-        if matched.is_none() {
+        if paused_list.is_none() {
             self.sampling.resume();
         }
         self.network_history = saved.network;
@@ -126,7 +149,7 @@ impl Panel {
         // select_health_connection rebinds mount actions to this pane as well.
         self.connection = None;
         self.reset_pane(connection, endpoint);
-        if let Some(list) = matched {
+        if let Some(list) = paused_list {
             self.processes = Some(*list);
         }
     }
