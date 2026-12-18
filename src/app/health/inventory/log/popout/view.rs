@@ -170,8 +170,8 @@ impl Reader {
         }
         if let Some(binding) = &self.keys.navigation {
             binding.enable(
-                self.pending.is_none() && self.history.can_back(),
-                self.pending.is_none() && self.history.can_forward(),
+                self.detail.is_some() || (self.pending.is_none() && self.history.can_back()),
+                self.detail.is_none() && self.pending.is_none() && self.history.can_forward(),
             );
         }
         ctx.window_visuals(
@@ -184,6 +184,9 @@ impl Reader {
                     ..Default::default()
                 }),
         );
+        if let Some(entry) = &self.detail {
+            return entry.view(&self.keys, ctx);
+        }
         let context = self.page.context.is_some();
         let toggle =
             if self.page.filter.is_some() && !self.page.rows.is_empty() && self.error.is_none() {

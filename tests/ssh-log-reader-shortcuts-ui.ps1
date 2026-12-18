@@ -10,7 +10,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
 $log = Join-Path $State 'offline-journal.txt'
-$longEntry = 'event needle two ' + ('z' * 2300) + ' end of full entry'
+$longEntry = 'event needle two ' + ('z' * 9000) + ' end of full entry'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $lines = @(
@@ -21,12 +21,12 @@ $lines = @(
 )
 [IO.File]::WriteAllText($log, ($lines -join [char]10))
 
-function Press-ReaderKey([uint32]$Key) {
+function Press-ReaderKey([uint32]$Key, [string]$Focus = 'Filter log snapshot') {
     # Two top-level windows share the process. Only post to the focused
     # input HWND if it belongs to this reader, never the main window.
     $target = Wait-Until 'keyboard focus inside the detached reader' {
         try {
-            $field = Find-ReaderItem 'Filter log snapshot'
+            $field = Find-ReaderItem $Focus
             if (!$field) { return }
             if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
             $focused = [FixtureMessages]::FocusedWindow($readerWindow, $app.Id)
@@ -115,6 +115,23 @@ try {
         if ($second.Contains('end of full entry')) { throw 'Expected a shortened line in the reader' }
         Invoke-ReaderCopy 'Copy line number'
         Wait-ReaderCopy '6'
+        Invoke-ReaderAction 'View full entry'
+        $null = Wait-Until 'first section of the full entry, without the surrounding page' {
+            (Find-ReaderItem 'Part 1 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*event needle two*'
+        }
+        Invoke-ReaderAction 'Next part'
+        $null = Wait-Until 'last section includes the end of the entry' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -like '*end of full entry*'
+        }
+        if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne '6') { throw 'Viewing changed the clipboard' }
+        Invoke-ReaderAction 'Copy full entry'
+        Wait-ReaderCopy $longEntry
+        Press-ReaderKey 0x1B 'Back to log'
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Esc lost the selected match' }
+        Invoke-ReaderAction 'View full entry'
+        $null = Wait-Until 'reopened the highlighted entry' { Find-ReaderItem 'Part 1 of 2' }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Back lost the selected match' }
         Invoke-ReaderCopy 'Copy full entry'
         Wait-ReaderCopy $longEntry
         $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
@@ -196,6 +213,8 @@ try {
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
+} catch {
+    throw "$($_.Exception.Message) $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

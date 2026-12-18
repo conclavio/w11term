@@ -156,9 +156,9 @@ impl Snapshot {
         read_page(&index, first, cancel)
     }
 
-    // Only an explicit single-entry copy can exceed the search/preview limit.
-    // Reject an incomplete line instead of silently copying its prefix.
-    pub(super) fn copy_line(&self, line: usize, cancel: &TransferCancel) -> Result<String> {
+    // Explicit inspection and copy share a larger limit than previews.
+    // Never present a truncated prefix as the full line.
+    pub(super) fn full_line(&self, line: usize, cancel: &TransferCancel) -> Result<String> {
         ensure!(line < self.len, "The log entry is unavailable");
         let index = self
             .index
@@ -170,7 +170,7 @@ impl Snapshot {
             w11term::clipboard::MAX_TEXT,
             cancel,
             |_, bytes, clipped| {
-                ensure!(!clipped, "The log entry exceeds the 1 MiB clipboard limit");
+                ensure!(!clipped, "The log entry exceeds 1 MiB");
                 entry = Some(log_line(bytes).into_owned());
                 Ok(())
             },

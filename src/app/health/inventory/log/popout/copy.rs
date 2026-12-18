@@ -1,6 +1,5 @@
 //! Copy the visible previews immediately, or request a single complete line.
 use super::*;
-use anyhow::{Context, ensure};
 use w11term::clipboard;
 
 const FULL: &str = "Copy full entry";
@@ -15,43 +14,7 @@ pub(super) enum Choice {
     Menu(String),
 }
 
-impl Source {
-    fn entry(&self, line: usize, cancel: &TransferCancel) -> anyhow::Result<String> {
-        ensure!(!cancel.is_cancelled(), "Copy cancelled");
-        let disk;
-        let text = match &self.snapshot.lines {
-            Lines::InMemory(lines) => lines
-                .get(line)
-                .context("The log entry is unavailable")?
-                .as_ref(),
-            Lines::Indexed(index) => {
-                disk = index.copy_line(line, cancel)?;
-                &disk
-            }
-        };
-        let text = self.timestamps.for_line(text);
-        ensure!(
-            text.len() <= clipboard::MAX_TEXT,
-            "The log entry exceeds the 1 MiB clipboard limit"
-        );
-        Ok(text.into_owned())
-    }
-}
-
 impl Reader {
-    fn active_line(&self) -> Option<usize> {
-        let line = self
-            .page
-            .context
-            .map(|context| context.line)
-            .or(self.focus)?;
-        self.page
-            .rows
-            .iter()
-            .any(|row| row.line == line)
-            .then_some(line)
-    }
-
     fn page_text(&self, numbered: bool) -> String {
         use std::fmt::Write;
         let mut text = String::new();
@@ -74,29 +37,7 @@ impl Reader {
         self.live.pause();
         let (text, status) = match &choice {
             Choice::Menu(name) if name == FULL => {
-                let Some(line) = self.active_line() else {
-                    return;
-                };
-                let sequence = clipboard::sequence();
-                let source = self.source.clone();
-                let ticket = self.prepare();
-                let Some(job) = &self.pending else { return };
-                let cancel = job.cancel.clone();
-                let rejected = Edit::EntryReady(
-                    ticket.clone(),
-                    line,
-                    sequence,
-                    Err("Reader unavailable. Try again.".into()),
-                );
-                ctx.spawn_background_with_rejection(
-                    move |_| {
-                        let result = source
-                            .entry(line, &cancel)
-                            .map_err(|error| format!("{error:#}"));
-                        Edit::EntryReady(ticket, line, sequence, result)
-                    },
-                    rejected,
-                );
+                self.request_entry(entry::Request::Copy(clipboard::sequence()), ctx);
                 return;
             }
             Choice::Menu(name) if name == NUMBER => {
@@ -127,10 +68,6 @@ impl Reader {
     }
 
     pub(super) fn finish_copy(&mut self, line: usize, sequence: u32, text: Result<String, String>) {
-        self.pending = None;
-        if self.active_line() != Some(line) {
-            return;
-        }
         self.notice = Some(
             match text.and_then(|text| {
                 clipboard::try_write_if_sequence(&text, sequence)
@@ -161,6 +98,18 @@ impl Reader {
             .orientation(Orientation::Horizontal)
             .spacing(2.0)
             .children((
+                if self.active_line().is_some() {
+                    title_tools::button("View full entry")
+                        .is_enabled(enabled)
+                        .on_click(ctx.callback(move |_| Edit::Inspect(revision)))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e890}")
+                                .tooltip_with(title_tools::below("View full entry")),
+                        )
+                } else {
+                    View::empty()
+                },
                 Button::new()
                     .is_enabled(enabled)
                     .automation_name("Copy displayed log page")

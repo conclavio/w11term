@@ -5,6 +5,7 @@ use filtered::Filtered;
 use history::Location;
 
 mod copy;
+mod entry;
 mod filtered;
 mod history;
 mod keys;
@@ -318,6 +319,7 @@ struct Reader {
     keys: keys::Bindings,
     source: Source,
     live: live::Live,
+    detail: Option<entry::Entry>,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
     position: usize,
@@ -349,7 +351,9 @@ enum Edit {
     Jump,
     Restore(Travel),
     Copy(copy::Choice, u64),
-    EntryReady(Arc<()>, usize, u32, Result<String, String>),
+    Inspect(u64),
+    Detail(entry::Action),
+    EntryReady(Arc<()>, usize, entry::Request, Result<entry::Entry, String>),
     SftpSearch(Arc<()>, Result<Page, String>),
     Search(Arc<()>),
     Loaded(Arc<()>, Result<Page, String>),
@@ -364,6 +368,7 @@ impl Reader {
             focus: source.focus,
             source: source.source.clone(),
             live: live::Live::default(),
+            detail: None,
             query: source
                 .page
                 .filter
@@ -607,6 +612,10 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if self.detail.is_some() && !matches!(edit, Edit::Poll | Edit::BindNavigation) {
+            self.update_detail(edit);
+            return;
+        }
         let edit = if let Edit::Shortcut(action) = edit {
             let Some(command) = self.shortcut(action) else {
                 return;
@@ -676,8 +685,11 @@ impl Component for Reader {
             Edit::Copy(choice, revision) if self.revision == revision && self.ready() => {
                 self.copy(choice, ctx);
             }
-            Edit::EntryReady(ticket, line, sequence, text) if self.current(&ticket) => {
-                self.finish_copy(line, sequence, text);
+            Edit::Inspect(revision) if self.revision == revision && self.ready() => {
+                self.request_entry(entry::Request::Inspect, ctx);
+            }
+            Edit::EntryReady(ticket, line, request, result) if self.current(&ticket) => {
+                self.finish_entry(line, request, result);
             }
             Edit::Wrap(value) => self.wrap = value,
             _ => (),

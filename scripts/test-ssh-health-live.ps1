@@ -203,6 +203,14 @@ function Test-LiveFolderHistory {
                 (Read-DisplayedHealthLog $readerWindow) -match '(?<!\d)2  ' -and
                     (Find-ReaderItem 'Back to previous log location').Current.IsEnabled
             }
+            Invoke-Button (Wait-Until 'inspect the highlighted SFTP line' { Find-ReaderItem 'View full entry' })
+            $null = Wait-Until 'line 2 is open in the full entry view' {
+                (Find-ReaderItem 'Back to log') -and (Find-ReaderItem 'Line 2')
+            }
+            Send-NavigationButton Back -Target $readerWindow
+            $null = Wait-Until 'the full entry returns to the same log location' {
+                (Find-ReaderItem 'View full entry') -and (Find-ReaderItem 'Back to previous log location').Current.IsEnabled
+            }
             Send-NavigationButton Back -Target $readerWindow
             $null = Wait-Until 'reader Back restores the SFTP page containing line 70' {
                 (Read-DisplayedHealthLog $readerWindow) -match '(?<!\d)70  ' -and
