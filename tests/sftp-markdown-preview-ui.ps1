@@ -88,6 +88,25 @@ try {
     if (Find-Element 'Jump to heading' ([System.Windows.Automation.ControlType]::ComboBox)) {
         throw 'The heading picker remained available in Source'
     }
+    $heading = '## Restart **service**'
+    $line = 1 + [array]::IndexOf($original.Split([char]10), $heading)
+    if ($line -le 1) { throw 'Missing test heading' }
+    foreach ($attempt in 1..2) {
+        Click 'Markdown Preview'
+        Select-NativeComboItem 'Jump to heading' ('2 ' + [char]0xb7 + ' Restart service') -Close
+        Invoke-Button (Wait-Until "link to source line $line" {
+            Find-Element "Show heading in Source at line $line"
+        })
+        $null = Wait-Until 'the selected heading sets the original line in Source' {
+            $find = Find-Element 'Find in preview'
+            $find -and $find.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq ":$line" -and
+                (Find-Element $heading).Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+        # Revisit the same line with its old query still present in full-file mode.
+        if ($attempt -eq 1) { Click 'Markdown Source' }
+        else { (Find-Element 'Find in preview').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('') }
+        Expect-Text 'sftp-preview-text' $original
+    }
     Click 'Markdown Preview'
     Expect-Text 'sftp-markdown-heading' 'Operations guide'
     Click 'Edit'

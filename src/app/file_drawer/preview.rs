@@ -761,6 +761,20 @@ impl EntryPreview {
                     if let Some(picker) = markdown.outline_picker(pane, generation, serial, context) {
                         modes.push(KeyedView::new("outline", picker));
                     }
+                    if let Some((ticket, line)) = markdown.selected_line() {
+                        let ticket = ticket.clone();
+                        modes.push(KeyedView::new(
+                            "heading-line",
+                            HyperlinkButton::new()
+                                .automation_name(format!("Show heading in Source at line {line}"))
+                                .on_click(context.callback(move |_| {
+                                    Message::Files(FileAction::Markdown(
+                                        pane, generation, serial, markdown::Action::SourceLine(ticket.clone(), line)
+                                    ))
+                                }))
+                                .content(format!("Line {line}")),
+                        ));
+                    }
                     fields.push(KeyedView::new(
                         "markdown-mode",
                         StackPanel::new()
@@ -1800,6 +1814,18 @@ impl FileDrawer {
         match action {
             markdown::Action::Jump(ticket, index) if preview.comparison.is_none() => {
                 markdown.jump(&ticket, index);
+            }
+            markdown::Action::SourceLine(ticket, line) if preview.comparison.is_none() => {
+                if !markdown.selected_line().is_some_and(|(current, selected)| {
+                    Arc::ptr_eq(current, &ticket) && selected == line
+                }) {
+                    return;
+                }
+                markdown.set_shown(false);
+                preview.view.take();
+                self.find_in_preview(serial, format!(":{line}"));
+                // A previous visit may already have this query in full-file mode.
+                self.show_full_preview(serial, false);
                 return;
             }
             markdown::Action::Show(shown) if preview.comparison.is_none() => {

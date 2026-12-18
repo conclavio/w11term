@@ -37,6 +37,8 @@ Markdown files add **Source** and **Preview**. Both use the same captured file, 
 
 In **Preview**, use **Jump to heading** to move to a section or return to **Top of file**. The list shows the first 100 document headings in order. It skips headings inside quotes, lists and code blocks. Jumping uses the open preview without reading the file again.
 
+After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code. The **Source** button still opens the full text.
+
 ## Preview images
 
 Choose **Preview image…** on a PNG, JPEG or GIF in the SFTP listing or search results to see the image and its original dimensions. The preview reads a regular file over the pane’s existing connection and displays a scaled still image, including the first frame of an animated GIF. It accepts files up to 8 MiB with dimensions up to 4096 pixels per side and up to 8,388,608 pixels in total.
