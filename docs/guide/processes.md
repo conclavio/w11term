@@ -260,7 +260,9 @@ Rows containing control characters, invisible formatting or invalid UTF-8 show e
 
 For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page.
 
-This follows the spelling in the snapshot using your SSH login. Relative paths require a working directory that was accessible from that login. Files can change, and containers can use different filesystem views. The shortcut never runs the argument, expands shell variables or opens the file contents.
+To read a configuration file, choose **Preview file** in the same menu. For a path like `--log=/var/log/app.log`, choose **Open as log** to see the newest page. Choose **Follow log** if you want live updates. Close the viewer and use **Back** in Files to return to the same argument filter and page.
+
+These actions use the spelling in the snapshot and your SSH login. Relative paths require a working directory accessible from that login. Files can change, and containers can use different filesystem views. w11term never runs the argument or expands shell variables. Only the preview and log actions request file contents.
 
 Choose **Show executable in Files** beside **Executable** to select the binary in its containing directory. For a script this can be the interpreter. w11term checks the PID and start time again, compares the path with the one on screen and checks that the process executable and the file in the SSH shell’s filesystem are the same file. If a deployment replaced the binary or the host cannot see a container’s executable, the inspector stays open and explains the failure. Files lists the directory over SFTP without opening or downloading the binary. Back returns to the same process. A later action in Files uses the current contents at that path.
 

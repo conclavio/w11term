@@ -14,7 +14,7 @@ pub enum Edit {
     Page(usize),
     Filter(String),
     Copy(usize, Format),
-    Reveal(usize),
+    Open(usize, path::Action),
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +90,7 @@ impl TerminalApp {
                 page = next;
                 None
             }
-            Edit::Reveal(index) if filter.page_for(index, args.len()) == Some(page) => {
+            Edit::Open(index, action) if filter.page_for(index, args.len()) == Some(page) => {
                 let Some(source) = panel
                     .process_inspection_source()
                     .filter(|source| self.can_reveal_health_path(*source))
@@ -101,16 +101,10 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                return self.show_files_from_health(
-                    source,
-                    FileAction::Reveal(
-                        source.pane,
-                        source.generation,
-                        target.directory,
-                        target.name,
-                    ),
-                    ctx,
-                );
+                if let Some(request) = target.request(source, action) {
+                    self.show_files_from_health(source, request, ctx);
+                }
+                return;
             }
             Edit::Copy(index, format) if filter.page_for(index, args.len()) == Some(page) => {
                 let Some(value) = copy_value(&args[index], format) else {
@@ -216,12 +210,14 @@ pub(super) fn rows(
     for offset in first..end {
         let index = filter.at(offset);
         let raw = &args[index];
-        let reveal = path::destination(raw, details.files_directory()).map(|_| {
-            app.health
+        let files = path::destination(raw, details.files_directory()).map(|target| FileMenu {
+            document: target.name.is_some(),
+            enabled: app
+                .health
                 .process_inspection_source()
-                .is_some_and(|source| app.can_reveal_health_path(source))
+                .is_some_and(|source| app.can_reveal_health_path(source)),
         });
-        body.push(argument_row(owner, index, raw, reveal, ctx));
+        body.push(argument_row(owner, index, raw, files, ctx));
     }
     body
 }
@@ -230,7 +226,7 @@ fn argument_row(
     owner: &Arc<()>,
     index: usize,
     raw: &[u8],
-    reveal: Option<bool>,
+    files: Option<FileMenu>,
     ctx: &ViewContext<TerminalApp>,
 ) -> KeyedView {
     let owner = owner.clone();
@@ -251,7 +247,7 @@ fn argument_row(
         index,
         enabled: text.is_some(),
         empty: raw.is_empty(),
-        reveal,
+        files,
         sender: ctx.sender(),
     });
     let value = StackPanel::new()
@@ -288,6 +284,12 @@ fn argument_row(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileMenu {
+    document: bool,
+    enabled: bool,
+}
+
 // Preserve the open flyout when the live dashboard updates. The visit changes
 // on every new snapshot, including an explicit refresh of the same PID.
 #[derive(Clone)]
@@ -296,7 +298,7 @@ struct MenuInput {
     index: usize,
     enabled: bool,
     empty: bool,
-    reveal: Option<bool>,
+    files: Option<FileMenu>,
     sender: LocalSender<Message>,
 }
 
@@ -306,7 +308,7 @@ impl PartialEq for MenuInput {
             && self.index == other.index
             && self.enabled == other.enabled
             && self.empty == other.empty
-            && self.reveal == other.reveal
+            && self.files == other.files
     }
 }
 
@@ -327,9 +329,13 @@ impl Component for ArgumentMenu {
             command_menu_item("value", PLAIN, !input.empty && input.enabled),
             command_menu_item("shell", SHELL, input.enabled),
         ];
-        let (label, glyph) = if let Some(enabled) = input.reveal {
+        let (label, glyph) = if let Some(FileMenu { enabled, document }) = input.files {
             items.push(MenuItem::separator("before-files"));
             items.push(command_menu_item("files", path::LABEL, enabled));
+            if document {
+                items.push(command_menu_item("preview", path::PREVIEW, enabled));
+                items.push(command_menu_item("log", path::LOG, enabled));
+            }
             (format!("Argument {index} actions"), "\u{e712}")
         } else {
             (format!("Copy argument {index}"), "\u{e8c8}")
@@ -349,7 +355,9 @@ impl Component for ArgumentMenu {
                     let edit = match choice.as_str() {
                         PLAIN => Edit::Copy(index, Format::Plain),
                         SHELL => Edit::Copy(index, Format::Shell),
-                        path::LABEL => Edit::Reveal(index),
+                        path::LABEL => Edit::Open(index, path::Action::Reveal),
+                        path::PREVIEW => Edit::Open(index, path::Action::Preview),
+                        path::LOG => Edit::Open(index, path::Action::Log),
                         _ => return Message::ControlIdle,
                     };
                     Message::Health(Action::ProcessArguments(owner.clone(), edit))

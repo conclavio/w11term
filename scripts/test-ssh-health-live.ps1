@@ -379,6 +379,28 @@ function Test-LiveArguments {
     } 25
     $query = Find-Element 'Filter command arguments' $argEdit
     if ($query.GetCurrentPattern($pattern).Current.Value -cne '#6') { throw 'Back lost the local argument filter' }
+    foreach ($choice in 'Preview file', 'Open as log') {
+        $pathScroll = @{scroll = $null}
+        Invoke-Button (Get-NativeMenuAction 'Argument 6 actions' $choice -Reveal $pathReveal -VisibleItem)
+        $isLog = $choice -eq 'Open as log'
+        $viewer = if ($isLog) { 'Log lines' } else { 'File contents' }
+        $close = if ($isLog) { 'Close log' } else { 'Close preview' }
+        $null = Wait-Until "the system services file in $viewer" {
+            $text = Read-NativeDocumentText (Find-Element $viewer)
+            $text -and $text.Contains('/tcp') -and (!$isLog -or (Find-Element 'Follow log' $button))
+        } 25
+        Invoke-HealthButton $close
+        $null = Wait-Until 'the services directory after closing the document' {
+            (Find-Element 'services' $button) -and !(Find-Element $close $button)
+        } 25
+        Invoke-HealthButton 'Go back in active view'
+        $query = Wait-Until 'Back keeps the argument filter and original worker' {
+            $field = Find-Element 'Filter command arguments' $argEdit
+            if ($field -and $field.GetCurrentPattern($pattern).Current.Value -ceq '#6' -and
+                (Find-Element 'Argument 6 actions' $button) -and ((Get-NativeTextLabels) -match "PID $worker$")) { $field }
+        } 25
+    }
+    Write-Output 'Verified file preview and a paused log view for the same argument.'
     $query.GetCurrentPattern($pattern).SetValue('')
     $null = Wait-Until 'clearing the filter restores the first argument page' {
         (Find-Element 'two words') -and (Find-Element 'Empty argument')

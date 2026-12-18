@@ -1772,6 +1772,8 @@ async fn native_ssh_health_opens_process_directory_shells_on_the_same_login() {
     prepare_storage_inspector_fixture(root);
     fs::write(root.join("process-details-mode"), "other-filesystem").unwrap();
     fs::write(root.join("service-main-process-mode"), "changed").unwrap();
+    fs::create_dir_all(root.join("var/log")).unwrap();
+    fs::write(root.join("var/log/my worker.log"), "argument log fixture\n").unwrap();
     fs::create_dir_all(root.join("usr/bin")).unwrap();
     for binary in ["worker", "service-worker"] {
         fs::write(root.join("usr/bin").join(binary), b"\x7fELF\0").unwrap();

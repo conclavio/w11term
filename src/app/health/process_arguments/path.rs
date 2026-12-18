@@ -1,12 +1,41 @@
 //! Treat a process argument as a hint. Resolve the literal
-//! spelling locally and let the user request just the containing SFTP listing.
-use super::printable;
+//! spelling locally. Only an explicit document action requests file contents.
+use super::{Connection, FileAction, printable};
+use crate::app::file_drawer::DocumentView;
 
 pub(super) const LABEL: &str = "Show path in SSH Files";
+pub(super) const PREVIEW: &str = "Preview file";
+pub(super) const LOG: &str = "Open as log";
+
+pub enum Action {
+    Reveal,
+    Preview,
+    Log,
+}
 
 pub(super) struct Destination {
     pub(super) directory: String,
     pub(super) name: Option<String>,
+}
+
+impl Destination {
+    pub(super) fn request(
+        self,
+        Connection { pane, generation }: Connection,
+        action: Action,
+    ) -> Option<FileAction> {
+        let Self { directory, name } = self;
+        let view = match action {
+            Action::Reveal => return Some(FileAction::Reveal(pane, generation, directory, name)),
+            Action::Preview => DocumentView::File,
+            Action::Log => DocumentView::Log,
+        };
+        let name = name?;
+        let kind = view.preview(&name, None);
+        Some(FileAction::RevealPreview(
+            pane, generation, directory, name, kind,
+        ))
+    }
 }
 
 fn option_value(value: &str) -> Option<&str> {
@@ -78,6 +107,34 @@ pub(super) fn destination(raw: &[u8], cwd: Option<&str>) -> Option<Destination> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::file_drawer::{LogStart, PreviewKind};
+
+    #[test]
+    fn document_requests_require_a_name_and_keep_the_login_and_literal_path() {
+        let source = Connection {
+            pane: 4,
+            generation: 8,
+        };
+        let request = |arg: &str, action| {
+            destination(arg.as_bytes(), Some("/srv/app"))
+                .unwrap()
+                .request(source, action)
+        };
+        assert!(matches!(request("--config=./a b.ini", Action::Preview),
+            Some(FileAction::RevealPreview(4, 8, dir, name, PreviewKind::Text(None)))
+                if dir == "/srv/app" && name == "a b.ini"));
+        assert!(matches!(
+            request("/srv/chart.png", Action::Preview),
+            Some(FileAction::RevealPreview(4, 8, _, _, PreviewKind::Image))
+        ));
+        assert!(matches!(request("--log=/var/log/error", Action::Log),
+            Some(FileAction::RevealPreview(4, 8, dir, name, PreviewKind::Log(LogStart::Page(None))))
+                if dir == "/var/log" && name == "error"));
+        assert!(request("logs/", Action::Preview).is_none());
+        assert!(request("/", Action::Log).is_none());
+        assert!(matches!(request("logs/", Action::Reveal),
+            Some(FileAction::Reveal(4, 8, dir, None)) if dir == "/srv/app/logs"));
+    }
 
     #[test]
     fn literal_paths_use_a_verified_directory_only_when_relative() {

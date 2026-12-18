@@ -131,6 +131,28 @@ try {
         (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 11 actions' $button) -and
             (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
     }
+    foreach ($choice in 'Preview file', 'Open as log') {
+        $pathScroll = @{scroll = $null}
+        $revealPath = { Move-NativeControlIntoView (Find-Element 'Argument 12 actions' $button) $pathScroll -HalfPage }
+        Invoke-Button (Get-NativeMenuAction 'Argument 12 actions' $choice -VisibleItem -Reveal $revealPath)
+        $isLog = $choice -eq 'Open as log'
+        $viewer = if ($isLog) { 'Log lines' } else { 'File contents' }
+        $close = if ($isLog) { 'Close log' } else { 'Close preview' }
+        $null = Wait-Until "the named argument opens in $viewer" {
+            $document = Read-NativeDocumentText (Find-Element $viewer)
+            $document -and $document.Contains('argument log fixture') -and
+                (!$isLog -or (Find-Element 'Follow log' $button))
+        }
+        Click $close
+        $null = Wait-Until 'the named document returns to its directory' {
+            (Find-Element 'my worker.log' $button) -and !(Find-Element $close $button)
+        }
+        Click 'Go back in active view'
+        $null = Wait-Until 'the inspected PID retains the argument page after viewing the file' {
+            (Find-Element 'Page 2 of 2') -and (Find-Element 'Argument 12 actions' $button) -and
+                (Find-Element 'Back to processes' $button) -and !(Find-Element 'Close files' $button)
+        }
+    }
     [IO.File]::WriteAllText($target, '/usr/bin/different')
     Click $executableAction
     $null = Wait-Until 'a changed executable cannot select a different binary' {
