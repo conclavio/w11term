@@ -32,7 +32,9 @@ impl Reader {
             return "Restoring location…".into();
         }
         if matches!(self.travel, Some(Travel::Visit)) {
-            return if self.time_input() {
+            return if self.match_input().is_some() {
+                "Finding match…"
+            } else if self.time_input() {
                 "Finding timestamp…"
             } else {
                 "Finding line…"
@@ -406,16 +408,20 @@ impl Reader {
                         TextBox::new()
                             .element_ref(&self.keys.destination)
                             .automation_name("Log line number or timestamp")
-                            .placeholder_text("Line or time (Ctrl+G)")
+                            .placeholder_text(if self.page.filter.is_some() {
+                                "Line, time or #match"
+                            } else {
+                                "Line or time (Ctrl+G)"
+                            })
                             .min_width(0.0)
                             .width(192.0)
                             .text(&self.jump)
                             .on_text_changed(ctx.callback(Edit::Destination))
-                            .tooltip_with(title_tools::below("Enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset. Ctrl+Enter jumps.")),
+                            .tooltip_with(title_tools::below("Ctrl+G to enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset. Use #25 for the 25th matching line. Ctrl+Enter jumps.")),
                         Button::new()
                             .is_enabled(self.pending.is_none() && !self.jump.trim().is_empty())
                             .on_click(ctx.callback(|_| Edit::Jump))
-                            .content(if self.time_input() { "Go to time" } else { "Go to line" }),
+                            .content(if self.match_input().is_some() { "Go to match" } else if self.time_input() { "Go to time" } else { "Go to line" }),
                     )),
                 if let Some(notice) = &self.notice {
                     TextBlock::new()

@@ -518,15 +518,50 @@ impl Reader {
         self.jump = value;
     }
 
-    fn time_input(&self) -> bool {
-        self.jump.trim().contains(['-', ':', '['])
+    fn match_input(&self) -> Option<&str> {
+        self.jump.trim().strip_prefix('#')
     }
 
-    fn destination(&self) -> Result<Jump, String> {
-        if self.time_input() {
-            log_text::parse_time(&self.jump).map(Jump::Time)
+    fn time_input(&self) -> bool {
+        self.match_input().is_none() && self.jump.contains(['-', ':', '['])
+    }
+
+    fn destination(&self) -> Result<Read, String> {
+        if let Some(number) = self.match_input() {
+            let filter = self
+                .page
+                .filter
+                .as_ref()
+                .filter(|f| self.ready() && f.query == self.query)
+                .ok_or("Filter the log before jumping to a match.")?;
+            let count = filter.len();
+            if count == 0 {
+                return Err("No matching lines. Try another filter.".into());
+            }
+            let rank = number
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=count).contains(n) && number.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| format!("Enter a match from #1 to #{count}."))?
+                - 1;
+            // Keep the precise results page for a jump within it, including
+            // a non-aligned last page. Otherwise Esc reveals the new match.
+            let first = self.page.context.map_or(self.page.first, |c| c.return_to);
+            let return_to = if (first..first + PAGE).contains(&rank) {
+                first
+            } else {
+                rank / PAGE * PAGE
+            };
+            Ok(Read::Context {
+                filter: filter.clone(),
+                rank,
+                return_to,
+                leading: log_text::LINE_CONTEXT,
+            })
+        } else if self.time_input() {
+            log_text::parse_time(&self.jump).map(|time| Read::Jump(Jump::Time(time)))
         } else {
-            self.jump_line().map(Jump::Line)
+            self.jump_line().map(|line| Read::Jump(Jump::Line(line)))
         }
     }
 
@@ -603,7 +638,7 @@ impl Component for Reader {
                 Err(error) => self.notice = Some(error),
                 Ok(target) => {
                     self.begin(Some(Travel::Visit));
-                    self.load(Read::Jump(target), ctx);
+                    self.load(target, ctx);
                 }
             },
             Edit::Restore(travel) => {

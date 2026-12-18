@@ -87,6 +87,22 @@ try {
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
         Assert-ReaderContrast $reader -CheckSearchHighlight
 
+        $jump = Find-ReaderItem 'Log line number or timestamp'
+        $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#3')
+        Invoke-ReaderAction 'Go to match'
+        $null = Wait-Until 'an invalid match explains the valid range' { Find-ReaderItem 'Enter a match from #1 to #2.' }
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        $jump = Find-ReaderItem 'Log line number or timestamp'
+        $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#2')
+        Invoke-ReaderAction 'Go to match'
+        $second = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }
+        Send-NavigationButton Forward -Target $readerWindow
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Forward lost the match jump' }
+        Press-ReaderKey 0x1b
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+
         Press-ReaderKey 0x72 # F3
         $first = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
         Press-ReaderKey 0x72

@@ -41,7 +41,7 @@ fn jump(reader: &mut Reader, input: &str) {
     reader.set_destination(input.into());
     let target = reader.destination().unwrap();
     let ticket = reader.begin(Some(Travel::Visit));
-    let result = run(reader, Read::Jump(target));
+    let result = run(reader, target);
     reader.loaded(ticket, result);
 }
 
@@ -106,7 +106,7 @@ fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
     reader.set_destination("2026-07-01T00:00:00Z".into());
     let ticket = reader.begin(Some(Travel::Visit));
     let cancel = reader.pending.as_ref().unwrap().cancel.clone();
-    let read = run(&reader, Read::Jump(reader.destination().unwrap()));
+    let read = run(&reader, reader.destination().unwrap());
     assert!(read.is_ok());
     reader.set_destination("1".into());
     assert!(cancel.is_cancelled());

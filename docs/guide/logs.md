@@ -23,11 +23,13 @@ When the original follow session stops, the reader shows **Sidebar follow ended*
 
 The reader highlights the first matching text on each result line in cyan. Choose **Show context** to read the surrounding log without clearing your search. Only the active match stays highlighted, with up to two preceding lines. The arrows now step between individual matching lines, and the footer shows the match count and original line number. **Back to matches** restores the exact filtered page you started from.
 
-In the detached reader, **Ctrl+F** focuses the filter. **F3** opens context at the first result on the displayed page. Use **F3** and **Shift+F3** to move forward and backward through matches, wrapping at either end. **Esc** returns to the results, then clears the filter on a second press. **Ctrl+G** focuses the line or time field and **Ctrl+Enter** jumps to that destination.
+In the detached reader, **Ctrl+F** focuses the filter. **F3** opens context at the first result on the displayed page. Use **F3** and **Shift+F3** to move forward and backward through matches, wrapping at either end. **Esc** returns to the results, then clears the filter on a second press.
 
-Use the **Back** and **Forward** arrows beside the title or the corresponding mouse buttons to retrace line and timestamp jumps. Back restores the filter, match and surrounding lines you left. Each detached reader remembers up to 32 locations independently of the sidebar and other windows. Paging through results and failed jumps leave that history alone.
+Press **Ctrl+G** to enter a destination and **Ctrl+Enter** to jump. With a filter active, enter `#25` to open the 25th matching line in context. Each matching line counts once. **Esc** shows the results page containing that match. A plain `25` always means original line 25.
 
-In **Line or timestamp**, enter an original line number and choose **Go to line**, or paste a timestamp and choose **Go to time**. A time such as `2026-06-30 17:05` uses the Windows time zone. Include the offset for a repeated hour, for example `2026-11-01T01:30:00-07:00`. You can also paste a timestamp with brackets or a journal offset such as `+0000`. The reader finds the earliest timestamp at or after that instant across the retained log. A successful jump clears the filter and highlights the entry in context. If the jump fails, the current page and filter stay in place.
+Use the **Back** and **Forward** arrows beside the title or the corresponding mouse buttons to retrace line, timestamp and match jumps. Back restores the filter, match and surrounding lines you left. Each detached reader remembers up to 32 locations independently of the sidebar and other windows. Paging through results and failed jumps leave that history alone.
+
+Enter an original line number and choose **Go to line**, or paste a timestamp and choose **Go to time**. A time such as `2026-06-30 17:05` uses the Windows time zone. Include the offset for a repeated hour, for example `2026-11-01T01:30:00-07:00`. You can also paste a timestamp with brackets or a journal offset such as `+0000`. The reader finds the earliest timestamp at or after that instant across the retained log. A successful line or time jump clears the filter and highlights the entry in context. If the jump fails, the current page and filter stay in place.
 
 ## Timestamps and live logs
 

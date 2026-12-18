@@ -24,7 +24,11 @@ impl Location {
             return Ok(page);
         }
         let filter = Arc::new(Filtered::search(lines, &self.query, timestamps, cancel)?);
-        let read = match self.context {
+        self.filtered(filter).run(lines, timestamps, cancel)
+    }
+
+    fn filtered(&self, filter: Arc<Filtered>) -> Read {
+        match self.context {
             Some(context) => Read::Context {
                 filter,
                 rank: self.first,
@@ -32,8 +36,7 @@ impl Location {
                 leading: context.leading,
             },
             None => Read::Matches(filter, self.first),
-        };
-        read.run(lines, timestamps, cancel)
+        }
     }
 }
 
@@ -61,7 +64,13 @@ impl Reader {
             return None;
         }
         let target = self.history.target(travel)?;
-        Some((self.begin(Some(travel)), Read::Restore(target)))
+        // A match jump stays in the same immutable snapshot. Reuse the
+        // active index when possible without pinning indexes in history.
+        let read = match &self.page.filter {
+            Some(filter) if filter.query == target.query => target.filtered(filter.clone()),
+            _ => Read::Restore(target),
+        };
+        Some((self.begin(Some(travel)), read))
     }
 
     pub(super) fn arrive(&mut self, travel: Travel, page: Page) {
@@ -70,7 +79,7 @@ impl Reader {
             self.query = target.query;
             self.position = target.position;
             self.focus = target.focus;
-        } else {
+        } else if page.filter.is_none() {
             self.query.text.clear();
             self.position = page.first;
             self.focus = page.destination;
