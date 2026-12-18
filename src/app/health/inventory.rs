@@ -2232,6 +2232,16 @@ impl Browser {
         self.inspection.as_ref()?.main_process_details(visit)
     }
 
+    pub(super) fn main_process_arguments(
+        &mut self,
+        visit: &Arc<()>,
+    ) -> Option<(&ProcessDetails, &mut super::process_arguments::Listing)> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        self.inspection.as_mut()?.main_process_arguments(visit)
+    }
+
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         self.inspection.as_ref()?.handle_identity(owner)
     }

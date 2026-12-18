@@ -421,6 +421,19 @@ function Test-LiveArguments {
         } 25
     }
     Write-Output 'Verified file preview and a paused log view for the same argument.'
+    $peer = (Control @('open-ssh-shell','--pane',"$remote",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    foreach ($pane in $peer, $remote) {
+        if ($pane -eq $remote) { $null = Control @('focus-pane','--pane',"$remote") }
+        Wait-Focus $pane
+        $query = Wait-Until 'same filtered worker in both shells sharing the login' {
+            $field = Find-Element 'Filter command arguments' $argEdit
+            if ($field -and $field.GetCurrentPattern($pattern).Current.Value -ceq '#6' -and
+                (Find-Element 'Argument 6 actions' $button) -and !(Find-Element 'Copy argument 0' $button) -and
+                ((Get-NativeTextLabels) -match "PID $worker$")) { $field }
+        } 25
+    }
+    Write-Output 'Verified argument search across two shells on the same SSH connection.'
     $query.GetCurrentPattern($pattern).SetValue('')
     $null = Wait-Until 'clearing the filter restores the first argument page' {
         (Find-Element 'two words') -and (Find-Element 'Empty argument')

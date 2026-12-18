@@ -15,6 +15,21 @@ function Wait-ChildList {
     }
 }
 
+function Wait-FilteredArguments {
+    $null = Wait-Until 'the child keeps its own argument filter' {
+        $field = Find-Element 'Filter command arguments' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '#2' -and
+            (Find-Element 'Copy argument 2' $button) -and !(Find-Element 'Copy argument 0' $button)
+    }
+}
+
+function Wait-ParentPage {
+    $null = Wait-Until 'the parent keeps its second argument page' {
+        (Find-Element 'Page 2 of 2') -and (Find-Element 'Copy argument 8' $button) -and
+            !(Find-Element 'Copy argument 0' $button)
+    }
+}
+
 function Wait-ProcessDetails([string]$Title, [string]$Back, [string]$Parent) {
     $null = Wait-Until "loaded $Title with '$Back'" {
         (Find-Element $Title) -and (Find-Element $Back $button) -and
@@ -44,14 +59,19 @@ try {
     Wait-ChildList
     Click 'Inspect PID 124'
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Set-Field 'Filter command arguments' '#2'
+    Wait-FilteredArguments
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Click 'Next arguments'
+    Wait-ParentPage
 
     # Both parents are outside the filter. Follow the second link on a sibling shell.
     $peer = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
     Wait-Focus $peer
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Wait-ParentPage
     Click 'Inspect parent PID 42'
     Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to PID 222' ''
     $null = Control @('focus-pane','--pane',"$first")
@@ -59,8 +79,10 @@ try {
     Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to PID 222' ''
     Click 'Back to PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Wait-ParentPage
     Click 'Back to PID 124'
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
     # Moving a cached forward branch to another shell must update its
     # connection identity. Force each step to work without another lookup.
     $null = Control @('focus-pane','--pane',"$peer")
@@ -70,6 +92,7 @@ try {
     }
     Send-NavigationButton Forward
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
+    Wait-ParentPage
     Click 'Forward to PID 42'
     Wait-ProcessDetails "worker alpha$($dot)PID 42" 'Back to PID 222' ''
     if (Find-Element 'Forward to PID 42' $button) { throw 'Forward survived the end of history' }
@@ -101,6 +124,9 @@ try {
     Set-NativeExpansion 'Child processes' $true
     Click 'Inspect child PID 124'
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to PID 222' ''
+    $null = Wait-Until 'a new inspection of the same PID starts unfiltered' {
+        (Find-Element 'Page 1 of 2') -and (Find-Element 'Copy argument 0' $button)
+    }
     Click 'Go back in active view'
     $null = Wait-Until 'the child page restores on Back' {
         (Find-Element 'Inspect child PID 124' $button) -and (Find-Element 'Back to PID 42' $button)

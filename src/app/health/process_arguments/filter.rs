@@ -2,11 +2,11 @@
 use super::*;
 use crate::app::command_palette::query::Query;
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub(super) struct Filter {
     pub(super) text: String,
     // None is the unfiltered sequence, even on hosts with thousands of arguments.
-    matches: Option<Arc<[usize]>>,
+    matches: Option<Box<[usize]>>,
 }
 
 impl Filter {

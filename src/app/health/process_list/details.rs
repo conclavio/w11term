@@ -1,3 +1,4 @@
+use super::super::process_arguments::Listing as ArgumentListing;
 use super::*;
 use w11term::ssh::health::ProcessDetails;
 
@@ -25,6 +26,7 @@ pub(in crate::app::health) struct Inspection {
     target: ProcessTarget,
     pub(super) from_overview: bool,
     children: children::List,
+    arguments: ArgumentListing,
     state: State,
 }
 
@@ -226,9 +228,12 @@ impl Inspection {
         body.extend(ready_fields(
             details,
             &self.visit,
+            &self.arguments,
             parent,
-            app.can_reveal_health_path(self.source()),
-            ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
+            (
+                app.can_reveal_health_path(self.source()),
+                ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
+            ),
             app,
             ctx,
         ));
@@ -239,9 +244,9 @@ impl Inspection {
 pub(in crate::app::health) fn ready_fields(
     details: &ProcessDetails,
     owner: &Arc<()>,
+    arguments: &ArgumentListing,
     parent: Option<KeyedView>,
-    can_browse: bool,
-    browse: windows_reactor::Callback<()>,
+    (can_browse, browse): (bool, windows_reactor::Callback<()>),
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
@@ -282,7 +287,7 @@ pub(in crate::app::health) fn ready_fields(
         ));
     }
     body.extend(super::super::process_arguments::rows(
-        details, owner, app, ctx,
+        details, owner, arguments, app, ctx,
     ));
     body
 }
@@ -372,17 +377,22 @@ impl Panel {
     }
 
     pub(in crate::app::health) fn process_directory(&self, visit: &Arc<()>) -> Option<&str> {
-        self.process_details(visit)?.files_directory()
-    }
-
-    pub(in crate::app::health) fn process_details(
-        &self,
-        visit: &Arc<()>,
-    ) -> Option<&ProcessDetails> {
         let State::Ready(details) = &self.active_details(visit)?.state else {
             return None;
         };
-        Some(details)
+        details.files_directory()
+    }
+
+    pub(in crate::app::health) fn process_arguments(
+        &mut self,
+        visit: &Arc<()>,
+    ) -> Option<(&ProcessDetails, &mut ArgumentListing)> {
+        self.active_details(visit)?;
+        let current = self.processes.as_mut()?.inspection.as_mut()?;
+        let State::Ready(details) = &current.state else {
+            return None;
+        };
+        Some((details, &mut current.arguments))
     }
 
     fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {
@@ -653,6 +663,7 @@ impl TerminalApp {
             target: process,
             from_overview,
             children: children::List::default(),
+            arguments: ArgumentListing::default(),
             state,
         });
     }
@@ -677,6 +688,7 @@ mod tests {
             },
             from_overview,
             children: children::List::default(),
+            arguments: ArgumentListing::default(),
             state: State::Loading { _cancel: cancel },
         }
     }

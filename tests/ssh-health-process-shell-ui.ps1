@@ -46,6 +46,7 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     }
     $null = Assert-ProcessToolRow
     Test-ArgumentCopy 2 'Copy value' 'two words'
+    $null = Wait-Until "argument copy feedback for $Executable" { Find-Element 'Copied argument 2' }
     [IO.File]::WriteAllText($target, $Executable)
     Click $executableAction
     $name = $Executable.Split('/')[-1]
@@ -76,7 +77,8 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     Send-Remote $child.id $Marker
     $null = Wait-Until "same inspector on the new shell for $Executable" {
         (Find-Element $Executable) -and (Find-Element $Back $button) -and
-            (Find-Element $shellAction $button).Current.IsEnabled -and !(Find-Element 'Close files' $button)
+            (Find-Element $shellAction $button).Current.IsEnabled -and !(Find-Element 'Close files' $button) -and
+            !(Find-Element 'Copied argument 2')
     }
     $null = Control @('close-pane','--pane',"$($child.id)")
     Wait-Focus $original.id

@@ -23,18 +23,21 @@ pub enum Format {
     Shell,
 }
 
+// The snapshot owns the search and page. Only clipboard feedback is
+// specific to a visit, since another copy may have happened in between.
+#[derive(Default)]
 pub(super) struct Listing {
-    owner: std::sync::Weak<()>,
     filter: filter::Filter,
     page: usize,
-    status: Option<String>,
+    status: Option<(std::sync::Weak<()>, String)>,
 }
 
-impl Panel {
-    fn argument_listing(&self, owner: &Arc<()>) -> Option<&Listing> {
-        self.arguments
+impl Listing {
+    fn status(&self, owner: &Arc<()>) -> Option<&str> {
+        self.status
             .as_ref()
-            .filter(|listing| listing.owner.ptr_eq(&Arc::downgrade(owner)))
+            .filter(|(visit, _)| visit.ptr_eq(&Arc::downgrade(owner)))
+            .map(|(_, message)| message.as_str())
     }
 }
 
@@ -68,36 +71,41 @@ impl TerminalApp {
         if self.inspected_process(owner).is_none() || self.health.trace_draft.is_some() {
             return;
         }
-        let panel = &self.health;
-        let snapshot = match &panel.inventory {
-            Some(browser) => browser.main_process_details(owner),
-            None => panel.process_details(owner),
+        let panel = &mut self.health;
+        let snapshot = match &mut panel.inventory {
+            Some(browser) => browser.main_process_arguments(owner),
+            None => panel.process_arguments(owner),
         };
-        let Some(details) = snapshot else { return };
+        let Some((details, listing)) = snapshot else {
+            return;
+        };
         let Some(args) = details.arguments.as_deref() else {
             return;
         };
-        let listing = panel.argument_listing(owner);
-        let mut filter = listing.map(|view| view.filter.clone()).unwrap_or_default();
-        let mut page = listing.map_or(0, |view| view.page);
-        let status = match edit {
+        let Listing {
+            filter,
+            page,
+            status,
+        } = listing;
+        match edit {
             Edit::Filter(query) if has_filter(details) && query != filter.text => {
-                filter = filter::Filter::new(query, args);
-                page = 0;
-                None
+                *filter = filter::Filter::new(query, args);
+                *page = 0;
+                *status = None;
             }
             Edit::Page(next) if next < filter.count(args.len()).div_ceil(PAGE) => {
-                page = next;
-                None
+                *page = next;
+                *status = None;
             }
-            Edit::Open(index, action) if filter.page_for(index, args.len()) == Some(page) => {
-                let Some(source) = panel
-                    .process_inspection_source()
-                    .filter(|source| self.can_reveal_health_path(*source))
+            Edit::Open(index, action) if filter.page_for(index, args.len()) == Some(*page) => {
+                let Some(target) = path::destination(&args[index], details.files_directory())
                 else {
                     return;
                 };
-                let Some(target) = path::destination(&args[index], details.files_directory())
+                let Some(source) = self
+                    .health
+                    .process_inspection_source()
+                    .filter(|source| self.can_reveal_health_path(*source))
                 else {
                     return;
                 };
@@ -110,44 +118,37 @@ impl TerminalApp {
                         ctx,
                     );
                 }
-                return;
             }
-            Edit::Copy(index, format) if filter.page_for(index, args.len()) == Some(page) => {
+            Edit::Copy(index, format) if filter.page_for(index, args.len()) == Some(*page) => {
                 let Some(value) = copy_value(&args[index], format) else {
                     return;
                 };
-                Some(match w11term::clipboard::write(&value) {
+                let message = match w11term::clipboard::write(&value) {
                     Ok(()) => match format {
                         Format::Plain => format!("Copied argument {index}"),
                         Format::Shell => format!("Copied argument {index} for a POSIX shell"),
                     },
                     Err(error) => format!("Could not copy argument · {error}"),
-                })
+                };
+                *status = Some((Arc::downgrade(owner), message));
             }
-            _ => return,
-        };
-        self.health.arguments = Some(Listing {
-            owner: Arc::downgrade(owner),
-            filter,
-            page,
-            status,
-        });
+            _ => {}
+        }
     }
 }
 
 pub(super) fn rows(
     details: &ProcessDetails,
     owner: &Arc<()>,
+    listing: &Listing,
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
     let args = details.arguments.as_deref().unwrap_or_default();
     let total = args.len();
-    let listing = app.health.argument_listing(owner);
-    let empty = filter::Filter::default();
-    let filter = listing.map_or(&empty, |l| &l.filter);
+    let filter = &listing.filter;
     let count = filter.count(total);
-    let page = listing.map_or(0, |view| view.page);
+    let page = listing.page;
     let first = page * PAGE;
     let end = (first + PAGE).min(count);
     let title = if count < total {
@@ -210,7 +211,7 @@ pub(super) fn rows(
                 )),
         ));
     }
-    if let Some(text) = listing.and_then(|state| state.status.as_deref()) {
+    if let Some(text) = listing.status(owner) {
         body.push(KeyedView::new("argv-status", caption(text)));
     }
     for offset in first..end {
@@ -402,22 +403,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_current_snapshot_owns_the_page_and_copy_status() {
+    fn only_the_current_visit_shows_copy_feedback() {
         let owner = Arc::new(());
-        let panel = Panel {
-            arguments: Some(Listing {
-                owner: Arc::downgrade(&owner),
-                filter: filter::Filter::default(),
-                page: 1,
-                status: Some("Copied".into()),
-            }),
+        let listing = Listing {
+            status: Some((Arc::downgrade(&owner), "Copied".into())),
             ..Default::default()
         };
+        assert_eq!(listing.status(&owner), Some("Copied"));
+        assert_eq!(listing.status(&Arc::new(())), None);
+    }
+
+    #[test]
+    fn pages_exclude_arguments_outside_the_capture() {
         let filter = filter::Filter::default();
         assert_eq!(filter.page_for(PAGE, PAGE + 1), Some(1));
         assert_eq!(filter.page_for(PAGE + 1, PAGE + 1), None);
         assert_eq!(filter.page_for(0, 0), None);
-        assert_eq!(panel.argument_listing(&owner).unwrap().page, 1);
-        assert!(panel.argument_listing(&Arc::new(())).is_none());
     }
 }

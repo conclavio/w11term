@@ -3034,7 +3034,7 @@ impl server::Handler for Peer {
                 "",
             ];
             let mut data = fields.join("\0").into_bytes();
-            if mode == "many-arguments" {
+            if matches!(mode.as_str(), "many-arguments" | "parents") {
                 data.extend_from_slice(
                     b"four\0five\0six\0seven\0it's $literal\0line\nbreak\0\xff\0--config=/usr/bin/worker\0--log=/var/log/my worker.log\0",
                 );

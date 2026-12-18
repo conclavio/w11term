@@ -262,6 +262,8 @@ Choose a process’s name to see its parent PID, real UID, executable, working d
 
 When there are more than eight arguments, **Filter command arguments** searches every captured page. Type `cfg` to match `--config`, `^--config !old` to exclude an old option, or `#11` to see argument 11. Filtering preserves the original order and indices. Clear the field to return to the first page. Searches use the current snapshot and stay local.
 
+Each snapshot remembers its own search and page. You can filter a worker’s arguments, browse its parent’s second page, then use **Back** and **Forward** to return to either view. Switching shells on the same SSH connection also keeps your place. Refreshing the details or starting a new inspection clears the search and returns to page one.
+
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
 
 For a path such as `/srv/app/worker.py` or `--config=./settings.json`, choose **… → Show path in SSH Files**. Files lists the containing directory and selects the name when present. A trailing slash opens the directory itself. Use **Back** to return to the same process and argument page. Health scrolls the argument into view. It also brings the original control back into view when you opened the executable or working directory from a process or service.

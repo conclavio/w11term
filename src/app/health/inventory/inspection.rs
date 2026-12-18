@@ -1,3 +1,4 @@
+use super::super::process_arguments::Listing as ArgumentListing;
 use super::*;
 use chrono::{DateTime, Local, Utc};
 
@@ -34,6 +35,7 @@ enum Section {
 
 struct MainProcess {
     visit: Arc<()>,
+    arguments: ArgumentListing,
     target: ServiceMainProcess,
     requested: bool,
     result: Option<Result<Box<ProcessDetails>, String>>,
@@ -120,6 +122,7 @@ impl Inspection {
                 // A queued action from an older command line cannot target
                 // the new snapshot, even if the service kept the same PID.
                 process.visit = Arc::new(());
+                process.arguments = ArgumentListing::default();
                 process.requested = true;
                 process.result = None;
             }
@@ -294,6 +297,7 @@ impl Inspection {
         if self.service_main_process().as_ref() == Some(&target) {
             self.view = Section::Process(MainProcess {
                 visit: Arc::new(()),
+                arguments: ArgumentListing::default(),
                 target,
                 requested: true,
                 result: None,
@@ -613,6 +617,22 @@ impl Inspection {
             return None;
         }
         process.result.as_ref()?.as_deref().ok()
+    }
+
+    pub(super) fn main_process_arguments(
+        &mut self,
+        visit: &Arc<()>,
+    ) -> Option<(&ProcessDetails, &mut ArgumentListing)> {
+        let Section::Process(process) = &mut self.view else {
+            return None;
+        };
+        if !Arc::ptr_eq(&process.visit, visit) {
+            return None;
+        }
+        Some((
+            process.result.as_ref()?.as_deref().ok()?,
+            &mut process.arguments,
+        ))
     }
 
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
@@ -1128,11 +1148,14 @@ impl MainProcess {
                 fields.extend(super::super::process_list::details::ready_fields(
                     details,
                     &self.visit,
+                    &self.arguments,
                     None,
-                    files_allowed,
-                    ctx.callback(move |_| {
-                        message(Action::BrowseMainProcessDirectory(visit.clone()))
-                    }),
+                    (
+                        files_allowed,
+                        ctx.callback(move |_| {
+                            message(Action::BrowseMainProcessDirectory(visit.clone()))
+                        }),
+                    ),
                     app,
                     ctx,
                 ));

@@ -311,7 +311,6 @@ pub(super) struct Panel {
     processes: Option<process_list::Browser>,
     process_preferences: process_list::Preferences,
     executable: Option<process_executable::Check>,
-    arguments: Option<process_arguments::Listing>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
     inventory_control: inventory_control::Operations,

@@ -103,7 +103,9 @@ Run this optional check from unelevated Windows PowerShell on an unlocked deskto
 .\scripts\test-ssh-health-live.ps1 -BinaryDirectory target\release -Server linux.example.com -User tester -Identity "$HOME\.ssh\id_ed25519"
 ```
 
-Add `-InspectOnly` to test command arguments and **Back** with a temporary Python worker. The test checks argument boundaries, filters across pages, selects `/etc/services` in Files and returns to the same filter. It also opens the worker’s working directory. Use a host where both locations are visible over SFTP.
+Add `-InspectOnly` to test command arguments and **Back** with a temporary Python worker. The test checks argument boundaries, filters across pages, previews `/etc/services` as a file and a log, and returns to the same filter. It switches between two shells on the same SSH connection, opens the worker’s working directory and returns to the filtered process list. Use a host where both locations are visible over SFTP and the SSH server permits multiple session channels.
+
+Use `-RankingOnly` separately to follow a process from **Top CPU processes** into its working directory, then go back twice and check that the original row is visible. The temporary worker uses about 20% of one core for up to 45 seconds. Choose a host where that puts it among the ten busiest processes.
 
 Add `-FilesOnly` to run just the read-only Files navigation test. It uses one login, needs SFTP access to `/usr` and `/usr/bin/true`, and checks the directory selected by Up and the filters and selections restored by mouse Back and Forward. It starts no remote worker.
 
