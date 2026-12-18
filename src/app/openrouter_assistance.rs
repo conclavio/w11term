@@ -1112,13 +1112,42 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn existing_process_review(
+        &self,
+        key: &Arc<health::ReviewedProcesses>,
+    ) -> Option<(TabId, u64)> {
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            (page.task == Some(Task::ProcessPage)
+                && page
+                    .process_key
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, key)))
+            .then_some((tab.id, page.sequence))
+        })
+    }
+
     pub(super) fn review_process_page(
         &mut self,
         text: String,
         local_key: Arc<health::ReviewedProcesses>,
+        target: Option<(TabId, u64)>,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.can_start_analysis() {
+        if !self.can_start_analysis()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+            || self.existing_process_review(&local_key) != target
+        {
+            return;
+        }
+        if let Some((tab, _)) = target {
+            self.tabs.select(tab);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        } else {
             self.show_openrouter(
                 Task::ProcessPage,
                 Evidence::ProcessPage {

@@ -1391,7 +1391,7 @@ impl TerminalApp {
             {
                 self.open_process_service_journal(&visit, pid, started);
             }
-            Action::Processes(process_list::Action::ReviewPage(visit, revision, page))
+            Action::Processes(process_list::Action::ReviewPage(visit, revision, page, target))
                 if self.health.open && self.health.inventory.is_none() =>
             {
                 if self.health.sampling.paused()
@@ -1404,7 +1404,7 @@ impl TerminalApp {
                     && let Some((text, key)) = browser.review_page(&revision, page)
                 {
                     let origin = browser.link_review(source, key);
-                    self.review_process_page(text, origin, ctx);
+                    self.review_process_page(text, origin, target, ctx);
                 }
             }
             Action::Processes(process_list::Action::Details(action))
@@ -1900,13 +1900,7 @@ impl TerminalApp {
             body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
-            body.extend(processes.view(
-                health.connection.is_some(),
-                health.sampling.paused(),
-                self.flame_graph.pending.is_none(),
-                health.pending.is_none() && self.can_start_analysis(),
-                ctx,
-            ));
+            body.extend(processes.view(self, ctx));
         } else if let Some(device_mounts) = &health.device_mounts {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(

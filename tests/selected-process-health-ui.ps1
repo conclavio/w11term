@@ -325,10 +325,25 @@ try {
             !(Find-Element 'Paused on 1 matching process')
     }
     if ((Get-ProcessProbeCount) -ne $beforeReview) { throw 'Reviewing a pause issued another process probe' }
+    Click 'Return to process review'
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Edited process measurements') {
+        throw 'Returning to the review replaced the edited draft'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'the same paused result still links to its review' {
+        (Find-Element 'Return to process review' $button) -and (Find-Element 'Inspect PID 222' $button)
+    }
     Click 'Resume SSH Health sampling'
     $null = Wait-Until 'resuming after review accepts the newer reading' {
         (Get-ProcessProbeCount) -gt $beforeReview -and (Find-Element '0 of 3 processes')
     }
+    if (Find-Element 'Return to process review' $button) { throw 'The live list retained an old review control' }
+    Set-ProcessQuery 'pid:42'
+    $null = Wait-Until 'another process is visible' { Find-Element 'Inspect PID 42' $button }
+    Click 'Pause SSH Health sampling'
+    $null = Wait-Until 'a different paused page offers its own new review' { Find-Element $review $button }
+    if (Find-Element 'Return to process review' $button) { throw 'Another reading inherited the edited draft' }
 } finally {
     Close-FixtureApp $app
 }

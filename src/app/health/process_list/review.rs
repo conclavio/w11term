@@ -60,24 +60,45 @@ impl Browser {
         self.review = Default::default();
     }
 
-    pub(super) fn review_button(&self, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn review_button(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = self.visit.clone();
         let revision = self.revision.clone();
         let page = self.page;
-        title_tools::button("Review process page with OpenRouter…")
+        let target = self
+            .review
+            .upgrade()
+            .filter(|review| Some(review.source) == app.health.connection)
+            .and_then(|review| app.existing_process_review(&review));
+        let (label, glyph, tip) = if target.is_some() {
+            (
+                "Return to process review",
+                "\u{e8a7}",
+                "Return to the edited draft or conversation for this page",
+            )
+        } else {
+            (
+                "Review process page with OpenRouter…",
+                "\u{e8f2}",
+                "Review this page with OpenRouter · Process names and IDs stay local",
+            )
+        };
+        title_tools::button(label)
             .grid_column(1)
             .width(32.0)
             .height(28.0)
-            .is_enabled(enabled)
+            .is_enabled(app.health.pending.is_none() && app.can_start_analysis())
             .on_click(ctx.callback(move |_| {
-                message(Action::ReviewPage(visit.clone(), revision.clone(), page))
+                message(Action::ReviewPage(
+                    visit.clone(),
+                    revision.clone(),
+                    page,
+                    target,
+                ))
             }))
             .content(
                 FontIcon::new()
-                    .glyph("\u{e8f2}")
-                    .tooltip_with(title_tools::below(
-                        "Review this page with OpenRouter · Process names and IDs stay local",
-                    )),
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(tip)),
             )
     }
 

@@ -187,6 +187,11 @@ function Test-LiveMemory {
             (Find-Element "Inspect PID $worker" $button)
     }
     Wait-ProcessLabel 'the reviewed rates on return' "^Storage I/O for PID $worker .*Read 0 B/s .*Write 0 B/s$"
+    Invoke-HealthButton 'Return to process review'
+    $null = Wait-Until 'the exact original draft on the return trip' {
+        $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $draft
+    }
     Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events and review navigation on a live Linux PID.'
 }
 

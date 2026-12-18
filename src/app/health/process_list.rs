@@ -53,7 +53,7 @@ pub enum Action {
     QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
-    ReviewPage(Arc<()>, Arc<()>, usize),
+    ReviewPage(Arc<()>, Arc<()>, usize, Option<(TabId, u64)>),
     Order(Arc<()>, Order),
     MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
     Page(Arc<()>, usize),
@@ -797,18 +797,13 @@ impl Browser {
         }
     }
 
-    pub(super) fn view(
-        &self,
-        eligible: bool,
-        paused: bool,
-        can_profile: bool,
-        can_review: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> Vec<KeyedView> {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let mut body = Vec::new();
-        if !eligible {
+        if app.health.connection.is_none() {
             return body;
         }
+        let paused = app.health.sampling.paused();
+        let can_profile = app.flame_graph.pending.is_none();
         let filter = self.visit.clone();
         let order = self.visit.clone();
         let tree_visit = self.visit.clone();
@@ -872,10 +867,7 @@ impl Browser {
             } else {
                 status
             };
-            body.push(KeyedView::new(
-                "state",
-                self.count_row(status, paused, false, ctx),
-            ));
+            body.push(KeyedView::new("state", self.count_row(status, app, ctx)));
             return body;
         }
         let visible = self.visible_count();
@@ -895,10 +887,7 @@ impl Browser {
         } else {
             format!("{visible} of {} processes", self.rows.len())
         };
-        body.push(KeyedView::new(
-            "count",
-            self.count_row(&count, paused, can_review, ctx),
-        ));
+        body.push(KeyedView::new("count", self.count_row(&count, app, ctx)));
         if let Some(note) = &self.copy_note {
             body.push(KeyedView::new("copy-note", caption(note)));
         }

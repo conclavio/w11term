@@ -116,14 +116,14 @@ impl Browser {
     pub(super) fn count_row(
         &self,
         count: &str,
-        paused: bool,
-        can_review: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let visit = self.visit.clone();
         let revision = self.revision.clone();
+        let paused = app.health.sampling.paused();
         let action = if paused && self.visible_count() > 0 && self.status.is_none() {
-            Some(self.review_button(can_review, ctx))
+            Some(self.review_button(app, ctx))
         } else if !paused && self.can_watch() {
             Some(self.watch_button(ctx))
         } else {
