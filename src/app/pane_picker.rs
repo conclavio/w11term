@@ -42,6 +42,7 @@ pub enum CommandAction {
     ViewAlertCommand,
     FolderShell(directory_split::Destination),
     FollowLog,
+    ResumeFile,
     EditProfile,
     MatchingProfiles,
     Browse,
@@ -484,6 +485,10 @@ impl Mode {
             CommandAction::FollowLog => matches!(
                 self,
                 Self::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs))
+            ),
+            CommandAction::ResumeFile => matches!(
+                self,
+                Self::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles))
             ),
             CommandAction::MatchingProfiles => self == Self::Commands(Search::RecentAddresses),
             CommandAction::Browse => matches!(
@@ -2506,7 +2511,9 @@ impl TerminalApp {
                         }
                         valid
                     }
-                    CommandAction::Browse | CommandAction::FollowLog => {
+                    CommandAction::Browse
+                    | CommandAction::FollowLog
+                    | CommandAction::ResumeFile => {
                         return self.run_palette_command(id, action, ctx);
                     }
                     _ => return,

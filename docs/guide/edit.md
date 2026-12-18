@@ -29,6 +29,8 @@ On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** i
 
 You can also choose **Pin source location** next to **Copy location** in a text preview. For example, enter `:42:8` in **Find in preview** and click the pin. If the file already has a pin elsewhere, review the old and new positions and choose **Move pin** to confirm. Selecting another match or closing the preview leaves the old pin in place.
 
+When you keep reading after pinning a location, **Find recent SFTP file** offers two ways back to that file. **Enter** opens the saved pin. **Shift+Enter** or **Resume** opens your last position in this pane without moving the pin. Resume appears only when the positions differ. Reconnecting clears the pane’s reading history.
+
 Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line and column in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
 
 Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.

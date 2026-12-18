@@ -53,6 +53,16 @@ pub enum FolderSource {
 }
 
 impl FolderSource {
+    fn resume_position(&self, recent: Option<PreviewKind>) -> Option<SourcePosition> {
+        let Self::PinnedFile(_, SftpFilePin::Text { line, column }) = self else {
+            return None;
+        };
+        let Some(PreviewKind::Text(Some(last))) = recent else {
+            return None;
+        };
+        (Some(last.line) != *line || last.column != *column).then_some(last)
+    }
+
     pub(in crate::app) fn scope(&self) -> Scope {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
@@ -199,6 +209,19 @@ impl Folders {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn sftp_resume_position(
+        &self,
+        origin: clipboard_paste::Origin,
+        source: &FolderSource,
+        path: &str,
+    ) -> Option<SourcePosition> {
+        let (tab, current) = self.sftp_folder_context()?;
+        if current != origin || tab.files.generation != origin.connection {
+            return None;
+        }
+        source.resume_position(tab.files.history.recent_preview(path))
+    }
+
     pub(super) fn sftp_folder_context(&self) -> Option<(&LiveTab, clipboard_paste::Origin)> {
         let active = self.tabs.active_id()?;
         let Page::Terminal(tab) = &self.tabs.get(active)?.page else {
@@ -503,6 +526,37 @@ mod tests {
         );
         assert_eq!(list.search_rows(origin, "img").len(), 1);
         assert_eq!(FolderSource::RecentFile(None).pin_action(), None);
+    }
+
+    #[test]
+    fn only_a_distinct_text_position_can_resume_beside_a_pin() {
+        let pin = FolderSource::PinnedFile(
+            "test".into(),
+            SftpFilePin::Text {
+                line: NonZeroUsize::new(8),
+                column: NonZeroUsize::new(2),
+            },
+        );
+        let same = document_position("8:2").unwrap();
+        assert_eq!(pin.resume_position(Some(PreviewKind::Text(same))), None);
+        for last in [
+            None,
+            Some(PreviewKind::Image),
+            Some(PreviewKind::Text(None)),
+        ] {
+            assert_eq!(pin.resume_position(last), None);
+        }
+        for location in ["8:4", "9", "8"] {
+            let last = document_position(location).unwrap();
+            assert_eq!(pin.resume_position(Some(PreviewKind::Text(last))), last);
+        }
+        for source in [
+            FolderSource::RecentFile(Some("test".into())),
+            FolderSource::PinnedFile("test".into(), SftpFilePin::Image {}),
+            FolderSource::PinnedFile("test".into(), SftpFilePin::Log {}),
+        ] {
+            assert_eq!(source.resume_position(Some(PreviewKind::Text(same))), None);
+        }
     }
 
     #[test]

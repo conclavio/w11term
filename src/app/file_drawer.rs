@@ -577,6 +577,7 @@ enum DocumentRequest {
 #[derive(Clone, Copy)]
 pub enum PickerOpen {
     Preview(LogStart),
+    Resume(SourcePosition),
     Reveal,
 }
 
@@ -584,6 +585,7 @@ impl PickerOpen {
     fn request(self, kind: impl FnOnce(LogStart) -> PreviewKind) -> Option<DocumentRequest> {
         match self {
             Self::Preview(start) => Some(DocumentRequest::Preview(kind(start))),
+            Self::Resume(last) => Some(DocumentRequest::Preview(PreviewKind::Text(Some(last)))),
             Self::Reveal => None,
         }
     }
@@ -4657,6 +4659,14 @@ impl TerminalApp {
                                 pins.get(&path) == Some(&expected),
                                 "The pinned location changed. Reopen the file picker."
                             );
+                            if let PickerOpen::Resume(last) = opening {
+                                ensure!(
+                                    matches!(expected, w11term::profiles::SftpFilePin::Text { .. })
+                                        && files.history.recent_preview(&path)
+                                            == Some(PreviewKind::Text(Some(last))),
+                                    "The recent position changed. Reopen the file picker."
+                                );
+                            }
                             let request = opening.request(|start| match expected {
                                 w11term::profiles::SftpFilePin::Log {} => PreviewKind::Log(start),
                                 w11term::profiles::SftpFilePin::Image {} => PreviewKind::Image,

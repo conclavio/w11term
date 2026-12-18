@@ -8947,6 +8947,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerFollowLog => {
                     self.accept_picker(pane_picker::CommandAction::FollowLog, context)
                 }
+                Shortcut::PickerResumeFile => {
+                    self.accept_picker(pane_picker::CommandAction::ResumeFile, context)
+                }
                 Shortcut::PickerEditProfile => {
                     self.accept_picker(pane_picker::CommandAction::EditProfile, context)
                 }

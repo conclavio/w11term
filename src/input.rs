@@ -446,6 +446,7 @@ pub enum Shortcut {
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
+    PickerResumeFile,
     PickerFolderShell(Option<Axis>),
     PickerReopenSeparately,
     PickerForgetClosedItem,
@@ -2365,6 +2366,9 @@ impl State {
                     }
                     (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
                         Shortcut::PickerFollowLog
+                    }
+                    (PickerStage::RecentSftpFiles, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerResumeFile
                     }
                     (
                         PickerStage::Palette
@@ -4325,7 +4329,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_enter_starts_follow_once_only_in_the_recent_log_picker() {
+    fn shift_enter_follows_logs_or_resumes_files_once_in_the_matching_picker() {
         assert_picker_modified_enter(
             PickerStage::RecentSftpLogs,
             VK_SHIFT.0,
@@ -4334,7 +4338,7 @@ mod tests {
         assert_picker_modified_enter(
             PickerStage::RecentSftpFiles,
             VK_SHIFT.0,
-            Shortcut::PickerAccept,
+            Shortcut::PickerResumeFile,
         );
     }
 

@@ -2491,6 +2491,9 @@ impl TerminalApp {
             CommandId::OpenSftpFolder(origin, source, path)
                 if self.sftp_folder_origin(source.scope()) == Some(origin) =>
             {
+                let resume = (action == pane_picker::CommandAction::ResumeFile)
+                    .then(|| self.sftp_resume_position(origin, &source, &path))
+                    .flatten();
                 Message::Files(FileAction::OpenSftpFolder(
                     origin.pane,
                     origin.connection,
@@ -2501,7 +2504,10 @@ impl TerminalApp {
                         pane_picker::CommandAction::FollowLog => {
                             file_drawer::PickerOpen::Preview(file_drawer::LogStart::Follow)
                         }
-                        _ => file_drawer::PickerOpen::Preview(file_drawer::LogStart::Page(None)),
+                        _ => resume.map_or(
+                            file_drawer::PickerOpen::Preview(file_drawer::LogStart::Page(None)),
+                            file_drawer::PickerOpen::Resume,
+                        ),
                     },
                 ))
             }
@@ -2883,7 +2889,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "mnrs matches main.rs by letters in the filename.",
                 "^/srv/ limits the folder. .png$ matches a filename ending in .png.",
                 "!archive excludes a term. conf | cfg matches either term.",
-                "Enter reads the file. F4 shows it in Files. Ctrl+Enter toggles a pin on a saved profile.",
+                "Enter opens the pin. Shift+Enter resumes the last position. F4 shows the file. Ctrl+Enter toggles a pin.",
             ],
         ),
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
@@ -4118,7 +4124,7 @@ pub(super) fn view(
         })
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)
-        && let CommandId::OpenSftpFolder(_, source, _) = &row.id
+        && let CommandId::OpenSftpFolder(origin, source, path) = &row.id
     {
         let pin = source.pin_action().map_or_else(View::empty, |label| {
             let callback = picker.sftp_pin_callback(ctx, row.id.clone());
@@ -4183,7 +4189,7 @@ pub(super) fn view(
                 }))
                 .content(FontIcon::new().glyph("\u{e8b7}"))
                 .tooltip_with(title_tools::below("Show in Files (F4)"));
-            let follow = if source.scope() == SftpFolderScope::RecentLogs {
+            let alternate = if source.scope() == SftpFolderScope::RecentLogs {
                 let id = row.id.clone();
                 Button::new()
                     .automation_name("Open and follow log")
@@ -4191,13 +4197,22 @@ pub(super) fn view(
                         Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FollowLog)
                     }))
                     .content("Follow  Shift+Enter")
+            } else if let Some(last) = app.sftp_resume_position(*origin, source, path) {
+                let id = row.id.clone();
+                Button::new()
+                    .automation_name("Resume last position")
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::ResumeFile)
+                    }))
+                    .content(format!("Resume {last}"))
+                    .tooltip_with(title_tools::below("Resume last position (Shift+Enter)"))
             } else {
                 View::empty()
             };
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children((reveal, follow, pin))
+                .children((reveal, alternate, pin))
         } else {
             pin
         }

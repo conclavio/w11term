@@ -104,6 +104,7 @@ try {
     Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
     $pinned = Wait-PickerEditor 'Search recent SFTP files' 'new pane with no history'
     $null = Wait-Until 'the same SSH profile offers its pin' { Find-Element 'Unpin file' $button }
+    if (Find-Element 'Resume last position' $button) { throw 'Leaked a position from the first connection' }
     Assert-SftpPickerCopy $pinned '/shell directory/src/test file.txt'
     Press-Key 13
     $null = Wait-Until 'open new bytes on the second connection at the saved line and column' {
@@ -137,12 +138,37 @@ try {
     $null = Wait-Until 'save the replacement directly from preview' { Find-Element 'Pinned 2:1 to profile' }
     $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.sftp_file_pins[0].files.'/shell directory/src/test file.txt'
     if ($saved.line -ne 2 -or $saved.column -ne 1) { throw 'Incorrect pinned coordinates after replacement' }
+    $query.SetValue(':2:3')
+    $null = Wait-Until 'continue reading at a different column' {
+        Find-Element ('Source line 2 ' + [char]0xb7 + ' Column 3')
+    }
     Click 'Close preview'
     $null = Wait-Until 'return to second listing' { Find-Element 'test file.txt' $button }
     Click 'Close files'
     $null = Wait-Until 'return to second terminal' { !(Find-Element 'Close files' $button) }
+    [IO.File]::WriteAllText($fixture, "one`ntwo refreshed`nthree`n")
+    foreach ($resume in @($true, $false)) {
+        Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+        $null = Wait-PickerEditor 'Search recent SFTP files' 'choose the pin or the last read position'
+        if ($resume) {
+            Click 'Resume last position'
+            $column = 3
+        } else {
+            Press-Key 13
+            $column = 1
+        }
+        $null = Wait-Until "read fresh bytes at column $column" {
+            (Find-Element ('Source line 2 ' + [char]0xb7 + " Column $column")) -and
+                (Find-Element 'two refreshed').Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+        Click 'Close preview'
+        $null = Wait-Until 'back to the containing directory' { Find-Element 'test file.txt' $button }
+        Click 'Close files'
+        $null = Wait-Until 'back to the terminal from source' { !(Find-Element 'Close files' $button) }
+    }
     Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
     $null = Wait-PickerEditor 'Search recent SFTP files' 'unpin file'
+    if (Find-Element 'Resume last position' $button) { throw 'Duplicate jump to the same position' }
     Click 'Unpin file'
     $null = Wait-Until 'unpin keeps the same recent file without reopening it' {
         (Find-Element 'Pin file to profile' $button) -and

@@ -10474,7 +10474,7 @@ async fn native_sftp_recent_file_reads_current_bytes_at_the_last_selected_line()
     assert_eq!(
         wire.matches("OPEN /shell directory/src/test file.txt")
             .count(),
-        3
+        5
     );
     assert!(!wire.contains("WRITE"));
     assert_eq!(channels.load(Ordering::Relaxed), 4);

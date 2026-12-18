@@ -383,6 +383,8 @@ function Test-LiveSourcePosition {
     }
     Invoke-HealthButton 'Pin source location'
     $null = Wait-Until 'pin the visible source position to the temporary profile' { Find-Element 'Pinned 11:2 to profile' }
+    (Find-Element 'Find in preview' $edit).GetCurrentPattern($value).SetValue(':3:4')
+    $null = Wait-Until 'move past the saved position' { Find-Element ('Source line 3 ' + [char]0xb7 + ' Column 4') }
     Invoke-HealthButton 'Close preview'
     $null = Wait-Until 'close the source preview' { !(Find-Element 'Close preview' $button) }
     Invoke-HealthButton 'Close files'
@@ -390,6 +392,16 @@ function Test-LiveSourcePosition {
     Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
     $null = Wait-PickerEditor 'Search recent SFTP files' 'check source location in the temporary profile'
     $null = Wait-Until 'pin recorded' { Find-Element 'Unpin file' $button }
+    Invoke-HealthButton 'Resume last position'
+    $null = Wait-Until 'resume reading independently of the pin' {
+        Find-Element ('Source line 3 ' + [char]0xb7 + ' Column 4')
+    } 25
+    Invoke-HealthButton 'Close preview'
+    $null = Wait-Until 'close resumed source' { !(Find-Element 'Close preview' $button) }
+    Invoke-HealthButton 'Close files'
+    $null = Wait-Until 'close resumed listing' { !(Find-Element 'Close files' $button) }
+    Write-Output 'Verified resuming a different source position without moving the pin.'
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
     $null = Wait-PickerEditor 'Search recent SFTP files' 'open the pinned result'
     Press-Key 13
     $null = Wait-Until 'restore pinned line and column over SFTP' {
