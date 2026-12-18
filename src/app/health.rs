@@ -1388,6 +1388,21 @@ impl TerminalApp {
             {
                 self.open_process_service_journal(&visit, pid, started);
             }
+            Action::Processes(process_list::Action::ReviewPage(visit, revision, page))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                if self.health.sampling.paused()
+                    && self.health.pending.is_none()
+                    && let Some(source) = self.health.connection
+                    && let Some(session) = self.triage_session()
+                    && session.pane_id == source.pane
+                    && session.health_connection_generation() == Some(source.generation)
+                    && let Some(browser) = self.health.process_browser(&visit)
+                    && let Some((text, key)) = browser.review_page(&revision, page)
+                {
+                    self.review_process_page(text, key, ctx);
+                }
+            }
             Action::Processes(process_list::Action::Details(action))
                 if self.health.open && self.health.inventory.is_none() =>
             {
@@ -1885,6 +1900,7 @@ impl TerminalApp {
                 health.connection.is_some(),
                 health.sampling.paused(),
                 self.flame_graph.pending.is_none(),
+                health.pending.is_none() && self.can_start_analysis(),
                 ctx,
             ));
         } else if let Some(device_mounts) = &health.device_mounts {

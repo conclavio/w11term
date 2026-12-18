@@ -94,6 +94,7 @@ pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Citations,
+    ProcessKey,
     SyscallAliases,
     Input,
     Earlier,
@@ -341,6 +342,10 @@ enum Evidence {
     Watch(watch::Source, String),
     Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
+    ProcessPage {
+        text: String,
+        local_key: String,
+    },
     Text(String),
     Command {
         pane: (u64, u64),
@@ -397,6 +402,7 @@ impl Evidence {
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
+            | Self::ProcessPage { text, .. }
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
             | Self::TriageComparison(_, text)
@@ -609,6 +615,7 @@ pub(super) struct PageState {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
+    process_key: Option<String>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
@@ -1104,6 +1111,21 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn review_process_page(
+        &mut self,
+        text: String,
+        local_key: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.can_start_analysis() {
+            self.show_openrouter(
+                Task::ProcessPage,
+                Evidence::ProcessPage { text, local_key },
+                ctx,
+            );
+        }
+    }
+
     pub(super) fn review_detached_text(
         &mut self,
         task: Task,
@@ -1273,6 +1295,11 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
+            Evidence::ProcessPage { local_key, .. } => {
+                // Keep identities on the local page, outside the draft and saved chat.
+                page.process_key = Some(std::mem::take(local_key));
+                None
+            }
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
                 None
@@ -2991,6 +3018,7 @@ impl PageState {
             Task::ProcessMemory => "Review process memory",
             Task::ProcessMemoryComparison => "Compare process memory",
             Task::ProcessMemoryHistory => "Review process memory recording",
+            Task::ProcessPage => "Review process page",
             Task::ProcessStorage => "Review process storage I/O",
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
@@ -3904,6 +3932,28 @@ impl PageState {
             self.billing.fields(id, ctx, idle, &mut fields);
         }
         fields.push(line("purpose", task.purpose()));
+        if task == Task::ProcessPage
+            && let Some(key) = &self.process_key
+        {
+            fields.push(KeyedView::new(
+                "process-key",
+                self.expander(id, Section::ProcessKey, ctx)
+                    .automation_name("Local process key")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .slots([
+                        SlotView::new(
+                            ExpanderSlot::Header,
+                            TextBlock::new().text("Local process key · Original rows · Never sent"),
+                        ),
+                        SlotView::new(
+                            ExpanderSlot::Content,
+                            ScrollViewer::new()
+                                .max_height(200.0)
+                                .content(selectable_text(key, "")),
+                        ),
+                    ]),
+            ));
+        }
         self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);

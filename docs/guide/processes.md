@@ -18,6 +18,10 @@ Choose **Resume SSH Health sampling** to continue. The watch runs once. Editing 
 
 After a match, the [Attention inbox](alerts.md) gets one alert. Select it to return to the pane. The [event journal](../control/events.md) records the connection generation and match count. The filter, process names and PIDs stay out of the event.
 
+Pause sampling yourself or wait for a match, then choose **Review process page with OpenRouter…** beside the count. The editable preview covers the current page only (up to 20 rows). It shows the scan coverage, active measurements and units. A question mark marks an unavailable value. Parent rows in a filtered tree provide context.
+
+Open **Local process key** to look up the original PID and name for each row tag. The generated draft omits identities, host details and filter text. The key stays in the local analysis tab and its recent entries and is excluded from saved conversations. Check any edits before sending. Opening the preview makes no model request and gives the analysis no command access to the SSH session.
+
 You can check PowerShell or another SSH tab and return to the same paused rows. Leave **Processes** selected. The filter, sort order and pinned memory baseline come back with the sample. Health keeps results for up to three inactive SSH connections. Closing Health, disconnecting the last shell on that connection or leaving the list discards the result. A separate login to the same host starts fresh.
 
 Choose **Copy process table** beside the count to paste the filtered list into a spreadsheet or text editor. The tab-separated text includes every page in the current order and the local sample time with its UTC offset. In tree view, collapsed descendants stay out of the copy. A **Row** column distinguishes matching processes from parents shown for context.

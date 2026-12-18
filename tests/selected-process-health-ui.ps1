@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'process-table.tsv'
 
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -290,6 +291,27 @@ try {
     }
     $journal = Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')
     if (@($journal.journal.events).Count -ne 1) { throw 'Returning to or resuming a match repeated the alert' }
+
+    $review = 'Review process page with OpenRouter' + [char]0x2026
+    if (Find-Element $review $button) { throw 'A live list offered a moving review target' }
+    Click 'Pause SSH Health sampling'
+    Click $review
+    $draft = Wait-Until 'a paused process page in the editable analysis preview' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if (!$field) { return }
+        $text = $field.GetCurrentPattern($value).Current.Value
+        if ($text -and $text.Contains('[row:1] | Match | Zombie')) { $text }
+    }
+    if (!$draft.Contains('3 sampled') -or !$draft.Contains('1 matching') -or
+            $draft -match 'replacement|palette-ssh|pid:222|PID 222|state:Z|\[row:2\]') {
+        throw 'The process preview exposed local details or included unexpected rows'
+    }
+    Set-NativeExpansion 'Local process key' $true
+    $null = Wait-Until 'original PID and name are available only in the local key' {
+        Find-Element ('[row:1] PID 222' + $dot + 'replacement')
+    }
+    Set-Field 'OpenRouter request preview' 'Edited process measurements'
+    if (Find-Element 'Attach latest command output' $button) { throw 'Process review inherited a terminal' }
 } finally {
     Close-FixtureApp $app
 }

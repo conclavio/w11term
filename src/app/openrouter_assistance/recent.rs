@@ -104,6 +104,7 @@ pub(super) struct Analysis {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
+    process_key: Option<String>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
@@ -237,6 +238,7 @@ impl PageState {
         self.health_history = Default::default();
         self.interval_source = None;
         self.memory_source = None;
+        self.process_key = None;
         self.syscall_source = None;
         self.timing_source = None;
         self.compared_logs = None;
@@ -297,6 +299,7 @@ impl PageState {
                 health_history: self.health_history.clone(),
                 interval_source: self.interval_source.clone(),
                 memory_source: self.memory_source.clone(),
+                process_key: self.process_key.clone(),
                 syscall_source: self.syscall_source.clone(),
                 timing_source: self.timing_source.clone(),
                 compared_logs: self.compared_logs.clone(),
@@ -346,6 +349,7 @@ impl PageState {
         self.health_history = saved.health_history;
         self.interval_source = saved.interval_source;
         self.memory_source = saved.memory_source;
+        self.process_key = saved.process_key;
         self.syscall_source = saved.syscall_source;
         self.timing_source = saved.timing_source;
         self.compared_logs = saved.compared_logs;

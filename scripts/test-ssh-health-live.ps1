@@ -169,7 +169,18 @@ function Test-LiveMemory {
     if ($events.Count -ne 3 -or ($events | Where-Object {
         $_.kind -cne 'ssh-process-match' -or $_.data.count -ne 1 -or $_.data.connection -ne $generation
     })) { throw 'Expected one match event per armed watch on this login' }
-    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage and three one-shot match events on a live Linux PID.'
+    Invoke-HealthButton ('Review process page with OpenRouter' + [char]0x2026)
+    $draft = Wait-Until 'the held measurements to appear in a local preview' {
+        $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text -and $text.Contains('[row:1]')) { $text }
+    } 25
+    if (!$draft.Contains('Read B/s | Write B/s') -or !$draft.TrimEnd().EndsWith(' | 0 | 0') -or
+            $draft -match 'python|pid:|io:0|\[row:2\]' -or $draft.Contains($Server)) {
+        throw 'Expected only the held measurement, including both measured zero rates.'
+    }
+    Write-Output 'Verified process age, pinned RSS changes, the second thread, measured idle storage, three one-shot match events and a local review preview on a live Linux PID.'
 }
 
 $originalData = $env:W11TERM_DATA_DIR

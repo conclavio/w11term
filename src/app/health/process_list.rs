@@ -8,6 +8,7 @@ mod filter;
 mod match_watch;
 mod quick_filters;
 mod resident;
+mod review;
 mod tree;
 
 use filter::ProcessFilter;
@@ -52,6 +53,7 @@ pub enum Action {
     QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
+    ReviewPage(Arc<()>, Arc<()>, usize),
     Order(Arc<()>, Order),
     MemoryBaseline(Arc<()>, Option<Arc<Snapshot>>),
     Page(Arc<()>, usize),
@@ -794,6 +796,7 @@ impl Browser {
         eligible: bool,
         paused: bool,
         can_profile: bool,
+        can_review: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut body = Vec::new();
@@ -863,7 +866,10 @@ impl Browser {
             } else {
                 status
             };
-            body.push(KeyedView::new("state", self.count_row(status, paused, ctx)));
+            body.push(KeyedView::new(
+                "state",
+                self.count_row(status, paused, false, ctx),
+            ));
             return body;
         }
         let visible = self.visible_count();
@@ -883,7 +889,10 @@ impl Browser {
         } else {
             format!("{visible} of {} processes", self.rows.len())
         };
-        body.push(KeyedView::new("count", self.count_row(&count, paused, ctx)));
+        body.push(KeyedView::new(
+            "count",
+            self.count_row(&count, paused, can_review, ctx),
+        ));
         if let Some(note) = &self.copy_note {
             body.push(KeyedView::new("copy-note", caption(note)));
         }

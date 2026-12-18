@@ -117,14 +117,21 @@ impl Browser {
         &self,
         count: &str,
         paused: bool,
+        can_review: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let visit = self.visit.clone();
         let revision = self.revision.clone();
-        let watch = !paused && self.can_watch();
+        let action = if paused && self.visible_count() > 0 && self.status.is_none() {
+            Some(self.review_button(can_review, ctx))
+        } else if !paused && self.can_watch() {
+            Some(self.watch_button(ctx))
+        } else {
+            None
+        };
         let label = caption(count).vertical_alignment(VerticalAlignment::Center);
         let copy = title_tools::button("Copy process table")
-                    .grid_column(if watch { 2 } else { 1 })
+                    .grid_column(if action.is_some() { 2 } else { 1 })
                     .width(32.0)
                     .height(28.0)
                     .is_enabled(self.visible_count() > 0)
@@ -133,9 +140,9 @@ impl Browser {
                         "Copy process table · Tab-separated text across all pages, including visible parents"
                     )));
         let grid = Grid::new().column_spacing(6.0);
-        if watch {
+        if let Some(action) = action {
             grid.columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
-                .children((label, self.watch_button(ctx), copy))
+                .children((label, action, copy))
         } else {
             grid.columns([GridLength::Star(1.0), GridLength::Auto])
                 .children((label, copy))
