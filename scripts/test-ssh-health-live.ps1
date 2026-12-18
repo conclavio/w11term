@@ -10,6 +10,7 @@ must already be trusted, and the identity must work without prompting.
 Check folder navigation using just SFTP, with no worker or separate SSH login.
 With a ui-smoke build, set W11TERM_TEST_COPY_FILE to a fresh disposable
 file path to check shell copies without using the Windows clipboard.
+The batch selection check requires regular files /usr/bin/bash and /usr/bin/gzip.
 .PARAMETER LogPath
 With FilesOnly, also check mouse history and moving a paused SFTP log to a
 separate reader using a readable text file of at least 70 lines. This test
@@ -212,6 +213,26 @@ function Test-LiveFolderHistory {
             !(Find-Element 'Selected entry actions' $button).Current.IsEnabled
     } 25
     Write-Output 'Verified distinct folder history visits to the same remote path.'
+    if ($env:W11TERM_TEST_COPY_FILE) {
+        Invoke-HealthButton ('Select entries' + [char]0x2026)
+        # Coreutils names such as true can be symlinks, which are deliberately
+        # unavailable for batch transfers. Select in reverse display order.
+        foreach ($name in 'gzip','bash') {
+            Invoke-HealthButton $filterButton
+            $field = Wait-Until 'edit the filter while selecting' { Find-Element 'Filter filenames' $edit }
+            $field.GetCurrentPattern($value).SetValue($name)
+            $null = Wait-CheckBox "Mark $name" ([System.Windows.Automation.ToggleState]::Off)
+            Invoke-HealthButton 'Done'
+            (Wait-CheckBox "Mark $name" ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+            $null = Wait-CheckBox "Mark $name" ([System.Windows.Automation.ToggleState]::On)
+        }
+        Invoke-NativeMenuAction 'Folder navigation' 'Marked entries (2)' -Submenu 'Copy for shell'
+        $null = Wait-Until 'both marks copied in listing order across filters' {
+            (Read-ClipboardFixture) -ceq '/usr/bin/bash /usr/bin/gzip'
+        }
+        Invoke-HealthButton 'Exit selection'
+        Write-Output 'Verified shell arguments across two remote filename filters.'
+    }
     if ($LogPath) {
         Invoke-HealthButton 'Close files'
         $null = Wait-Until 'Files closes before opening a log by path' { !(Find-Element 'Close files' $button) }

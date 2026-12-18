@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-arguments.txt'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -94,6 +95,10 @@ try {
     foreach ($name in 'batch-01.bin','batch-02.bin','batch-03.bin') {
         (Wait-CheckBox "Mark $name" $off).Toggle()
         $null = Wait-CheckBox "Mark $name" $on
+    }
+    Invoke-NativeMenuAction 'Folder navigation' 'Marked entries (3)' -Submenu 'Copy for shell'
+    $null = Wait-Until 'each marked entry is a separate shell argument' {
+        (Read-ClipboardFixture) -ceq "'$parent/batch-01.bin' '$parent/batch-02.bin' '$parent/batch-03.bin'"
     }
     Click $batchCopy
     $destination = Wait-Until 'the listing review contains all three file names' {

@@ -96,14 +96,25 @@ impl FileDrawer {
         if !items.is_empty() {
             items.push(MenuItem::separator("before-copy"));
         }
-        items.push(MenuItem::submenu(
-            "copy-shell",
-            "Copy for shell",
-            [
-                MenuItem::item("copy-folder", DIRECTORY),
-                command_menu_item("copy-entry", SELECTED, selected.is_some()),
-            ],
-        ));
+        let mut copies = vec![MenuItem::item("copy-folder", DIRECTORY)];
+        let marks = self.marks_revision;
+        let marked = if let Some(entries) = &self.marked_downloads {
+            let label = format!("Marked entries ({})", entries.len());
+            copies.push(command_menu_item(
+                "copy-marked",
+                label.clone(),
+                !entries.is_empty(),
+            ));
+            Some(label)
+        } else {
+            copies.push(command_menu_item(
+                "copy-entry",
+                SELECTED,
+                selected.is_some(),
+            ));
+            None
+        };
+        items.push(MenuItem::submenu("copy-shell", "Copy for shell", copies));
         let selected = selected.cloned();
         let generation = self.generation;
         let revision = self.listing_revision;
@@ -140,6 +151,11 @@ impl FileDrawer {
                         match name.as_str() {
                             DIRECTORY => return shell_copy(None),
                             SELECTED if selected.is_some() => return shell_copy(selected.clone()),
+                            _ if marked.as_ref() == Some(&name) => {
+                                return Message::Files(FileAction::CopyMarkedArguments(
+                                    pane, generation, revision, marks,
+                                ));
+                            }
                             _ => {}
                         }
                         if let Some((_, direction)) =

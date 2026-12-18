@@ -24,6 +24,8 @@ The same menu lets you jump several visits **Back** or **Forward** without openi
 
 For a shell command, click the path and choose **Copy for shell → Current folder** or **Selected entry**. Paste the result as one argument in a POSIX shell. Spaces, apostrophes, wildcards and dollar signs stay literal. Files refuses shell copies containing invisible or control characters. Nothing is sent to the terminal. **Copy directory path** and **Copy selected path** still give you the plain path for other uses.
 
+In **Select entries…** mode, **Copy for shell → Marked entries** copies one argument per mark in listing order, including marks on other pages and outside the current filter. Check the count in the menu before copying. If any path is unsafe to paste or the result would exceed 1 MiB, the clipboard stays unchanged.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)

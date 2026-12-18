@@ -238,6 +238,7 @@ pub enum FileAction {
     MarkDownload(u64, u64, ListedEntry, bool),
     BulkListingMarks(u64, u64, u64, u64, SelectionChange),
     CopyPath(u64, u64, u64, Option<ListedEntry>, PathFormat),
+    CopyMarkedArguments(u64, u64, u64, u64),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
@@ -360,6 +361,7 @@ pub(super) struct FileDrawer {
     page: usize,
     selected: Option<String>,
     marked_downloads: Option<BTreeSet<String>>,
+    marks_revision: u64,
     move_listing_refresh: Option<folder_batch::ListingRefresh>,
     reveal: Option<RevealTarget>,
     dialog: Option<EntryDialog>,
@@ -4281,6 +4283,7 @@ impl TerminalApp {
             | MarkDownload(id, ..)
             | BulkListingMarks(id, ..)
             | CopyPath(id, ..)
+            | CopyMarkedArguments(id, ..)
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | SetTailFollow(id, ..)
@@ -6088,6 +6091,7 @@ impl TerminalApp {
                         files.selected = None;
                         files.end_filter_edit();
                         files.marked_downloads = enabled.then(BTreeSet::new);
+                        files.marks_revision = files.marks_revision.wrapping_add(1);
                     }
                 }
                 MarkDownload(_, _, entry, checked) => {
@@ -6097,6 +6101,23 @@ impl TerminalApp {
                 }
                 BulkListingMarks(_, _, _, filter, change) => {
                     files.bulk_listing_marks(filter, change)
+                }
+                CopyMarkedArguments(_, generation, revision, marks) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && let Some(parent) = files.path_to_copy(revision, None)
+                    {
+                        files.status = match files.marked_arguments(&parent, marks).and_then(
+                            |(count, args)| {
+                                w11term::clipboard::write(&args)?;
+                                Ok(count)
+                            },
+                        ) {
+                            Ok(1) => "Copied 1 path for a POSIX shell".into(),
+                            Ok(count) => format!("Copied {count} paths for a POSIX shell"),
+                            Err(error) => format!("Could not copy paths: {error}"),
+                        };
+                    }
                 }
                 CopyPath(_, generation, revision, entry, format) => {
                     if generation == files.generation
