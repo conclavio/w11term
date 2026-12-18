@@ -282,6 +282,7 @@ struct Reader {
 }
 
 enum Edit {
+    BindNavigation,
     SetFollow(bool),
     Poll,
     Shortcut(keys::Action),
@@ -496,6 +497,7 @@ impl Component for Reader {
     type Message = Edit;
     fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
         let mut reader = Self::new(input.0.clone());
+        reader.keys.bootstrap = Some(format!("w11term-reader-{:032x}", rand::random::<u128>()));
         if let Some(feed) = input.1.clone() {
             match live::Live::attach(feed, ctx.sender()) {
                 Ok(live) => reader.live = live,
@@ -518,6 +520,7 @@ impl Component for Reader {
             edit
         };
         match edit {
+            Edit::BindNavigation => self.keys.bind_navigation(ctx),
             Edit::SetFollow(true) => self.resume_tail(),
             Edit::SetFollow(false) => self.live.pause(),
             Edit::Poll => self.poll_tail(),

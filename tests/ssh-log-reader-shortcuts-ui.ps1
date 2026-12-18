@@ -74,6 +74,10 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'offline diagnostic control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening an offline log started a terminal' }
+    $original = Wait-Until 'the source window shows the full log before detaching' {
+        $body = Read-DisplayedHealthLog $window
+        if ($body -like '*event finished*') { $body }
+    }
     $null = Wait-ProfileControl 'Pop out log snapshot' ([System.Windows.Automation.ControlType]::Button) -Invoke
     $reader = Wait-LogSnapshot '*' 'event finished'
     try {
@@ -94,12 +98,12 @@ try {
         $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('6')
         Invoke-ReaderAction 'Go to line'
         $lineSix = Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' ''
-        Invoke-ReaderAction 'Back to previous log location'
+        Send-NavigationButton Back -Target $readerWindow
         if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) {
             throw 'Back lost the filtered match context'
         }
         Assert-ReaderContrast $reader -CheckSearchHighlight
-        Invoke-ReaderAction 'Forward to next log location'
+        Send-NavigationButton Forward -Target $readerWindow
         if ((Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' '') -cne $lineSix) {
             throw 'Forward lost the unfiltered jump destination'
         }
@@ -113,6 +117,7 @@ try {
         Press-ReaderKey 0x1b
         if ((Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' '') -cne $all) { throw 'Esc did not clear the filter' }
         if ((Control @('list')).sessions.Count -ne 0) { throw 'Reader navigation opened a terminal' }
+        if ((Read-DisplayedHealthLog $window) -cne $original) { throw 'Detached navigation changed the source window' }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }

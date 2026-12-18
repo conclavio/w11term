@@ -24,7 +24,7 @@ use windows::Win32::{
 };
 
 mod window;
-pub(crate) use window::{WindowScope, window};
+pub(crate) use window::{ReaderBinding, WindowScope, window};
 use window::{with_input, with_input_mut};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -507,6 +507,26 @@ pub enum LogNavigation {
 pub struct NavigationButtons {
     pub back: Option<Shortcut>,
     pub forward: Option<Shortcut>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BrowserButton {
+    Back,
+    Forward,
+}
+
+fn browser_button(detail: LPARAM) -> Option<BrowserButton> {
+    use windows::Win32::System::SystemServices::{
+        APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+    };
+    let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
+    if command == APPCOMMAND_BROWSER_BACKWARD.0 {
+        Some(BrowserButton::Back)
+    } else if command == APPCOMMAND_BROWSER_FORWARD.0 {
+        Some(BrowserButton::Forward)
+    } else {
+        None
+    }
 }
 
 impl NavigationButtons {
@@ -2040,19 +2060,13 @@ impl State {
     }
 
     fn app_command(&self, detail: LPARAM) -> bool {
-        use windows::Win32::System::SystemServices::{
-            APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
-        };
         if self.switcher || self.picker.is_some() {
             return false;
         }
-        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
-        let action = if command == APPCOMMAND_BROWSER_BACKWARD.0 {
-            self.navigation.back
-        } else if command == APPCOMMAND_BROWSER_FORWARD.0 {
-            self.navigation.forward
-        } else {
-            None
+        let action = match browser_button(detail) {
+            Some(BrowserButton::Back) => self.navigation.back,
+            Some(BrowserButton::Forward) => self.navigation.forward,
+            None => None,
         };
         let Some(action) = action else {
             return false;

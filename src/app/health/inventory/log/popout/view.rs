@@ -156,7 +156,22 @@ impl Reader {
     pub(super) fn reader_view(&self, ctx: &mut ViewContext<Self>) -> View {
         let following = self.live.following();
         let mode = if following { "Live" } else { "Snapshot" };
-        ctx.window_title(format!("w11term · {} · {mode}", self.source.title));
+        if let Some(title) = &self.keys.bootstrap {
+            ctx.window_title(title.as_str());
+            let sender = ctx.sender();
+            ctx.use_effect("bind log reader", (), move || {
+                sender.send(Edit::BindNavigation);
+                None
+            });
+        } else {
+            ctx.window_title(format!("w11term · {} · {mode}", self.source.title));
+        }
+        if let Some(binding) = &self.keys.navigation {
+            binding.enable(
+                self.pending.is_none() && self.history.can_back(),
+                self.pending.is_none() && self.history.can_forward(),
+            );
+        }
         ctx.window_visuals(
             WindowVisuals::new()
                 .client_size(1000.0, 640.0)
