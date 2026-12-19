@@ -91,6 +91,14 @@ impl Preview {
         result
     }
 
+    // Local copies of the full editor are independent of the model allowance.
+    // Fitted copies use plan_bytes instead so they match the visible omissions.
+    pub(super) fn full_text(&self, command: &str) -> String {
+        let mut text = self.header(command, None);
+        text.push_str(&visible(&self.text));
+        text
+    }
+
     #[cfg(test)]
     pub(super) fn plan(&self, command: &str, limit: InputLimit) -> Evidence {
         self.plan_fit(command, limit, Fit::End)
@@ -170,6 +178,32 @@ mod tests {
                 truncated: false,
             },
         )
+    }
+
+    #[test]
+    fn saving_the_full_editor_uses_current_edits_even_above_the_draft_limit() {
+        let mut preview = snapshot("original content");
+        let small = InputLimit::CHOICES[0];
+        preview.text = format!("first\r\n{}\rlast", "雪".repeat(small.bytes()));
+        let text = preview.full_text("secret command");
+        assert!(!text.contains("original") && !text.contains("secret"));
+        assert!(text.contains("\nfirst\n") && text.ends_with("\nlast"));
+        assert!(!text.contains('\r'));
+        assert!(
+            preview
+                .plan("secret command", small)
+                .selected(false)
+                .is_none()
+        );
+        preview.include_command = true;
+        let text = preview.full_text("command");
+        assert!(text.contains("\nCommand\ncommand\nOutput\n"));
+        assert_eq!(
+            preview
+                .plan("command", InputLimit::default())
+                .selected(false),
+            Some(text.as_str())
+        );
     }
 
     #[test]

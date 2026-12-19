@@ -41,6 +41,8 @@ The preview keeps the most recent output, identifies partial results and shows t
 
 Each preview uses your edited text. It cannot recover earlier output that the service omitted. The command is never shortened to make room. **Show full output** restores the complete edited draft. Changing the limit returns to the full draft and resets the excerpt choice to **End only**.
 
+**Save Open Terminal output…** writes the full edited copy to a local text file, even above the analysis limit. **Include the command** controls whether the file includes it. While viewing a fitted excerpt, **Save Open Terminal excerpt…** writes just that preview with the omission markers. Stop following and resolve any waiting refresh before saving. The file is plain text. Remove sensitive values from the editor before saving.
+
 For an error in the middle of a long run, choose **Find in Open Terminal output** or press **Ctrl+Shift+F** from the editable preview. Stop following first. Search uses the edited output only, ignores case and treats the phrase literally. In the search box, **Enter** and **Shift+Enter** step through occurrences in either direction. **Esc** or **Back** returns to the full edited text.
 
 **With context** shows up to two neighboring lines on either side. **Line only** narrows the excerpt to the matching line. Very long lines show a window around the hit. **Matching lines** gathers whole matching lines once each, in order, and marks if more were omitted at the current input limit. Choose **Show last matching lines** to fit the end of a long list of matches. Numbers refer to the edited output.
@@ -50,6 +52,8 @@ For an error in the middle of a long run, choose **Find in Open Terminal output*
 To collect several passages from this run, choose **Keep excerpt**, search for another phrase, then choose **Keep excerpt** again. The combined preview follows the order you kept them in. It includes the optional command once and skips previously kept lines even when surrounding context overlaps. The preview and separators share the same input allowance.
 
 **Undo last excerpt** makes its lines available again. **Use kept excerpts** stages only the combined preview. The current search match stays out until you keep it. **Back** or **Esc** clears the collection and returns to the edited snapshot.
+
+In Find, **Save Open Terminal excerpt…** writes the current numbered preview. Once you keep an excerpt, the same icon becomes **Save kept Open Terminal excerpts…**. Only the passages in the combined preview go into the file. The search query, other runs and pending matches stay out.
 
 To compare different runs in this session, choose **Keep and browse** to save the edited output and return to the command list. If you kept excerpts in Find, only those excerpts go into the collection. Choose whether to include the command separately for each run. Refreshing the list preserves your choices. To replace a run, remove its copy first.
 

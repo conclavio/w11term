@@ -2077,7 +2077,8 @@ impl TerminalApp {
             Action::TerminalOutput(_, owner, terminal_output::Edit::SaveText(version)) => {
                 if page.pending.is_none()
                     && let Some(panel) = &page.terminal_output
-                    && let Some((subject, text)) = panel.save_snapshot(&owner, &version)
+                    && let Some((subject, text)) =
+                        panel.save_snapshot(&owner, &version, page.input_limit)
                 {
                     // Freeze the reviewed text before opening the asynchronous picker.
                     self.begin_text_export(

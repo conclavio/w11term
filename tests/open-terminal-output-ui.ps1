@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/open-terminal-save.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
@@ -37,6 +38,7 @@ function Wait-OutputChoice {
         $replace = Find-Element 'Use latest output' $button
         $use = Find-Element 'Use as evidence' $button
         $keep -and $keep.Current.IsEnabled -and $replace -and $replace.Current.IsEnabled -and
+            !(Find-Element ('Save Open Terminal output' + [char]0x2026) $button).Current.IsEnabled -and
             (!$use -or !$use.Current.IsEnabled)
     }
 }
@@ -161,6 +163,7 @@ try {
         $stop = Find-Element 'Stop following' $button
         $use = Find-Element 'Use as evidence' $button
         $stop -and $stop.Current.IsEnabled -and (!$use -or !$use.Current.IsEnabled) -and
+            !(Find-Element ('Save Open Terminal output' + [char]0x2026) $button).Current.IsEnabled -and
             (Read-AnalysisField $preview) -ceq 'live intermediate'
     }
     [IO.File]::WriteAllText((Join-Path $State 'follow-observed'), '')
@@ -251,6 +254,8 @@ try {
     $null = Wait-Until 'opting into the command accounts for the full command section' {
         (Get-NativeTextLabels) -like "*$withCommand of 16384 bytes*"
     }
+    $full = Save-OpenTerminalText 'Save Open Terminal output' 'open-terminal-output.txt'
+    Assert-OpenTerminalSave $full "$header`nCommand`nprivate-command`nOutput`n$normalized"
     (Wait-CheckBox 'Include the command' On).Toggle()
     Wait-OversizedOutput
     Fit-OutputTail
@@ -282,6 +287,7 @@ try {
     $null = Select-NativeComboItem $limit '16 KiB' -Close
     Wait-OversizedOutput
     Fit-OutputTail
+    $saved = Save-OpenTerminalText 'Save Open Terminal excerpt' 'open-terminal-excerpt.txt'
     Click 'Use as evidence'
     $capture = Wait-Until 'a labeled, editable draft awaits review' {
         $text = Read-AnalysisField $draft
@@ -293,6 +299,7 @@ try {
         }
     }
     $null = Wait-Until 'the new analysis retains the chosen input limit' { Test-InputLimit '16 KiB' }
+    Assert-OpenTerminalSave $saved $capture
     $staged = $capture -replace "`r`n?", "`n"
     $prefix = "$header${dot}earlier output omitted to fit`nOutput`n"
     if (!$staged.StartsWith($prefix) -or [Text.Encoding]::UTF8.GetByteCount($staged) -gt 16384 -or

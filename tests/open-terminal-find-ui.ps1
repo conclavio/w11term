@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/open-terminal-save.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
@@ -61,6 +62,10 @@ try {
     }
 
     Click $find
+    $null = Wait-Until 'no search excerpt can be saved before searching' {
+        $save = Find-Element ('Save Open Terminal excerpt' + [char]0x2026) $button
+        $save -and !$save.Current.IsEnabled -and !(Find-Element ('Save Open Terminal output' + [char]0x2026) $button)
+    }
     Set-Field $query 'fault'
     Wait-FirstMatch
     Click 'Previous output match'
@@ -104,6 +109,11 @@ try {
             !(Find-Element $lastLines ([System.Windows.Automation.ControlType]::CheckBox)) -and
             (Find-Element 'Use as evidence' $button).Current.IsEnabled
     }
+    $matchesFile = Save-OpenTerminalText 'Save Open Terminal excerpt' 'open-terminal-excerpt.txt'
+    if (!$matchesFile.EndsWith("[Matching lines from edited output]`n$first`n$second") -or
+        $matchesFile -match 'private|context|unrelated|divider|recovery unknown|session-123') {
+        throw 'The exported match list should contain just two reviewed, numbered lines and the header'
+    }
     Set-Field $query 'redacted'
     $null = Wait-Until 'the first edited line can be kept on its own' {
         $labels = (Get-NativeTextLabels) -join ' '
@@ -133,6 +143,7 @@ try {
         $labels.Contains('643: divider') -and $labels.Contains($first) -and $labels.Contains($second) -and
             (Find-Element 'Keep excerpt' $button) -and (Find-Element 'Use kept excerpts' $button)
     }
+    $keptFile = Save-OpenTerminalText 'Save kept Open Terminal excerpts' 'open-terminal-excerpts.txt'
     Click 'Keep and browse'
     $null = Wait-Until 'keeping reviewed excerpts returns to the list without a second read' {
         $one = Find-Element 'Read output for command 1' $button
@@ -203,6 +214,7 @@ try {
             $text.Contains('Command' + [char]10 + 'approved check') -and $text.EndsWith($second) -and
             $review -and $review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)) { $text }
     }
+    Assert-OpenTerminalSave $keptFile $draft.Substring($draft.LastIndexOf('Open Terminal'))
     foreach ($omitted in 'private-original','recovery unknown','first context','second context','divider',
              'unrelated','private-command','process-1','process-2','removed draft','/private/log-file','router-only-key','terminal-only-key',
              'session-123','127.0.0.1','/lab/') {

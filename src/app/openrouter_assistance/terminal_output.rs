@@ -140,16 +140,34 @@ impl Panel {
         &self,
         owner: &Arc<()>,
         version: &Arc<()>,
+        limit: openrouter::InputLimit,
     ) -> Option<(text_export::Subject, String)> {
         if !Arc::ptr_eq(owner, &self.ticket)
             || !Arc::ptr_eq(version, &self.staging)
             || self.follow.is_some()
             || self.latest.is_some()
-            || !self.collection.reviewing
         {
             return None;
         }
-        self.collection.snapshot()
+        if self.collection.reviewing {
+            return self.collection.snapshot();
+        }
+        let preview = self.preview.as_ref()?;
+        let row = self.rows.get(preview.index)?;
+        if let Some(finder) = &self.finder {
+            return finder.snapshot(preview, &row.command, limit);
+        }
+        if self.fitted {
+            let plan = preview.plan_bytes(&row.command, self.collection.room(limit), self.portion);
+            return Some((
+                text_export::Subject::OpenTerminalExcerpt,
+                plan.selected(true)?.to_owned(),
+            ));
+        }
+        Some((
+            text_export::Subject::OpenTerminalOutput,
+            preview.full_text(&row.command),
+        ))
     }
 
     fn can_follow(&self) -> bool {

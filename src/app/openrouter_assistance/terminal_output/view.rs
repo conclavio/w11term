@@ -79,53 +79,36 @@ impl Panel {
         } else {
             View::empty()
         };
-        let save =
-            if reviewing {
-                let (label, available) = self.collection.save_label();
-                let ticket = self.ticket.clone();
-                let version = self.staging.clone();
-                title_tools::button(label)
-                    .is_enabled(idle && can_save && available)
-                    .on_click(ctx.callback(move |_| {
-                        event(id, ticket.clone(), Edit::SaveText(version.clone()))
-                    }))
-                    .content(FontIcon::new().glyph("\u{e74e}"))
-                    .tooltip_with(title_tools::below(label))
+        let close = button(
+            if collecting {
+                "Discard and close"
             } else {
-                View::empty()
-            };
-        let mut header = vec![KeyedView::new(
-            "navigation",
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
-                    TextBlock::new()
-                        .font_size(22.0)
-                        .text("Open Terminal output")
-                        .text_wrapping(TextWrapping::Wrap),
-                    StackPanel::new()
-                        .grid_column(1)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .children((
-                            save,
-                            find,
-                            follow,
-                            refresh,
-                            back,
-                            button(
-                                if collecting {
-                                    "Discard and close"
-                                } else {
-                                    "Close"
-                                },
-                                true,
-                                |_| Edit::Close,
-                            ),
-                        )),
-                )),
-        )];
+                "Close"
+            },
+            true,
+            |_| Edit::Close,
+        );
+        let navigation = |save: View| {
+            KeyedView::new(
+                "navigation",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .font_size(22.0)
+                            .text("Open Terminal output")
+                            .text_wrapping(TextWrapping::Wrap),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((save, find, follow, refresh, back, close)),
+                    )),
+            )
+        };
+        let mut save_target = reviewing.then(|| self.collection.save_label());
+        let mut header = Vec::new();
         if let Some(connection) = &self.connection {
             header.push(line(
                 "server",
@@ -197,7 +180,7 @@ impl Panel {
         } else if reviewing {
             // The local review replaces the list, including its read controls.
         } else if let Some(finder) = &self.finder {
-            self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
+            save_target = self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
         } else if let Some(preview) = &self.preview {
             if let Some(row) = self.rows.get(preview.index) {
                 let include = self.ticket.clone();
@@ -205,6 +188,11 @@ impl Panel {
                 let room = self.collection.room(page.input_limit);
                 let plan = preview.plan_bytes(&row.command, room, self.portion);
                 let selected = plan.selected(self.fitted);
+                save_target = Some(if self.fitted {
+                    ("Save Open Terminal excerpt…", selected.is_some())
+                } else {
+                    ("Save Open Terminal output…", true)
+                });
                 let action = |label: &'static str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
                     let owner = self.ticket.clone();
                     let revision = self.staging.clone();
@@ -434,6 +422,23 @@ impl Panel {
                 ));
             }
         }
+        // Use the result already computed for the visible preview. Searching a
+        // large log or fitting it a second time just to enable Save is costly.
+        let save =
+            if let Some((label, available)) = save_target {
+                let ticket = self.ticket.clone();
+                let version = self.staging.clone();
+                title_tools::button(label)
+                    .is_enabled(idle && can_save && available)
+                    .on_click(ctx.callback(move |_| {
+                        event(id, ticket.clone(), Edit::SaveText(version.clone()))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e74e}"))
+                    .tooltip_with(title_tools::below(label))
+            } else {
+                View::empty()
+            };
+        header.insert(0, navigation(save));
         // Reset the scroll offset on a new page, keeping the filter mounted
         // and focused. The list and the editable preview have separate roots.
         let body = if self.connection.is_none() {

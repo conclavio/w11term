@@ -53,6 +53,24 @@ impl Finder {
         Some(quote)
     }
 
+    pub(super) fn snapshot(
+        &self,
+        preview: &Preview,
+        command: &str,
+        limit: InputLimit,
+    ) -> Option<(text_export::Subject, String)> {
+        // Once there is a kept preview, it is the only save target. Never
+        // append or substitute a match the user is still considering.
+        if !self.kept.is_empty() {
+            return Some((
+                text_export::Subject::OpenTerminalExcerpts,
+                self.kept.clone(),
+            ));
+        }
+        let quote = self.evidence(preview, command, limit)?;
+        (!quote.rows.is_empty()).then_some((text_export::Subject::OpenTerminalExcerpt, quote.text))
+    }
+
     fn keep(&mut self, preview: &Preview, command: &str, limit: InputLimit) -> bool {
         let Some(quote) = self
             .evidence(preview, command, limit)
@@ -223,13 +241,9 @@ impl Panel {
         ctx: &mut ViewContext<TerminalApp>,
         find_tag: String,
         fields: &mut Vec<KeyedView>,
-    ) {
-        let Some(preview) = &self.preview else {
-            return;
-        };
-        let Some(row) = self.rows.get(preview.index) else {
-            return;
-        };
+    ) -> Option<(&'static str, bool)> {
+        let preview = self.preview.as_ref()?;
+        let row = self.rows.get(preview.index)?;
         let input = finder.input.clone();
         ctx.use_effect(
             "focus output search",
@@ -327,6 +341,7 @@ impl Panel {
         let limit = self.collection.room(page.input_limit);
         let collecting = !self.collection.is_empty();
         let kept = !finder.kept.is_empty();
+        let has_excerpt = quote.as_ref().is_some_and(|q| !q.rows.is_empty());
         if let Some(quote) = quote {
             if !quote.rows.is_empty() {
                 let size = if kept {
@@ -409,6 +424,9 @@ impl Panel {
                     )),
             ));
             fields.push(line("discard", "Back or Esc clears the kept excerpts."));
+            Some(("Save kept Open Terminal excerpts…", true))
+        } else {
+            Some(("Save Open Terminal excerpt…", has_excerpt))
         }
     }
 }
@@ -484,6 +502,38 @@ mod tests {
         let available = limit.bytes() - collect(0).unwrap();
         assert_eq!(collect(available), Some(limit.bytes()));
         assert_eq!(collect(available + 1), None);
+    }
+
+    #[test]
+    fn export_follows_the_visible_excerpt_until_a_selection_is_kept() {
+        let limit = InputLimit::default();
+        let preview = sample("first\nsecret\nnext");
+        let mut finder = Finder::default();
+        finder.search.mode = Excerpt::Matches;
+        assert!(finder.snapshot(&preview, "private", limit).is_none());
+        finder.search.update(&preview.text, "first".into());
+        let (subject, first) = finder.snapshot(&preview, "private", limit).unwrap();
+        assert!(matches!(subject, text_export::Subject::OpenTerminalExcerpt));
+        assert!(first.ends_with("1: first"));
+        assert!(!first.contains("secret") && !first.contains("private"));
+        assert!(finder.keep(&preview, "private", limit));
+        finder.search.update(&preview.text, "next".into());
+        let (subject, saved) = finder.snapshot(&preview, "private", limit).unwrap();
+        assert!(matches!(
+            subject,
+            text_export::Subject::OpenTerminalExcerpts
+        ));
+        assert_eq!(saved, first);
+        assert!(finder.undo());
+        assert!(
+            finder
+                .snapshot(&preview, "private", limit)
+                .unwrap()
+                .1
+                .ends_with("3: next")
+        );
+        finder.search.update(&preview.text, "unmatched".into());
+        assert!(finder.snapshot(&preview, "private", limit).is_none());
     }
 
     #[test]
