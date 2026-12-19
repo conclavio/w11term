@@ -253,27 +253,54 @@ impl crate::Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(self.root.join("approve-process-checks").is_file());
+        let [state, journal] =
+            w11term::ssh::health::ServiceUnit::parse_instance("worker@canonical.service")?
+                .scratchpad_checks()
+                .unwrap();
         let [status, io] = w11term::ssh::health::process_scratchpad_checks(
             std::num::NonZeroU32::new(124).unwrap(),
             15,
         );
-        let (name, output) = if command == status.as_bytes() {
-            (
-                "checked-status",
-                "State:\tS (private)\nVmHWM:\t12288 kB\nVmRSS:\t4096 kB\nVmSwap: 0 kB\nThreads:\t3\nvoluntary_ctxt_switches: 123456\n",
-            )
+        let (name, output) = if command == state.as_bytes() || command == journal.as_bytes() {
+            anyhow::ensure!(self.root.join("approve-service-checks").is_file());
+            if command == state.as_bytes() {
+                (
+                    "checked-state",
+                    concat!(
+                        "Result=success\nMainPID=43215\nNRestarts=4\nExecMainCode=0\nExecMainStatus=0\n",
+                        "Id=worker@canonical.service\nActiveState=active\nSubState=running\n",
+                        "ActiveEnterTimestamp=Tue 2026-01-13 12:34:56 UTC\nInactiveEnterTimestamp=\n",
+                    ),
+                )
+            } else {
+                (
+                    "checked-journal",
+                    concat!(
+                        "2026-01-13T12:34:55.100000+0000 private systemd[1]: worker@canonical.service: Failed with result 'timeout'.\n",
+                        "2026-01-13T12:34:55.200000+0000 private systemd[1]: worker@canonical.service: Scheduled restart job, restart counter is at 4.\n",
+                        "2026-01-13T12:34:56.100000+0000 private worker[43215]: Started on private network.\n",
+                    ),
+                )
+            }
         } else {
-            anyhow::ensure!(command == io.as_bytes());
-            (
-                "checked-io",
-                concat!(
-                    "Before\nrchar: 75311\nwchar: 100\nsyscr: 120\nsyscw: 200\n",
-                    "read_bytes: 9000\nwrite_bytes: 3000\ncancelled_write_bytes: 0\n",
-                    "After one second\nrchar: 75312\nwchar: 100\nsyscr: 123\nsyscw: 200\n",
-                    "read_bytes: 13096\nwrite_bytes: 3000\ncancelled_write_bytes: 1024\n",
-                ),
-            )
+            anyhow::ensure!(self.root.join("approve-process-checks").is_file());
+            if command == status.as_bytes() {
+                (
+                    "checked-status",
+                    "State:\tS (private)\nVmHWM:\t12288 kB\nVmRSS:\t4096 kB\nVmSwap: 0 kB\nThreads:\t3\nvoluntary_ctxt_switches: 123456\n",
+                )
+            } else {
+                anyhow::ensure!(command == io.as_bytes());
+                (
+                    "checked-io",
+                    concat!(
+                        "Before\nrchar: 75311\nwchar: 100\nsyscr: 120\nsyscw: 200\n",
+                        "read_bytes: 9000\nwrite_bytes: 3000\ncancelled_write_bytes: 0\n",
+                        "After one second\nrchar: 75312\nwchar: 100\nsyscr: 123\nsyscw: 200\n",
+                        "read_bytes: 13096\nwrite_bytes: 3000\ncancelled_write_bytes: 1024\n",
+                    ),
+                )
+            }
         };
         fs::File::create_new(self.root.join(name))?;
         s.channel_success(c)?;

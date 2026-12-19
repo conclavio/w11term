@@ -85,6 +85,32 @@ try {
     if (@(Read-LiveLogTrace $services).Count -ne $before) {
         throw 'Opening or canceling a service check repeated the service lookup'
     }
+    Click $checks
+    $null = Wait-Until 'the original service checks can be reopened after cancel' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='worker@canonical.service'" -and (Find-Element 'Run 2 together' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'approve-service-checks'), '')
+    Click 'Run 2 together'
+    Click 'Include local summaries only'
+    $null = Wait-Until 'the review has service readings without identifying metadata or raw journal entries' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Result 1' + $dot + 'Local summary' + $dot + 'Service active (running)') -and
+            $text.Contains('Automatic restarts 4') -and
+            $text.Contains('Result 2' + $dot + 'Local summary' + $dot + 'Service journal') -and
+            $text.Contains('Entries 3') -and $text.Contains('Peak entries in 1 s 2') -and
+            $text.Contains('Failure messages 1') -and $text.Contains('Restart scheduling messages 1') -and
+            $text -notmatch 'canonical|worker|private|43215|2026-|timeout|PID|systemctl|journalctl' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back from service readings restores the same service' {
+        (Find-Element $canonical) -and (Find-Element 'Inspect main process' $button)
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $before) {
+        throw 'Reviewing service results repeated the inventory lookup'
+    }
     Click 'Inspect main process'
     Wait-WorkerDetails
     Click 'Review process checks in SSH scratchpad'

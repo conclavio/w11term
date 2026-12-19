@@ -15,6 +15,10 @@ Checks stay local. Use **Include scratchpad results** to create an editable copy
 
 From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
 
+Choose **Summaries only** to include the service state, result, automatic restart count and any recorded main exit or signal. The journal summary shows how many entries came back, the time between the first and last, and the busiest one-second window. It also counts matching systemd failure and restart scheduling messages for this unit when present. These counts describe the excerpt. They can differ from the current restart counter.
+
+The unit name stays on the local result row. The summary copy leaves out commands, hostnames, PIDs, timestamps and journal text. A changed command, unknown state, incomplete result or backwards journal clock can prevent a summary. Deselect that result or review an excerpt instead.
+
 To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.

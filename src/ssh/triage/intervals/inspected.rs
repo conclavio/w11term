@@ -1,18 +1,9 @@
 //! Local summaries for the two checks offered by a live process inspection.
-use super::{ReviewedCheck, clean_stdout, counter};
+use super::{HealthCheckSummary, ReviewedCheck, clean_stdout, counter};
 use crate::{diagnostic_text::bytes, ssh::health::process_scratchpad_checks};
 use std::{collections::BTreeMap, num::NonZeroU32};
 
-pub struct ProcessCheckSummary {
-    /// The scratchpad row can identify a PID. Summary-only attachments never do.
-    pub label: String,
-    pub summary: String,
-}
-
-pub fn summarize_process_check(
-    command: &str,
-    check: &ReviewedCheck,
-) -> Option<ProcessCheckSummary> {
+pub fn summarize_process_check(command: &str, check: &ReviewedCheck) -> Option<HealthCheckSummary> {
     // Read just enough to rebuild the trusted command. A prefix or a matching
     // stdout shape alone must never authorize a summary of a custom check.
     let pid: NonZeroU32 = command
@@ -28,12 +19,12 @@ pub fn summarize_process_check(
     }
     let [status, io] = process_scratchpad_checks(pid, started);
     if command == status {
-        Some(ProcessCheckSummary {
+        Some(HealthCheckSummary {
             label: format!("PID {pid} · Memory and threads"),
             summary: memory_summary(stdout)?,
         })
     } else if command == io {
-        Some(ProcessCheckSummary {
+        Some(HealthCheckSummary {
             label: format!("PID {pid} · I/O counters"),
             summary: io_summary(stdout)?,
         })

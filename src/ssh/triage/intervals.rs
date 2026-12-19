@@ -9,8 +9,17 @@ mod memory;
 mod network;
 mod pressure;
 pub mod process;
-pub use inspected::{ProcessCheckSummary, summarize_process_check};
+mod service;
+pub use inspected::summarize_process_check;
 pub use pressure::PressureSnapshot;
+pub use service::summarize_service_check;
+
+/// The local label can identify the inspected service or PID.
+/// Summary-only attachments carry only the observation.
+pub struct HealthCheckSummary {
+    pub label: String,
+    pub summary: String,
+}
 
 /// Keep the local observation distinct from the measurement that can be
 /// attached to a follow-up without identifying the process or device.

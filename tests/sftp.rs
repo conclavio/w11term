@@ -3931,7 +3931,10 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# PID ") {
+        if command.starts_with(b"/bin/sh -c '# PID ")
+            || command.starts_with(b"systemctl --system --no-pager show ")
+            || command.starts_with(b"journalctl --system --no-pager -n 60 ")
+        {
             return self.inspected_scratchpad_exec(c, command, s);
         }
         #[cfg(feature = "ui-smoke")]
