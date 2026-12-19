@@ -13,12 +13,15 @@ pub(super) struct Panel {
     ticket: Arc<()>,
     input: ElementRef<TextBox>,
     scope: Scope,
+    // A streaming reply is searchable only up to its visible pause point.
+    snapshot: Option<String>,
     search: Find,
     body: std::cell::OnceCell<reader::Body>,
 }
 
 pub enum Action {
     Open(u64, usize),
+    OpenStream(Arc<()>),
     Text(Arc<()>, String),
     Scope(Arc<()>, Scope),
     Step(Arc<()>, bool),
@@ -69,6 +72,7 @@ enum Part {
     Question(usize),
     Attachment(usize),
     Reply(usize),
+    Stream,
 }
 
 impl Part {
@@ -78,6 +82,7 @@ impl Part {
             Self::Question(n) => format!("Question {n}"),
             Self::Attachment(n) => format!("Attachment {n}"),
             Self::Reply(n) => format!("Reply {n}"),
+            Self::Stream => "Paused reply".to_owned(),
         }
     }
 }
@@ -106,8 +111,25 @@ impl TerminalApp {
 }
 
 impl PageState {
+    // Tie the panel to the preview lifetime. Cancellation, failure and
+    // resuming the live tail all retire its text and callbacks together.
+    fn find_slot(&mut self) -> &mut Option<Box<Panel>> {
+        if let Some(preview) = self.pending.as_mut().and_then(|p| p.preview.as_mut()) {
+            &mut preview.find
+        } else if let Some((_, preview)) = &mut self.paused_reply {
+            &mut preview.find
+        } else {
+            &mut self.find
+        }
+    }
+
     pub(super) fn search_target(&self, tab: TabId) -> Option<AnalysisTarget> {
-        let finder = if self.find.is_some() {
+        let finder = if let Some((_, preview)) = self.stream_preview() {
+            if preview.visible().is_empty() {
+                return None;
+            }
+            preview.find.as_ref().map(|_| AnalysisFinder::Stream)
+        } else if self.find.is_some() {
             Some(AnalysisFinder::Conversation)
         } else if let Some(panel) = &self.terminal_output {
             if self.pending.is_some() || !panel.can_search() {
@@ -146,8 +168,11 @@ impl PageState {
             self.scratchpad_search_key(key);
             return;
         }
-        let action = match (key, self.find.as_ref()) {
-            (AnalysisKey::Find, None) => Action::Open(target.sequence, self.turns.len()),
+        let action = match (key, self.find_slot().as_ref()) {
+            (AnalysisKey::Find, None) => match self.stream_preview() {
+                Some((ticket, _)) => Action::OpenStream(ticket.clone()),
+                None => Action::Open(target.sequence, self.turns.len()),
+            },
             (AnalysisKey::Find, Some(panel)) => {
                 let _ = panel.input.request_focus();
                 return;
@@ -221,6 +246,25 @@ impl PageState {
     }
 
     pub(super) fn find_action(&mut self, action: Action) {
+        if let Action::OpenStream(ticket) = action {
+            let Some((current, preview)) = self.stream_preview() else {
+                return;
+            };
+            if !Arc::ptr_eq(&ticket, current)
+                || preview.visible().is_empty()
+                || preview.find.is_some()
+            {
+                return;
+            }
+            let snapshot = preview.visible().replace("\r\n", "\n").replace('\r', "\n");
+            self.scroll_preview(&ticket, false);
+            self.sequence += 1;
+            *self.find_slot() = Some(Box::new(Panel {
+                snapshot: Some(snapshot),
+                ..Default::default()
+            }));
+            return;
+        }
         if let Action::Open(sequence, count) = action {
             if self.loaded
                 && self.conversation_visible()
@@ -235,14 +279,15 @@ impl PageState {
             }
             return;
         }
-        let Some(mut panel) = self.find.take() else {
+        let Some(mut panel) = self.find_slot().take() else {
             return;
         };
         let old = panel.search.current().map(Hit::index);
         match action {
             Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => return,
             Action::Ask(revision, hit)
-                if Arc::ptr_eq(&revision, &panel.search.revision)
+                if panel.snapshot.is_none()
+                    && Arc::ptr_eq(&revision, &panel.search.revision)
                     && panel.search.current() == Some(hit)
                     && let Some(quote) = self.matched_quote(hit) =>
             {
@@ -255,7 +300,8 @@ impl PageState {
                 panel.refresh(self, text);
             }
             Action::Scope(ticket, scope)
-                if Arc::ptr_eq(&ticket, &panel.ticket)
+                if panel.snapshot.is_none()
+                    && Arc::ptr_eq(&ticket, &panel.ticket)
                     && scope != panel.scope
                     && self.scopes().contains(&scope) =>
             {
@@ -271,7 +317,7 @@ impl PageState {
         if old != panel.search.current().map(Hit::index) {
             panel.body.take();
         }
-        self.find = Some(panel);
+        *self.find_slot() = Some(panel);
     }
 
     pub(super) fn find_button(
@@ -295,24 +341,55 @@ impl PageState {
     }
 }
 
+pub(super) fn stream_button(
+    id: TabId,
+    ticket: &Arc<()>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let name = "Find in streaming reply";
+    let ticket = ticket.clone();
+    title_tools::button(name)
+        .grid_column(3)
+        .is_enabled(enabled)
+        .on_click(ctx.callback(move |_| event(id, Action::OpenStream(ticket.clone()))))
+        .content(
+            FontIcon::new()
+                .glyph("\u{e721}")
+                .tooltip_with(title_tools::below(name)),
+        )
+}
+
 impl Panel {
     fn refresh(&mut self, page: &PageState, text: String) {
-        self.search
-            .refresh(text, page.searchable(self.scope).map(|(_, text)| text));
+        if let Some(snapshot) = &self.snapshot {
+            self.search.refresh(text, [snapshot]);
+        } else {
+            self.search
+                .refresh(text, page.searchable(self.scope).map(|(_, text)| text));
+        }
     }
 
     fn result(&self, page: &PageState) -> (String, View, View, Option<ElementRef<Grid>>) {
         let search = &self.search;
-        let Some((hit, (part, text))) = search
-            .current()
-            .and_then(|hit| Some((hit, page.searchable(self.scope).nth(hit.index())?)))
-        else {
+        let Some((hit, (part, text))) = search.current().and_then(|hit| {
+            let field = if let Some(snapshot) = &self.snapshot {
+                (Part::Stream, Cow::Borrowed(snapshot.as_str()))
+            } else {
+                page.searchable(self.scope).nth(hit.index())?
+            };
+            Some((hit, field))
+        }) else {
             let status = if search.active() {
-                search.error.unwrap_or(if self.scope == Scope::All {
+                search.error.unwrap_or(if self.snapshot.is_some() {
+                    "No matches in the paused reply"
+                } else if self.scope == Scope::All {
                     "No matches in this analysis"
                 } else {
                     "No matches in this selection"
                 })
+            } else if self.snapshot.is_some() {
+                "Search the paused reply on this PC. Only text visible at the pause is included."
             } else {
                 "Search this analysis on this PC. Choose which parts to include."
             };
@@ -334,7 +411,9 @@ impl Panel {
                     .into_iter()
                     .filter(|run| !run.text.is_empty())
                     .map(|mut run| {
-                        run.text = approval_multiline_text(&run.text);
+                        if !matches!(part, Part::Stream) {
+                            run.text = approval_multiline_text(&run.text);
+                        }
                         RichTextInline::Run(run)
                     }),
             ));
@@ -392,23 +471,30 @@ impl Panel {
             )
         };
         let ticket = self.ticket.clone();
-        let scopes = page.scopes();
-        let selected = scopes.iter().position(|s| *s == self.scope);
-        let owner = self.ticket.clone();
-        let selector = ComboBox::new()
-            .automation_name("Search analysis in")
-            .width(144.0)
-            .items_source(scopes.iter().map(|s| s.label()).collect::<Vec<_>>())
-            .selected_index(selected)
-            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                index
-                    .and_then(|i| scopes.get(i))
-                    .map_or(Message::ControlIdle, |&scope| {
-                        event(id, Action::Scope(owner.clone(), scope))
-                    })
-            }));
+        let selector = if self.snapshot.is_some() {
+            View::empty()
+        } else {
+            let scopes = page.scopes();
+            let selected = scopes.iter().position(|s| *s == self.scope);
+            let owner = self.ticket.clone();
+            ComboBox::new()
+                .automation_name("Search analysis in")
+                .width(144.0)
+                .items_source(scopes.iter().map(|s| s.label()).collect::<Vec<_>>())
+                .selected_index(selected)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index
+                        .and_then(|i| scopes.get(i))
+                        .map_or(Message::ControlIdle, |&scope| {
+                            event(id, Action::Scope(owner.clone(), scope))
+                        })
+                }))
+                .into()
+        };
         let close = self.ticket.clone();
-        let ask = if let Some(hit) = self.search.current() {
+        let ask = if self.snapshot.is_none()
+            && let Some(hit) = self.search.current()
+        {
             let revision = self.search.revision.clone();
             let label = "New analysis from match";
             Button::new()
@@ -424,7 +510,7 @@ impl Panel {
         };
         Grid::new()
             .margin(16.0)
-            .max_width(900.0)
+            .max_width(self.snapshot.is_none().then_some(900.0))
             .row_spacing(12.0)
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
@@ -482,6 +568,81 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_find_freezes_the_visible_prefix_and_stays_local_after_completion() {
+        let mut page = conversation();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = streaming::Preview::default();
+        assert!(page.search_target(3).is_none());
+        preview.append("first 雪\r\nsecond 雪");
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        let target = page.search_target(3).unwrap();
+        page.search_key(target, AnalysisKey::Find);
+        let opened = page.search_target(3).unwrap();
+        assert_eq!(opened.finder, Some(AnalysisFinder::Stream));
+        let panel = page.find_slot().as_ref().unwrap().ticket.clone();
+        page.pending
+            .as_mut()
+            .unwrap()
+            .preview
+            .as_mut()
+            .unwrap()
+            .append("\nlate 雪");
+        page.find_action(Action::Text(panel.clone(), "雪".into()));
+        let result = page.find_slot().as_ref().unwrap();
+        assert_eq!(result.snapshot.as_deref(), Some("first 雪\nsecond 雪"));
+        assert_eq!(result.search.hits.len(), 2);
+        let ask = Action::Ask(
+            result.search.revision.clone(),
+            result.search.current().unwrap(),
+        );
+        page.find_action(ask);
+        assert!(page.recent.is_empty());
+        page.search_key(opened, AnalysisKey::Next);
+        assert_eq!(page.find_slot().as_ref().unwrap().search.at, 0);
+        let reply = Reply {
+            text: "first 雪\r\nsecond 雪\nlate 雪".into(),
+            model: None,
+            usage: None,
+            truncated: false,
+        };
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply)));
+        assert_eq!(page.turns.len(), 2);
+        assert_eq!(page.search_target(3), Some(opened));
+        page.search_key(opened, AnalysisKey::Previous);
+        assert_eq!(page.find_slot().as_ref().unwrap().search.at, 1);
+        page.find_action(Action::Text(panel, "late".into()));
+        assert!(page.find_slot().as_ref().unwrap().search.hits.is_empty());
+        page.search_key(opened, AnalysisKey::Close);
+        assert!(page.stream_preview().is_some());
+        page.scroll_preview(&ticket, true);
+        assert!(page.conversation_visible());
+        assert!(page.turns[1].reply.text.contains("late 雪"));
+    }
+
+    #[test]
+    fn resuming_the_stream_retires_search_and_its_queued_events() {
+        let mut page = conversation();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = streaming::Preview::default();
+        preview.append("visible");
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.find_action(Action::OpenStream(Arc::new(())));
+        assert!(page.find_slot().is_none());
+        page.find_action(Action::OpenStream(ticket.clone()));
+        let stale = page.search_target(3).unwrap();
+        let panel = page.find_slot().as_ref().unwrap().ticket.clone();
+        page.scroll_preview(&ticket, true);
+        assert!(page.find_slot().is_none());
+        page.find_action(Action::OpenStream(ticket.clone()));
+        page.search_key(stale, AnalysisKey::Close);
+        page.find_action(Action::Text(panel, "stale".into()));
+        assert!(page.find_slot().as_ref().unwrap().search.phrase.is_empty());
+        page.finish(ticket, Err("Interrupted".into()));
+        assert!(page.conversation_visible());
+        assert_eq!(page.turns.len(), 1);
+    }
 
     fn conversation() -> PageState {
         let mut page = PageState::default();

@@ -42,8 +42,27 @@ function Test-StreamViewport {
         [Math]::Abs($long.Top - $short.Top) -gt 1 -or $scroll.Current.HorizontallyScrollable) {
         throw "Preview moved or overflowed horizontally. $short / $origin changed to $long / $left"
     }
-    Click 'Pause scrolling'
-    $null = Wait-Until 'the reader is paused' { Find-Element 'Resume scrolling' $button }
+    Click 'Find in streaming reply'
+    $null = Wait-Until 'search pauses the reader and focuses its field' {
+        (Find-Element 'Resume scrolling' $button) -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' 'short line'
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the last matching line in the paused prefix' {
+        Find-Element "Match 85 of 85${dot}Paused reply${dot}Line 87"
+    }
+    if ((Find-Element 'Search analysis in') -or (Find-Element 'New analysis from match' $button)) {
+        throw 'A partial reply exposed conversation tools'
+    }
+    $null = Press-FocusedKey 0x0d
+    $null = Wait-Until 'Enter wraps to the first match' {
+        Find-Element "Match 1 of 85${dot}Paused reply${dot}Line 3"
+    }
+    $null = Press-FocusedKey 0x1b
+    $null = Wait-Until 'Esc closes search but leaves scrolling paused' {
+        !(Find-Element 'Find in analysis' $edit) -and (Find-Element 'Resume scrolling' $button)
+    }
     $scroll.SetScrollPercent(-1, 0)
     $null = Wait-Until 'reading the beginning while the reply is paused' { $scroll.Current.VerticalScrollPercent -le 1 }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
@@ -53,6 +72,11 @@ function Test-StreamViewport {
     if ($scroll.Current.VerticalScrollPercent -gt 1 -or
         (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
         throw 'Reading was interrupted by an incoming chunk'
+    }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' 'Buffered marker'
+    $null = Wait-Until 'buffered lines stay outside paused search' {
+        Find-Element 'No matches in the paused reply'
     }
     Click 'Resume scrolling'
     $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
@@ -420,9 +444,20 @@ try {
         $at = $scroll.Current.VerticalScrollPercent
         if ($at -ge 32 -and $at -le 38) { $at }
     }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' '##'
+    $null = Wait-Until 'search the pending reply before the final event' {
+        (Find-Element 'Next analysis match' $button).Current.IsEnabled
+    }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'the completed reply waits for the reader' {
         (Find-Element 'Show formatted reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+    }
+    if ((Read-AnalysisField 'Find in analysis') -cne '##') { throw 'Completion closed streaming Find' }
+    Click 'Close analysis search'
+    $null = Wait-Until 'close Find at the same paused position' {
+        !(Find-Element 'Find in analysis' $edit) -and
+            [Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -le 1
     }
     if ([Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -gt 1 -or
         (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -cne $prefix -or

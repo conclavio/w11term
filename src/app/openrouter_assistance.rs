@@ -3921,15 +3921,10 @@ impl PageState {
         }
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
+        if let Some((ticket, preview)) = self.stream_preview() {
+            return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
+        }
         let button = panel_button(id, ctx);
-        if let Some(pending) = &self.pending
-            && let Some(preview) = &pending.preview
-        {
-            return preview.view(self, id, &pending.ticket, ctx);
-        }
-        if let Some((ticket, preview)) = &self.paused_reply {
-            return preview.view(self, id, ticket, ctx);
-        }
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);
         }

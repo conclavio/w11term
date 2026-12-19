@@ -25,9 +25,20 @@ pub(super) struct Preview {
     paused_at: Option<usize>,
     completion: Option<&'static str>,
     end: ElementRef<Grid>,
+    pub(super) find: Option<Box<find::Panel>>,
 }
 
 impl PageState {
+    pub(super) fn stream_preview(&self) -> Option<(&Arc<()>, &Preview)> {
+        if let Some(pending) = &self.pending {
+            Some((&pending.ticket, pending.preview.as_ref()?))
+        } else {
+            self.paused_reply
+                .as_ref()
+                .map(|(ticket, preview)| (ticket, preview))
+        }
+    }
+
     pub(super) fn scroll_preview(&mut self, ticket: &Arc<()>, follow: bool) {
         if let Some(pending) = &mut self.pending
             && Arc::ptr_eq(ticket, &pending.ticket)
@@ -50,6 +61,7 @@ impl Preview {
 
     pub(super) fn follow(&mut self, enabled: bool) {
         if enabled {
+            self.find = None;
             self.paused_at = None;
             let _ = self.end.request_bring_into_view();
         } else {
@@ -57,7 +69,7 @@ impl Preview {
         }
     }
 
-    fn visible(&self) -> &str {
+    pub(super) fn visible(&self) -> &str {
         &self.text[..self.paused_at.unwrap_or(self.text.len())]
     }
 
@@ -76,9 +88,20 @@ impl Preview {
         page: &PageState,
         id: TabId,
         ticket: &Arc<()>,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
+        tag: String,
     ) -> View {
         let paused = self.paused_at.is_some();
+        let reader = self
+            .find
+            .as_ref()
+            .map(|panel| panel.view(page, id, ctx, tag));
+        let search = find::stream_button(
+            id,
+            ticket,
+            !self.visible().is_empty() && reader.is_none(),
+            ctx,
+        );
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
             status
@@ -105,7 +128,12 @@ impl Preview {
                 Grid::new()
                     .grid_row(1)
                     .column_spacing(8.0)
-                    .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .children((
                         if self.completion.is_some() {
                             View::empty()
@@ -130,29 +158,39 @@ impl Preview {
                             .text(caption)
                             .text_trimming(TextTrimming::CharacterEllipsis)
                             .vertical_alignment(VerticalAlignment::Center),
+                        search,
                     )),
-                Border::new()
+                Grid::new()
                     .grid_row(2)
-                    .background(Color::rgb(35, 37, 41))
-                    .content(
-                        ScrollViewer::new()
-                            .automation_id("openrouter-stream-viewport")
-                            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                            .content(
-                                StackPanel::new()
-                                    .margin(14.0)
-                                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                                    .children((
-                                        selectable_text(self.visible(), "openrouter-preview"),
-                                        Grid::new()
-                                            .element_ref(&self.end)
-                                            .height(1.0)
-                                            .width(1.0)
-                                            .horizontal_alignment(HorizontalAlignment::Left),
-                                    )),
-                            ),
-                    ),
+                    .rows(if reader.is_some() {
+                        [GridLength::Pixel(0.0), GridLength::STAR]
+                    } else {
+                        [GridLength::STAR, GridLength::Pixel(0.0)]
+                    })
+                    .children((
+                        Border::new().background(Color::rgb(35, 37, 41)).content(
+                            ScrollViewer::new()
+                                .automation_id("openrouter-stream-viewport")
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                                .content(
+                                    StackPanel::new()
+                                        .margin(14.0)
+                                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                                        .children((
+                                            selectable_text(self.visible(), "openrouter-preview"),
+                                            Grid::new()
+                                                .element_ref(&self.end)
+                                                .height(1.0)
+                                                .width(1.0)
+                                                .horizontal_alignment(HorizontalAlignment::Left),
+                                        )),
+                                ),
+                        ),
+                        Grid::new()
+                            .grid_row(1)
+                            .children((reader.unwrap_or_else(View::empty),)),
+                    )),
             ))
     }
 }

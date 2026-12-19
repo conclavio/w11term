@@ -42,7 +42,8 @@ impl Body {
             }) {
             (view, Positions::Markdown(targets))
         } else {
-            let content = plain(text, reply, &mut targets);
+            // Streaming text is already display-safe. Keep literal shell paths and tabs.
+            let content = plain(text, reply || matches!(part, Part::Stream), &mut targets);
             (content, Positions::Plain(targets))
         };
         let view = StackPanel::new().spacing(10.0).children((

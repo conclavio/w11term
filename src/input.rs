@@ -293,6 +293,7 @@ pub struct AnalysisTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnalysisFinder {
     Conversation,
+    Stream,
     Scratchpad(u64),
     TerminalOutput(u64),
 }

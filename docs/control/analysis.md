@@ -41,6 +41,8 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 While a reply streams, the text fills the available tab and follows the newest line. Choose **Pause scrolling** to read earlier lines or select text while the provider continues responding. **Resume scrolling** reveals any buffered text and jumps to the latest line.
 
+Choose **Find in streaming reply** or press **Ctrl+Shift+F** to pause and search the text received up to that point. **Enter** and **Shift+Enter** move between matches. **Esc** closes Find and leaves scrolling paused. New text stays outside the search even after completion. Choose **Resume scrolling** during the request or **Show formatted reply** once it finishes to read the rest. Searching is local and leaves the question and evidence alone.
+
 If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
 
 **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.

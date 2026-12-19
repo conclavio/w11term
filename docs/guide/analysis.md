@@ -26,6 +26,8 @@ To reuse a finding from a local analysis in a follow-up, open **Saved analyses**
 
 For a long reply, use **Jump in analysis** beside the title to go to a numbered section. **Ask a follow-up** takes you straight to your draft. The menu stays available as you scroll.
 
+During a [streaming reply](../control/analysis.md#read-replies-and-review-shell-commands), **Ctrl+Shift+F** pauses scrolling so you can search what you have received. New lines wait until you resume. **Esc** closes Find and keeps your place.
+
 Press **Ctrl+Shift+F** or use [Find in analysis](../control/history.md#find-a-passage-in-the-open-analysis) beside a reply to locate a line in the original evidence, an attachment or an earlier exchange. **F3** and **Shift+F3** move through matches. These defaults follow your scrollback shortcut settings. Searching stays local. **New analysis from match** starts a separate draft from the passage and keeps your previous work in **Recent analyses**.
 
 Reopen a saved conversation and choose **Link SSH pane…** to compare it with fresh shell output. Check the endpoint, then attach a command result or screen capture and review it. The link defaults to **Output only**. To try a suggested check, opt into [reviewed command insertion](../control/history.md#compare-a-previous-analysis-with-a-live-ssh-pane) for this conversation and connection. You review the line, press Enter yourself and choose whether to share its result.
