@@ -174,6 +174,20 @@ try {
         $review = Find-Element $checks $button
         $review -and !$review.Current.IsEnabled -and (Find-Element $canonical)
     }
+    Run-Palette ('Open SSH scratchpad' + [char]0x2026)
+    $null = Wait-Until 'the same service draft reopens with its edit intact' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq 'keep my second draft' -and
+            !(Find-Element $canonical)
+    }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    $null = Wait-Until 'returning to the terminal restores the service and protects the same draft' {
+        $review = Find-Element $checks $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $canonical)
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $checked) {
+        throw 'Revisiting the draft repeated the service lookup'
+    }
     Click 'Back to services'
     Wait-WorkerList
 

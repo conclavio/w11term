@@ -2481,6 +2481,18 @@ impl Browser {
         self.can_refresh() || self.reading_docker_usage()
     }
 
+    pub(super) fn has_scratchpad_inspection(&self) -> bool {
+        !self.pending()
+            && self.action_review.is_none()
+            && self.selected.is_none()
+            && self.inspection.as_ref().is_some_and(|inspection| {
+                inspection.current_service().is_some()
+                    || inspection
+                        .main_process_visit()
+                        .is_some_and(|visit| inspection.handle_identity(&visit).is_some())
+            })
+    }
+
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
         self.inspection.as_ref()?.main_process_visit()
     }

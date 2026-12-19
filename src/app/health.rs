@@ -1703,6 +1703,7 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
         // Closing or moving the source pane can bypass Files' close action.
         // Keep a covered inspector only while its original SSH session exists.

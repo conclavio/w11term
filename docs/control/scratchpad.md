@@ -27,7 +27,9 @@ For the original, unedited checks, **Summaries only** includes RSS, peak RSS, th
 
 The PID stays in the local result label. The summary copy omits the PID, start time, commands and original lines. A changed command, failed or incomplete check, or decreasing counter leaves the raw result available for review without an automatic summary. Editing a result removes its automatic summary.
 
-Use the toolbar **Back** arrow to return to the same service or process details. An unfinished command review stays in the scratchpad. Reopen it from the palette to finish or cancel it before starting another pair. The scratchpad needs two free result slots.
+Use the toolbar **Back** arrow or select the original SSH pane to return to the same process or service details. Reopen the scratchpad from its tab or the palette to continue reviewing results. The inspection stays with the original pane and connection.
+
+An unfinished command review stays in the scratchpad. Finish or cancel it before starting another pair. The scratchpad needs two free result slots.
 
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
 

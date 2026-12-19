@@ -63,6 +63,29 @@ impl ReturnRow {
 }
 
 impl Panel {
+    pub(super) fn can_review_inspection(&self) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.log_inspection.is_none()
+            && self.handles.is_none()
+            && self.process_inspection.is_none()
+            && self.trace_draft.is_none()
+            && self.command_logs.is_none()
+            && !self.inventory_control.busy()
+    }
+
+    pub(super) fn has_scratchpad_inspection(&self) -> bool {
+        if let Some(inventory) = &self.inventory {
+            return inventory.has_scratchpad_inspection();
+        }
+        self.processes
+            .as_ref()
+            .and_then(process_list::Browser::inspection)
+            .is_some_and(|inspection| {
+                Some(inspection.source()) == self.connection && !inspection.loading()
+            })
+    }
+
     pub(super) fn process_grid(
         &self,
         owner: &Arc<()>,
@@ -161,14 +184,7 @@ impl TerminalApp {
     pub(super) fn inspection_checks_origin(&self) -> Option<clipboard_paste::Origin> {
         let panel = &self.health;
         let origin = self.paste_origin()?;
-        (panel.open
-            && panel.saved.is_none()
-            && panel.log_inspection.is_none()
-            && panel.handles.is_none()
-            && panel.process_inspection.is_none()
-            && panel.trace_draft.is_none()
-            && panel.command_logs.is_none()
-            && !panel.inventory_control.busy()
+        (panel.can_review_inspection()
             && panel.connection
                 == Some(Connection {
                     pane: origin.pane,

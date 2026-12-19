@@ -95,6 +95,29 @@ try {
     Wait-Focus $first
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
     Wait-FilteredArguments
+    # Return to this scratchpad both ways. Neither visit submits a command.
+    Run-Palette ('Open SSH scratchpad' + [char]0x2026)
+    $null = Wait-Until 'the scratchpad still owns the edited results and the Back action' {
+        (Find-Element 'Include scratchpad results' $button) -and
+            !(Find-Element 'Filter command arguments' $edit) -and
+            (Find-Element 'Go back in active view' $button).Current.IsEnabled
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
+    $scratch = Wait-Until 'the existing scratchpad tab' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $scratch.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'selecting the scratchpad tab covers the same inspector' {
+        (Find-Element 'Include scratchpad results' $button) -and
+            !(Find-Element 'Filter command arguments' $edit)
+    }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     Click 'Next arguments'
