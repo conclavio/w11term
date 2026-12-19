@@ -132,10 +132,27 @@ impl TerminalApp {
             && self.live_health_tab(Capture::Scratchpad(tab))
             && self.active_drawer() == Some(ActiveDrawer::Health)
             && self.health.can_review_inspection()
-            && self.health.has_scratchpad_inspection()
+            && self.health.scratchpad_inspection().is_some()
         {
             self.preserve_health_for_capture(Capture::Scratchpad(tab));
         }
+    }
+
+    pub(in crate::app) fn scratchpad_subject(
+        &self,
+        tab: TabId,
+        source: (u64, u64),
+    ) -> Option<CheckSubject> {
+        if self.active_health_capture() != Some(Capture::Scratchpad(tab))
+            || self.health.connection
+                != Some(Connection {
+                    pane: source.0,
+                    generation: source.1,
+                })
+        {
+            return None;
+        }
+        self.health.scratchpad_inspection()
     }
 
     pub(super) fn release_stale_capture(&mut self) {

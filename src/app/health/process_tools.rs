@@ -74,16 +74,15 @@ impl Panel {
             && !self.inventory_control.busy()
     }
 
-    pub(super) fn has_scratchpad_inspection(&self) -> bool {
+    pub(super) fn scratchpad_inspection(&self) -> Option<CheckSubject> {
         if let Some(inventory) = &self.inventory {
-            return inventory.has_scratchpad_inspection();
+            return inventory.scratchpad_inspection();
         }
-        self.processes
-            .as_ref()
-            .and_then(process_list::Browser::inspection)
-            .is_some_and(|inspection| {
-                Some(inspection.source()) == self.connection && !inspection.loading()
-            })
+        let inspection = self.processes.as_ref()?.inspection()?;
+        if Some(inspection.source()) != self.connection {
+            return None;
+        }
+        inspection.check_subject()
     }
 
     pub(super) fn process_grid(

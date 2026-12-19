@@ -4058,7 +4058,7 @@ impl PageState {
         );
         let body = self.with_outline(id, app, ctx, body, idle);
         if self.loaded {
-            self.scratchpad.with_bar(id, ctx, body, self)
+            self.scratchpad.with_bar(id, ctx, body, self, app)
         } else {
             body
         }

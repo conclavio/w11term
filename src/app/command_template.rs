@@ -148,6 +148,17 @@ impl Form {
         }
     }
 
+    // A suggestion can fill an untouched field without replacing a manual value.
+    pub(super) fn suggested_text_field(&self, name: &str) -> Option<(usize, bool)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .find_map(|(index, field)| match &field.value {
+                Value::Text(current) if field.label == name => Some((index, current == name)),
+                _ => None,
+            })
+    }
+
     pub(super) fn set_text(&mut self, index: usize, text: String) {
         if let Some(Field {
             value: Value::Text(current),

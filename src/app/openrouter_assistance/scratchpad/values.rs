@@ -2,6 +2,13 @@
 use super::*;
 use command_template::{Action, Form};
 
+struct Suggestion {
+    index: usize,
+    available: bool,
+    value: String,
+    label: &'static str,
+}
+
 pub(super) struct Values {
     form: Form,
     text: ElementRef<TextBox>,
@@ -46,6 +53,18 @@ impl Draft {
         }
     }
 
+    pub(super) fn use_inspected_value(&mut self, ticket: &Arc<()>, subject: &health::CheckSubject) {
+        if Arc::ptr_eq(ticket, &self.ticket)
+            && let Some(values) = &mut self.values
+            && let Some(suggestion) = values.suggestion(subject)
+            && suggestion.available
+        {
+            values.form.set_text(suggestion.index, suggestion.value);
+            // Retire any input or Apply action queued for the previous preview.
+            self.ticket = Arc::new(());
+        }
+    }
+
     pub(super) fn edit_values(&mut self, edit: Edit) {
         let Edit::CheckValue(ticket, action) = edit else {
             return;
@@ -81,7 +100,70 @@ impl Draft {
 }
 
 impl Values {
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, draft: &Draft) -> View {
+    fn suggestion(&self, subject: &health::CheckSubject) -> Option<Suggestion> {
+        let (name, value, label) = match subject {
+            health::CheckSubject::Process(pid, _) => ("pid", pid.to_string(), "Use inspected PID"),
+            // ServiceUnit excludes single quotes. Preserve literal systemd escapes.
+            health::CheckSubject::Service(unit) if !unit.name().starts_with('-') => {
+                ("unit", format!("'{}'", unit.name()), "Use inspected unit")
+            }
+            _ => return None,
+        };
+        let (index, available) = self.form.suggested_text_field(name)?;
+        Some(Suggestion {
+            index,
+            available,
+            value,
+            label,
+        })
+    }
+
+    fn suggestion_button(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        draft: &Draft,
+        app: &TerminalApp,
+    ) -> View {
+        let Some(subject) = app.scratchpad_subject(id, draft.target.source) else {
+            return View::empty();
+        };
+        let Some(Suggestion {
+            available,
+            value,
+            label,
+            ..
+        }) = self.suggestion(&subject)
+        else {
+            return View::empty();
+        };
+        let ticket = draft.ticket.clone();
+        Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name(label)
+            .is_enabled(available)
+            .on_click(ctx.callback(move |_| {
+                event(id, Edit::UseInspectedValue(ticket.clone(), subject.clone()))
+            }))
+            .content(
+                TextBlock::new()
+                    .text(format!("{label} · {value}"))
+                    .text_wrapping(TextWrapping::Wrap),
+            )
+            .tooltip_with(title_tools::below(if available {
+                "Fill the preview. Check the target and shell quoting before running."
+            } else {
+                "The field already has a value. Edit it directly or cancel and reopen Fill."
+            }))
+    }
+
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        draft: &Draft,
+        app: &TerminalApp,
+    ) -> View {
         let ticket = draft.ticket.clone();
         StackPanel::new().spacing(6.0).children((
             TextBlock::new()
@@ -91,6 +173,7 @@ impl Values {
             TextBlock::new()
                 .text("Repeated names share one value. Check shell quoting before you run. Applying values only updates the drafts.")
                 .text_wrapping(TextWrapping::Wrap),
+            self.suggestion_button(id, ctx, draft, app),
             ScrollViewer::new().max_height(250.0).content(self.form.view(
                 &self.text,
                 &self.option,
@@ -99,5 +182,85 @@ impl Values {
                 ctx,
             )),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use health::CheckSubject;
+    use w11term::ssh::health::ServiceUnit;
+
+    fn form_for(lines: &[&str]) -> Draft {
+        let target = Destination {
+            source: (7, 2),
+            tab: 1,
+            group: 2,
+            label: "test".into(),
+            fingerprint: "fp".into(),
+        };
+        let lines: Vec<Arc<str>> = lines.iter().copied().map(Arc::from).collect();
+        let mut draft = Draft::new(target, lines.clone());
+        draft.start_values(draft.ticket.clone(), &lines);
+        draft
+    }
+
+    #[test]
+    fn health_fill_updates_only_matching_placeholders_and_keeps_the_commands_in_review() {
+        let unit = CheckSubject::Service(
+            ServiceUnit::parse_instance(r"worker@log\x2dship.service").unwrap(),
+        );
+        let pid = CheckSubject::Process(std::num::NonZeroU32::new(42).unwrap(), 15);
+        let mut draft = form_for(&[
+            "systemctl status -- {{unit}}",
+            "journalctl -u {{unit}}",
+            "ps -p {{pid}}",
+        ]);
+        let ticket = draft.ticket.clone();
+        draft.use_inspected_value(&ticket, &unit);
+        let expected = "systemctl status -- 'worker@log\\x2dship.service'\njournalctl -u 'worker@log\\x2dship.service'\nps -p pid";
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            expected
+        );
+        assert_eq!(draft.commands[0].as_ref(), "systemctl status -- {{unit}}");
+        // A stale click or text callback from the old form cannot rewrite it.
+        draft.use_inspected_value(&ticket, &pid);
+        draft.edit_values(Edit::CheckValue(
+            ticket,
+            Action::FillText(0, "stale".into()),
+        ));
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            expected
+        );
+        let ticket = draft.ticket.clone();
+        draft.use_inspected_value(&ticket, &pid);
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            expected.replace("-p pid", "-p 42")
+        );
+        draft.edit_values(Edit::CheckValue(draft.ticket.clone(), Action::CancelFill));
+        assert_eq!(draft.commands[2].as_ref(), "ps -p {{pid}}");
+    }
+
+    #[test]
+    fn health_fill_leaves_manual_values_flags_and_unrelated_fields_alone() {
+        let mut draft = form_for(&["ps -p {{pid}}", "echo {{PID}} {{[unit|name]}}"]);
+        let ticket = draft.ticket.clone();
+        draft.edit_values(Edit::CheckValue(
+            ticket.clone(),
+            Action::FillText(0, "789".into()),
+        ));
+        let pid = CheckSubject::Process(std::num::NonZeroU32::new(42).unwrap(), 15);
+        draft.use_inspected_value(&ticket, &pid);
+        let values = draft.values.as_ref().unwrap();
+        assert_eq!(values.form.preview().unwrap(), "ps -p 789\necho PID name");
+        assert!(!values.suggestion(&pid).unwrap().available);
+        let unit = CheckSubject::Service(ServiceUnit::parse_instance("worker.service").unwrap());
+        assert!(values.suggestion(&unit).is_none());
+        let draft = form_for(&["systemctl status {{unit}}"]);
+        let flag = CheckSubject::Service(ServiceUnit::parse_instance("-worker.service").unwrap());
+        assert!(draft.values.as_ref().unwrap().suggestion(&flag).is_none());
     }
 }

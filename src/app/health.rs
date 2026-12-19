@@ -54,6 +54,14 @@ struct Connection {
     generation: u64,
 }
 
+/// Live Health context for a local placeholder preview. A process includes
+/// its start tick so queued actions cannot match a replacement with the same PID.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CheckSubject {
+    Process(std::num::NonZeroU32, u64),
+    Service(w11term::ssh::health::ServiceUnit),
+}
+
 enum Resource {
     Cpu,
     Memory,

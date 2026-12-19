@@ -77,11 +77,12 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
         body: View,
         page: &PageState,
+        app: &TerminalApp,
     ) -> View {
         let bar = if let Some(history) = &self.history {
             history.view(id, ctx, &self.results)
         } else if let Some(review) = &self.draft {
-            review.view(id, ctx, page)
+            review.view(id, ctx, page, app)
         } else if let Some(running) = &self.running {
             running.view(id, ctx)
         } else if let Some(sample) = &self.sample {

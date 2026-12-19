@@ -42,7 +42,13 @@ impl Draft {
         self.ticket = Arc::new(());
     }
 
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        page: &PageState,
+        app: &TerminalApp,
+    ) -> View {
         if let Some(choices) = &self.choices {
             return self.choices_view(id, ctx, choices, &page.scratchpad);
         }
@@ -53,7 +59,7 @@ impl Draft {
             return picker.view(id, self, ctx, page.scratchpad.capacity());
         }
         if let Some(values) = &self.values {
-            return values.view(id, ctx, self);
+            return values.view(id, ctx, self, app);
         }
         let count = self.commands.len();
         let group = count > 1;

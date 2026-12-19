@@ -2481,16 +2481,16 @@ impl Browser {
         self.can_refresh() || self.reading_docker_usage()
     }
 
-    pub(super) fn has_scratchpad_inspection(&self) -> bool {
-        !self.pending()
-            && self.action_review.is_none()
-            && self.selected.is_none()
-            && self.inspection.as_ref().is_some_and(|inspection| {
-                inspection.current_service().is_some()
-                    || inspection
-                        .main_process_visit()
-                        .is_some_and(|visit| inspection.handle_identity(&visit).is_some())
-            })
+    pub(super) fn scratchpad_inspection(&self) -> Option<CheckSubject> {
+        if self.pending() || self.action_review.is_some() || self.selected.is_some() {
+            return None;
+        }
+        let inspection = self.inspection.as_ref()?;
+        if let Some(service) = inspection.current_service() {
+            return Some(CheckSubject::Service(service.unit.clone()));
+        }
+        let (pid, started) = inspection.handle_identity(&inspection.main_process_visit()?)?;
+        Some(CheckSubject::Process(pid, started))
     }
 
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {

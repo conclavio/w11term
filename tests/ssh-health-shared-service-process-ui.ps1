@@ -71,6 +71,21 @@ try {
             $logCheck -ceq "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='worker@canonical.service'" -and
             (Find-Element 'Run 2 together' $button) -and !(Find-Element 'OpenRouter request preview' $edit)
     }
+    # A reusable check set can take the resolved service name for this review.
+    Set-Field 'Scratchpad command' 'systemctl status -- {{unit}}'
+    Set-Field 'Scratchpad command 2' 'journalctl -u {{unit}}'
+    Click 'Fill check placeholders'
+    Click 'Use inspected unit'
+    $null = Wait-Until 'the preview uses the quoted canonical unit in both commands' {
+        (Find-Element "systemctl status -- 'worker@canonical.service'`njournalctl -u 'worker@canonical.service'") -and
+            !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Apply to checks'
+    $null = Wait-Until 'applying the preview returns to the two editable commands' {
+        (Read-AnalysisField 'Scratchpad command') -ceq "systemctl status -- 'worker@canonical.service'" -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq "journalctl -u 'worker@canonical.service'" -and
+            (Find-Element 'Run 2 together' $button)
+    }
     Set-Field 'Scratchpad command 2' 'my unsent draft'
     $null = Wait-Until 'the second command is editable' {
         (Read-AnalysisField 'Scratchpad command 2') -ceq 'my unsent draft'
@@ -118,6 +133,22 @@ try {
         $io = Read-AnalysisField 'Scratchpad command 2'
         $io.Contains('cd /proc/42') -and $io.Contains('[ "${20}" = "7" ]') -and
             !$io.Contains('worker@') -and !$io.Contains('service-worker')
+    }
+    Set-Field 'Scratchpad command' 'ps -p {{pid}}'
+    Set-Field 'Scratchpad command 2' 'cat /proc/{{pid}}/io'
+    Click 'Fill check placeholders'
+    Click 'Use inspected PID'
+    $null = Wait-Until 'a service main process fills the numeric PID only' {
+        (Find-Element "ps -p 42`ncat /proc/42/io") -and !(Find-Element 'Use inspected unit' $button)
+    }
+    Set-Field 'Value for pid' '786'
+    $null = Wait-Until 'the suggestion cannot replace a manual value' {
+        (Find-Element "ps -p 786`ncat /proc/786/io") -and !(Find-Element 'Use inspected PID' $button).Current.IsEnabled
+    }
+    Click 'Cancel placeholder values'
+    $null = Wait-Until 'cancel preserves the templates' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'ps -p {{pid}}' -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq 'cat /proc/{{pid}}/io'
     }
     Click 'Cancel'
     $null = Wait-Until 'the process check review was dismissed' { !(Find-Element 'Scratchpad command' $edit) }

@@ -150,6 +150,7 @@ pub enum Edit {
     CheckSets(Arc<()>, sets::Action),
     FillChecks(Arc<()>, Vec<Arc<str>>),
     CheckValue(Arc<()>, command_template::Action),
+    UseInspectedValue(Arc<()>, health::CheckSubject),
     SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
     AddAlternative(Arc<()>, std::sync::Weak<TriageReport>, usize),
@@ -596,6 +597,14 @@ impl TerminalApp {
                 let count = commands.len();
                 page.run_checks(id, ctx, bound, target, commands);
                 page.track_checks(bound.0, count);
+            } else if let Edit::UseInspectedValue(ticket, subject) = edit {
+                if source == Some(draft.target.source)
+                    && self.scratchpad_subject(id, draft.target.source).as_ref() == Some(&subject)
+                    && let Some(page) = self.openrouter_page(id)
+                    && let Some(draft) = &mut page.scratchpad.draft
+                {
+                    draft.use_inspected_value(&ticket, &subject);
+                }
             } else if let Edit::SaveCommand(ticket, revision) = edit {
                 if let Some(page) = self.openrouter_page(id)
                     && let Some(draft) = &mut page.scratchpad.draft
