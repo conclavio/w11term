@@ -180,11 +180,7 @@ impl Review {
         ));
         let difference = self.difference.selected(state);
         if difference.is_empty() {
-            let identical = if state.ignore_endings {
-                comparison_view::MATCH_WITHOUT_ENDINGS
-            } else {
-                identical
-            };
+            let identical = crate::app::text_diff::match_message(state.options, identical);
             return StackPanel::new()
                 .spacing(6.0)
                 .children((sources, label(identical)));
@@ -724,7 +720,7 @@ impl TerminalApp {
                     return;
                 };
                 panel.busy = true;
-                let ignore_endings = panel.state.ignore_endings;
+                let options = panel.state.options;
                 panel.status = Some("Saving the comparison…".into());
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 let ready = move |result| {
@@ -740,7 +736,7 @@ impl TerminalApp {
                                     owner,
                                     format,
                                     &review.archive,
-                                    ignore_endings,
+                                    options,
                                 )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))
@@ -817,12 +813,12 @@ mod tests {
             status: None,
         };
         let filter = comparison_view::Action::Filter("second".into());
-        panel.state.ignore_endings = true;
+        panel.state.options.ignore_line_endings = true;
         prior.inspect(&mut panel.state, filter.clone());
         let field = panel.keyboard_field().unwrap();
         panel.refreshed(Err("No visible text.".into()));
         assert!(!panel.busy && panel.pinned == Some(Side::Before));
-        assert!(panel.state.ignore_endings);
+        assert!(panel.state.options.ignore_line_endings);
         assert_eq!(panel.keyboard_field(), Some(field));
         assert!(Arc::ptr_eq(
             panel.review.as_ref().unwrap().as_ref().unwrap(),
@@ -840,7 +836,7 @@ mod tests {
         panel.busy = true;
         panel.refreshed(Ok(next.clone()));
         assert!(!panel.busy && panel.pinned.is_none());
-        assert!(!panel.state.ignore_endings);
+        assert!(!panel.state.options.ignore_line_endings);
         assert_ne!(panel.keyboard_field().unwrap(), field);
         assert!(Arc::ptr_eq(
             panel.review.as_ref().unwrap().as_ref().unwrap(),

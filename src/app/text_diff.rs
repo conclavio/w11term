@@ -17,32 +17,32 @@ const MAX_LINE_BYTES: usize = 2048;
 enum LineFormat {
     Output,
     File,
-    WithoutEndings,
+    Normalized(TextComparison),
 }
 
-use w11term::sftp::comparison_lines as file_lines;
+use w11term::sftp::{TextComparison, comparison_lines as file_lines};
 
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
             Self::Output => text.split_inclusive('\n').collect(),
-            Self::File | Self::WithoutEndings => file_lines(text).collect(),
+            Self::File | Self::Normalized(_) => file_lines(text).collect(),
         }
     }
 
-    // Only strip the separator for matching. Keep each source slice intact
-    // for line numbering, context navigation and the full text report.
-    fn key(self, line: &str) -> &str {
+    // Match using the same keys as the CLI. Keep the original slices intact
+    // for line numbers, context, filtering and text reports.
+    fn key(self, line: &str) -> (&str, &str) {
         match self {
-            Self::WithoutEndings => line.trim_end_matches(['\r', '\n']),
-            _ => line,
+            Self::Normalized(options) => options.line_key(line),
+            _ => (line, ""),
         }
     }
 
     fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
         let (mut text, mut ending) = line_parts(text);
         let mut bom = "";
-        if matches!(self, Self::File | Self::WithoutEndings) {
+        if matches!(self, Self::File | Self::Normalized(_)) {
             if ending.is_empty() {
                 ending = " [CRLF]";
             } else if let Some(body) = text.strip_suffix('\r') {
@@ -399,21 +399,28 @@ pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) ->
     )
 }
 
+pub(super) fn match_message(options: TextComparison, exact: &str) -> &str {
+    match (options.ignore_line_endings, options.ignore_timestamps) {
+        (false, false) => exact,
+        (true, false) => "The captured text matches when line endings are ignored.",
+        (false, true) => "The captured text matches when timestamps are ignored.",
+        (true, true) => "The captured text matches when timestamps and line endings are ignored.",
+    }
+}
+
 pub(super) fn write_snapshot_changes(
     file: impl Write,
     before: &str,
     after: &str,
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> io::Result<()> {
-    let (message, format) = if ignore_endings {
-        (
-            "The captured text matches when line endings are ignored.",
-            LineFormat::WithoutEndings,
-        )
-    } else {
-        ("The captured text is identical.", LineFormat::File)
-    };
-    write_changes_with(file, before, after, message, format)
+    write_changes_with(
+        file,
+        before,
+        after,
+        match_message(options, "The captured text is identical."),
+        LineFormat::Normalized(options),
+    )
 }
 
 fn write_changes_with(

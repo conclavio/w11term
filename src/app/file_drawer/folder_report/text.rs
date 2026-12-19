@@ -296,7 +296,7 @@ impl FileDrawer {
                 };
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 preview.saving = true;
-                let ignore_endings = preview.state.ignore_endings;
+                let options = preview.state.options;
                 preview.status = Some("Saving the comparison…".into());
                 let generation = self.generation;
                 let ready = move |result| {
@@ -317,7 +317,7 @@ impl FileDrawer {
                                     owner,
                                     format,
                                     &review.archive,
-                                    ignore_endings,
+                                    options,
                                 )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))

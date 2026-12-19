@@ -388,11 +388,10 @@ impl Comparison {
                 };
                 let difference = comparison.difference.selected(&self.review);
                 let changes = if difference.is_empty() {
-                    summary(if self.review.ignore_endings {
-                        comparison_view::MATCH_WITHOUT_ENDINGS
-                    } else {
-                        identical
-                    })
+                    summary(crate::app::text_diff::match_message(
+                        self.review.options,
+                        identical,
+                    ))
                     .into()
                 } else {
                     comparison_view::Snapshots {
@@ -2500,7 +2499,7 @@ impl FileDrawer {
         let (before, after) = comparison.files.labels();
         let owner = crate::input::window().map(|window| window.0 as usize);
         comparison.saving = true;
-        let ignore_endings = comparison.review.ignore_endings;
+        let options = comparison.review.options;
         preview.status = Some("Saving the comparison…".into());
         preview.view.take();
         let generation = self.generation;
@@ -2522,7 +2521,7 @@ impl FileDrawer {
                             format,
                             (&before, &text.before),
                             (&after, &text.after),
-                            ignore_endings,
+                            options,
                         )
                     });
                 ready(save.map_err(|error| format!("{error:#}")))

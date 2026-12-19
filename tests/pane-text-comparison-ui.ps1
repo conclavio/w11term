@@ -240,20 +240,31 @@ try {
     if ($exact.matches -or $exact.first_difference.reason -ne 'line-ending' -or !$normalizedCheck.matches) {
         throw 'The CLI must distinguish exact and line-ending-insensitive comparisons'
     }
+    # The timestamp and LF differences can mask each other. Both controls
+    # should be available even before either one changes the visible rows.
+    $stamp = '2026-12-13T12:34:00Z'
+    $lf = $stamp + ' ' + $lf
+    [IO.File]::WriteAllText($unix, $lf, [Text.UTF8Encoding]::new($false))
+    $both = Control ($fileCheck + @('--ignore-line-endings','--ignore-timestamps','--require-match'))
+    if (!$both.matches -or $both.exact_output_matches) { throw 'Expected a match only after both adjustments' }
     Choose-ReferenceFile $unix
     $null = Wait-Until 'LF transcript loaded' { Find-Element "Pane text reference set$($dot)File$($dot)unix.txt" }
     Run-Palette $compare
+    $null = Wait-CheckBox 'Ignore timestamps' Off
     $toggle = Wait-CheckBox 'Ignore line endings' Off
-    $null = Wait-Until 'exact differences by default' { Find-Element 'Text differences' }
+    $null = Wait-Until 'exact comparison shows the original timestamp' { (Read-Differences).Contains($stamp) }
     $toggle.Toggle()
-    $match = 'The captured text matches when line endings are ignored.'
+    $null = Wait-CheckBox 'Ignore line endings' On
+    $null = Wait-Until 'timestamp still differs after normalizing endings' { (Read-Differences).Contains($stamp) }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $match = 'The captured text matches when timestamps and line endings are ignored.'
     $null = Wait-Until 'the Linux and Windows output matches' { Find-Element $match }
     $normalized = Join-Path $State 'line changes.txt'
     Click "Save full differences$ellipsis"
     Save-Comparison 'Save pane comparison as text' $normalized
     $text = [IO.File]::ReadAllText($normalized)
-    if (!$text.Contains('Line endings ignored') -or !$text.Contains($match)) {
-        throw 'The text report lost the selected comparison mode'
+    if (!$text.Contains('Timestamps and line endings ignored') -or !$text.Contains($match)) {
+        throw 'The text report lost the selected comparison modes'
     }
     $unchanged = Join-Path $State 'exact.w11diff'
     Click "Save reopenable comparison$ellipsis"
@@ -261,7 +272,12 @@ try {
     $raw = [IO.File]::ReadAllText($unchanged) | ConvertFrom-Json
     if ($raw.before.text -cne $lf -or $raw.after.text -cne $data.after.text) { throw 'The archive lost original endings' }
     (Wait-CheckBox 'Ignore line endings' On).Toggle()
-    $null = Wait-Until 'restore exact differences' { (Find-Element 'Text differences') -and !(Find-Element $match) }
+    $null = Wait-Until 'only endings differ and changed lines retain their timestamps' {
+        (Read-Differences).Contains($stamp) -and !(Find-Element $match)
+    }
+    (Wait-CheckBox 'Ignore timestamps' On).Toggle()
+    $null = Wait-CheckBox 'Ignore timestamps' Off
+    $null = Wait-Until 'restore exact differences' { Find-Element 'Text differences' }
     Click 'Use second capture as pane text reference'
     $null = Wait-Until 'second capture is pinned for the next comparison' {
         Find-Element 'Second capture is the pane text reference' $button
@@ -305,7 +321,8 @@ try {
     Enter-OpenDialogPath $dialog $unchanged
     $null = Wait-Until 'reopen the original snapshots' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-CheckBox 'Ignore line endings' Off
-    $null = Wait-Until 'reopened archive starts in exact mode' { Find-Element 'Text differences' }
+    $null = Wait-CheckBox 'Ignore timestamps' Off
+    $null = Wait-Until 'reopened archive starts in exact mode' { (Read-Differences).Contains($stamp) }
     Click 'Close comparison'
     Run-PaletteAfterDialog "Open saved file comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Open saved file comparison'

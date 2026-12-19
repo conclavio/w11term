@@ -30,7 +30,7 @@ With the filter focused, **Enter** opens the first change on the current page an
 
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 
-If Windows and Linux line endings obscure the changes, turn on **Ignore line endings**. It appears only when switching modes changes which lines are shown. The comparison keeps spaces, blank lines and byte order marks significant. The filter stays in place when you switch modes. Text reports follow the selected mode and show each changed line's original ending.
+For timestamped logs, **Ignore timestamps** compares the message after a leading date and time with an explicit zone. Brackets and one following space or tab are optional. Dates inside a message and times without a zone remain significant. Use **Ignore line endings** for Windows and Linux files. Each option appears when it can change the visible differences, including in combination with the other. The filter stays in place. Text reports follow the selected options and keep the original timestamps and endings on changed lines.
 
 Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive keeps the original line endings and always reopens in exact mode.
 

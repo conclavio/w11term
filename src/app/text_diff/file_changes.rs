@@ -1,4 +1,5 @@
 use super::{Change, ChangedSections, Edit, LineFormat, MAX_CHANGED_LINES, file_lines};
+use w11term::sftp::TextComparison;
 
 /// Consecutive edits on one side share a run. A wholesale replacement of
 /// two large files needs just two runs, even for hundreds of thousands of lines.
@@ -21,11 +22,11 @@ impl FileChanges {
         Self::from_sections(ChangedSections::new(before, after, LineFormat::File))
     }
 
-    pub(in crate::app) fn ignoring_line_endings(before: &str, after: &str) -> Self {
+    pub(in crate::app) fn with_options(before: &str, after: &str, options: TextComparison) -> Self {
         Self::from_sections(ChangedSections::new(
             before,
             after,
-            LineFormat::WithoutEndings,
+            LineFormat::Normalized(options),
         ))
     }
 
@@ -221,13 +222,23 @@ mod tests {
     fn pane_line_matching_preserves_blank_rows_bom_spaces_and_original_numbers() {
         let before = "α\r\nnext\rthird\nlast\n";
         let after = "α\nnext\nthird\r\nlast";
+        let normalized = |left, right| {
+            FileChanges::with_options(
+                left,
+                right,
+                TextComparison {
+                    ignore_line_endings: true,
+                    ..Default::default()
+                },
+            )
+        };
         assert!(!FileChanges::compare(before, after).is_empty());
-        assert!(FileChanges::ignoring_line_endings(before, after).is_empty());
+        assert!(normalized(before, after).is_empty());
         for changed in ["\u{feff}α", "α ", "α\n\n"] {
-            assert!(!FileChanges::ignoring_line_endings("α", changed).is_empty());
+            assert!(!normalized("α", changed).is_empty());
         }
         let inserted = "α\nextra\nnext\nthird\r\nlast";
-        let changes = FileChanges::ignoring_line_endings(before, inserted);
+        let changes = normalized(before, inserted);
         assert_eq!(changes.len(), 1);
         let line = &changes.lines(before, inserted, ChangePosition::FIRST)[0];
         assert_eq!(

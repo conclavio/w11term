@@ -41,7 +41,9 @@ For CI without a running GUI, use `w11term-cli compare-text-files expected.txt a
 
 Use `--wait 30` to give the target pane up to 30 seconds to match the original reference. The check wakes on committed frames and keeps the original login. A mismatch at timeout exits 2 and can still supply a comparison for the viewer. [Waiting for a match](../control/text.md#wait-for-a-pane-to-match)
 
-Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.
+Pane comparisons start with exact text. **Ignore timestamps** skips a leading date and time with an explicit zone, optional brackets and one following space or tab. For example, `[2026-11-01T01:30:00-07:00] ready` matches `ready`. **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, additional spaces and byte order marks still count.
+
+The viewer offers each option when it can change the result, including when you need both. Changed rows and text reports keep the original timestamps. Reports follow your comparison choices. Reopenable comparisons keep the original text and reopen in exact mode.
 
 To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.
 
