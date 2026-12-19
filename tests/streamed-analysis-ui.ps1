@@ -42,6 +42,19 @@ function Test-StreamViewport {
         [Math]::Abs($long.Top - $short.Top) -gt 1 -or $scroll.Current.HorizontallyScrollable) {
         throw "Preview moved or overflowed horizontally. $short / $origin changed to $long / $left"
     }
+    # Growing the viewport can lower its maximum offset without user scrolling.
+    $transform = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
+    $transform.Resize($frame.Width, [Math]::Round($frame.Height * 0.8))
+    $null = Wait-Until 'the preview gets shorter' {
+        $viewport.Current.BoundingRectangle.Height -lt $short.Height - 20
+    }
+    $scroll.SetScrollPercent(-1, 100)
+    $null = Wait-Until 'the smaller viewport is at its end' { $scroll.Current.VerticalScrollPercent -ge 99 }
+    $transform.Resize($frame.Width, $frame.Height)
+    $null = Wait-Until 'restoring the viewport keeps automatic scrolling on' {
+        $viewport.Current.BoundingRectangle.Height -gt $short.Height - 10 -and
+            (Find-Element 'Pause scrolling' $button)
+    }
     Click 'Find in streaming reply'
     $null = Wait-Until 'search pauses the reader and focuses its field' {
         (Find-Element 'Resume scrolling' $button) -and
@@ -63,8 +76,14 @@ function Test-StreamViewport {
     $null = Wait-Until 'Esc closes search but leaves scrolling paused' {
         !(Find-Element 'Find in analysis' $edit) -and (Find-Element 'Resume scrolling' $button)
     }
+    Click 'Resume scrolling'
+    $null = Wait-Until 'the reply follows again after closing search' {
+        (Find-Element 'Pause scrolling' $button) -and $scroll.Current.VerticalScrollPercent -ge 97
+    }
     $scroll.SetScrollPercent(-1, 0)
-    $null = Wait-Until 'reading the beginning while the reply is paused' { $scroll.Current.VerticalScrollPercent -le 1 }
+    $null = Wait-Until 'scrolling back pauses before another chunk arrives' {
+        $scroll.Current.VerticalScrollPercent -le 1 -and (Find-Element 'Resume scrolling' $button)
+    }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
     $null = Wait-Until 'an update arrived while the previous text stayed in place' {
         Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')

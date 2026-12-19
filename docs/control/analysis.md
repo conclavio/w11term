@@ -39,7 +39,7 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 ## Read replies and review shell commands
 
-While a reply streams, the text fills the available tab and follows the newest line. Choose **Pause scrolling** to read earlier lines or select text while the provider continues responding. **Resume scrolling** reveals any buffered text and jumps to the latest line.
+While a reply streams, the text fills the available tab and follows the newest line. Scroll up to pause at an earlier line. You can also choose **Pause scrolling** before selecting text. The provider continues responding while you read. **Resume scrolling** reveals any buffered text and jumps to the latest line.
 
 Choose **Find in streaming reply** or press **Ctrl+Shift+F** to pause and search the text received up to that point. **Enter** and **Shift+Enter** move between matches. **Esc** closes Find and leaves scrolling paused. While the reply is streaming, **Search new text** searches the lines received since you paused. It keeps your current match selected and leaves scrolling paused. Later text waits for another click. Choose **Resume scrolling** during the request to return to the live text. Searching is local and leaves the question and evidence alone.
 

@@ -8299,6 +8299,20 @@ impl windows_core::RuntimeType for IDependencyObject {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl IDependencyObject {
+    pub(crate) fn GetValue(
+        &self,
+        dp: &DependencyProperty,
+    ) -> windows_core::Result<windows_core::IInspectable> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetValue)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(dp),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
     pub(crate) fn ClearValue<P0>(&self, dp: P0) -> windows_core::Result<()>
     where
         P0: windows_core::Param<DependencyProperty>,
@@ -8352,7 +8366,11 @@ impl IDependencyObject {
 #[repr(C)]
 pub struct IDependencyObject_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
-    GetValue: usize,
+    pub GetValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     SetValue: usize,
     pub ClearValue: unsafe extern "system" fn(
         *mut core::ffi::c_void,
@@ -15475,9 +15493,15 @@ pub struct IScrollViewerStatics_Vtbl {
     ScrollableWidthProperty: usize,
     ComputedHorizontalScrollBarVisibilityProperty: usize,
     ExtentWidthProperty: usize,
-    VerticalOffsetProperty: usize,
+    pub VerticalOffsetProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     ViewportHeightProperty: usize,
-    ScrollableHeightProperty: usize,
+    pub ScrollableHeightProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     ComputedVerticalScrollBarVisibilityProperty: usize,
     ExtentHeightProperty: usize,
     MinZoomFactorProperty: usize,
@@ -25750,6 +25774,28 @@ impl ScrollViewer {
             windows_core::imp::IGenericFactory,
         > = windows_core::imp::FactoryCache::new();
         SHARED.call(callback)
+    }
+    pub(crate) fn VerticalOffsetProperty() -> windows_core::Result<DependencyProperty>
+    {
+        Self::IScrollViewerStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).VerticalOffsetProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        })
+    }
+    pub(crate) fn ScrollableHeightProperty() -> windows_core::Result<DependencyProperty>
+    {
+        Self::IScrollViewerStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ScrollableHeightProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        })
     }
     pub(crate) fn HorizontalScrollBarVisibilityProperty() -> windows_core::Result<DependencyProperty>
     {

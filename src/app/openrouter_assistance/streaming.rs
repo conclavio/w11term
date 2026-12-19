@@ -162,6 +162,18 @@ impl Preview {
         );
         let continuation = page.full_reply_search();
         let continue_search = continuation.is_some();
+        let viewport = ScrollViewer::new()
+            .automation_id("openrouter-stream-viewport")
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto);
+        let viewport = if paused || self.text.is_empty() {
+            viewport
+        } else {
+            let stream = ticket.clone();
+            viewport.on_scroll_up(
+                ctx.callback(move |_| message(Action::ScrollPreview(id, stream.clone(), false))),
+            )
+        };
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
             match status {
@@ -244,23 +256,19 @@ impl Preview {
                     })
                     .children((
                         Border::new().background(Color::rgb(35, 37, 41)).content(
-                            ScrollViewer::new()
-                                .automation_id("openrouter-stream-viewport")
-                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                                .content(
-                                    StackPanel::new()
-                                        .margin(14.0)
-                                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                                        .children((
-                                            selectable_text(self.visible(), "openrouter-preview"),
-                                            Grid::new()
-                                                .element_ref(&self.end)
-                                                .height(1.0)
-                                                .width(1.0)
-                                                .horizontal_alignment(HorizontalAlignment::Left),
-                                        )),
-                                ),
+                            viewport.content(
+                                StackPanel::new()
+                                    .margin(14.0)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .children((
+                                        selectable_text(self.visible(), "openrouter-preview"),
+                                        Grid::new()
+                                            .element_ref(&self.end)
+                                            .height(1.0)
+                                            .width(1.0)
+                                            .horizontal_alignment(HorizontalAlignment::Left),
+                                    )),
+                            ),
                         ),
                         Grid::new()
                             .grid_row(1)
