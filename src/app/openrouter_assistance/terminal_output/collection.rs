@@ -5,8 +5,24 @@ use openrouter::{InputLimit, webui::terminal::RunId};
 
 const SEPARATOR: &str = "\n\n";
 
+struct Entry<K> {
+    key: K,
+    text: String,
+    selected: bool,
+}
+
+fn pair<K>(entries: &[Entry<K>]) -> Option<[(usize, &str); 2]> {
+    let mut selected = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.selected)
+        .map(|(index, e)| (index + 1, e.text.as_str()));
+    let pair = [selected.next()?, selected.next()?];
+    selected.next().is_none().then_some(pair)
+}
+
 pub(super) struct Collection<K = RunId> {
-    entries: Vec<(K, String)>,
+    entries: Vec<Entry<K>>,
     pub(super) reviewing: bool,
     pub(super) comparison: Option<comparison::Preview>,
 }
@@ -27,15 +43,41 @@ impl<K: Eq> Collection<K> {
     }
 
     pub(super) fn contains(&self, key: &K) -> bool {
-        self.entries.iter().any(|(id, _)| id == key)
+        self.entries.iter().any(|entry| &entry.key == key)
     }
 
+    // Keeping a copy consumes the same local allowance even when unchecked.
+    // Only the checked copies and the separators between them enter a draft.
     fn bytes(&self) -> usize {
         self.entries
             .iter()
-            .map(|(_, text)| text.len())
+            .map(|entry| entry.text.len())
             .sum::<usize>()
             + SEPARATOR.len() * self.entries.len().saturating_sub(1)
+    }
+
+    fn selection(&self) -> (usize, usize) {
+        let mut count = 0usize;
+        let mut bytes = 0;
+        for entry in self.entries.iter().filter(|e| e.selected) {
+            count += 1;
+            bytes += entry.text.len();
+        }
+        (count, bytes + SEPARATOR.len() * count.saturating_sub(1))
+    }
+
+    fn select(&mut self, index: Option<usize>, selected: bool) -> bool {
+        if let Some(index) = index {
+            let Some(entry) = self.entries.get_mut(index) else {
+                return false;
+            };
+            return std::mem::replace(&mut entry.selected, selected) != selected;
+        }
+        let mut changed = false;
+        for entry in &mut self.entries {
+            changed |= std::mem::replace(&mut entry.selected, selected) != selected;
+        }
+        changed
     }
 
     pub(super) fn reserved(&self) -> usize {
@@ -50,7 +92,12 @@ impl<K: Eq> Collection<K> {
         if text.is_empty() || text.len() > self.room(limit) || self.contains(&key) {
             return false;
         }
-        self.entries.push((key, text));
+        let selected = self.entries.iter().all(|e| e.selected);
+        self.entries.push(Entry {
+            key,
+            text,
+            selected,
+        });
         true
     }
 
@@ -72,24 +119,22 @@ impl<K: Eq> Collection<K> {
     }
 
     fn combined(&self, limit: InputLimit) -> Option<String> {
-        if self.is_empty() || self.bytes() > limit.bytes() {
+        let (count, bytes) = self.selection();
+        if count == 0 || bytes > limit.bytes() {
             return None;
         }
-        let mut text = String::with_capacity(self.bytes());
-        for (_, part) in &self.entries {
+        let mut text = String::with_capacity(bytes);
+        for entry in self.entries.iter().filter(|e| e.selected) {
             if !text.is_empty() {
                 text.push_str(SEPARATOR);
             }
-            text.push_str(part);
+            text.push_str(&entry.text);
         }
         Some(text)
     }
 
     fn comparison_preview(&self) -> Option<comparison::Preview> {
-        let [(_, first), (_, second)] = self.entries.as_slice() else {
-            return None;
-        };
-        Some(comparison::Preview::new(first, second))
+        Some(comparison::Preview::numbered(pair(&self.entries)?))
     }
 }
 
@@ -116,9 +161,7 @@ impl Panel {
                     }
                 }
                 Edit::UpdateComparison(version, change) if Arc::ptr_eq(&version, &self.staging) => {
-                    let [(_, first), (_, second)] = self.collection.entries.as_slice() else {
-                        return None;
-                    };
+                    let [(_, first), (_, second)] = pair(&self.collection.entries)?;
                     if !preview.update(first, second, change) {
                         return None;
                     }
@@ -135,6 +178,12 @@ impl Panel {
         }
         match edit {
             Edit::Back => self.return_to_list(),
+            Edit::SelectOutput(version, index, selected)
+                if Arc::ptr_eq(&version, &self.staging)
+                    && self.collection.select(index, selected) =>
+            {
+                self.reset_staging();
+            }
             Edit::CompareOutputs(version)
                 if Arc::ptr_eq(&version, &self.staging)
                     && let Some(preview) = self.collection.comparison_preview() =>
@@ -197,30 +246,44 @@ impl Panel {
             return;
         }
         let limit = page.input_limit.bytes();
-        let bytes = kept.bytes();
+        let (selected, bytes) = if kept.reviewing {
+            kept.selection()
+        } else {
+            (count, kept.bytes())
+        };
         let ticket = self.ticket.clone();
         let version = self.staging.clone();
-        let summary = format!("Kept outputs · {count} · {bytes} of {limit} bytes");
+        let summary = if kept.reviewing {
+            format!("{selected} of {count} selected · {bytes} of {limit} bytes")
+        } else {
+            format!("Kept outputs · {count} · {bytes} of {limit} bytes")
+        };
         if self.preview.is_some() {
             header.push(line(
                 "kept-outputs",
                 format!(
-                    "{summary} · {} bytes available for this run",
-                    kept.room(page.input_limit)
+                    "{summary} · {} bytes available for this run{}",
+                    kept.room(page.input_limit),
+                    if kept.entries.iter().all(|entry| entry.selected) {
+                        ""
+                    } else {
+                        " · New copies start unchecked"
+                    }
                 ),
             ));
             return;
         }
-        let compare = if kept.reviewing && count == 2 {
+        let compare = if kept.reviewing && count >= 2 {
             let ticket = ticket.clone();
             let version = version.clone();
             Button::new()
                 .grid_column(1)
-                .is_enabled(idle)
+                .is_enabled(idle && selected == 2)
                 .on_click(ctx.callback(move |_| {
                     event(id, ticket.clone(), Edit::CompareOutputs(version.clone()))
                 }))
                 .content("Compare outputs")
+                .tooltip_with(title_tools::below("Select two outputs to compare"))
         } else {
             View::empty()
         };
@@ -237,7 +300,7 @@ impl Panel {
                     compare,
                     Button::new()
                         .grid_column(2)
-                        .is_enabled(idle && (!kept.reviewing || bytes <= limit))
+                        .is_enabled(idle && (!kept.reviewing || (selected > 0 && bytes <= limit)))
                         .on_click(ctx.callback({
                             let reviewing = kept.reviewing;
                             move |_| {
@@ -252,7 +315,9 @@ impl Panel {
                                 )
                             }
                         }))
-                        .content(if kept.reviewing {
+                        .content(if kept.reviewing && selected < count {
+                            "Use selected outputs"
+                        } else if kept.reviewing {
                             "Use kept outputs"
                         } else {
                             "Review kept outputs"
@@ -262,7 +327,11 @@ impl Panel {
         if bytes > limit {
             header.push(line(
                 "over-limit",
-                "Raise the input limit or remove a kept output. Your collection is unchanged.",
+                if kept.reviewing {
+                    "Uncheck an output or raise the limit to use the selection. You can still compare two outputs."
+                } else {
+                    "Review your kept outputs to select fewer, or raise the input limit."
+                },
             ));
         }
         if !kept.reviewing {
@@ -272,11 +341,53 @@ impl Panel {
             "input-limit",
             page.input_limit_control(id, ctx, idle),
         ));
-        fields.push(line("destination", match page.quote_target() {
-            Some(target) => format!("Attach these outputs to your {target} in the order shown, separated by a blank line."),
-            None => "Start a new analysis with these outputs in the order shown, separated by a blank line. Your previous edits stay in Recent analyses.".into(),
-        }));
-        for (i, (_, text)) in kept.entries.iter().enumerate() {
+        let destination = match page.quote_target() {
+            Some(target) => format!("Add checked outputs to your {target} in the order shown."),
+            None => "Start a new analysis with the checked outputs in the order shown. Earlier edits stay in Recent analyses.".into(),
+        };
+        let choose = if count > 2 {
+            let ticket = self.ticket.clone();
+            let version = self.staging.clone();
+            let all = selected == 0;
+            let label = if all {
+                "Select all kept outputs"
+            } else {
+                "Clear output selection"
+            };
+            title_tools::button(label)
+                .grid_column(1)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| {
+                    event(
+                        id,
+                        ticket.clone(),
+                        Edit::SelectOutput(version.clone(), None, all),
+                    )
+                }))
+                .content(FontIcon::new().glyph(if all { "\u{e8b3}" } else { "\u{e894}" }))
+                .tooltip_with(title_tools::below(label))
+        } else {
+            View::empty()
+        };
+        fields.push(KeyedView::new(
+            "destination",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .text(if count > 2 {
+                            format!("{destination} Select two to compare.")
+                        } else {
+                            destination
+                        })
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    choose,
+                )),
+        ));
+        for (i, entry) in kept.entries.iter().enumerate() {
+            let text = &entry.text;
             let ticket = self.ticket.clone();
             let version = self.staging.clone();
             let n = i + 1;
@@ -319,10 +430,22 @@ impl Panel {
                         GridLength::Auto,
                     ])
                     .children((
-                        TextBlock::new()
-                            .text(format!("Output {n} · {} bytes", text.len()))
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .vertical_alignment(VerticalAlignment::Center),
+                        CheckBox::new()
+                            .automation_name(format!("Include kept output {n}"))
+                            .is_enabled(idle)
+                            .is_checked(entry.selected)
+                            .on_is_checked_changed(ctx.callback({
+                                let ticket = ticket.clone();
+                                let version = version.clone();
+                                move |selected| {
+                                    event(
+                                        id,
+                                        ticket.clone(),
+                                        Edit::SelectOutput(version.clone(), Some(i), selected),
+                                    )
+                                }
+                            }))
+                            .content(format!("Output {n} · {} bytes", text.len())),
                         move_button(true),
                         move_button(false),
                         title_tools::button(&remove)
@@ -386,6 +509,61 @@ mod tests {
         assert!(kept.remove(1));
         assert!(!kept.contains(&4));
         assert!(kept.contains(&8));
+    }
+
+    #[test]
+    fn non_adjacent_comparison_follows_the_checked_copies_and_their_current_numbers() {
+        let limit = InputLimit::default();
+        let mut kept = Collection::default();
+        for (key, text) in [(1, "old"), (2, "private"), (3, "new")] {
+            assert!(kept.keep(key, text.into(), limit));
+        }
+        assert!(kept.comparison_preview().is_none());
+        assert!(kept.select(Some(1), false));
+        assert!(!kept.select(Some(1), false));
+        assert!(!kept.select(Some(3), true));
+        assert_eq!(kept.selection(), (2, 8));
+        assert_eq!(kept.combined(limit).as_deref(), Some("old\n\nnew"));
+        let mut diff = kept.comparison_preview().unwrap();
+        assert!(diff.text.contains("− output 1 · + output 3"));
+        assert!(!diff.text.contains("private"));
+        let [(_, left), (_, right)] = pair(&kept.entries).unwrap();
+        assert!(diff.update(left, right, ComparisonEdit::Swap));
+        assert!(diff.text.contains("− output 3 · + output 1"));
+        assert!(kept.swap_neighbors(0));
+        assert!(
+            kept.comparison_preview()
+                .unwrap()
+                .text
+                .contains("− output 2 · + output 3")
+        );
+        assert_eq!(kept.combined(limit).as_deref(), Some("old\n\nnew"));
+        assert!(kept.remove(1));
+        assert!(kept.comparison_preview().is_none());
+        assert_eq!(kept.combined(limit).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn unchecked_outputs_keep_their_space_but_do_not_enter_a_smaller_draft() {
+        let large = InputLimit::default();
+        let small = InputLimit::CHOICES[0];
+        let mut kept = Collection::default();
+        assert!(kept.keep(1, "x".repeat(small.bytes()), large));
+        assert!(kept.keep(2, "雪".into(), large));
+        let remaining = kept.room(large);
+        assert!(kept.select(Some(0), false));
+        assert_eq!(kept.room(large), remaining);
+        assert_eq!(kept.selection(), (1, 3));
+        assert_eq!(kept.combined(small).as_deref(), Some("雪"));
+        assert!(kept.keep(3, "next".into(), large));
+        assert_eq!(kept.combined(small).as_deref(), Some("雪"));
+        assert!(kept.select(None, false));
+        assert_eq!(kept.selection(), (0, 0));
+        assert!(kept.combined(large).is_none());
+        assert!(kept.select(None, true));
+        assert!(!kept.select(None, true));
+        assert!(kept.combined(small).is_none());
+        assert!(kept.combined(large).unwrap().ends_with("\n\n雪\n\nnext"));
     }
 
     #[test]

@@ -10,13 +10,19 @@ pub(super) struct Preview {
     query: String,
     pending: bool,
     changed: bool,
+    numbers: [usize; 2],
     reversed: bool,
     timestamps: Option<bool>,
     valid: bool,
 }
 
 impl Preview {
-    pub(super) fn new(first: &str, second: &str) -> Self {
+    #[cfg(test)]
+    fn new(first: &str, second: &str) -> Self {
+        Self::numbered([(1, first), (2, second)])
+    }
+
+    pub(super) fn numbered([(a, first), (b, second)]: [(usize, &str); 2]) -> Self {
         let timestamps = [first, second]
             .iter()
             .any(|text| {
@@ -25,6 +31,7 @@ impl Preview {
             })
             .then_some(false);
         let mut preview = Self {
+            numbers: [a, b],
             timestamps,
             ..Self::default()
         };
@@ -78,10 +85,11 @@ impl Preview {
         }
         self.pending = false;
         self.changed = false;
+        let [a, b] = self.numbers;
         let (first, second, before, after) = if self.reversed {
-            (second, first, 2, 1)
+            (second, first, b, a)
         } else {
-            (first, second, 1, 2)
+            (first, second, a, b)
         };
         let ignore = self.timestamps == Some(true);
         let mut text = format!(

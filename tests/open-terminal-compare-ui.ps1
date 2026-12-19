@@ -26,6 +26,21 @@ try {
         }
     }
     Click 'Review kept outputs'
+    if (Test-Path -LiteralPath (Join-Path $State 'stage-selection')) {
+        (Wait-CheckBox 'Include kept output 1' On).Toggle()
+        $null = Wait-CheckBox 'Include kept output 1' Off
+        $null = Wait-Until 'only one selected output can be staged' {
+            (Find-Element 'Use selected outputs' $button).Current.IsEnabled -and
+                !(Find-Element 'Compare outputs' $button).Current.IsEnabled
+        }
+        Click 'Use selected outputs'
+        $null = Wait-Until 'only the checked copy is present in the editable draft' {
+            $draft = Read-AnalysisField 'OpenRouter request preview'
+            $draft.Contains('second reading[0]') -and !$draft.Contains('first') -and !$draft.Contains('private-') -and
+                (Find-Element 'Review OpenRouter request' $button) -and !(Find-Element 'Send reviewed request' $button)
+        }
+        return
+    }
     Click 'Compare outputs'
     $null = Wait-Until 'changes are computed from the reviewed copies alone' {
         $labels = (Get-NativeTextLabels) -join ' '
@@ -79,11 +94,42 @@ try {
         $labels.Contains('common-row') -and $labels.Contains('second reading') -and
             $labels.IndexOf('second reading') -lt $labels.IndexOf('first reading')
     }
-    Click 'Compare outputs'
-    $null = Wait-Until 'comparison follows the new order' {
-        $labels = (Get-NativeTextLabels) -join ' '
-        $labels.Contains('- 4: second reading') -and $labels.Contains('+ 4: first reading')
+    Click 'Back'
+    [IO.File]::WriteAllText((Join-Path $State 'third'), '')
+    Click 'Read output for command 3'
+    $null = Wait-Until 'third run loaded' { (Read-AnalysisField $preview) -eq 'private-original' }
+    Set-Field $preview 'excluded reading[0]'
+    Click 'Keep and browse'
+    Click 'Review kept outputs'
+    $null = Wait-CheckBox 'Include kept output 3' On
+    $null = Wait-Until 'a comparison requires exactly two outputs' {
+        !(Find-Element 'Compare outputs' $button).Current.IsEnabled
     }
+    Click 'Clear output selection'
+    $null = Wait-Until 'empty selection cannot be staged' {
+        (Find-Element 'Select all kept outputs' $button) -and !(Find-Element 'Use selected outputs' $button).Current.IsEnabled
+    }
+    Click 'Select all kept outputs'
+    (Wait-CheckBox 'Include kept output 3' On).Toggle()
+    $null = Wait-CheckBox 'Include kept output 3' Off
+    Click 'Move kept output 3 up'
+    $null = Wait-CheckBox 'Include kept output 2' Off
+    $null = Wait-CheckBox 'Include kept output 3' On
+    $null = Wait-Until 'the excluded copy is between both selected outputs' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('2 of 3 selected') -and $labels.Contains('excluded reading') -and
+            $labels.IndexOf('second reading') -lt $labels.IndexOf('excluded reading') -and
+            $labels.IndexOf('excluded reading') -lt $labels.IndexOf('first reading')
+    }
+    Click 'Compare outputs'
+    $null = Wait-Until 'comparison uses only selected outputs in their new order' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('- 4: second reading') -and $labels.Contains('+ 4: first reading') -and
+            $labels.Contains('output 1') -and $labels.Contains('output 3') -and !$labels.Contains('excluded')
+    }
+    Click 'Back'
+    $null = Wait-CheckBox 'Include kept output 2' Off
+    Click 'Compare outputs'
     (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
     $null = Wait-Until 'second comparison ignores the leading clocks' {
         ((Get-NativeTextLabels) -join ' ').Contains('Leading timestamps ignored')
@@ -99,7 +145,7 @@ try {
     Click 'Swap Open Terminal comparison sides'
     $null = Wait-Until 'filtered comparison reverses and keeps the original output labels' {
         $labels = (Get-NativeTextLabels) -join ' '
-        $labels.Contains('output 2') -and $labels.Contains('Matching lines only') -and
+        $labels.Contains('output 3') -and $labels.Contains('Matching lines only') -and
             $labels.Contains('- 4: first reading[0]') -and $labels.Contains('+ 4: second reading[0]') -and
             !$labels.Contains('discarded') -and $labels.Contains('Leading timestamps ignored')
     }
@@ -107,11 +153,12 @@ try {
     $draft = Wait-Until 'only reviewed changes reach the editable draft' {
         $text = Read-AnalysisField 'OpenRouter request preview'
         if ($text.StartsWith('Open Terminal comparison') -and $text.Contains('Matching lines only') -and
+            $text.Contains('output 3') -and $text.Contains('+ output 1') -and
             $text.Contains('Leading timestamps ignored') -and $text.Contains('- 4: first reading') -and
             $text.Contains('+ 4: second reading') -and (Find-Element 'Review OpenRouter request' $button) -and
             !(Find-Element 'Send reviewed request' $button)) { $text }
     }
-    foreach ($omitted in 'private-', 'common-row', 'same-last-row', 'discarded', 'ReAdInG[0]', 'session-123', 'terminal-only-key', 'router-only-key') {
+    foreach ($omitted in 'private-', 'excluded', 'common-row', 'same-last-row', 'discarded', 'ReAdInG[0]', 'session-123', 'terminal-only-key', 'router-only-key') {
         if ($draft.Contains($omitted)) { throw "Unexpected evidence in comparison ($omitted)" }
     }
 } finally {

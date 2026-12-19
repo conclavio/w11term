@@ -87,6 +87,7 @@ pub enum Edit {
     UseKept(Arc<()>),
     KeepRun(Arc<()>),
     ReviewOutputs,
+    SelectOutput(Arc<()>, Option<usize>, bool),
     CompareOutputs(Arc<()>),
     ComparisonQuery(String),
     UpdateComparison(Arc<()>, ComparisonEdit),
