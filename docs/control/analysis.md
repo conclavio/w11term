@@ -47,7 +47,9 @@ When the answer finishes, choose **Find in full reply** to continue searching in
 
 If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
 
-**Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
+If the connection drops mid-reply, the text received so far stays in a **local preview**. You can select text or search it, including lines that arrived while scrolling was paused. Choose **Back to draft** to discard the partial answer and return to the original request. Review it again before trying another send. The preview stays out of the conversation, saved history and subsequent requests.
+
+**Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
 
 After a reply, the **Jump in analysis** menu stays beside the title while you scroll. Choose **Top of analysis**, **Latest reply**, **Ask a follow-up**, or a numbered heading. Jumping to the question puts the cursor in the existing draft. These actions are local and never send a request.
 

@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Updates {
     received: usize,
     delta: String,
+    tick_queued: bool,
 }
 
 impl Updates {
@@ -14,16 +15,33 @@ impl Updates {
         self.received = answer.len();
     }
 
-    pub(super) fn take(&mut self) -> Option<String> {
+    pub(super) fn queue_tick(&mut self) -> bool {
+        if self.delta.is_empty() || self.tick_queued {
+            return false;
+        }
+        self.tick_queued = true;
+        true
+    }
+
+    fn take(&mut self) -> Option<String> {
+        self.tick_queued = false;
         (!self.delta.is_empty()).then(|| std::mem::take(&mut self.delta))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Completion {
+    Ready,
+    Limited,
+    Interrupted,
 }
 
 #[derive(Default)]
 pub(super) struct Preview {
     text: String,
     paused_at: Option<usize>,
-    completion: Option<&'static str>,
+    completion: Option<Completion>,
+    pub(super) updates: Arc<std::sync::Mutex<Updates>>,
     end: ElementRef<Grid>,
     pub(super) find: Option<Box<find::Panel>>,
 }
@@ -52,6 +70,27 @@ impl PageState {
 }
 
 impl Preview {
+    pub(super) fn flush(&mut self) {
+        let delta = self.updates.lock().unwrap().take();
+        if let Some(delta) = delta {
+            self.append(&delta);
+        }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.completion == Some(Completion::Interrupted)
+    }
+
+    pub(super) fn interrupt(mut self) -> Option<Self> {
+        self.flush();
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        self.include_buffered_text();
+        self.completion = Some(Completion::Interrupted);
+        Some(self)
+    }
+
     pub(super) fn append(&mut self, delta: &str) {
         self.text.push_str(&display_safe(delta));
         if self.paused_at.is_none() {
@@ -80,6 +119,10 @@ impl Preview {
     pub(super) fn include_buffered_text(&mut self) {
         // Advance the pause point once. Further chunks must stay buffered.
         self.paused_at = Some(self.text.len());
+        if let Some(mut panel) = self.find.take() {
+            panel.extend_snapshot(self.search_snapshot());
+            self.find = Some(panel);
+        }
     }
 
     pub(super) fn visible(&self) -> &str {
@@ -88,10 +131,12 @@ impl Preview {
 
     pub(super) fn finish(mut self, truncated: bool) -> Option<Self> {
         self.text.truncate(self.paused_at?);
+        // The completed answer already owns the rest of the response.
+        drop(self.updates.lock().unwrap().take());
         self.completion = Some(if truncated {
-            "Reply limit reached · scrolling paused"
+            Completion::Limited
         } else {
-            "Reply ready · scrolling paused"
+            Completion::Ready
         });
         Some(self)
     }
@@ -119,7 +164,11 @@ impl Preview {
         let continue_search = continuation.is_some();
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
-            status
+            match status {
+                Completion::Ready => "Reply ready · scrolling paused",
+                Completion::Limited => "Reply limit reached · scrolling paused",
+                Completion::Interrupted => "Reply interrupted · local preview only",
+            }
         } else if self.text.is_empty() {
             page.waiting_label()
         } else if self.has_buffered_text() {
@@ -170,6 +219,8 @@ impl Preview {
                             }))
                             .content(if continue_search {
                                 "Find in full reply"
+                            } else if self.interrupted() {
+                                "Back to draft"
                             } else if self.completion.is_some() {
                                 "Show formatted reply"
                             } else if paused {
@@ -267,25 +318,77 @@ mod tests {
     }
 
     #[test]
-    fn only_paused_successful_requests_hold_the_preview() {
+    fn interrupted_reads_keep_the_draft_and_ignore_old_request_events() {
         let mut page = PageState::default();
         let first = pending_reply(&mut page, false);
         page.finish(first, Ok(Outcome::Reply(reply(false))));
         assert!(page.conversation_visible());
+        page.question = "What next?".into();
         let second = pending_reply(&mut page, true);
-        page.finish(second, Err("Disconnected".into()));
+        page.finish(second.clone(), Err("Disconnected".into()));
+        page.scroll_preview(&second, true);
+        page.finish(second, Ok(Outcome::Reply(reply(false))));
+        let (reader, preview) = page.stream_preview().unwrap();
+        assert!(preview.interrupted());
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let reader = reader.clone();
+        page.scroll_preview(&reader, true);
         assert!(page.conversation_visible());
         assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.question, "What next?");
+        assert_eq!(page.status.as_deref(), Some("Disconnected"));
+    }
+
+    #[test]
+    fn paused_unrecorded_replies_keep_the_limit_notice() {
+        let mut page = PageState::default();
         let third = pending_reply(&mut page, true);
         page.finish(third, Ok(Outcome::Unrecorded(reply(true))));
         let (_, preview) = page.paused_reply.as_ref().unwrap();
-        assert_eq!(
-            preview.completion,
-            Some("Reply limit reached · scrolling paused")
-        );
+        assert_eq!(preview.completion, Some(Completion::Limited));
         assert!(page.status.as_deref().unwrap().contains("usage"));
         page.dismiss_analysis_panels();
         assert!(page.paused_reply.is_none());
+    }
+
+    #[test]
+    fn connection_loss_drains_queued_and_unpublished_text_without_an_extra_tick() {
+        for queue in [false, true] {
+            let mut page = PageState::default();
+            let (ticket, _) = page.begin("Waiting", true);
+            let preview = Preview::default();
+            let updates = preview.updates.clone();
+            page.pending.as_mut().unwrap().preview = Some(preview);
+            {
+                let mut received = updates.lock().unwrap();
+                assert!(!received.queue_tick());
+                received.receive("first");
+                if queue {
+                    assert!(received.queue_tick());
+                    assert!(!received.queue_tick());
+                }
+                received.receive("first 雪\u{202e}");
+            }
+            page.finish(ticket, Err("Disconnected".into()));
+            let (_, partial) = page.stream_preview().unwrap();
+            assert_eq!(partial.visible(), display_safe("first 雪\u{202e}"));
+            assert!(page.turns.is_empty());
+            assert!(updates.lock().unwrap().take().is_none());
+            page.dismiss_analysis_panels();
+            assert!(page.stream_preview().is_none());
+        }
+    }
+
+    #[test]
+    fn failed_empty_stream_goes_straight_back_to_the_request() {
+        let mut page = PageState::default();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = Preview::default();
+        preview.append(" \n");
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.finish(ticket, Err("No reply".into()));
+        assert!(page.conversation_visible());
+        assert_eq!(page.status.as_deref(), Some("No reply"));
     }
 
     #[test]

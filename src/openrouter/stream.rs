@@ -6,7 +6,7 @@ use serde::{Deserialize, de::IgnoredAny};
 
 const LIMIT: usize = 256 * 1024;
 const INVALID: &str = "Invalid OpenRouter stream";
-const INCOMPLETE: &str = "OpenRouter did not complete the reply. Partial text was discarded.";
+const INCOMPLETE: &str = "OpenRouter did not complete the reply.";
 
 #[derive(Default)]
 pub(super) struct Response {

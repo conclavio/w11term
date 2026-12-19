@@ -213,7 +213,7 @@ pub enum Action {
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
     ShowProcesses(TabId, u64, Option<usize>),
-    Preview(TabId, Arc<()>, String),
+    Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
@@ -1987,12 +1987,12 @@ impl TerminalApp {
                 }
             }
             Action::Budget(_, notice) => page.accept_reminder(notice),
-            Action::Preview(_, ticket, text) => {
+            Action::Preview(_, ticket) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
                     && let Some(preview) = &mut pending.preview
                 {
-                    preview.append(&text);
+                    preview.flush();
                 }
             }
             Action::ScrollPreview(_, ticket, follow) => {
@@ -2654,7 +2654,15 @@ impl PageState {
                     reply,
                 });
             }
-            Err(error) => self.status = Some(error),
+            Err(error) => {
+                // Keep only the local reader. Retire callbacks from the live
+                // stream so a queued Resume cannot discard this preview.
+                self.paused_reply = pending
+                    .preview
+                    .and_then(streaming::Preview::interrupt)
+                    .map(|preview| (Arc::new(()), preview));
+                self.status = Some(error);
+            }
         }
     }
 
@@ -2833,18 +2841,18 @@ impl PageState {
                 };
                 let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
-                // Batch new text for a single UI update per timer tick. The
-                // final result travels independently through the normal worker.
-                let latest = Arc::new(std::sync::Mutex::new(streaming::Updates::default()));
+                // The timer only signals. Completion can overtake a pending
+                // UI tick, so the reader drains any final text on interruption.
+                let preview = streaming::Preview::default();
+                let latest = preview.updates.clone();
                 let reader = latest.clone();
                 let sender = ctx.sender();
                 let request = ticket.clone();
                 let pending = self.pending.as_mut().unwrap();
-                pending.preview = Some(streaming::Preview::default());
+                pending.preview = Some(preview);
                 pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
-                    let next = reader.lock().unwrap().take();
-                    if let Some(text) = next {
-                        sender.send(message(Action::Preview(id, request.clone(), text)));
+                    if reader.lock().unwrap().queue_tick() {
+                        sender.send(message(Action::Preview(id, request.clone())));
                     }
                 })
                 .ok();

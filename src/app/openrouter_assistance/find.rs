@@ -126,8 +126,8 @@ impl TerminalApp {
 }
 
 impl PageState {
-    // Tie the panel to the preview lifetime. Cancellation, failure and
-    // resuming the live tail all retire its text and callbacks together.
+    // Keep Find with its preview, including while reading an interrupted
+    // response. Cancel and Resume retire the text and callbacks together.
     fn find_slot(&mut self) -> &mut Option<Box<Panel>> {
         if let Some(preview) = self.pending.as_mut().and_then(|p| p.preview.as_mut()) {
             &mut preview.find
@@ -263,6 +263,9 @@ impl PageState {
 
     pub(super) fn full_reply_search(&self) -> Option<Selection> {
         let (_, preview) = self.paused_reply.as_ref()?;
+        if preview.interrupted() {
+            return None;
+        }
         let search = &preview.find.as_ref()?.search;
         // A second opinion is displayed separately from the current conversation.
         (self.opinion.is_none()
@@ -328,20 +331,9 @@ impl PageState {
             return;
         }
         preview.include_buffered_text();
-        let snapshot = preview.search_snapshot();
-        let Some(panel) = &mut preview.find else {
-            return;
-        };
-        let selected = panel.search.current();
-        let at = panel.search.at;
-        let phrase = std::mem::take(&mut panel.search.phrase);
-        panel.search.refresh(phrase, [&snapshot]);
-        if selected.is_some() && panel.search.hits.get(at).copied() == selected {
-            panel.search.at = at;
+        if let Some(panel) = &preview.find {
+            let _ = panel.input.request_focus();
         }
-        panel.snapshot = Some(snapshot);
-        panel.body.take();
-        let _ = panel.input.request_focus();
     }
 
     pub(super) fn find_action(&mut self, action: Action) {
@@ -468,6 +460,18 @@ pub(super) fn stream_button(
 }
 
 impl Panel {
+    pub(super) fn extend_snapshot(&mut self, snapshot: String) {
+        let selected = self.search.current();
+        let at = self.search.at;
+        let phrase = std::mem::take(&mut self.search.phrase);
+        self.search.refresh(phrase, [&snapshot]);
+        if selected.is_some() && self.search.hits.get(at).copied() == selected {
+            self.search.at = at;
+        }
+        self.snapshot = Some(snapshot);
+        self.body.take();
+    }
+
     fn refresh(&mut self, page: &PageState, text: String) {
         if let Some(snapshot) = &self.snapshot {
             self.search.refresh(text, [snapshot]);
@@ -697,6 +701,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_search_includes_final_lines_but_cannot_jump_to_the_previous_turn() {
+        let mut page = conversation();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = streaming::Preview::default();
+        preview.append("check one\r\ncheck two");
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.find_action(Action::OpenStream(ticket.clone()));
+        let finder = page.find_slot().as_ref().unwrap().ticket.clone();
+        page.find_action(Action::Text(finder.clone(), "check".into()));
+        let before = page.find_slot().as_ref().unwrap().search.current().unwrap();
+        page.pending
+            .as_mut()
+            .unwrap()
+            .preview
+            .as_mut()
+            .unwrap()
+            .append("\ncheck three");
+        page.finish(ticket, Err("Disconnected".into()));
+        let panel = page.find_slot().as_ref().unwrap();
+        assert_eq!(panel.search.hits.len(), 3);
+        assert!(panel.search.current() == Some(before));
+        assert_eq!(
+            panel.snapshot.as_deref(),
+            Some("check one\ncheck two\ncheck three")
+        );
+        assert!(page.full_reply_search().is_none());
+        page.find_action(Action::Close(finder));
+        assert!(
+            page.stream_preview()
+                .unwrap()
+                .1
+                .visible()
+                .ends_with("check three")
+        );
+        assert_eq!(page.turns.len(), 1);
+    }
+
+    #[test]
     fn stream_find_freezes_the_visible_prefix_and_stays_local_after_completion() {
         let mut page = conversation();
         let (ticket, _) = page.begin("Waiting", true);
@@ -902,8 +944,16 @@ mod tests {
         page.search_key(stale, AnalysisKey::Close);
         page.find_action(Action::Text(panel, "stale".into()));
         assert!(page.find_slot().as_ref().unwrap().search.phrase.is_empty());
-        page.finish(ticket, Err("Interrupted".into()));
+        page.finish(ticket.clone(), Err("Interrupted".into()));
+        page.find_action(Action::OpenStream(ticket.clone()));
+        page.scroll_preview(&ticket, true);
+        let (reader, preview) = page.stream_preview().unwrap();
+        assert!(preview.interrupted());
+        assert!(preview.find.as_ref().unwrap().search.phrase.is_empty());
+        let reader = reader.clone();
+        page.scroll_preview(&reader, true);
         assert!(page.conversation_visible());
+        assert!(page.find_slot().is_none());
         assert_eq!(page.turns.len(), 1);
     }
 

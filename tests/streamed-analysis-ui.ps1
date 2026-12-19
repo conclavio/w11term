@@ -436,8 +436,28 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
+    $null = Wait-Until 'partial answer before disconnect' { Find-Element 'Local fragment' }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' 'Last partial line'
+    $null = Wait-Until 'search starts before the last chunk' { Find-Element 'No matches in the paused reply' }
+    [IO.File]::WriteAllText((Join-Path $State 'interrupted'), '')
+    $null = Wait-Until 'an interrupted answer keeps Find and catches the final delta' {
+        (Find-Element 'Back to draft' $button) -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
+            (Read-AnalysisField 'Find in analysis') -ceq 'Last partial line'
+    }
+    foreach ($name in 'Copy response','Stop waiting','Find in full reply','Show formatted reply','Send reviewed request') {
+        if (Find-Element $name $button) { throw "Interrupted preview exposed $name" }
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'disconnect restores the unsent draft without a partial turn' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
+            !(Get-StreamControl 'openrouter-preview') -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Review OpenRouter request'
+    Click 'Send reviewed request'
     $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
-    $scroll = Wait-Until 'only the second request is visible and scrollable' {
+    $scroll = Wait-Until 'only the retried request is visible and scrollable' {
         $preview = Get-StreamControl 'openrouter-preview'
         if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }
         $viewer = Get-StreamControl 'openrouter-stream-viewport'
@@ -445,7 +465,7 @@ try {
         if ($pattern.Current.VerticallyScrollable) { $pattern }
     }
     Click 'Pause scrolling'
-    $null = Wait-Until 'the second reply is paused' { Find-Element 'Resume scrolling' $button }
+    $null = Wait-Until 'the retried reply is paused' { Find-Element 'Resume scrolling' $button }
     $scroll.SetScrollPercent(-1, 35)
     $position = Wait-Until 'reading in the middle of the reply' {
         $at = $scroll.Current.VerticalScrollPercent
