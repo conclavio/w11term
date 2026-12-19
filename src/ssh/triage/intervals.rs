@@ -2,6 +2,7 @@
 //! The capture worker and scratchpad both preserve the raw lines used here.
 use super::reviewed::ReviewedCheck;
 
+mod container;
 mod cpu;
 mod disk;
 mod inspected;
@@ -10,11 +11,12 @@ mod network;
 mod pressure;
 pub mod process;
 mod service;
+pub use container::summarize_container_check;
 pub use inspected::summarize_process_check;
 pub use pressure::PressureSnapshot;
 pub use service::summarize_service_check;
 
-/// The local label can identify the inspected service or PID.
+/// The local label can identify the inspected service, process or container.
 /// Summary-only attachments carry only the observation.
 pub struct HealthCheckSummary {
     pub label: String,

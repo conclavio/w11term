@@ -93,6 +93,31 @@ try {
     Wait-ContainerUsage 'Resume live usage'
     if (@(Get-UsageRequests).Count -ne $count) { throw 'The scratchpad restarted a paused monitor' }
 
+    Click-Docker $checks
+    $null = Wait-Until 'both built-in container checks reopen after cancel' {
+        (Read-AnalysisField 'Scratchpad command').Contains('docker container inspect') -and
+            (Read-AnalysisField 'Scratchpad command 2').Contains('docker container stats') -and
+            (Find-Element 'Run 2 together' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'approve-container-checks'), '')
+    Click 'Run 2 together'
+    Click 'Include local summaries only'
+    $null = Wait-Until 'the summary draft omits the container ID, commands and raw lines' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Result 1' + $dot + 'Local summary' + $dot + 'Container running') -and
+            $text.Contains('Health healthy') -and $text.Contains('Restarts 3') -and
+            $text.Contains('Result 2' + $dot + 'Local summary' + $dot + 'Container CPU 218.75%') -and
+            $text.Contains('Memory 8.0 MiB of 64.0 MiB (12.50%)') -and $text.Contains('Tasks 7') -and
+            $text.Contains('Network totals RX 1020 B / TX 0 B') -and $text.Contains('Block totals read 3.9 MiB / written 512 B') -and
+            $text -notmatch 'aaaaaaaa|w11term|docker|State:|Memory:|Network I/O:' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
+    if (@(Get-UsageRequests).Count -ne $count) { throw 'Running checks restarted the paused monitor' }
+
     Click-Docker 'Back to containers'
     $null = Wait-Until 'a fresh list with the original filter' {
         $field = Find-Element 'Filter Docker containers'

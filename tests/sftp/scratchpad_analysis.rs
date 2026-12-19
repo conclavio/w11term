@@ -282,6 +282,27 @@ impl crate::Peer {
                     ),
                 )
             }
+        } else if command.starts_with(b"/bin/sh -c '# Docker container ") {
+            anyhow::ensure!(self.root.join("approve-container-checks").is_file());
+            let id = w11term::ssh::health::ContainerId::parse(fs::read_to_string(
+                self.root.join("docker-id"),
+            )?)?;
+            let [state, usage] = id.scratchpad_checks();
+            if command == state.as_bytes() {
+                (
+                    "checked-container-state",
+                    "State: running\nHealth: healthy\nRestarts: 3\nOOM killed: false\nExit code: 0\n",
+                )
+            } else {
+                anyhow::ensure!(command == usage.as_bytes());
+                (
+                    "checked-container-usage",
+                    concat!(
+                        "CPU: 218.75%\nMemory: 8MiB / 64MiB\nMemory percent: 12.50%\n",
+                        "Network I/O: 1.02kB / 0B\nBlock I/O: 4.1MB / 512B\nTasks: 7\n",
+                    ),
+                )
+            }
         } else {
             anyhow::ensure!(self.root.join("approve-process-checks").is_file());
             if command == status.as_bytes() {

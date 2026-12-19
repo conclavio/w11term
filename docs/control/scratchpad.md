@@ -23,6 +23,8 @@ From **SSH Health → Containers**, inspect a Docker container and choose **Revi
 
 Both checks use the full container ID and withhold output if Docker returns a different ID. If the container was replaced, refresh the list and inspect the replacement. The checks leave out logs, arguments, environment variables and mount paths. The full command text includes the ID.
 
+Choose **Summaries only** to leave the container ID, commands and raw lines out of the attachment. The state summary includes an exit code for an exited, dead or restarting container. The usage summary shows CPU, memory, tasks and cumulative network and block I/O totals. CPU can exceed 100% across cores. An all-zero reading with no memory limit appears as unavailable. If a check is incomplete or the command changes, review its raw output instead.
+
 To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.
