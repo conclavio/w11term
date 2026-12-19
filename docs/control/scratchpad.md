@@ -216,6 +216,8 @@ With two or more results, choose the magnifying glass in the **Scratchpad** head
 
 While either scratchpad search is open, **F3** and **Shift+F3** move between matches. **Ctrl+Shift+F** returns focus to that search box. These shortcuts follow your Find bindings. In the search box, **Enter** moves forward, **Shift+Enter** moves back and **Esc** closes the search. The result editor and question keep their normal typing behavior.
 
+To keep a local copy, choose **Save scratchpad excerpt…** in the scratchpad header. This writes just the numbered preview, including any context, omissions and coverage limits shown. It follows the current search mode, including **Matching lines in checked results**. With no preview the button is disabled. Saving leaves the draft, checkboxes and search unchanged. Close search to save full edited results or a comparison again.
+
 Use **Scratchpad excerpt** to choose what to include. The choice stays in effect until you close the search.
 
 - **With context** shows the current match with up to two nearby lines on each side and marks omitted text.

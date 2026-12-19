@@ -180,7 +180,7 @@ pub enum Edit {
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     AppendResult(Arc<()>, u64, [u8; 32]),
     AppendSelected(Arc<()>, [u8; 32]),
-    SaveText(Arc<()>),
+    SaveText(Arc<()>, Option<finder::SaveTarget>),
     Compare(Arc<()>),
     ComparisonQuery(Arc<()>, String),
     FilterComparison(Arc<()>, bool),
@@ -649,10 +649,15 @@ impl TerminalApp {
         if !page.conversation_visible() {
             return;
         }
-        if let Edit::SaveText(version) = edit {
-            if self.export.pending.is_none()
-                && let Some(snapshot) = page.scratchpad.save_snapshot(&version)
-            {
+        if let Edit::SaveText(version, excerpt) = edit {
+            if self.export.pending.is_some() {
+                return;
+            }
+            let snapshot = match excerpt {
+                Some(target) => target.snapshot(page, &version),
+                None => page.scratchpad.save_snapshot(&version),
+            };
+            if let Some(snapshot) = snapshot {
                 self.begin_text_export(
                     snapshot.subject(),
                     move |file| snapshot.write_to(file),

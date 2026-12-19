@@ -6,6 +6,7 @@ use std::io::{self, Write};
 pub(super) enum Snapshot {
     Results(Vec<String>),
     Differences(String),
+    Excerpt(String),
 }
 
 impl State {
@@ -42,12 +43,13 @@ impl Snapshot {
         match self {
             Self::Results(_) => text_export::Subject::ScratchpadResults,
             Self::Differences(_) => text_export::Subject::ScratchpadDifferences,
+            Self::Excerpt(_) => text_export::Subject::ScratchpadExcerpt,
         }
     }
 
     pub(super) fn write_to(&self, file: &mut impl Write) -> io::Result<()> {
         match self {
-            Self::Differences(text) => file.write_all(text.as_bytes()),
+            Self::Differences(text) | Self::Excerpt(text) => file.write_all(text.as_bytes()),
             Self::Results(rows) => {
                 // Use the same visible text as a full attachment. Normalize one
                 // result at a time off the UI thread, without a model input cap.

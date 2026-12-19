@@ -60,6 +60,39 @@ impl Preview {
     }
 }
 
+// Bind Save to the rendered search without keeping a second copy of it.
+// The draft can change the space available even when the search hasn't moved.
+#[derive(Clone)]
+pub struct SaveTarget {
+    revision: Arc<()>,
+    room: usize,
+}
+
+impl SaveTarget {
+    pub(super) fn new(panel: &Panel, room: usize) -> Self {
+        Self {
+            revision: panel.revision.clone(),
+            room,
+        }
+    }
+
+    pub(super) fn snapshot(&self, page: &PageState, results: &Arc<()>) -> Option<save::Snapshot> {
+        let pad = &page.scratchpad;
+        let panel = pad.finder.as_ref()?;
+        if pad.busy()
+            || pad.removal().is_some()
+            || !Arc::ptr_eq(&pad.revision, results)
+            || !Arc::ptr_eq(&panel.revision, &self.revision)
+            || page.excerpt_room() != self.room
+            || panel.search.position().is_none()
+        {
+            return None;
+        }
+        let preview = panel.preview(pad, self.room).ok()?;
+        Some(save::Snapshot::Excerpt(preview.text))
+    }
+}
+
 impl State {
     pub(in crate::app::openrouter_assistance) fn search_number(&self) -> Option<u64> {
         self.finder.as_ref().map(|_| self.finder_number)
@@ -558,7 +591,7 @@ impl Panel {
         page: &PageState,
         idle: bool,
         find_tag: String,
-    ) -> View {
+    ) -> (View, Option<SaveTarget>) {
         let pad = &page.scratchpad;
         let ticket = self.ticket.clone();
         let close = self.ticket.clone();
@@ -589,7 +622,12 @@ impl Panel {
             }
         }
         let mut limited = false;
-        let quote = position.and_then(|_| match self.preview(pad, page.excerpt_room()) {
+        let room = if position.is_some() {
+            page.excerpt_room()
+        } else {
+            0
+        };
+        let quote = position.and_then(|_| match self.preview(pad, room) {
             Ok(quote) => {
                 if self.checked() {
                     status = format!(
@@ -614,6 +652,7 @@ impl Panel {
                 None
             }
         });
+        let export = quote.as_ref().map(|_| SaveTarget::new(self, room));
         let action = quote
             .as_deref()
             .and_then(|text| match page.addition_target(text) {
@@ -632,121 +671,121 @@ impl Panel {
                 .content(FontIcon::new().glyph(glyph))
                 .tooltip_with(title_tools::below(name))
         };
-        StackPanel::new().spacing(6.0).children((
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .children((
-                    TextBox::new()
-                        .element_ref(&self.input)
-                        .automation_id(find_tag)
-                        .automation_name("Find in scratchpad output")
-                        .placeholder_text(if self.all_results() {
-                            "Find in all results"
-                        } else {
-                            "Find in this result"
-                        })
-                        .is_enabled(idle)
-                        .text(self.search.query())
-                        .on_text_changed(
-                            ctx.callback(move |value| {
+        let view =
+            StackPanel::new().spacing(6.0).children((
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBox::new()
+                            .element_ref(&self.input)
+                            .automation_id(find_tag)
+                            .automation_name("Find in scratchpad output")
+                            .placeholder_text(if self.all_results() {
+                                "Find in all results"
+                            } else {
+                                "Find in this result"
+                            })
+                            .is_enabled(idle)
+                            .text(self.search.query())
+                            .on_text_changed(ctx.callback(move |value| {
                                 event(id, Edit::Query(ticket.clone(), value))
-                            }),
-                        ),
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .grid_column(1)
-                        .children((
-                            step("Previous scratchpad match", "\u{e70e}", true),
-                            step("Next scratchpad match", "\u{e70d}", false),
-                            title_tools::button("Close scratchpad search")
-                                .is_enabled(idle)
-                                .on_click(
-                                    ctx.callback(move |_| {
-                                        event(id, Edit::CloseFind(close.clone()))
-                                    }),
-                                )
-                                .content(FontIcon::new().glyph("\u{e8bb}"))
-                                .tooltip_with(title_tools::below("Close scratchpad search")),
-                        )),
-                )),
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-                .column_spacing(6.0)
-                .children((
-                    TextBlock::new()
-                        .text(status)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .vertical_alignment(VerticalAlignment::Center),
-                    if position.is_some() {
-                        let version = self.revision.clone();
-                        let mut modes = search::Excerpt::ALL
-                            .map(|mode| mode.label().to_owned())
-                            .to_vec();
-                        if self.all_results() {
-                            modes.push("Matching lines in checked results".into());
-                        }
-                        ComboBox::new()
+                            })),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
                             .grid_column(1)
-                            .automation_name("Scratchpad excerpt")
-                            .items_source(modes)
-                            .selected_index(self.mode_index())
-                            .is_enabled(idle)
-                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                                event(id, Edit::ExcerptMode(version.clone(), index))
-                            }))
-                            .tooltip_with(title_tools::below(
-                                "Choose which matching lines to preview before attaching.",
-                            ))
-                    } else {
-                        View::empty()
-                    },
-                    if let Some(target) = action {
-                        Button::new()
-                            .grid_column(2)
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                event(
-                                    id,
-                                    Edit::AttachMatch(revision.clone(), results.clone(), target),
+                            .children((
+                                step("Previous scratchpad match", "\u{e70e}", true),
+                                step("Next scratchpad match", "\u{e70d}", false),
+                                title_tools::button("Close scratchpad search")
+                                    .is_enabled(idle)
+                                    .on_click(ctx.callback(move |_| {
+                                        event(id, Edit::CloseFind(close.clone()))
+                                    }))
+                                    .content(FontIcon::new().glyph("\u{e8bb}"))
+                                    .tooltip_with(title_tools::below("Close scratchpad search")),
+                            )),
+                    )),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        TextBlock::new()
+                            .text(status)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        if position.is_some() {
+                            let version = self.revision.clone();
+                            let mut modes = search::Excerpt::ALL
+                                .map(|mode| mode.label().to_owned())
+                                .to_vec();
+                            if self.all_results() {
+                                modes.push("Matching lines in checked results".into());
+                            }
+                            ComboBox::new()
+                                .grid_column(1)
+                                .automation_name("Scratchpad excerpt")
+                                .items_source(modes)
+                                .selected_index(self.mode_index())
+                                .is_enabled(idle)
+                                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                    event(id, Edit::ExcerptMode(version.clone(), index))
+                                }))
+                                .tooltip_with(title_tools::below(
+                                    "Choose which matching lines to preview before attaching.",
+                                ))
+                        } else {
+                            View::empty()
+                        },
+                        if let Some(target) = action {
+                            Button::new()
+                                .grid_column(2)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    event(
+                                        id,
+                                        Edit::AttachMatch(
+                                            revision.clone(),
+                                            results.clone(),
+                                            target,
+                                        ),
+                                    )
+                                }))
+                                .content(
+                                    match (
+                                        target.is_some(),
+                                        self.search.mode == search::Excerpt::Matches,
+                                    ) {
+                                        (true, true) => "Add lines",
+                                        (false, true) => "Attach lines",
+                                        (true, false) => "Add match",
+                                        (false, false) => "Attach match",
+                                    },
                                 )
-                            }))
-                            .content(
-                                match (
-                                    target.is_some(),
-                                    self.search.mode == search::Excerpt::Matches,
-                                ) {
-                                    (true, true) => "Add lines",
-                                    (false, true) => "Attach lines",
-                                    (true, false) => "Add match",
-                                    (false, false) => "Attach match",
-                                },
-                            )
-                            .tooltip_with(title_tools::below(
-                                "Add only this preview to the follow-up. Keep existing edits.",
-                            ))
-                    } else {
-                        View::empty()
-                    },
-                )),
-            if self.search.offer_last_lines(limited || quote.is_none()) {
-                let version = self.revision.clone();
-                CheckBox::new()
-                    .is_enabled(idle)
-                    .is_checked(self.search.last_lines)
-                    .on_is_checked_changed(
-                        ctx.callback(move |value| {
+                                .tooltip_with(title_tools::below(
+                                    "Add only this preview to the follow-up. Keep existing edits.",
+                                ))
+                        } else {
+                            View::empty()
+                        },
+                    )),
+                if self.search.offer_last_lines(limited || quote.is_none()) {
+                    let version = self.revision.clone();
+                    CheckBox::new()
+                        .is_enabled(idle)
+                        .is_checked(self.search.last_lines)
+                        .on_is_checked_changed(ctx.callback(move |value| {
                             event(id, Edit::LastLines(version.clone(), value))
-                        }),
-                    )
-                    .content("Show last matching lines")
-            } else {
-                View::empty()
-            },
-            quote.map_or_else(View::empty, |text| {
-                ScrollViewer::new()
-                    .max_height(190.0)
-                    .content(selectable_text(&text, "scratchpad-match-preview"))
-            }),
-        ))
+                        }))
+                        .content("Show last matching lines")
+                } else {
+                    View::empty()
+                },
+                quote.map_or_else(View::empty, |text| {
+                    ScrollViewer::new()
+                        .max_height(190.0)
+                        .content(selectable_text(&text, "scratchpad-match-preview"))
+                }),
+            ));
+        (view, export)
     }
 }

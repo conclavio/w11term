@@ -124,6 +124,7 @@ pub(super) enum Purpose {
     CommandOutputArchive,
     ScratchpadResults,
     ScratchpadDifferences,
+    ScratchpadExcerpt,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -1901,6 +1902,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::CommandOutputArchive
             | Purpose::ScratchpadResults
             | Purpose::ScratchpadDifferences
+            | Purpose::ScratchpadExcerpt
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -1998,6 +2000,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::ScratchpadResults => (
                         w!("Save selected scratchpad results"),
                         "scratchpad-results.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::ScratchpadExcerpt => (
+                        w!("Save scratchpad excerpt"),
+                        "scratchpad-excerpt.txt",
                         w!("txt"),
                     ),
                     Purpose::ScratchpadDifferences => (

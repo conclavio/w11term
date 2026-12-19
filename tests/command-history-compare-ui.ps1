@@ -21,20 +21,22 @@ function Click([string]$Name) {
     })
 }
 
-function Save-ScratchpadText([string]$Name, [string]$FileName) {
+function Save-ScratchpadText([string]$Name, [string]$FileName, [string]$Suggestion = $FileName) {
     Click "$Name$ellipsis"
     $dialog = Wait-Until "owned dialog for $Name" { Find-OwnedDialog $Name }
-    Set-ExportFixtureName $dialog $FileName
+    $null = Wait-Until "timestamped suggestion for $Suggestion" {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $FileName, $Suggestion)
+    }
     $null = Wait-Until "save $FileName" { [FixtureDialog]::ClickButton($dialog, 1) }
     $path = Join-Path $State $FileName
     $null = Wait-Until "publish $FileName" { [IO.File]::Exists($path) }
     [IO.File]::ReadAllText($path)
 }
 
-function Read-HistoryComparison {
+function Read-ScratchpadText([string]$AutomationId = 'scratchpad-differences') {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'scratchpad-differences')
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $AutomationId)
     $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
     if ($item) { return $item.Current.Name }
     return ''
@@ -126,7 +128,7 @@ try {
         Click 'Add and compare'
         $expectedSide = if ($prior -eq 'flaky') { 1 } else { 3 }
         Wait-ForHistoryText 'only the chosen history pair appears in reference order' {
-            $diff = Read-HistoryComparison
+            $diff = Read-ScratchpadText
             $diff.Contains("- result $expectedSide$dot+ result 2") -and $diff.Contains($prior) -and
                 $diff.Contains('new result') -and $diff -notmatch 'unrelated|check result' -and
                 !($prior -eq 'healthy' -and $diff.Contains('flaky')) -and
@@ -137,14 +139,14 @@ try {
             $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('new result')
             Wait-ForHistoryText 'pending comparison filter prevents a stale save' {
                 $save = Find-Element "Save scratchpad differences$ellipsis" $button
-                $save -and !$save.Current.IsEnabled -and !(Read-HistoryComparison)
+                $save -and !$save.Current.IsEnabled -and !(Read-ScratchpadText)
             }
             Click 'Apply comparison filter'
             Wait-ForHistoryText 'only the requested retry line remains in the preview' {
-                $preview = Read-HistoryComparison
+                $preview = Read-ScratchpadText
                 $preview.Contains('new result') -and !$preview.Contains('healthy')
             }
-            $preview = Read-HistoryComparison
+            $preview = Read-ScratchpadText
             $saved = Save-ScratchpadText 'Save scratchpad differences' 'scratchpad-differences.txt'
             if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
                 throw "Saved differences disagree with the preview: $saved"
@@ -166,7 +168,41 @@ try {
             }
             $null = Wait-CheckBox 'Include scratchpad result 1' Off
             $null = Wait-CheckBox 'Include scratchpad result 3' On
+            Click 'Find in scratchpad result 3'
+            $localQuery = Wait-Until 'find in the edited baseline' { Find-Element 'Find in scratchpad output' $edit }
+            $localQuery.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('baseline')
+            Wait-ForHistoryText 'only the local edit appears in the numbered preview' {
+                $text = Read-ScratchpadText 'scratchpad-match-preview'
+                $text.Contains('1: revised baseline') -and !$text.Contains('new result')
+            }
+            $preview = Read-ScratchpadText 'scratchpad-match-preview'
+            $saved = Save-ScratchpadText 'Save scratchpad excerpt' 'single-reading.txt' 'scratchpad-excerpt.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved single excerpt differs from the displayed lines: $saved"
+            }
+            Click 'Close scratchpad search'
             Click 'Edit scratchpad result 3'
+            Click 'Find across scratchpad results'
+            $query = Wait-Until 'search the local edits' { Find-Element 'Find in scratchpad output' $edit }
+            $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent-value')
+            Wait-ForHistoryText 'Save is disabled when no excerpt is visible' {
+                $save = Find-Element "Save scratchpad excerpt$ellipsis" $button
+                $save -and !$save.Current.IsEnabled -and !(Find-Element "Save selected scratchpad results$ellipsis" $button)
+            }
+            $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('l')
+            $null = Select-NativeComboItem 'Scratchpad excerpt' 'Matching lines in checked results' -Close
+            Wait-ForHistoryText 'the excerpt leaves out the unchecked failure' {
+                $preview = Read-ScratchpadText 'scratchpad-match-preview'
+                $preview.Contains('revised baseline') -and $preview.Contains('new result') -and
+                    !$preview.Contains('flaky') -and !$preview.Contains('unchanged')
+            }
+            $preview = Read-ScratchpadText 'scratchpad-match-preview'
+            $saved = Save-ScratchpadText 'Save scratchpad excerpt' 'scratchpad-excerpt.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved excerpt differs from the displayed matches: $saved"
+            }
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            Click 'Close scratchpad search'
         }
         Click 'Go back in active view'
         Wait-ForHistoryText 'the original comparison is still open' {
@@ -175,7 +211,7 @@ try {
         if ($prior -eq 'healthy') {
             Click $collectPair
             Wait-ForHistoryText 'both local copies reopen directly' {
-                (Read-HistoryComparison).Contains("- result 3$dot+ result 2") -and
+                (Read-ScratchpadText).Contains("- result 3$dot+ result 2") -and
                     !(Find-Element 'Add and compare' $button) -and !(Find-Element 'Edit scratchpad result 4' $button)
             }
             Click 'Close scratchpad comparison'

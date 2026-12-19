@@ -243,7 +243,20 @@ impl PageState {
         }
         let find_all = pad.revision.clone();
         let save = pad.revision.clone();
-        let (save_label, save_tip) = if pad.comparison.is_some() {
+        let (mut search_view, excerpt) = pad
+            .finder
+            .as_ref()
+            .map(|finder| {
+                let (view, target) = finder.view(id, ctx, self, idle, app.keyboard.find_tag());
+                (Some(view), target)
+            })
+            .unwrap_or_default();
+        let (save_label, save_tip) = if pad.finder.is_some() {
+            (
+                "Save scratchpad excerpt…",
+                "Save only the numbered lines in the search preview, including displayed context",
+            )
+        } else if pad.comparison.is_some() {
             (
                 "Save scratchpad differences…",
                 "Save the current comparison as text, including only the pairs and lines shown",
@@ -307,8 +320,8 @@ impl PageState {
                     },
                     title_tools::button(save_label)
                         .grid_column(4)
-                        .is_enabled(idle && app.export.pending.is_none() && pad.can_save_text())
-                        .on_click(ctx.callback(move |_| event(id, Edit::SaveText(save.clone()))))
+                        .is_enabled(idle && app.export.pending.is_none() && pad.removal().is_none() && (excerpt.is_some() || pad.can_save_text()))
+                        .on_click(ctx.callback(move |_| event(id, Edit::SaveText(save.clone(), excerpt.clone()))))
                         .content(FontIcon::new().glyph("\u{e74e}"))
                         .tooltip_with(title_tools::below(save_tip)),
                     title_tools::button("Clean up scratchpad")
@@ -352,11 +365,10 @@ impl PageState {
         } else {
             parts.push(line("note", "Edit or uncheck local results before including a copy. After a reply, select a result again to reuse it."));
         }
-        if let Some(finder) = pad.finder.as_ref().filter(|f| f.all_results()) {
-            parts.push(KeyedView::new(
-                "all-matches",
-                finder.view(id, ctx, self, idle, app.keyboard.find_tag()),
-            ));
+        if pad.finder.as_ref().is_some_and(|f| f.all_results())
+            && let Some(view) = search_view.take()
+        {
+            parts.push(KeyedView::new("all-matches", view));
         }
         for (index, entry) in pad.results.entries.iter().enumerate() {
             let check = entry.ticket.clone();
@@ -516,11 +528,8 @@ impl PageState {
                             ctx.callback(move |s| event(id, Edit::Text(text.clone(), number, s))),
                         ),
                 ));
-                if let Some(finder) = pad.finder.as_ref().filter(|f| !f.all_results()) {
-                    row.push(KeyedView::new(
-                        "match",
-                        finder.view(id, ctx, self, idle, app.keyboard.find_tag()),
-                    ));
+                if let Some(view) = search_view.take() {
+                    row.push(KeyedView::new("match", view));
                 } else if pad.finder.is_none()
                     && entry.can_append()
                     && !self.edit_primary

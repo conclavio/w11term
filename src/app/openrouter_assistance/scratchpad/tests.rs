@@ -722,6 +722,44 @@ fn all_matching_lines_stay_scoped_to_the_current_edited_result_and_reject_stale_
 }
 
 #[test]
+fn saving_search_uses_current_checked_matches_without_staging_or_revealing_other_lines() {
+    let mut p = page();
+    let excluded = capture(&mut p, SOURCE, "hit unchecked");
+    let included = capture(&mut p, SOURCE, "private\nhit checked\nother");
+    p.edit_scratchpad(Edit::Select(excluded, false));
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    let target = |p: &PageState| {
+        finder::SaveTarget::new(p.scratchpad.finder.as_ref().unwrap(), p.input_limit.bytes())
+    };
+    let version = p.scratchpad.revision.clone();
+    assert!(target(&p).snapshot(&p, &version).is_none());
+    p.edit_scratchpad(Edit::Query(ticket.clone(), "hit".into()));
+    let old = target(&p);
+    let mode = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(mode, Some(search::Excerpt::ALL.len())));
+    assert!(old.snapshot(&p, &version).is_none());
+    let current = target(&p);
+    let Some(save::Snapshot::Excerpt(text)) = current.snapshot(&p, &version) else {
+        panic!("expected checked matches")
+    };
+    assert!(text.starts_with("Scratchpad result 2 · Matching lines\n"));
+    assert!(text.ends_with(": hit checked"));
+    assert!(!text.contains("private") && !text.contains("unchecked"));
+    assert!(p.attachment.is_none());
+    p.attachment = Some(Attachment::Scratchpad {
+        scratchpad: "earlier edit".into(),
+    });
+    assert!(current.snapshot(&p, &version).is_none());
+    p.attachment = None;
+    p.edit_scratchpad(Edit::Select(included, false));
+    assert!(current.snapshot(&p, &version).is_none());
+    assert!(target(&p).snapshot(&p, &p.scratchpad.revision).is_none());
+    p.edit_scratchpad(Edit::CloseFind(ticket));
+    assert!(current.snapshot(&p, &p.scratchpad.revision).is_none());
+}
+
+#[test]
 fn checked_matches_follow_result_edits_selection_and_staged_line_coverage() {
     let mut p = page();
     p.question = "Explain the change".into();
