@@ -115,11 +115,13 @@ impl Panel {
                         self.reset_staging();
                     }
                 }
-                Edit::FilterComparison(version, clear) if Arc::ptr_eq(&version, &self.staging) => {
+                Edit::UpdateComparison(version, change) if Arc::ptr_eq(&version, &self.staging) => {
                     let [(_, first), (_, second)] = self.collection.entries.as_slice() else {
                         return None;
                     };
-                    preview.apply(first, second, clear);
+                    if !preview.update(first, second, change) {
+                        return None;
+                    }
                     // Retire queued text changes alongside the old stage action.
                     self.ticket = Arc::new(());
                     self.reset_staging();

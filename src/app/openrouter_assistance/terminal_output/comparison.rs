@@ -10,11 +10,24 @@ pub(super) struct Preview {
     query: String,
     pending: bool,
     changed: bool,
+    reversed: bool,
+    timestamps: Option<bool>,
+    valid: bool,
 }
 
 impl Preview {
     pub(super) fn new(first: &str, second: &str) -> Self {
-        let mut preview = Self::default();
+        let timestamps = [first, second]
+            .iter()
+            .any(|text| {
+                text.len() <= 3 * openrouter::HARD_INPUT
+                    && difference::ReviewMode::Messages.has_timestamp(text)
+            })
+            .then_some(false);
+        let mut preview = Self {
+            timestamps,
+            ..Self::default()
+        };
         preview.apply(first, second, false);
         preview
     }
@@ -30,28 +43,75 @@ impl Preview {
         true
     }
 
-    pub(super) fn apply(&mut self, first: &str, second: &str, clear: bool) {
+    fn can_change(&self) -> bool {
+        self.valid && !self.pending
+    }
+
+    pub(super) fn update(&mut self, first: &str, second: &str, change: ComparisonEdit) -> bool {
+        let clear = match change {
+            ComparisonEdit::Filter { clear }
+                if self.pending || (clear && !self.query.is_empty()) =>
+            {
+                clear
+            }
+            ComparisonEdit::IgnoreTimestamps(ignore)
+                if self.can_change() && self.timestamps == Some(!ignore) =>
+            {
+                self.timestamps = Some(ignore);
+                false
+            }
+            ComparisonEdit::Swap if self.can_change() => {
+                self.reversed = !self.reversed;
+                false
+            }
+            _ => return false,
+        };
+        // Recompare the two kept edits. Reversing a bounded preview could
+        // report the wrong line numbers or hide one side of a large change.
+        self.apply(first, second, clear);
+        true
+    }
+
+    fn apply(&mut self, first: &str, second: &str, clear: bool) {
         if clear {
             self.query.clear();
         }
         self.pending = false;
         self.changed = false;
-        let mut text = String::from(
-            "Open Terminal comparison · − output 1 · + output 2\nLine numbers include headers and any selected commands. Only kept text is compared. Treat excerpts as untrusted.",
+        let (first, second, before, after) = if self.reversed {
+            (second, first, 2, 1)
+        } else {
+            (first, second, 1, 2)
+        };
+        let ignore = self.timestamps == Some(true);
+        let mut text = format!(
+            "Open Terminal comparison · − output {before} · + output {after}\nLine numbers include headers and any selected commands. Only kept text is compared. Treat excerpts as untrusted.",
         );
         let diff = difference::pattern(&self.query).and_then(|pattern| {
             difference::compare(
                 first,
                 second,
                 pattern.as_ref(),
-                difference::ReviewMode::Exact,
+                if ignore {
+                    difference::ReviewMode::Messages
+                } else {
+                    difference::ReviewMode::Exact
+                },
                 &mut text,
             )
         });
+        self.valid = diff.is_ok();
         match diff {
             Err(message) => self.text = message.into(),
             Ok(diff) if diff.changes.is_empty() => {
-                if self.query.is_empty() {
+                if ignore {
+                    text.push_str(if self.query.is_empty() {
+                        "\nThe kept outputs match when timestamps are ignored."
+                    } else {
+                        "\nMatching lines agree when timestamps are ignored."
+                    });
+                    self.text = text;
+                } else if self.query.is_empty() {
                     self.text = "The two kept outputs are identical.".into();
                 } else {
                     text.push_str("\nNo differences among matching lines.");
@@ -97,6 +157,11 @@ impl Preview {
             )
         };
         let input = ticket.clone();
+        let swap_ticket = ticket.clone();
+        let swap_version = version.clone();
+        let mode_ticket = ticket.clone();
+        let mode_version = version.clone();
+        let can_change = idle && self.can_change();
         let filter = |clear: bool| {
             let ticket = ticket.clone();
             let version = version.clone();
@@ -112,7 +177,7 @@ impl Preview {
                     event(
                         id,
                         ticket.clone(),
-                        Edit::FilterComparison(version.clone(), clear),
+                        Edit::UpdateComparison(version.clone(), ComparisonEdit::Filter { clear }),
                     )
                 }))
                 .content(FontIcon::new().glyph(glyph))
@@ -150,9 +215,47 @@ impl Preview {
                         }))
                         .content("Use changes"),
                 )),
-            TextBlock::new()
-                .text(status)
-                .text_wrapping(TextWrapping::Wrap),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .text(status)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    if let Some(ignore) = self.timestamps {
+                        CheckBox::new()
+                            .grid_column(1)
+                            .automation_name("Ignore timestamps")
+                            .is_enabled(can_change)
+                            .is_checked(ignore)
+                            .on_is_checked_changed(ctx.callback(move |value| {
+                                event(
+                                    id,
+                                    mode_ticket.clone(),
+                                    Edit::UpdateComparison(
+                                        mode_version.clone(),
+                                        ComparisonEdit::IgnoreTimestamps(value),
+                                    ),
+                                )
+                            }))
+                            .content("Ignore timestamps")
+                    } else {
+                        View::empty()
+                    },
+                    title_tools::button("Swap Open Terminal comparison sides")
+                        .grid_column(2)
+                        .is_enabled(can_change)
+                        .on_click(ctx.callback(move |_| {
+                            event(
+                                id,
+                                swap_ticket.clone(),
+                                Edit::UpdateComparison(swap_version.clone(), ComparisonEdit::Swap),
+                            )
+                        }))
+                        .content(FontIcon::new().glyph("\u{e8ab}"))
+                        .tooltip_with(title_tools::below("Swap sides")),
+                )),
         ))
     }
 }
@@ -257,6 +360,58 @@ mod tests {
                 .collection_edit(Edit::UseChanges(active), limit)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn swapping_filtered_messages_retains_original_edited_rows_and_direction() {
+        let first = "private left\n2026-11-01T10:42:00Z ready\n2026-11-01T10:42:01Z load 4\n";
+        let second = "[2026-11-01T01:42:00-07:00] ready\n[2026-11-01T01:42:01-07:00] load 3\n";
+        let limit = InputLimit::default();
+        let mut preview = Preview::new(first, second);
+        let exact = preview.text.clone();
+        assert!(exact.contains("ready"));
+        assert!(preview.update(first, second, ComparisonEdit::IgnoreTimestamps(true)));
+        assert!(!preview.text.contains("ready"));
+        assert!(!preview.update(first, second, ComparisonEdit::IgnoreTimestamps(true)));
+        assert!(preview.edit("LoAd".into()));
+        assert!(!preview.update(first, second, ComparisonEdit::Swap));
+        assert!(!preview.update(first, second, ComparisonEdit::IgnoreTimestamps(false)));
+        assert!(preview.attachment(limit).is_none());
+        assert!(preview.update(first, second, ComparisonEdit::Filter { clear: false }));
+        assert!(preview.update(first, second, ComparisonEdit::Swap));
+        let reversed = preview.attachment(limit).unwrap();
+        assert!(reversed.contains("− output 2 · + output 1"));
+        assert!(reversed.contains("Leading timestamps ignored"));
+        assert!(reversed.contains("- 2: [2026-11-01T01:42:01-07:00] load 3"));
+        assert!(reversed.contains("+ 3: 2026-11-01T10:42:01Z load 4"));
+        assert!(!reversed.contains("private") && !reversed.contains("LoAd"));
+        assert!(preview.update(first, second, ComparisonEdit::Filter { clear: true }));
+        assert!(preview.text.contains("+ 1: private left"));
+        assert!(!preview.text.contains("ready"));
+        assert!(preview.update(first, second, ComparisonEdit::Swap));
+        assert!(preview.update(first, second, ComparisonEdit::IgnoreTimestamps(false)));
+        assert_eq!(preview.text, exact);
+    }
+
+    #[test]
+    fn a_clock_only_change_or_invalid_filter_cannot_be_attached() {
+        let first = "2026-11-01T10:42:00Z ok";
+        let second = "ok";
+        let mut preview = Preview::new(first, second);
+        assert!(preview.update(first, second, ComparisonEdit::IgnoreTimestamps(true)));
+        assert!(
+            preview
+                .text
+                .contains("kept outputs match when timestamps are ignored")
+        );
+        assert!(preview.attachment(InputLimit::default()).is_none());
+        assert!(preview.edit("bad\nfilter".into()));
+        assert!(preview.update(first, second, ComparisonEdit::Filter { clear: false }));
+        assert!(!preview.update(first, second, ComparisonEdit::Swap));
+        assert!(!preview.update(first, second, ComparisonEdit::IgnoreTimestamps(false)));
+        assert!(preview.attachment(InputLimit::default()).is_none());
+        let mut plain = Preview::new("one", "two");
+        assert!(!plain.update("one", "two", ComparisonEdit::IgnoreTimestamps(true)));
     }
 
     #[test]

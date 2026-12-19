@@ -17,7 +17,8 @@ try {
         [IO.File]::WriteAllText((Join-Path $State $step), '')
         Click "Read output for command $n"
         $null = Wait-Until "original run $n" { (Read-AnalysisField $preview) -eq 'private-original' }
-        Set-Field $preview "common-row`r$step reading[0]`rdiscarded $step`rsame-last-row"
+        $clock = if ($n -eq 1) { '2026-11-01T10:42:00Z' } else { '[2026-11-01T01:42:00-07:00]' }
+        Set-Field $preview "common-row`r$step reading[0]`rdiscarded $step`r$clock same-last-row"
         Click 'Keep and browse'
         $null = Wait-Until "run $n kept" {
             $item = Find-Element "Read output for command $n" $button
@@ -45,11 +46,31 @@ try {
         $labels.Contains('No differences among matching lines.') -and
             !(Find-Element 'Use changes' $button).Current.IsEnabled
     }
+    Set-Field $query 'same-last-row'
+    Click 'Apply output filter'
+    $null = Wait-Until 'a timestamp-only change is visible before ignoring clocks' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('10:42:00Z') -and $labels.Contains('01:42:00-07:00') -and
+            (Find-Element 'Use changes' $button).Current.IsEnabled
+    }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-Until 'a change only in the clock no longer enables staging' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Matching lines agree when timestamps are ignored.') -and
+            !(Find-Element 'Use changes' $button).Current.IsEnabled
+    }
     Click 'Clear output filter'
     $null = Wait-Until 'clearing restores all differences' {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('discarded first') -and $labels.Contains('discarded second') -and
+            !$labels.Contains('same-last-row') -and $labels.Contains('Leading timestamps ignored') -and
             (Find-Element 'Use changes' $button).Current.IsEnabled
+    }
+    Click 'Swap Open Terminal comparison sides'
+    $null = Wait-Until 'reversing the comparison keeps clock matching enabled' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('- 4: second reading') -and $labels.Contains('+ 4: first reading') -and
+            !$labels.Contains('same-last-row') -and $labels.Contains('Leading timestamps ignored')
     }
     Click 'Back'
     Click 'Move kept output 2 up'
@@ -63,6 +84,10 @@ try {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('- 4: second reading') -and $labels.Contains('+ 4: first reading')
     }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-Until 'second comparison ignores the leading clocks' {
+        ((Get-NativeTextLabels) -join ' ').Contains('Leading timestamps ignored')
+    }
     Set-Field $query 'ReAdInG[0]'
     Click 'Apply output filter'
     $null = Wait-Until 'literal comparison ignores case, keeps original numbers and excludes unrelated changes' {
@@ -71,11 +96,19 @@ try {
             $labels.Contains('- 4: second reading[0]') -and $labels.Contains('+ 4: first reading[0]') -and
             !$labels.Contains('discarded') -and (Find-Element 'Use changes' $button).Current.IsEnabled
     }
+    Click 'Swap Open Terminal comparison sides'
+    $null = Wait-Until 'filtered comparison reverses and keeps the original output labels' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('output 2') -and $labels.Contains('Matching lines only') -and
+            $labels.Contains('- 4: first reading[0]') -and $labels.Contains('+ 4: second reading[0]') -and
+            !$labels.Contains('discarded') -and $labels.Contains('Leading timestamps ignored')
+    }
     Click 'Use changes'
     $draft = Wait-Until 'only reviewed changes reach the editable draft' {
         $text = Read-AnalysisField 'OpenRouter request preview'
-        if ($text.StartsWith('Open Terminal comparison') -and $text.Contains('Matching lines only') -and $text.Contains('- 4: second reading') -and
-            $text.Contains('+ 4: first reading') -and (Find-Element 'Review OpenRouter request' $button) -and
+        if ($text.StartsWith('Open Terminal comparison') -and $text.Contains('Matching lines only') -and
+            $text.Contains('Leading timestamps ignored') -and $text.Contains('- 4: first reading') -and
+            $text.Contains('+ 4: second reading') -and (Find-Element 'Review OpenRouter request' $button) -and
             !(Find-Element 'Send reviewed request' $button)) { $text }
     }
     foreach ($omitted in 'private-', 'common-row', 'same-last-row', 'discarded', 'ReAdInG[0]', 'session-123', 'terminal-only-key', 'router-only-key') {
