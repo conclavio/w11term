@@ -267,7 +267,11 @@ pub enum HistoryAction {
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
     ExplainOutput((u64, u64)),
-    Collect(clipboard_paste::Origin, Weak<CompletedCommand>),
+    Collect(
+        clipboard_paste::Origin,
+        Weak<CompletedCommand>,
+        Option<Arc<()>>,
+    ),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
     OpenShell(CommandLink, directory_split::Destination),
@@ -1801,7 +1805,7 @@ impl TerminalApp {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
                 return;
             }
-            HistoryAction::Collect(origin, capture) => {
+            HistoryAction::Collect(origin, capture, expected) => {
                 if page.comparison.is_none()
                     && page.browser.is_none()
                     && page.setup_review.is_none()
@@ -1810,8 +1814,13 @@ impl TerminalApp {
                     && page.selected == Some((origin.connection, entry.id))
                     && page.search.includes(&frame, &entry, page.status)
                     && self.sibling_history_preview(pane).is_none()
-                    && let Err(reason) =
-                        self.collect_from_command_history(id, origin, &capture, ctx)
+                    && let Err(reason) = self.collect_from_command_history(
+                        id,
+                        origin,
+                        &capture,
+                        expected.as_ref(),
+                        ctx,
+                    )
                     && let Some(Page::CommandHistory(page)) =
                         self.tabs.get_mut(id).map(|tab| &mut tab.page)
                 {
@@ -2301,15 +2310,20 @@ impl TerminalApp {
                 {
                     let origin = clipboard_paste::Origin { pane, group, connection: generation };
                     let weak = Arc::downgrade(capture);
-                    let label = "Collect output in SSH scratchpad";
+                    let expected = self.collected_shell_result((pane, generation), entry.id);
+                    let (label, glyph, tip) = if expected.is_some() {
+                        ("View collected output in SSH scratchpad", "\u{e8a5}", "Open your existing local result with its edits")
+                    } else {
+                        ("Collect output in SSH scratchpad", "\u{e896}", "Review the captured output in the SSH scratchpad without running the command again")
+                    };
                     title_tools::button(label)
                         .width(32.0)
                         .height(32.0)
                         .on_click(ctx.callback(move |_| {
-                            action(HistoryAction::Collect(origin, weak.clone()))
+                            action(HistoryAction::Collect(origin, weak.clone(), expected.clone()))
                         }))
-                        .content(FontIcon::new().glyph("\u{e896}"))
-                        .tooltip_with(title_tools::below("Review the captured output in the SSH scratchpad without running the command again"))
+                        .content(FontIcon::new().glyph(glyph))
+                        .tooltip_with(title_tools::below(tip))
                 } else {
                     View::empty()
                 },

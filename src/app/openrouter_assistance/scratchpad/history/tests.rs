@@ -67,6 +67,25 @@ fn preselection_cannot_duplicate_an_import_or_select_missing_output() {
 }
 
 #[test]
+fn revisiting_a_capture_follows_edits_but_never_a_replacement() {
+    let mut pad = State::default();
+    let capture = command(17, "sensitive");
+    let import = || results::Entry::capture(&capture, false, 4096).unwrap();
+    assert!(same_result(None, pad.results.capture_ticket(17)));
+    pad.results.entries.push(import());
+    let first = pad.results.capture_ticket(17).unwrap().clone();
+    pad.results.rename(&first, "Original baseline");
+    pad.results.edit(&first, "redacted".into());
+    assert!(same_result(Some(&first), pad.results.capture_ticket(17)));
+    assert!(!same_result(None, pad.results.capture_ticket(17)));
+    assert!(pad.results.capture_ticket(18).is_none());
+    pad.results.entries.clear();
+    assert!(!same_result(Some(&first), pad.results.capture_ticket(17)));
+    pad.results.entries.push(import());
+    assert!(!same_result(Some(&first), pad.results.capture_ticket(17)));
+}
+
+#[test]
 fn imports_show_original_shell_timing_separately_from_the_output() {
     let mut shell = command(42, "reading");
     let timing = &mut Arc::get_mut(&mut shell).unwrap().timing;

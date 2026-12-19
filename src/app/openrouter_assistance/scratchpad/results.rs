@@ -419,9 +419,14 @@ impl Results {
     }
 
     pub(super) fn contains_capture(&self, id: u64) -> bool {
+        self.capture_ticket(id).is_some()
+    }
+
+    pub(super) fn capture_ticket(&self, id: u64) -> Option<&Arc<()>> {
         self.entries
             .iter()
-            .any(|entry| entry.source == Origin::Shell(id))
+            .find(|entry| entry.source == Origin::Shell(id))
+            .map(|entry| &entry.ticket)
     }
 
     pub(super) fn is_full(&self) -> bool {

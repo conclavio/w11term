@@ -296,12 +296,36 @@ impl Picker {
     }
 }
 
+fn same_result(expected: Option<&Arc<()>>, actual: Option<&Arc<()>>) -> bool {
+    match (expected, actual) {
+        (Some(before), Some(now)) => Arc::ptr_eq(before, now),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn collected_shell_result(
+        &self,
+        source: Source,
+        command: u64,
+    ) -> Option<Arc<()>> {
+        let Page::OpenRouter(page) = &self.tabs.get(self.scratchpad_tab(source)?)?.page else {
+            return None;
+        };
+        let pad = &page.scratchpad;
+        if pad.origin != Some(source) {
+            return None;
+        }
+        pad.results.capture_ticket(command).cloned()
+    }
+
     pub(in crate::app) fn collect_from_command_history(
         &mut self,
         history: TabId,
         origin: clipboard_paste::Origin,
         capture: &Weak<CompletedCommand>,
+        expected: Option<&Arc<()>>,
         ctx: &ComponentContext<Self>,
     ) -> Result<(), &'static str> {
         let source = (origin.pane, origin.connection);
@@ -316,17 +340,20 @@ impl TerminalApp {
         {
             return Err("Finish the current review or check the source SSH pane.");
         }
+        // A queued View cannot import a fresh copy after removal, and a
+        // queued Collect cannot open an entry the user hasn't seen.
+        let command = capture.upgrade().ok_or(STALE)?.id;
+        let actual = self.collected_shell_result(source, command);
+        if !same_result(expected, actual.as_ref()) {
+            return Err("The scratchpad changed. Choose the command again.");
+        }
         let current = self.scratchpad_tab(source);
         if let Some(id) = current {
             let page = self.openrouter_page(id).ok_or(STALE)?;
             if let Some(problem) = page.scratchpad_review_problem(source) {
                 return Err(problem);
             }
-            let results = &page.scratchpad.results;
-            if results.contains_capture(capture.upgrade().ok_or(STALE)?.id) {
-                return Err("This output is already in the SSH scratchpad.");
-            }
-            if results.is_full() {
+            if actual.is_none() && page.scratchpad.results.is_full() {
                 return Err("Make room for a result in the SSH scratchpad.");
             }
         }
@@ -346,6 +373,17 @@ impl TerminalApp {
         page.source_tab = Some(history);
         let pad = &mut page.scratchpad;
         pad.dismiss();
+        if let Some(ticket) = actual {
+            pad.notice = Some(Notice {
+                message: "Showing the existing local result. Your edits are preserved.".into(),
+                ticket: ticket.clone(),
+                anchor: Some(ElementRef::new()),
+            });
+            // Let Reactor bind the row after switching tabs. ViewResult checks
+            // the active tab and notice ticket before expanding or scrolling.
+            ctx.sender().send(event(id, Edit::ViewResult(ticket)));
+            return Ok(());
+        }
         let mut picker = Picker::new(origin, pad, &frame.command_history);
         if picker.preselect(&pad.results, capture) {
             pad.history = Some(picker);

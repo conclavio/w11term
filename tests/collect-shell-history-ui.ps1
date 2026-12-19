@@ -143,6 +143,28 @@ try {
         (Find-Element 'Scratchpad results' $edit) -or (Find-Element $send $button)) {
         throw 'The history shortcut must import only the original selected output and status'
     }
+    $scrubbed = $row.Replace('baseline reading 412', 'masked measurement')
+    Set-Field 'Scratchpad result 1' $scrubbed
+    Set-Field 'Local name for scratchpad result 1' 'Reviewed baseline'
+    (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'Edit scratchpad result 1'
+    $null = Wait-Until 'the edited copy is collapsed' { !(Find-Element 'Scratchpad result 1' $edit) }
     Click 'Go back in active view'
     $null = Wait-Until 'the command stays selected after collection' { Find-Element "Selected, $original" $button }
+    $revisit = 'View collected output in SSH scratchpad'
+    Click $revisit
+    $null = Wait-Until 'history reveals the same local copy without importing again' {
+        (Find-Element 'Scratchpad result 1' $edit -Visible) -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            (Read-AnalysisField 'Local name for scratchpad result 1') -ceq 'Reviewed baseline' -and
+            !(Find-Element 'Add to scratchpad' $button) -and !(Find-Element 'Edit scratchpad result 2' $button)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'Remove scratchpad result 1'
+    $null = Wait-Until 'the result was removed' { !(Find-Element 'Edit scratchpad result 1' $button) }
+    Click 'Go back in active view'
+    $null = Wait-Until 'removal restores the collection action' {
+        (Find-Element $collect $button) -and !(Find-Element $revisit $button)
+    }
 } finally { Close-FixtureApp $app }
