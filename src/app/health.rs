@@ -2361,7 +2361,17 @@ fn health_resources(
 ) -> [KeyedView; 8] {
     let health = &app.health;
     let snapshot = &reading.snapshot;
-    let links = resource_history::Links::for_overview(health, &reading.history, can_export, ctx);
+    let sender = ctx.sender();
+    let links = health
+        .connection
+        .filter(|_| can_export && health.baseline_picker.is_none())
+        .map(|Connection { pane, generation }| {
+            resource_history::Links::new(
+                &reading.history,
+                flame_graph::Connection { pane, generation },
+                &sender,
+            )
+        });
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
         let expanded = health.expanded[index];
@@ -2479,7 +2489,7 @@ fn health_resources(
             Resource::BlockIo,
             "Disk I/O",
             block_io::summary(reading.block_io.as_ref()).into(),
-            &|| block_io::view(reading, app, ctx),
+            &|| block_io::view(reading, app, links.is_some(), ctx),
         ),
         expand(
             Resource::Pressure,

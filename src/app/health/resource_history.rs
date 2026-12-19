@@ -598,8 +598,23 @@ impl Window {
         self.series(|slot| slot.network.get(id).copied())
     }
 
-    pub(super) fn network_overview(&self, id: &network::InterfaceId, name: &str) -> View {
-        let Some([receive, transmit]) = rate_charts(name, ["RX", "TX"], self.network_series(id))
+    pub(super) fn network_overview(
+        &self,
+        id: &network::InterfaceId,
+        name: &str,
+        links: Option<Links<'_>>,
+    ) -> View {
+        let link = links.map(|links| {
+            (
+                links,
+                live::Target::Network {
+                    id: id.clone(),
+                    from_row: true,
+                },
+            )
+        });
+        let Some([receive, transmit]) =
+            rate_charts(name, ["RX", "TX"], self.network_series(id), link.clone())
         else {
             return caption("Waiting for comparable traffic samples…").into();
         };
@@ -607,7 +622,7 @@ impl Window {
             caption("Last 2 minutes · Shared RX/TX scale"),
             receive,
             transmit,
-            self.packet_charts(id, name),
+            self.packet_charts(id, name, link),
         ))
     }
 
@@ -615,22 +630,28 @@ impl Window {
         self.series(|slot| slot.block.get(id).copied())
     }
 
-    pub(super) fn block_overview(&self, id: &disk::Device, name: &str) -> View {
+    pub(super) fn block_overview(
+        &self,
+        id: &disk::Device,
+        name: &str,
+        links: Option<Links<'_>>,
+    ) -> View {
+        let link = links.map(|links| (links, live::Target::Disk(id.clone())));
         let series = self.block_series(id);
         let rates = series.map(|point| {
             point.map(|usage| (usage.read_bytes_per_second, usage.write_bytes_per_second))
         });
-        let Some([read, write]) = rate_charts(name, ["Read", "Write"], rates) else {
+        let Some([read, write]) = rate_charts(name, ["Read", "Write"], rates, link.clone()) else {
             return caption("Waiting for comparable disk samples…").into();
         };
         let busy = percent_chart(
             &format!("{name} busy"),
             series.map(|point| point.map(|usage| usage.busy_percent)),
             12.0,
-            None,
+            link.clone(),
         )
         .map_or_else(View::empty, |plot| chart_row("Busy", plot));
-        let [read_wait, write_wait, queue] = block_timing_charts(name, series);
+        let [read_wait, write_wait, queue] = block_timing_charts(name, series, link);
         StackPanel::new().spacing(3.0).children((
             caption("Last 2 minutes · Shared read/write scale"),
             busy,
@@ -643,7 +664,13 @@ impl Window {
     }
 }
 
-fn block_timing_charts(name: &str, series: [Option<BlockIoUsage>; SLOTS]) -> [View; 3] {
+type ChartLink<'a> = (Links<'a>, live::Target);
+
+fn block_timing_charts(
+    name: &str,
+    series: [Option<BlockIoUsage>; SLOTS],
+    link: Option<ChartLink<'_>>,
+) -> [View; 3] {
     let read_wait = series.map(|point| point?.timing.read_wait_micros);
     let write_wait = series.map(|point| point?.timing.write_wait_micros);
     let queue = series.map(|point| point?.timing.average_queue_thousandths);
@@ -656,12 +683,13 @@ fn block_timing_charts(name: &str, series: [Option<BlockIoUsage>; SLOTS]) -> [Vi
         .max(1);
     let queue_scale = queue.into_iter().flatten().max().unwrap_or(0).max(1);
     let row = |label: &str, points, scale, format_value: fn(u64) -> String| {
-        chart(
+        plot_chart(
             &format!("{name} {label}"),
             points,
             scale,
             12.0,
             format_value,
+            link.clone(),
         )
         .map_or_else(View::empty, |plot| chart_row(label, plot))
     };
@@ -694,6 +722,7 @@ fn rate_charts(
     name: &str,
     labels: [&str; 2],
     series: [Option<(u64, u64)>; SLOTS],
+    link: Option<ChartLink<'_>>,
 ) -> Option<[View; 2]> {
     let scale = series
         .iter()
@@ -702,9 +731,14 @@ fn rate_charts(
         .max()?
         .max(1);
     let row = |label, points| {
-        chart(&format!("{name} {label}"), points, scale, 12.0, |rate| {
-            format!("{}/s", bytes(rate))
-        })
+        plot_chart(
+            &format!("{name} {label}"),
+            points,
+            scale,
+            12.0,
+            |rate| format!("{}/s", bytes(rate)),
+            link.clone(),
+        )
         .map_or_else(View::empty, |plot| chart_row(label, plot))
     };
     let [first, second] = labels;
@@ -733,7 +767,7 @@ fn percent_chart(
     name: &str,
     points: [Option<u8>; SLOTS],
     font_size: f64,
-    link: Option<(Links<'_>, live::Target)>,
+    link: Option<ChartLink<'_>>,
 ) -> Option<View> {
     plot_chart(
         name,
@@ -761,7 +795,7 @@ fn plot_chart(
     scale: u64,
     font_size: f64,
     format_value: impl Fn(u64) -> String,
-    link: Option<(Links<'_>, live::Target)>,
+    link: Option<ChartLink<'_>>,
 ) -> Option<View> {
     let points = points.as_ref();
     let (interval, peak) = live::highest(points)?;

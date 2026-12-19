@@ -90,6 +90,8 @@ Open **Network** to see average receive and transmit rates and the number of int
 
 Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
 
+Select an RX, TX, error or drop chart to open recent history at that counter’s highest reading for the expanded interface. History pauses at the most recent tied peak and selects the same interface index. Choose **Return to SSH Health** to go back to the expanded row.
+
 With an interface history expanded, choose **Review interface checks in SSH scratchpad** to inspect the Linux link settings and take two readings of the byte, packet, error and drop counters. [Review the commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before running them. This uses the current SSH login and reads counters without capturing any packets.
 
 An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
@@ -119,6 +121,8 @@ Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Swit
 Open a device's two-minute history to see how its waits and queue depth changed. In a saved history or recording, **Jump to peak** opens the bucket with the highest measured wait or queue depth. History comparisons track coverage separately for each measurement and keep replacement devices separate. [Compare saved SSH Health histories](../control/health.md#compare-saved-ssh-health-histories)
 
 Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
+
+Select any live disk chart to inspect its peak, including read and write waits and average queue depth. The timeline selects that device by name, device number and sequence. You can compare the interval with CPU, memory or network readings before returning to the device.
 
 When Linux reports a disk sequence number, expanding a device also reveals **Review disk checks in SSH scratchpad**. [Inspect its settings and I/O counters](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) without leaving the SSH login. Back returns to the same history.
 

@@ -25,6 +25,7 @@ impl Row {
         &self,
         connection: flame_graph::Connection,
         history: Option<(&resource_history::Window, View)>,
+        can_inspect: bool,
         sender: &LocalSender<Message>,
     ) -> View {
         let queue = format!("{} in flight", self.in_flight);
@@ -111,7 +112,9 @@ impl Row {
                         )),
                 )),
             history.map_or_else(View::empty, |(window, _)| {
-                window.block_overview(&self.id, &self.name)
+                let links =
+                    can_inspect.then(|| resource_history::Links::new(window, connection, sender));
+                window.block_overview(&self.id, &self.name, links)
             }),
         ))
     }
@@ -197,6 +200,7 @@ impl Rows {
         connection: flame_graph::Connection,
         selected: Option<(disk::Device, View)>,
         history: resource_history::Window,
+        can_inspect: bool,
         sender: LocalSender<Message>,
     ) -> VirtualSource {
         let keys = self.data.clone();
@@ -215,7 +219,7 @@ impl Rows {
                     .as_ref()
                     .filter(|(id, _)| *id == row.id)
                     .map(|(_, button)| (&history, button.clone()));
-                row.view(connection, history, &sender)
+                row.view(connection, history, can_inspect, &sender)
             },
         )
     }
@@ -242,7 +246,12 @@ impl Panel {
     }
 }
 
-pub(super) fn view(reading: &Reading, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn view(
+    reading: &Reading,
+    app: &TerminalApp,
+    can_inspect: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     let panel = &app.health;
     let sender = ctx.sender();
     let (Some(rows), Some(Connection { pane, generation })) = (&reading.block_io, panel.connection)
@@ -296,6 +305,7 @@ pub(super) fn view(reading: &Reading, app: &TerminalApp, ctx: &ViewContext<Termi
                 (id, review)
             }),
             reading.history.clone(),
+            can_inspect,
             sender,
         )),
     ))

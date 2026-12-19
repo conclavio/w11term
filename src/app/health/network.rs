@@ -116,6 +116,7 @@ impl Rows {
         capture_idle: bool,
         selected_history: Option<(InterfaceId, View)>,
         window: resource_history::Window,
+        can_inspect: bool,
         sender: LocalSender<Message>,
     ) -> VirtualSource {
         let keys = self.data.clone();
@@ -133,7 +134,7 @@ impl Rows {
                     .as_ref()
                     .filter(|(id, _)| *id == row.id)
                     .map(|(_, button)| (&window, button.clone()));
-                row.view(source, capture_idle, history, &sender)
+                row.view(source, capture_idle, history, can_inspect, &sender)
             },
         )
     }
@@ -145,6 +146,7 @@ impl Row {
         source: flame_graph::Connection,
         capture_idle: bool,
         history: Option<(&resource_history::Window, View)>,
+        can_inspect: bool,
         sender: &LocalSender<Message>,
     ) -> View {
         let rates = self.rates.map_or_else(
@@ -216,7 +218,9 @@ impl Row {
                 .column_spacing(5.0)
                 .children((summary, buttons)),
             history.map_or_else(View::empty, |(window, _)| {
-                window.network_overview(&self.id, &self.name)
+                let links =
+                    can_inspect.then(|| resource_history::Links::new(window, source, sender));
+                window.network_overview(&self.id, &self.name, links)
             }),
         ))
     }
@@ -264,7 +268,7 @@ pub(super) fn view(
         .map_or_else(View::empty, |peak| {
             let name = diagnostics::safe_text(&String::from_utf8_lossy(&peak.link.name));
             let detail = format!("{name} · {} {}", peak.metric, peak.count);
-            let jump = resource_history::Peak::packets(&reading.history, peak.clone());
+            let jump = resource_history::Peak::packets(&reading.history, &peak);
             let when = peak
                 .sampled
                 .with_timezone(&chrono::Local)
@@ -327,6 +331,7 @@ pub(super) fn view(
                     (id, review)
                 }),
                 reading.history.clone(),
+                can_export && panel.baseline_picker.is_none(),
                 sender,
             )),
         )),

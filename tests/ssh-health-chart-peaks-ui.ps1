@@ -6,7 +6,22 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $dot = ' ' + [char]0xb7 + ' '
 function Write-Reading($time, $user, $idle, $free, $ticks, $name, $rss) {
     $pressure = if ($name -eq 'private-peak') { '9.75' } else { '0.25' }
-    $health = "w11term-health-v1`nuptime`t$time`nload`t0.1`t0.2`t0.3`ncpu`tcpu`t$user`t0`t0`t$idle`ncpu`tcpu12`t$user`t0`t0`t$idle`npressure`tio`tsome avg10=$pressure avg60=1.00 avg300=1.00 total=100`npressure`tio`tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0`nmemory`tMemTotal`t8192`nmemory`tMemAvailable`t$free`nmemory`tMemFree`t$free`nend`n"
+    # Keep a quiet first device in both selectors. The selected link peaks in
+    # opposite directions in different intervals, and disk wait peaks earlier.
+    $rx, $tx, $drops, $sectors, $busy, $ops, $waitMs = switch ($name) {
+        'starter'      { 0,    0,    0, 0,   0,   1, 0 }
+        'private-peak' { 4096, 0,    7, 8,   700, 2, 20 }
+        default        { 5120, 2048, 7, 10,  800, 3, 24 }
+    }
+    $devices = @(
+        "network`teth0`t2`t0`t0`t0`t0`t0`t0",
+        "network`teth1`t9`t$rx`t$tx`t0`t$drops`t0`t0",
+        "network-end`t$time`tcomplete",
+        "block-io`t8`t0`tsda`t5`t0`t0`t0`t0",
+        "block-io`t8`t16`tsdb`t12`t$sectors`t0`t$busy`t0`t$ops`t$waitMs`t0`t0`t$waitMs",
+        "block-io-end`t$time`tcomplete"
+    ) -join "`n"
+    $health = "w11term-health-v1`nuptime`t$time`nload`t0.1`t0.2`t0.3`ncpu`tcpu`t$user`t0`t0`t$idle`ncpu`tcpu12`t$user`t0`t0`t$idle`npressure`tio`tsome avg10=$pressure avg60=1.00 avg300=1.00 total=100`npressure`tio`tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0`nmemory`tMemTotal`t8192`nmemory`tMemAvailable`t$free`nmemory`tMemFree`t$free`n$devices`nend`n"
     $processes = "process-units`t$time`t100`t4096`nprocess`t42`t7`t$ticks`t0`t$rss`t$name`nprocess-end`tcomplete`n"
     [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $processes)
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), $health)
@@ -76,6 +91,39 @@ try {
     $null = Wait-Until 'the expanded live chart returns and sampling stays manually paused' {
         (Find-Element $io $button) -and (Find-Element 'Resume SSH Health sampling' $button)
     }
+    Set-NativeExpansion 'Pressure stalls' $false
+    Set-NativeExpansion 'Network' $true
+    Click-Peak 'Show history for eth1'
+    $iface = "Network interval history${dot}eth1${dot}Interface index 9"
+    Click-Peak "eth1 RX history${dot}Peak 4.0 KiB/s"
+    $null = Wait-Until 'receive selects the second interface at the earlier peak' {
+        Find-Element "${iface}${dot}RX 4.0 KiB/s${dot}TX 0 B/s"
+    }
+    Click-Peak 'Return to SSH Health'
+    Click-Peak "eth1 TX history${dot}Peak 2.0 KiB/s"
+    $null = Wait-Until 'transmit selects the later sample of the same interface' {
+        Find-Element "${iface}${dot}RX 1.0 KiB/s${dot}TX 2.0 KiB/s"
+    }
+    Click-Peak 'Return to SSH Health'
+    Click-Peak "eth1 RX drops history${dot}Peak 7"
+    $null = Wait-Until 'drops return to the interval with packet loss' {
+        (Find-Element "Packet drops interval history${dot}RX 7${dot}TX 0") -and
+            (Find-Element "${iface}${dot}RX 4.0 KiB/s${dot}TX 0 B/s")
+    }
+    Click-Peak 'Return to SSH Health'
+    Set-NativeExpansion 'Network' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    Click-Peak 'Show history for sdb'
+    foreach ($metric in 'busy history|70%', 'Read history|4.0 KiB/s', 'Read wait history|20.000 ms') {
+        $title, $peak = $metric.Split('|')
+        Click-Peak "sdb ${title}${dot}Peak $peak"
+        $null = Wait-Until "$title selects sdb and the earlier sample" {
+            (Find-Element "Disk interval history${dot}sdb${dot}Device 8:16${dot}Sequence 12${dot}Read 4.0 KiB/s${dot}Write 0 B/s") -and
+                (Find-Element "Total CPU${dot}90%")
+        }
+        Click-Peak 'Return to SSH Health'
+    }
+    $null = Wait-Until 'disk stays expanded after the last jump' { Find-Element 'Hide history for sdb' $button }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

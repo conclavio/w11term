@@ -7,16 +7,29 @@ pub(super) enum Target {
     Cpu(Option<u32>),
     Memory,
     Pressure(usize),
-    Packets(Arc<NetworkPeak>),
+    Network {
+        id: network::InterfaceId,
+        from_row: bool,
+    },
+    Disk(disk::Device),
 }
 
 impl Target {
+    fn row_visible(&self, panel: &Panel) -> bool {
+        match self {
+            Self::Network { id, from_row: true } => panel.network_history.as_ref() == Some(id),
+            Self::Disk(id) => panel.disk_history.as_ref() == Some(id),
+            _ => true,
+        }
+    }
+
     fn resource(&self) -> Resource {
         match self {
             Self::Cpu(_) => Resource::Cpu,
             Self::Memory => Resource::Memory,
             Self::Pressure(_) => Resource::Pressure,
-            Self::Packets(_) => Resource::Network,
+            Self::Network { .. } => Resource::Network,
+            Self::Disk(_) => Resource::BlockIo,
         }
     }
 }
@@ -37,8 +50,15 @@ impl Peak {
         }
     }
 
-    pub(in crate::app::health) fn packets(window: &Window, peak: Arc<NetworkPeak>) -> Self {
-        Self::new(window, peak.interval, Target::Packets(peak))
+    pub(in crate::app::health) fn packets(window: &Window, peak: &NetworkPeak) -> Self {
+        Self::new(
+            window,
+            peak.interval,
+            Target::Network {
+                id: peak.link.clone(),
+                from_row: false,
+            },
+        )
     }
 
     fn belongs_to(&self, window: &Window) -> bool {
@@ -55,6 +75,7 @@ impl Peak {
                 .reading
                 .as_ref()
                 .is_some_and(|reading| self.belongs_to(&reading.history))
+            && self.target.row_visible(panel)
     }
 }
 
@@ -71,22 +92,20 @@ pub(super) fn highest(points: &[Option<u64>]) -> Option<(usize, u64)> {
 pub(in crate::app::health) struct Links<'a> {
     window: &'a Window,
     source: flame_graph::Connection,
-    ctx: &'a ViewContext<TerminalApp>,
+    sender: &'a LocalSender<Message>,
 }
 
 impl<'a> Links<'a> {
-    pub(in crate::app::health) fn for_overview(
-        panel: &Panel,
+    pub(in crate::app::health) fn new(
         window: &'a Window,
-        can_export: bool,
-        ctx: &'a ViewContext<TerminalApp>,
-    ) -> Option<Self> {
-        let Connection { pane, generation } = panel.connection?;
-        (can_export && panel.baseline_picker.is_none()).then_some(Self {
+        source: flame_graph::Connection,
+        sender: &'a LocalSender<Message>,
+    ) -> Self {
+        Self {
             window,
-            source: flame_graph::Connection { pane, generation },
-            ctx,
-        })
+            source,
+            sender,
+        }
     }
 
     pub(super) fn button(
@@ -108,7 +127,7 @@ impl<'a> Links<'a> {
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .automation_name(label)
-            .on_click(self.ctx.callback(move |_| {
+            .on_click(self.sender.callback(move |_| {
                 Message::Health(Action::InspectRecent(source, Some(peak.clone())))
             }))
             .content(plot)
@@ -118,6 +137,44 @@ impl<'a> Links<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_shortcuts_retire_when_devices_are_replaced_or_collapsed() {
+        let link = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        let device = disk::Device {
+            name: b"sda".to_vec(),
+            number: (8, 0),
+            sequence: 4,
+        };
+        let rates = Target::Network {
+            id: link.clone(),
+            from_row: true,
+        };
+        let summary = Target::Network {
+            id: link.clone(),
+            from_row: false,
+        };
+        let disk = Target::Disk(device.clone());
+        let mut panel = Panel {
+            network_history: Some(link.clone()),
+            disk_history: Some(device.clone()),
+            ..Default::default()
+        };
+        assert!(rates.row_visible(&panel) && disk.row_visible(&panel));
+        panel.network_history = Some(network::InterfaceId { index: 3, ..link });
+        panel.disk_history = Some(disk::Device {
+            sequence: 5,
+            ..device
+        });
+        assert!(!rates.row_visible(&panel) && !disk.row_visible(&panel));
+        panel.network_history = None;
+        panel.disk_history = None;
+        assert!(!rates.row_visible(&panel) && !disk.row_visible(&panel));
+        assert!(summary.row_visible(&panel));
+    }
 
     #[test]
     fn the_peak_keeps_its_interval_across_gaps_and_uses_the_latest_tie() {

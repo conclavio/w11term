@@ -322,7 +322,7 @@ impl Loaded {
                 let name = display(&String::from_utf8_lossy(&id.name));
                 StackPanel::new().spacing(3.0).children((
                     caption(&link_title(id, &name)),
-                    window.network_overview(id, &name),
+                    window.network_overview(id, &name, None),
                 ))
             }),
             4 if self.disks.is_empty() => caption("No comparable disk readings were saved.").into(),
@@ -330,7 +330,7 @@ impl Loaded {
                 let name = display(&String::from_utf8_lossy(&id.name));
                 StackPanel::new().spacing(3.0).children((
                     caption(&disk_title(id, &name)),
-                    window.block_overview(id, &name),
+                    window.block_overview(id, &name, None),
                 ))
             }),
             _ => View::empty(),
@@ -779,9 +779,14 @@ impl TerminalApp {
                         live::Target::Pressure(metric) => loaded.choose_source(
                             ChartSource::Stalls(Some(timeline::Stalls::from_metric(metric))),
                         ),
-                        live::Target::Packets(packet) => {
-                            if let Ok(index) = loaded.links.binary_search(&packet.link) {
+                        live::Target::Network { id, .. } => {
+                            if let Ok(index) = loaded.links.binary_search(&id) {
                                 loaded.choose_source(ChartSource::Network(index));
+                            }
+                        }
+                        live::Target::Disk(id) => {
+                            if let Ok(index) = loaded.disks.binary_search(&id) {
+                                loaded.choose_source(ChartSource::Disk(index));
                             }
                         }
                     }
