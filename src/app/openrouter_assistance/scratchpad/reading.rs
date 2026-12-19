@@ -42,6 +42,15 @@ pub(super) fn interval_label(interval: ActivityInterval) -> String {
     if let Some(kills) = interval.oom_kills {
         let _ = write!(line, " · OOM kills {kills}");
     }
+    for (label, time) in interval.pressure.measurements() {
+        let micros = time.as_micros();
+        let _ = write!(
+            line,
+            " · {label} stalls {}.{:03} ms",
+            micros / 1000,
+            micros % 1000
+        );
+    }
     if let Some(disk) = interval.disk {
         let usage = disk.usage;
         let _ = write!(
@@ -356,6 +365,7 @@ mod tests {
                 swap_out_millipages_per_second: Some(0),
                 ..Default::default()
             },
+            pressure: Default::default(),
             oom_kills: Some(2),
             disk: None,
             network: None,
@@ -374,6 +384,7 @@ mod tests {
             cpu: None,
             busiest: None,
             memory: Default::default(),
+            pressure: Default::default(),
             oom_kills: None,
             disk: Some(DiskActivity {
                 elapsed: std::time::Duration::from_secs(4),

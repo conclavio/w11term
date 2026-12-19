@@ -126,7 +126,7 @@ async fn exercise(scenario: Scenario) {
                     "memory-activity\tpswpin\t100\nmemory-activity\tpswpout\t{1}\nmemory-activity\tpgmajfault\t{3}\n",
                     "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
                     "memory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n",
-                    "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
+                    "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total={5}\n",
                     "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
                     "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
                     "block-io\t8\t0\tprivate-disk\t9\t{1}\t{2}\t{4}\t0\nblock-io-end\t{0}\tcomplete\n",
@@ -137,7 +137,8 @@ async fn exercise(scenario: Scenario) {
                 busy,
                 idle,
                 faults,
-                busy * 20
+                busy * 20,
+                busy * 1234 + 6000
             )
         };
         fs::write(peer.join("health-sample"), sample("100.5", 100, 400, 20)).unwrap();
@@ -568,6 +569,9 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 assert!(evidence.contains("[masked load]") && evidence.contains("RAM available"));
                 assert!(evidence.contains("CPU busy 50%"));
                 assert!(evidence.contains("Busiest CPU [masked] at 100%"));
+                assert!(evidence.contains("CPU some stalls 123.400 ms"));
+                assert!(evidence.contains("Memory full stalls 0.000 ms"));
+                assert!(!evidence.contains("total=") && !evidence.contains("252800"));
                 assert!(evidence.contains("Busy 40%") && evidence.contains("Write 10240 B/s"));
                 assert!(evidence.contains("RX 20 B/s") && evidence.contains("RX drops 1"));
                 assert!(!payload.contains("private-disk") && !payload.contains("private-link"));

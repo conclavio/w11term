@@ -332,11 +332,13 @@ function Test-HealthScratchpad {
     Click 'Edit scratchpad result 2'
     $latest = Read-AnalysisField 'Scratchpad result 2'
     foreach ($expected in 'SSH Health over 5 s', 'CPU busy 50%', 'Busiest CPU 1 at 100%',
+                          'CPU some stalls 123.400 ms', 'Memory full stalls 0.000 ms', 'I/O full stalls 0.000 ms',
                           'Busy 40%', 'Write 10240 B/s', 'RX 20 B/s', 'TX 20 B/s', 'RX drops 1',
                           'Swap in 0.000 pages/s', 'Swap out 20.000 pages/s', 'Major page faults 0.200 faults/s') {
         if (!$latest.Contains($expected)) { throw "Missing '$expected' in the measured interval" }
     }
     if ($latest.Contains('OOM kills')) { throw 'Missing OOM counts became a measured value' }
+    if ($latest -match 'total=|CPU full|252800') { throw 'Health intervals must omit raw pressure counters and CPU full' }
     Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]').Replace('Busiest CPU 1', 'Busiest CPU [masked]'))
     $null = Wait-Until 'editing retires the automatic interval excerpt' {
         !(Find-Element 'Include local summaries only' $button)
@@ -367,6 +369,7 @@ function Test-HealthScratchpad {
     if (!$timed.Contains('CPU busy 25%') -or !$timed.Contains('Swap out 6.000 pages/s') -or
         !$timed.Contains('Busy 12%') -or !$timed.Contains('Write 9216 B/s') -or
         !$timed.Contains('TX 18 B/s') -or !$timed.Contains('RX drops 3') -or
+        !$timed.Contains('CPU some stalls 37.020 ms') -or
         !$timed.Contains('Major page faults 0.600 faults/s')) {
         throw 'Timed result did not use its own fresh baseline'
     }

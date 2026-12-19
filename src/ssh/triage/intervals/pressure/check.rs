@@ -1,7 +1,7 @@
 //! Time stalls during a short window alongside the kernel's rolling averages.
 use super::reading;
 use crate::ssh::{
-    health::{PressureStalls, comparable_interval},
+    health::{PressureStalls, comparable_interval, stall_delta},
     triage::intervals::{HealthCheckSummary, ReviewedCheck, centiseconds, clean_stdout},
 };
 use std::{fmt::Write, time::Duration};
@@ -138,11 +138,7 @@ pub fn summarize_pressure_interval(
     }
     let mut summary = format!("Stall time over {:.2} s", elapsed.as_secs_f64());
     for (old, new) in before.into_iter().zip(after) {
-        let delta = new.micros.checked_sub(old.micros)?;
-        // Uptime has centisecond resolution and is read just before the files.
-        if u128::from(delta) > elapsed.as_micros() + 10_000 {
-            return None;
-        }
+        let delta = stall_delta(new.micros, old.micros, elapsed)?;
         write!(
             summary,
             "\n{} {} · {}.{:03} ms (stdout lines {} and {})",

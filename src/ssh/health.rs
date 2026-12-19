@@ -64,7 +64,8 @@ mod report;
 pub mod saved;
 mod services;
 mod snapshot_tail;
-pub use pressure::{PressureStalls, ResourceStalls};
+pub(super) use pressure::stall_delta;
+pub use pressure::{PressureStalls, ResourceStalls, StallTimes};
 pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
@@ -379,6 +380,7 @@ pub struct Snapshot {
     memory_activity: memory_activity::Counters,
     uptime: Duration,
     pub pressure: PressureStalls,
+    pressure_totals: StallTimes,
     pub network: Option<NetworkSample>,
     pub block_io: Option<BlockIoSample>,
     pub mounts: Vec<Mount>,
@@ -544,6 +546,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut capacity_section = FilesystemSection::default();
     let mut processes = processes::Decoder::default();
     let mut pressure = PressureStalls::default();
+    let mut pressure_totals = StallTimes::default();
     let mut network = network::Decoder::default();
     let mut block_io = block_io::Decoder::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
@@ -670,7 +673,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 );
             }
             "space-end" => capacity_section.record_end(fields, true),
-            "pressure" => pressure.record(fields),
+            "pressure" => pressure.record(&mut pressure_totals, fields),
             "network" | "network-end" => network.record(raw_line),
             "block-io" | "block-io-end" => block_io.record(raw_line),
             kind @ ("process-units" | "process-io-units" | "process" | "process-linked"
@@ -696,6 +699,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         oom_kills,
         memory_activity,
         pressure,
+        pressure_totals,
         network: network.finish(),
         block_io: block_io.finish(),
         mounts,
