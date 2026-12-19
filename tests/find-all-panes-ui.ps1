@@ -230,12 +230,30 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'Expected only the selected matching line'
     }
+    # Pin just this one line. Expanding the preview must leave the reference intact.
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Use as pane text reference'
+    Wait-CopyNotice 'Surrounding lines pinned'
+    Wait-ContextLines '*ssh-second FLEET.TARGET south*' 'SSH history row'
     Invoke-NativeMenuAction 'Surrounding line count' '5 lines on each side'
     Wait-ContextLines '*SSH history row 100*ssh-second FLEET.TARGET south*SSH history row 110*'
     Invoke-NativeMenuAction 'Surrounding line count' '2 lines on each side'
     Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' 'SSH history row 102'
     Press-Key 40
     Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Compare with pane text reference'
+    $null = Wait-Until 'the pinned SSH match alone and PowerShell with two neighbors on each side' {
+        $text = Read-NativeDocumentText (Find-Element 'Text differences')
+        $text -and $text.Contains('ssh-second FLEET.TARGET south') -and
+            $text.Contains('local-only Fleet.Target east') -and $text.Contains('local old 2') -and
+            !$text.Contains('local old 3') -and !$text.Contains('SSH history row') -and
+            !$text.Contains('ssh-first') -and !(Find-Element 'Refresh current pane' $buttonType)
+    }
+    Invoke-FindButton 'Close comparison'
+    Wait-ContextLines '*local-only Fleet.Target east*local old 2*' 'local old 3'
+    Assert-Query (Find-Edit 'Find in all panes') $query
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'Comparing context changed the clipboard'
+    }
     Press-Key 38
     Press-Key 0x72
     Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
@@ -249,6 +267,15 @@ try {
     $null = Wait-SshMatches 1 2
     Press-Key 38
     Invoke-FindButton 'Show surrounding lines'
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Compare with pane text reference'
+    $null = Wait-Until 'the expanded match list can compare two occurrences in the same SSH pane' {
+        $text = Read-NativeDocumentText (Find-Element 'Text differences')
+        $text -and $text.Contains('ssh-second FLEET.TARGET south') -and
+            $text.Contains('ssh-first Fleet.Target north') -and $text.Contains('SSH history row 10') -and
+            !$text.Contains('SSH history row 103') -and !$text.Contains('local-only')
+    }
+    Invoke-FindButton 'Close comparison'
     Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
     Press-Key 27
     $null = Wait-SshMatches 1 2

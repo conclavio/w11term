@@ -62,6 +62,8 @@ Press **F4** or select **Show surrounding lines** to preview the highlighted mat
 
 Choose **Copy surrounding lines** inside the preview to copy the match line and its neighbors as plain text. The copy includes complete lines even if the preview shortens them, preserves blank lines and omits line numbers. **Ctrl+Shift+C** still copies just the match.
 
+To check what changed around a message, open **Compare surrounding lines → Use as pane text reference**. Pick another result, adjust the line count if needed, then choose **Compare surrounding lines → Compare with pane text reference**. Each side uses the complete lines from its own preview, without the number column. The [comparison](capture.md#compare-pane-snapshots) opens in this window and leaves the clipboard untouched. Close it to return to the selected hit.
+
 When a pane has several matches, press **Ctrl+Enter** or choose **List matches in this pane** to see a page of excerpts from it. Use **Up**, **Down**, **Page Up** and **Page Down** to browse. **Enter** opens the selected occurrence. **Escape** or the back arrow restores the original list of panes and the preview you left there. Editing the search or pressing **F5** returns to results for the selected scope. If the pane changes and the original match is no longer there, refresh the search.
 
 Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text. You get the original spelling from the displayed result, including for case-insensitive and regex searches. The search stays open. If the match itself exceeds the 16 KiB preview limit, copying is disabled. **Ctrl+C** still copies selected text in the search field.

@@ -747,6 +747,14 @@ pub(super) enum ProfileDetails {
     Changed(String),
 }
 
+// Temporarily move a settled search into the comparison dialog. Keeping the
+// picker preserves the list page, occurrence and context size without a rescan.
+pub(super) struct TextReturn {
+    active: Option<TabId>,
+    origin: Option<clipboard_paste::Origin>,
+    picker: Picker,
+}
+
 pub(super) struct Picker {
     mode: Mode,
     query: String,
@@ -2871,6 +2879,22 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.set_picker_stage(mode);
         self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn resume_text_picker(&mut self, prior: TextReturn, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some()
+            || self.switcher.is_some()
+            || self.tabs.active_id() != prior.active
+            || self.paste_origin() != prior.origin
+            || !self.can_open_window_dialog()
+            || matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(tab)) if !tab.find_available())
+        {
+            return;
+        }
+        self.picker = Some(prior.picker);
+        self.set_picker_stage(Mode::Text);
+        self.focus_picker_input(0, ctx);
+        self.announce_text_selection();
     }
 
     fn set_picker_stage(&self, mode: Mode) {

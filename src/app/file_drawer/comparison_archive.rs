@@ -307,6 +307,7 @@ enum SourceKind {
     CommandFile,
     HostGroup,
     Pane(Option<Refresh>),
+    Search(Box<pane_picker::TextReturn>),
 }
 
 pub(in crate::app) struct Panel {
@@ -336,7 +337,7 @@ impl Panel {
             SourceKind::Command => "Compare with saved command",
             SourceKind::CommandFile => "Compare command with text file",
             SourceKind::HostGroup => "SSH file comparison",
-            SourceKind::Pane(_) => "Pane text comparison",
+            SourceKind::Pane(_) | SourceKind::Search(_) => "Pane text comparison",
         }
     }
 
@@ -470,6 +471,19 @@ impl TerminalApp {
     ) {
         self.start_file_comparison(
             SourceKind::Pane(refresh),
+            move || load().map(Review::new).map(Some),
+            context,
+        );
+    }
+
+    pub(in crate::app) fn inspect_search_context(
+        &mut self,
+        search: Box<pane_picker::TextReturn>,
+        load: impl FnOnce() -> Result<ComparisonArchive> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        self.start_file_comparison(
+            SourceKind::Search(search),
             move || load().map(Review::new).map(Some),
             context,
         );
@@ -759,13 +773,17 @@ impl TerminalApp {
     }
 
     fn close_saved_file_comparison(&mut self, context: &ComponentContext<Self>) {
-        if let Some(panel) = self.saved_file_comparison.take() {
+        let panel = self.saved_file_comparison.take();
+        if let Some(panel) = &panel {
             self.diagnostic_control.cancel(&panel.ticket);
         }
         self.keyboard.watch_search_field(None);
         self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
+            if let Some(SourceKind::Search(prior)) = panel.map(|p| p.source) {
+                self.resume_text_picker(*prior, context);
+            }
         } else if self.diagnostics_title().is_none() {
             self.close_empty_diagnostics_window(context);
         }
