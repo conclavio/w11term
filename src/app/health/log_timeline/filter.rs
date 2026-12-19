@@ -28,10 +28,15 @@ impl Criteria {
     }
 }
 
+pub(super) struct Selection {
+    entries: Arc<[usize]>,
+    gaps: Arc<crate::app::log_results::Gaps>,
+}
+
 pub struct Job {
     criteria: Criteria,
     report: Weak<Report>,
-    result: OnceLock<Result<Option<Arc<[usize]>>, ()>>,
+    result: OnceLock<Result<Option<Selection>, ()>>,
 }
 
 impl Job {
@@ -47,16 +52,23 @@ impl Job {
         &self.criteria == criteria && self.report.as_ptr() == Arc::as_ptr(report)
     }
 
-    fn matches(&self) -> Option<&Arc<[usize]>> {
+    fn selection(&self) -> Option<&Selection> {
         self.result.get()?.as_ref().ok()?.as_ref()
     }
 
-    pub(super) fn finish(&self, result: Result<Option<Arc<[usize]>>, ()>) {
+    fn matches(&self) -> Option<&Arc<[usize]>> {
+        Some(&self.selection()?.entries)
+    }
+
+    pub(super) fn finish(&self, result: Result<Option<Selection>, ()>) {
         let _ = self.result.set(result);
     }
 
     pub(super) fn compute(&self, report: &Report) {
-        self.finish(Ok(self.criteria.entries(report).map(Arc::from)));
+        self.finish(Ok(self.criteria.entries(report).map(|entries| Selection {
+            gaps: gaps::rank(report, entries.iter().copied()),
+            entries: entries.into(),
+        })));
     }
 }
 
@@ -68,6 +80,10 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    pub(super) fn gaps(&self) -> Option<&Arc<crate::app::log_results::Gaps>> {
+        Some(&self.accepted.as_ref()?.selection()?.gaps)
+    }
+
     pub(super) fn window(&self) -> Option<timing::Window> {
         self.criteria.window
     }

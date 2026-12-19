@@ -88,11 +88,18 @@ fn native_timeline_citations_reveal_only_approved_events() {
     for i in 0..13 {
         let text = match i {
             1 => "private-value",
+            11 => "before-delay",
             12 => "outside-page",
             _ => "sample",
         };
         let file = if i % 2 == 0 { &mut first } else { &mut second };
-        file.push_str(&format!("2026-11-01T10:30:{i:02}Z signal {text}\n"));
+        // Put the largest gap across the GUI's page and file boundaries.
+        let stamp = if i == 11 {
+            "10.500".to_owned()
+        } else {
+            format!("{i:02}")
+        };
+        file.push_str(&format!("2026-11-01T10:30:{stamp}Z signal {text}\n"));
     }
     fs::write(dir.join("private-first.txt"), first).unwrap();
     fs::write(dir.join("private-second.txt"), second).unwrap();

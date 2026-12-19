@@ -13,6 +13,7 @@ use w11term::{
 
 mod export;
 mod filter;
+mod gaps;
 mod related;
 mod review;
 mod search;
@@ -35,6 +36,7 @@ pub enum Action {
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     Timing(timing::Action),
+    Gap(gaps::Target),
     Review(review::Page),
     Reveal(Arc<()>),
     OpenSource(Arc<()>, usize),
@@ -62,6 +64,7 @@ pub(super) enum State {
 pub struct Browser {
     visit: Arc<()>,
     report: Arc<Report>,
+    gaps: Arc<crate::app::log_results::Gaps>,
     origin: Origin,
     first: usize,
     selected: Option<usize>,
@@ -373,10 +376,11 @@ impl Browser {
         rows.push(KeyedView::new(
             "range",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(6.0)
                 .children((
                     caption(&range).vertical_alignment(VerticalAlignment::Center),
+                    Grid::new().grid_column(1).children((self.gap_menu(ctx),)),
                     self.review_button(app.can_start_analysis(), ctx),
                 )),
         ));
@@ -526,7 +530,8 @@ impl Browser {
         StackPanel::new().spacing(5.0).children((
             caption(&diagnostics::safe_text(&source.path.to_string_lossy())),
             caption(&format!(
-                "SSH {} · {}",
+                "Event {} · SSH {} · {}",
+                self.report.entry_offset.saturating_add(index + 1),
                 visible(source.endpoint.as_deref().unwrap_or_default(), 200),
                 visible(source.source.as_deref().unwrap_or_default(), 300),
             )),
@@ -595,6 +600,7 @@ impl TerminalApp {
                             Some(Box::new(Browser {
                                 visit: Arc::new(()),
                                 origin: Origin::Saved(path),
+                                gaps: gaps::rank(&report, 0..report.timeline.len()),
                                 report: Arc::new(report),
                                 first: 0,
                                 selected: None,
@@ -669,6 +675,12 @@ impl TerminalApp {
         };
         let State::Ready(browser) = state else { return };
         match action {
+            Action::Gap(target) if self.health.open => {
+                if let Some(number) = target.destination(browser) {
+                    let report = Arc::downgrade(&browser.report);
+                    self.select_timeline_event(&report, number);
+                }
+            }
             Action::Timing(action) if self.health.open => {
                 if let Some(number) = browser.apply_timing(action) {
                     let report = Arc::downgrade(&browser.report);

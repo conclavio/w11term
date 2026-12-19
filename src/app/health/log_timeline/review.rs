@@ -45,7 +45,7 @@ impl Browser {
     pub(super) fn review_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let page = self.review_page();
         title_tools::button(REVIEW)
-            .grid_column(1)
+            .grid_column(2)
             .is_enabled(idle && self.can_review())
             .on_click(ctx.callback(move |_| message(Action::Review(page.clone()))))
             .content(FontIcon::new().glyph("\u{e8f2}").tooltip_with(title_tools::below(
@@ -283,6 +283,7 @@ mod tests {
             visit: Arc::new(()),
             report: Arc::new(report),
             origin: Origin::Saved("private-path".into()),
+            gaps: Default::default(),
             first: 0,
             selected: Some(1),
             reference: None,

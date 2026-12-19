@@ -254,6 +254,7 @@ mod tests {
             visit: Arc::new(()),
             report: Arc::new(report),
             origin: Origin::Saved("timeline".into()),
+            gaps: Default::default(),
             first: 0,
             selected: Some(1),
             reference: None,

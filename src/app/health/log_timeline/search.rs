@@ -31,6 +31,7 @@ pub enum Field {
 
 pub struct Loaded {
     report: Report,
+    gaps: Arc<crate::app::log_results::Gaps>,
     next: Option<timeline::Key>,
 }
 
@@ -155,9 +156,12 @@ impl Batch {
         } else {
             timeline::search(&draft.paths, &request, &pattern, cancel)?
         };
+        let next = page.next;
+        let report = page.into_report(&draft.query, &request, self.offset());
         Ok(Loaded {
-            next: page.next,
-            report: page.into_report(&draft.query, &request, self.offset()),
+            next,
+            gaps: gaps::rank(&report, 0..report.timeline.len()),
+            report,
         })
     }
 }
@@ -411,7 +415,7 @@ impl TerminalApp {
                 };
                 match result {
                     Ok(loaded) => {
-                        let Loaded { report, next } = *loaded;
+                        let Loaded { report, next, gaps } = *loaded;
                         let mut batch = pending.batch.clone();
                         batch.next = next;
                         let first = if pending.show_last_page {
@@ -423,6 +427,7 @@ impl TerminalApp {
                             visit,
                             report: Arc::new(report),
                             origin: Origin::Search(batch),
+                            gaps,
                             first,
                             selected: None,
                             reference: pending.reference,

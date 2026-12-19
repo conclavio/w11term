@@ -141,6 +141,8 @@ Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **
 
 ## Measure time across logs
 
+Choose **Gaps** beside the page count to jump to either end of the five longest delays between consecutive matching events across all pages in the loaded report or search batch. The menu appears when there is a positive interval of at least a millisecond. Ties favor earlier entries. Missing or backward timestamps exclude that pair. A gap describes the current results, so unrelated log activity may have continued during that time.
+
 In an SSH log search or bookmark timeline, expand a timestamped event and choose the clock beside **Open original log line**. Each result now shows signed seconds from that event alongside the local timestamp. Negative values occurred earlier. A dash means the entry has no usable timestamp. Offsets account for time zones and daylight saving changes. Differences between machines can also reflect clock skew.
 
 Choose **Time from event** to jump back to the reference. If the filter hides that event or it is outside the loaded batch, the jump is disabled and the offsets stay visible. You can measure from a different event or use **Clear timeline time reference** to hide the offsets. Starting a new search resets the reference. The measurement is local to this view and does not change exports or the time origin of a model review.

@@ -16,8 +16,26 @@ if ($LASTEXITCODE -ne 0 -or !$result.ok) { throw 'Could not prepare the offline 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
+    $gaps = 'Longest gaps between timeline events'
+    $largest = '1.500 s ' + [char]0xb7 + ' '
+    Invoke-Button (Get-ScrollableMenuAction $gaps ($largest + 'End at event 13'))
+    $null = Wait-Until 'the largest interval ends in the first file on page two' {
+        $local = Find-Element 'Timeline source context' -Visible
+        $local -and (Read-NativeDocumentText $local).Contains('outside-page') -and
+            (Find-Element 'Inspect timeline entry 13' $button)
+    }
+    Invoke-Button (Get-ScrollableMenuAction $gaps ($largest + 'Start at event 12'))
+    $null = Wait-Until 'the start of the gap is in the other file on page one' {
+        $local = Find-Element 'Timeline source context' -Visible
+        $local -and (Read-NativeDocumentText $local).Contains('before-delay') -and
+            (Find-Element ('Event 12 ' + [char]0xb7 + ' SSH user@private-host:22 ' + [char]0xb7 + ' System journal')) -and
+            !(Find-Element 'Inspect timeline entry 13' $button)
+    }
     Click 'Inspect timeline entry 2'
-    $null = Wait-Until 'expanded event' { Find-Element 'Open original log line' $button }
+    $null = Wait-Until 'the clock belongs to the newly expanded event' {
+        $local = Find-Element 'Timeline source context'
+        $local -and (Read-NativeDocumentText $local).Contains('private-value')
+    }
     $jump = 'Go to timeline time reference'
     $measure = 'Measure from this timeline event'
     $clear = 'Clear timeline time reference'
@@ -59,6 +77,7 @@ try {
     Set-Field 'Filter timeline entries' 'outside-page'
     $null = Wait-Until 'filter changes retire hidden targets' {
         (Find-Element 'Inspect timeline entry 13' $button) -and
+            !(Find-Element $gaps $button) -and
             (Find-Element '+11 s') -and (Find-Element $jump $button) -and
             !(Find-Element $jump $button).Current.IsEnabled -and
             !(Find-Element 'Inspect timeline event 2' $button) -and !(Find-Element 'Cited evidence')
