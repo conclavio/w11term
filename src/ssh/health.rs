@@ -136,12 +136,12 @@ async fn run_queued<'a, T>(
     }
 }
 
-fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
+pub(super) fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
     let elapsed = now.checked_sub(previous)?;
     (!elapsed.is_zero() && elapsed <= Duration::from_secs(30)).then_some(elapsed)
 }
 
-fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
+pub(super) fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
     u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
 }
 

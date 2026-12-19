@@ -29,6 +29,8 @@ From **SSH Health → Network**, choose **Show history** for a named interface a
 
 Each unedited command checks the Linux interface index against the Health sample before and after reading. If the name now points to a different device, reopen its history and review fresh checks. For your own templates, **Use inspected interface** fills `{{interface}}` with the quoted name alone. It does not add an index check to custom commands.
 
+Choose **Summaries only** to share the link settings and traffic during the measured interval. RX and TX show average bytes per second. Packets, errors and drops show increases during that interval. The interface name, Linux index, uptime, cumulative counters and commands stay local. Edited checks, partial readings and counter resets leave the raw results available for review.
+
 To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.

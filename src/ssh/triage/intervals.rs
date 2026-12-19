@@ -6,6 +6,7 @@ mod container;
 mod cpu;
 mod disk;
 mod inspected;
+mod interface;
 mod memory;
 mod network;
 mod pressure;
@@ -13,10 +14,11 @@ pub mod process;
 mod service;
 pub use container::summarize_container_check;
 pub use inspected::summarize_process_check;
+pub use interface::summarize_interface_check;
 pub use pressure::PressureSnapshot;
 pub use service::summarize_service_check;
 
-/// The local label can identify the inspected service, process or container.
+/// The local label can identify the inspected service, process, interface or container.
 /// Summary-only attachments carry only the observation.
 pub struct HealthCheckSummary {
     pub label: String,
@@ -75,6 +77,16 @@ fn counter(value: &str) -> Option<u64> {
         return None;
     }
     value.parse().ok()
+}
+
+fn centiseconds(value: &str) -> Option<u64> {
+    let (seconds, fraction) = value.split_once('.')?;
+    if fraction.len() != 2 {
+        return None;
+    }
+    counter(seconds)?
+        .checked_mul(100)?
+        .checked_add(counter(fraction)?)
 }
 
 fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {

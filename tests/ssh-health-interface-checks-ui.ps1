@@ -58,6 +58,16 @@ try {
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Remove scratchpad results'
+    Click 'Include local summaries only'
+    $null = Wait-Until 'a summary shows the link and traffic without the name, index, raw readings or scripts' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Link up') -and $text.Contains('MTU 1450') -and $text.Contains('Speed 1000 Mbps') -and
+            $text.Contains('Traffic over 1.00 s') -and $text.Contains('RX 4.0 KiB/s, packets 4, errors 0, drops 2') -and
+            $text.Contains('TX 1.0 KiB/s, packets 1, errors 0, drops 0') -and
+            $text -notmatch 'eth0|index 7|uptime|39212|12288|rx_dropped|/sys/|/bin/sh' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
     Click 'Go back in active view'
     Wait-Focus $pane
     $null = Wait-Until 'the link stays selected after collection' {
