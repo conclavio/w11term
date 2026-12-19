@@ -15,6 +15,7 @@ pub(super) struct Anchors {
 }
 
 struct PendingJump {
+    reply: Arc<()>,
     token: Arc<()>,
     target: ElementRef<Grid>,
 }
@@ -92,54 +93,109 @@ impl PageState {
         Some(&self.turns.last()?.formatted.get()?.outline)
     }
 
-    pub(super) fn jump(&mut self, ticket: &Arc<()>, label: &str) -> Option<Arc<()>> {
-        if !self.conversation_visible() || !Arc::ptr_eq(&self.current_outline()?.ticket, ticket) {
-            return None;
+    pub(super) fn jump(&mut self, ticket: &Arc<()>, label: &str) {
+        if !self.conversation_visible()
+            || !self
+                .current_outline()
+                .is_some_and(|outline| Arc::ptr_eq(&outline.ticket, ticket))
+        {
+            return;
         }
-        let opening = self.anchors.reveal.take().is_some();
         if label.starts_with("Reply ") {
-            let (_, turn) = self.turns[..self.turns.len() - 1]
+            let Some((_, turn)) = self.turns[..self.turns.len() - 1]
                 .iter()
                 .enumerate()
-                .find(|(i, turn)| earlier_label(*i, turn) == label)?;
-            let target = turn.formatted.get()?.outline.earlier.clone();
-            if self.expanded.insert(Section::Earlier) || opening {
-                let token = Arc::new(());
+                .find(|(i, turn)| earlier_label(*i, turn) == label)
+            else {
+                return;
+            };
+            let Some(answer) = turn.formatted.get() else {
+                return;
+            };
+            let target = answer.outline.earlier.clone();
+            if self.expanded.insert(Section::Earlier) || self.anchors.reveal.is_some() {
                 self.anchors.reveal = Some(PendingJump {
-                    token: token.clone(),
+                    reply: ticket.clone(),
+                    token: Arc::new(()),
                     target,
                 });
-                return Some(token);
+            } else {
+                let _ = target.request_bring_into_view();
             }
-            let _ = target.request_bring_into_view();
-            return None;
+            return;
         }
+        self.cancel_earlier_jump();
         let anchor = match label {
             QUESTION => {
                 let _ = self.anchors.question.request_bring_into_view();
                 let _ = self.anchors.question.request_focus();
-                return None;
+                return;
             }
-            TOP => &self.anchors.top,
-            REPLY => &self.anchors.reply,
-            _ => self.current_outline()?.sections.anchor(label)?,
+            TOP => Some(&self.anchors.top),
+            REPLY => Some(&self.anchors.reply),
+            _ => self
+                .current_outline()
+                .and_then(|outline| outline.sections.anchor(label)),
         };
-        let _ = anchor.request_bring_into_view();
-        None
+        if let Some(anchor) = anchor {
+            let _ = anchor.request_bring_into_view();
+        }
+    }
+
+    pub(super) fn cancel_earlier_jump(&mut self) {
+        self.anchors.reveal = None;
+    }
+
+    fn pending_earlier_jump(&self) -> Option<&PendingJump> {
+        let jump = self.anchors.reveal.as_ref()?;
+        (self.conversation_visible()
+            && self.expanded.contains(&Section::Earlier)
+            && Arc::ptr_eq(&self.current_outline()?.ticket, &jump.reply))
+        .then_some(jump)
+    }
+
+    pub(super) fn schedule_earlier_jump(&self, id: TabId, ctx: &mut ViewContext<TerminalApp>) {
+        let Some(jump) = self.pending_earlier_jump() else {
+            return;
+        };
+        // Building a long history can outlast the entire animation delay.
+        // Start it only once Reactor publishes the expanded list. The UI
+        // timer is released if navigation replaces or hides this view.
+        let sender = ctx.sender();
+        let token = jump.token.clone();
+        let ticket = jump.reply.clone();
+        ctx.use_effect("reveal earlier reply", Arc::as_ptr(&token), move || {
+            const EXPAND_MS: u32 = 350;
+            let notify = move || {
+                let _ = sender.send(message(Action::RevealEarlier(
+                    id,
+                    ticket.clone(),
+                    token.clone(),
+                )));
+            };
+            let mut fire = Some(notify.clone());
+            match crate::ui_timer::RetryTimer::with_next_delay(EXPAND_MS, move || {
+                if let Some(fire) = fire.take() {
+                    fire();
+                }
+                EXPAND_MS
+            }) {
+                Ok(timer) => Some(Box::new(move || drop(timer))),
+                Err(_) => {
+                    notify();
+                    None
+                }
+            }
+        });
     }
 
     pub(super) fn reveal_earlier(&mut self, ticket: &Arc<()>, token: &Arc<()>) {
-        if let Some(pending) = self
-            .anchors
-            .reveal
-            .take_if(|p| Arc::ptr_eq(&p.token, token))
-            && self.conversation_visible()
-            && self.expanded.contains(&Section::Earlier)
-            && self
-                .current_outline()
-                .is_some_and(|outline| Arc::ptr_eq(ticket, &outline.ticket))
+        if let Some(jump) = self.pending_earlier_jump()
+            && Arc::ptr_eq(&jump.token, token)
+            && Arc::ptr_eq(&jump.reply, ticket)
         {
-            let _ = pending.target.request_bring_into_view();
+            let _ = jump.target.request_bring_into_view();
+            self.cancel_earlier_jump();
         }
     }
 
@@ -215,8 +271,10 @@ mod tests {
         page.jump(&ticket, "Reply 3 · why?");
         page.jump(&ticket, "Reply 2 · stale");
         assert!(!page.expanded.contains(&Section::Earlier));
-        let stale = page.jump(&ticket, "Reply 1").unwrap();
-        let latest = page.jump(&ticket, "Reply 2 · why?").unwrap();
+        page.jump(&ticket, "Reply 1");
+        let stale = page.pending_earlier_jump().unwrap().token.clone();
+        page.jump(&ticket, "Reply 2 · why?");
+        let latest = page.pending_earlier_jump().unwrap().token.clone();
         page.reveal_earlier(&ticket, &stale);
         assert!(page.expanded.contains(&Section::Earlier));
         let pending = page.anchors.reveal.as_ref().unwrap();
@@ -228,5 +286,26 @@ mod tests {
         page.jump(&ticket, TOP);
         assert!(page.anchors.reveal.is_none());
         assert_eq!(page.question, "draft");
+    }
+
+    #[test]
+    fn collapse_and_replacement_retire_an_earlier_reply_jump() {
+        let mut page = PageState::default();
+        page.turns = vec![completed(""), completed("newest")];
+        let ticket = page.current_outline().unwrap().ticket.clone();
+        page.jump(&ticket, "Reply 1");
+        let first = page.pending_earlier_jump().unwrap().token.clone();
+        page.expanded.remove(&Section::Earlier);
+        assert!(page.pending_earlier_jump().is_none());
+        page.cancel_earlier_jump();
+        page.jump(&ticket, "Reply 1");
+        let second = page.pending_earlier_jump().unwrap().token.clone();
+        page.reveal_earlier(&ticket, &first);
+        page.reveal_earlier(&Arc::new(()), &second);
+        assert!(page.pending_earlier_jump().is_some());
+        page.turns.push(completed("replacement"));
+        assert!(page.pending_earlier_jump().is_none());
+        page.reveal_earlier(&ticket, &second);
+        assert!(page.pending_earlier_jump().is_none());
     }
 }

@@ -1976,15 +1976,7 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Jump(_, ticket, label) => {
-                if let Some(token) = page.jump(&ticket, &label) {
-                    // WinUI clips the rows during the Expander opening animation.
-                    ctx.spawn_background(move |_| {
-                        std::thread::sleep(std::time::Duration::from_millis(350));
-                        message(Action::RevealEarlier(id, ticket, token))
-                    });
-                }
-            }
+            Action::Jump(_, ticket, label) => page.jump(&ticket, &label),
             Action::RevealEarlier(_, ticket, token) => page.reveal_earlier(&ticket, &token),
             Action::ReplyLimit(_, sequence, opinion, index) => {
                 if sequence == page.sequence
@@ -2121,6 +2113,9 @@ impl TerminalApp {
                 if open {
                     page.expanded.insert(section);
                 } else {
+                    if section == Section::Earlier {
+                        page.cancel_earlier_jump();
+                    }
                     page.expanded.remove(&section);
                 }
             }
@@ -3924,6 +3919,7 @@ impl PageState {
         if let Some((ticket, preview)) = self.stream_preview() {
             return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
         }
+        self.schedule_earlier_jump(id, ctx);
         let button = panel_button(id, ctx);
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);

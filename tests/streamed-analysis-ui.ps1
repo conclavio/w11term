@@ -544,6 +544,13 @@ try {
     $null = Wait-Until 'jump works again inside expanded earlier replies' {
         Find-Element 'answer 11' -Visible
     }
+    Set-NativeExpansion 'Earlier replies' $false
+    Invoke-NativeMenuAction $jump 'Top of analysis'
+    $null = Wait-Until 'top visible after closing history' { Find-Element 'Model settings' $button -Visible }
+    Invoke-NativeMenuAction $jump "Reply 11 $sep check 11" -Submenu 'Earlier replies'
+    $null = Wait-Until 'reopening a long history reveals the new target' {
+        Find-Element 'answer 11' -Visible
+    }
     Invoke-NativeMenuAction $jump 'Ask a follow-up'
     $null = Wait-Until 'returning to the question keeps the unsent draft' {
         (Find-Element 'Ask a follow-up' $edit -Visible).Current.HasKeyboardFocus -and
