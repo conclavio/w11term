@@ -203,13 +203,19 @@ function Test-ReplyJumps {
     }
     Set-Field 'Find in analysis' 'show the uptime'
     $null = Wait-Until 'original input is searchable in isolation' {
-        (Get-NativeTextLabels) -like 'Match 1 of 1 * Original input * Line 1'
+        !(Find-Element 'Show in reply' $button) -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Original input * Line 1'
     }
     Select-NativeComboItem 'Search analysis in' 'Replies' -Close
     $null = Wait-Until 'replies exclude the original request' { Find-Element 'No matches in this selection' }
     Set-Field 'Find in analysis' '##'
     Wait-ReaderHeading 'Next steps'
-    Click 'Close analysis search'
+    Click 'Show in reply'
+    $null = Wait-Until 'the selected heading is in view in the conversation' {
+        if ((Find-Element 'Find in analysis' $edit) -or !(Find-Element $menu $button -Visible)) { return }
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $elements | Where-Object { !$_.Current.IsOffscreen -and ([string]$_.Current.Name).TrimEnd() -eq 'Next steps' } | Select-Object -First 1
+    }
     $null = Wait-Until 'the unsent follow-up survives search navigation' {
         (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
     }
@@ -626,7 +632,19 @@ try {
     $null = Wait-Until 'the latest reply excludes matching older answers' {
         (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 13 * Line 1'
     }
-    Click 'Close analysis search'
+    Select-NativeComboItem 'Search analysis in' 'Replies' -Close
+    Set-Field 'Find in analysis' 'answer 11'
+    $null = Wait-Until 'the selected hit belongs to an earlier reply' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 11 * Line 1'
+    }
+    Click 'Show in reply'
+    $null = Wait-Until 'Find closes and preserves the draft when opening an older match' {
+        !(Find-Element 'Find in analysis' $edit) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'next check'
+    }
+    $null = Wait-Until 'the matched answer exists in expanded history' { Find-Element 'answer 11' }
+    $null = Wait-Until 'scroll the matched answer into view in expanded history' { Find-Element 'answer 11' -Visible }
+    Set-NativeExpansion 'Earlier replies' $false
     $jump = 'Jump in analysis'
     Invoke-NativeMenuAction $jump 'Top of analysis'
     $null = Wait-Until 'return to top before jumping to an earlier answer' {

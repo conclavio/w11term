@@ -53,6 +53,8 @@ If the connection drops mid-reply, the text received so far stays in a **local p
 
 **Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
 
+Choose **Show in reply** beside a Find result to open the matching paragraph, heading or code block with its normal controls. Earlier replies expand automatically. Your follow-up draft stays in place. The shortcut is available for matches in a model reply.
+
 After a reply, the **Jump in analysis** menu stays beside the title while you scroll. Choose **Top of analysis**, **Latest reply**, **Ask a follow-up**, or a numbered heading. Jumping to the question puts the cursor in the existing draft. These actions are local and never send a request.
 
 For a conversation with several answers, open **Jump in analysis → Earlier replies**. Each entry shows its reply number and a short preview of your question when available. Choosing one expands the history and scrolls to that reply. Select **Ask a follow-up** to return to your draft.

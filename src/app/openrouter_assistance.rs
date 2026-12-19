@@ -527,13 +527,14 @@ impl Turn {
         ctx: &ViewContext<TerminalApp>,
         ssh: bool,
         checks_enabled: bool,
+        jump: Option<&find::ReplyJump>,
     ) -> &Formatted {
         self.formatted.get_or_init(|| {
             let mut checks = Vec::new();
             let mut snippets = Vec::new();
             let mut commands = Vec::new();
             let mut outline = outline::Outline::default();
-            let view = file_drawer::markdown::Document::response_with_headings(
+            let view = file_drawer::markdown::Document::response_at(
                 &self.reply.text,
                 &mut |code, lang| {
                     let snippet = Arc::<str>::from(code);
@@ -581,8 +582,12 @@ impl Turn {
                     )
                 },
                 &mut |text, block| outline.mark(text, block),
+                jump.map(|target| target.position()),
             )
-            .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
+            .unwrap_or_else(|| match jump {
+                Some(target) => target.plain(&self.reply.text),
+                None => selectable_text(&self.reply.text, ""),
+            });
             Formatted {
                 view,
                 outline,
@@ -3388,7 +3393,7 @@ impl PageState {
                         .enumerate()
                         .map(|(i, turn)| {
                             let keep = i + 1;
-                            let answer = turn.answer(id, ctx, ssh, checks);
+                            let answer = turn.answer(id, ctx, ssh, checks, self.reply_jump(i));
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
@@ -3464,7 +3469,7 @@ impl PageState {
                     "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
-            let response = turn.answer(id, ctx, ssh, checks);
+            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(self.turns.len() - 1));
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
@@ -3932,7 +3937,7 @@ impl PageState {
         if let Some((ticket, preview)) = self.stream_preview() {
             return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
         }
-        self.schedule_earlier_jump(id, ctx);
+        self.reveal_reply_match(ctx);
         let button = panel_button(id, ctx);
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);
@@ -4082,6 +4087,8 @@ impl PageState {
                 .max_width(900.0)
                 .keyed_children(fields),
         );
+        // Find can open history before the newest outline has been built.
+        self.schedule_earlier_jump(id, ctx);
         let body = self.with_outline(id, app, ctx, body, idle);
         if self.loaded {
             self.scratchpad.with_bar(id, ctx, body, self, app)
@@ -4094,7 +4101,7 @@ impl PageState {
 fn panel_button<'a>(
     id: TabId,
     ctx: &'a ViewContext<TerminalApp>,
-) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + 'a {
+) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + Copy + 'a {
     move |label: &str, enabled, action: fn(TabId) -> Action| {
         Button::new()
             .is_enabled(enabled)

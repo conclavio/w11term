@@ -10,12 +10,18 @@ const QUESTION: &str = "Ask a follow-up";
 pub(super) struct Anchors {
     pub(super) top: ElementRef<Grid>,
     pub(super) reply: ElementRef<Grid>,
+    pub(super) matched: Option<find::ReplyJump>,
     pub(super) question: ElementRef<TextBox>,
     reveal: Option<PendingJump>,
 }
 
+enum JumpOwner {
+    Menu(Arc<()>),
+    Search(u64),
+}
+
 struct PendingJump {
-    reply: Arc<()>,
+    owner: JumpOwner,
     token: Arc<()>,
     target: ElementRef<Grid>,
 }
@@ -114,11 +120,7 @@ impl PageState {
             };
             let target = answer.outline.earlier.clone();
             if self.expanded.insert(Section::Earlier) || self.anchors.reveal.is_some() {
-                self.anchors.reveal = Some(PendingJump {
-                    reply: ticket.clone(),
-                    token: Arc::new(()),
-                    target,
-                });
+                self.queue_earlier_jump(JumpOwner::Menu(ticket.clone()), target);
             } else {
                 let _ = target.request_bring_into_view();
             }
@@ -142,20 +144,36 @@ impl PageState {
         }
     }
 
+    pub(super) fn queue_earlier_match(&mut self, target: ElementRef<Grid>) {
+        self.expanded.insert(Section::Earlier);
+        self.queue_earlier_jump(JumpOwner::Search(self.sequence), target);
+    }
+
+    fn queue_earlier_jump(&mut self, owner: JumpOwner, target: ElementRef<Grid>) {
+        self.anchors.reveal = Some(PendingJump {
+            owner,
+            token: Arc::new(()),
+            target,
+        });
+    }
+
     pub(super) fn cancel_earlier_jump(&mut self) {
         self.anchors.reveal = None;
     }
 
     fn pending_earlier_jump(&self) -> Option<&PendingJump> {
         let jump = self.anchors.reveal.as_ref()?;
-        (self.conversation_visible()
-            && self.expanded.contains(&Section::Earlier)
-            && Arc::ptr_eq(&self.current_outline()?.ticket, &jump.reply))
-        .then_some(jump)
+        let current = match &jump.owner {
+            JumpOwner::Menu(ticket) => Arc::ptr_eq(&self.current_outline()?.ticket, ticket),
+            JumpOwner::Search(sequence) => *sequence == self.sequence,
+        };
+        (current && self.conversation_visible() && self.expanded.contains(&Section::Earlier))
+            .then_some(jump)
     }
 
     pub(super) fn schedule_earlier_jump(&self, id: TabId, ctx: &mut ViewContext<TerminalApp>) {
-        let Some(jump) = self.pending_earlier_jump() else {
+        let (Some(jump), Some(outline)) = (self.pending_earlier_jump(), self.current_outline())
+        else {
             return;
         };
         // Building a long history can outlast the entire animation delay.
@@ -163,7 +181,7 @@ impl PageState {
         // timer is released if navigation replaces or hides this view.
         let sender = ctx.sender();
         let token = jump.token.clone();
-        let ticket = jump.reply.clone();
+        let ticket = outline.ticket.clone();
         ctx.use_effect("reveal earlier reply", Arc::as_ptr(&token), move || {
             const EXPAND_MS: u32 = 350;
             let notify = move || {
@@ -192,7 +210,9 @@ impl PageState {
     pub(super) fn reveal_earlier(&mut self, ticket: &Arc<()>, token: &Arc<()>) {
         if let Some(jump) = self.pending_earlier_jump()
             && Arc::ptr_eq(&jump.token, token)
-            && Arc::ptr_eq(&jump.reply, ticket)
+            && self
+                .current_outline()
+                .is_some_and(|outline| Arc::ptr_eq(&outline.ticket, ticket))
         {
             let _ = jump.target.request_bring_into_view();
             self.cancel_earlier_jump();
@@ -286,6 +306,21 @@ mod tests {
         page.jump(&ticket, TOP);
         assert!(page.anchors.reveal.is_none());
         assert_eq!(page.question, "draft");
+    }
+
+    #[test]
+    fn history_matches_wait_for_expansion_and_obey_newer_navigation() {
+        let mut page = PageState::default();
+        page.turns = vec![completed(""), completed("newest")];
+        let ticket = page.current_outline().unwrap().ticket.clone();
+        let anchor = ElementRef::default();
+        page.queue_earlier_match(anchor.clone());
+        assert_eq!(page.pending_earlier_jump().unwrap().target, anchor);
+        page.jump(&ticket, TOP);
+        assert!(page.pending_earlier_jump().is_none());
+        page.queue_earlier_match(anchor);
+        page.sequence += 1;
+        assert!(page.pending_earlier_jump().is_none());
     }
 
     #[test]

@@ -157,7 +157,12 @@ impl Preview {
 
 pub struct Document {
     blocks: Vec<Node>,
-    block_lines: Vec<usize>,
+    starts: Vec<BlockStart>,
+}
+
+struct BlockStart {
+    line: usize,
+    byte: usize,
 }
 
 type CodeTool<'a> = dyn FnMut(&str, Option<&str>) -> Option<View> + 'a;
@@ -185,18 +190,43 @@ impl Document {
         tool: &mut CodeTool<'_>,
         heading: &mut dyn FnMut(&str, View) -> View,
     ) -> Option<View> {
-        let doc = Self::inert_reply(source, false)?;
+        Self::response_at(source, tool, heading, None)
+    }
+
+    pub(in crate::app) fn response_at(
+        source: &str,
+        tool: &mut CodeTool<'_>,
+        heading: &mut dyn FnMut(&str, View) -> View,
+        target: Option<(usize, &ElementRef<Grid>)>,
+    ) -> Option<View> {
+        let doc = Self::inert_reply(source, target.is_some())?;
+        let selected = target.map(|(byte, anchor)| (doc.block_at_byte(byte), anchor));
         Some(block_stack(top_level_blocks(
             &doc.blocks,
             tool,
-            |_, title, block| match title {
-                Some(title) => heading(title, block),
-                None => block,
+            |range, title, block| {
+                let block = match title {
+                    Some(title) => heading(title, block),
+                    None => block,
+                };
+                if let Some((index, anchor)) = selected
+                    && range.contains(&index)
+                {
+                    Grid::new().element_ref(anchor).children((block,))
+                } else {
+                    block
+                }
             },
         )))
     }
 
-    /// Index only the read-only Find view. It never gets the live command tools.
+    fn block_at_byte(&self, byte: usize) -> usize {
+        self.starts
+            .partition_point(|start| start.byte <= byte)
+            .saturating_sub(1)
+    }
+
+    /// The read-only Find view never gets the live command tools.
     pub(in crate::app) fn searchable_reply(
         source: &str,
         mut mark: impl FnMut(usize, View) -> View,
@@ -205,7 +235,7 @@ impl Document {
         Some(block_stack(top_level_blocks(
             &doc.blocks,
             &mut |_, _| None,
-            |range, _, block| mark(doc.block_lines[range.start], block),
+            |range, _, block| mark(doc.starts[range.start].line, block),
         )))
     }
 
@@ -244,7 +274,7 @@ impl Document {
         let parser = Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
         let mut root = Vec::new();
         let mut groups: Vec<(Tag<'static>, Vec<Node>)> = Vec::new();
-        let mut block_lines = Vec::new();
+        let mut starts = Vec::new();
         let (mut last, mut line) = (0, 1);
         for (count, (event, range)) in parser.into_offset_iter().enumerate() {
             ensure!(!cancel.is_cancelled(), "Markdown preview cancelled");
@@ -257,7 +287,10 @@ impl Document {
                     .filter(|&&b| b == b'\n')
                     .count();
                 last = range.start;
-                block_lines.push(line);
+                starts.push(BlockStart {
+                    line,
+                    byte: range.start,
+                });
             }
             let node = match event {
                 Event::Start(tag) => {
@@ -281,13 +314,13 @@ impl Document {
         }
         Ok(Self {
             blocks: root,
-            block_lines,
+            starts,
         })
     }
 
     fn block_at(&self, line: NonZeroUsize) -> Option<usize> {
-        self.block_lines
-            .partition_point(|&start| start <= line.get())
+        self.starts
+            .partition_point(|start| start.line <= line.get())
             .checked_sub(1)
     }
 
@@ -300,9 +333,11 @@ impl Document {
         } else {
             top_level_blocks(&self.blocks, &mut |_, _| None, |range, title, block| {
                 let block = match title {
-                    Some(title) => {
-                        sections.mark_at(title, block, self.block_lines.get(range.start).copied())
-                    }
+                    Some(title) => sections.mark_at(
+                        title,
+                        block,
+                        self.starts.get(range.start).map(|start| start.line),
+                    ),
                     None => block,
                 };
                 if target.is_some_and(|index| range.contains(&index)) {
@@ -677,8 +712,13 @@ mod tests {
             "Host | Load\r\n---|---\r\nedge | 1\r\n\r\nLast",
         );
         let doc = Document::parse(source, &TransferCancel::default()).unwrap();
-        assert_eq!(doc.block_lines, [2, 4, 7, 12, 15, 17, 21]);
-        assert_eq!(doc.block_lines.len(), doc.blocks.len());
+        assert_eq!(
+            doc.starts.iter().map(|s| s.line).collect::<Vec<_>>(),
+            [2, 4, 7, 12, 15, 17, 21]
+        );
+        assert_eq!(doc.starts.len(), doc.blocks.len());
+        assert_eq!(doc.block_at_byte(source.find("uname").unwrap()), 2);
+        assert_eq!(doc.block_at_byte(source.find("Last").unwrap()), 6);
         assert_eq!(doc.block_at(NonZeroUsize::MIN), None);
         for (line, expected) in [(5, 1), (8, 2), (10, 2), (13, 3), (15, 4), (19, 5), (21, 6)] {
             let line = NonZeroUsize::new(line).unwrap();
@@ -689,7 +729,7 @@ mod tests {
         assert!(
             Document::parse_blocks(source, &TransferCancel::default(), false)
                 .unwrap()
-                .block_lines
+                .starts
                 .is_empty()
         );
     }

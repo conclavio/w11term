@@ -6,6 +6,8 @@ use matches::{Find, Hit, snippet};
 use std::borrow::Cow;
 use w11term::diagnostic_text::approval_multiline_text;
 
+mod jump;
+pub(super) use jump::ReplyJump;
 mod reader;
 
 #[derive(Default)]
@@ -35,6 +37,7 @@ pub enum Action {
     Text(Arc<()>, String),
     Scope(Arc<()>, Scope),
     Step(Arc<()>, bool),
+    ShowReply(Arc<()>, Hit),
     Ask(Arc<()>, Hit),
     Close(Arc<()>),
 }
@@ -384,6 +387,15 @@ impl PageState {
         let old = panel.search.current().map(Hit::index);
         match action {
             Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => return,
+            Action::ShowReply(revision, hit)
+                if panel.snapshot.is_none()
+                    && Arc::ptr_eq(&revision, &panel.search.revision)
+                    && panel.search.current() == Some(hit)
+                    && self.conversation_visible()
+                    && self.show_reply_match(hit) =>
+            {
+                return;
+            }
             Action::Ask(revision, hit)
                 if panel.snapshot.is_none()
                     && Arc::ptr_eq(&revision, &panel.search.revision)
@@ -623,13 +635,26 @@ impl Panel {
                 .into()
         };
         let close = self.ticket.clone();
+        let show = if self.snapshot.is_none()
+            && let Some(hit) = self.search.current()
+            && matches!(page.fields().nth(hit.index()), Some((Part::Reply(_), _)))
+        {
+            let revision = self.search.revision.clone();
+            button(
+                "Show in reply",
+                "\u{e8a7}",
+                true,
+                ctx.callback(move |_| event(id, Action::ShowReply(revision.clone(), hit))),
+            )
+        } else {
+            View::empty()
+        };
         let ask = if self.snapshot.is_none()
             && let Some(hit) = self.search.current()
         {
             let revision = self.search.revision.clone();
             let label = "New analysis from match";
             Button::new()
-                .grid_column(1)
                 .style(ButtonStyle::Subtle)
                 .automation_name(label)
                 .on_click(ctx.callback(move |_| event(id, Action::Ask(revision.clone(), hit))))
@@ -684,7 +709,10 @@ impl Panel {
                                 .text(status)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .text_wrapping(TextWrapping::Wrap),
-                            ask,
+                            StackPanel::new()
+                                .grid_column(1)
+                                .orientation(Orientation::Horizontal)
+                                .children((show, ask)),
                         )),
                     ScrollViewer::new().max_height(144.0).content(preview),
                 )),
@@ -981,6 +1009,37 @@ mod tests {
     fn open(page: &mut PageState) -> Arc<()> {
         page.find_action(Action::Open(page.sequence, page.turns.len()));
         page.find.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn opening_a_hit_tracks_the_occurrence_and_preserves_the_draft() {
+        let mut page = conversation();
+        page.turns.append(&mut conversation().turns);
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket.clone(), "[io]".into()));
+        let search = &page.find.as_ref().unwrap().search;
+        let revision = search.revision.clone();
+        let stale = search.current().unwrap();
+        page.find_action(Action::Step(revision.clone(), true));
+        page.find_action(Action::ShowReply(revision.clone(), stale));
+        let original = page.find.as_ref().unwrap().search.current().unwrap();
+        page.find_action(Action::ShowReply(revision.clone(), original));
+        assert!(page.find.is_some() && page.anchors.matched.is_none());
+        page.find_action(Action::Scope(ticket, Scope::Replies));
+        let search = &page.find.as_ref().unwrap().search;
+        let current = search.revision.clone();
+        page.find_action(Action::Step(current.clone(), true));
+        let hit = page.find.as_ref().unwrap().search.current().unwrap();
+        page.find_action(Action::ShowReply(revision, hit));
+        assert!(page.find.is_some());
+        page.find_action(Action::ShowReply(current, hit));
+        assert!(page.find.is_none() && page.expanded.contains(&Section::Earlier));
+        assert_eq!(page.reply_jump(0).unwrap().position().0, "調査\n".len());
+        assert!(page.reply_jump(1).is_none());
+        assert_eq!(page.question, "unsent [io]");
+        assert_eq!(page.attachment.as_deref(), Some("private [io]"));
+        page.sequence += 1;
+        assert!(page.reply_jump(0).is_none());
     }
 
     #[test]
