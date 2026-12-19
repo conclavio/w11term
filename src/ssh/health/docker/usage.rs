@@ -21,6 +21,8 @@ use tokio::{
     time::{self, Instant},
 };
 
+mod scratchpad;
+
 const MAX_OUTPUT: usize = 8 * 1024;
 const COMMAND: &str =
     "LC_ALL=C docker container stats --no-stream --no-trunc --format '{{json .}}' --";

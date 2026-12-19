@@ -42,10 +42,59 @@ function Test-StreamViewport {
         [Math]::Abs($long.Top - $short.Top) -gt 1 -or $scroll.Current.HorizontallyScrollable) {
         throw "Preview moved or overflowed horizontally. $short / $origin changed to $long / $left"
     }
-    Click 'Pause scrolling'
-    $null = Wait-Until 'the reader is paused' { Find-Element 'Resume scrolling' $button }
+    # Growing the viewport can lower its maximum offset without user scrolling.
+    $transform = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
+    $transform.Resize($frame.Width, [Math]::Round($frame.Height * 0.8))
+    $null = Wait-Until 'the preview gets shorter' {
+        $viewport.Current.BoundingRectangle.Height -lt $short.Height - 20
+    }
+    $scroll.SetScrollPercent(-1, 100)
+    $null = Wait-Until 'the smaller viewport is at its end' { $scroll.Current.VerticalScrollPercent -ge 99 }
+    $transform.Resize($frame.Width, $frame.Height)
+    $null = Wait-Until 'restoring the viewport keeps automatic scrolling on' {
+        $viewport.Current.BoundingRectangle.Height -gt $short.Height - 10 -and
+            (Find-Element 'Pause scrolling' $button)
+    }
+    Click 'Find in streaming reply'
+    $null = Wait-Until 'search pauses the reader and focuses its field' {
+        (Find-Element 'Resume scrolling' $button) -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' 'short line'
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the last matching line in the paused prefix' {
+        Find-Element "Match 85 of 85${dot}Paused reply${dot}Line 87"
+    }
+    if ((Find-Element 'Search analysis in') -or (Find-Element 'New analysis from match' $button)) {
+        throw 'A partial reply exposed conversation tools'
+    }
+    $null = Press-FocusedKey 0x0d
+    $null = Wait-Until 'Enter wraps to the first match' {
+        Find-Element "Match 1 of 85${dot}Paused reply${dot}Line 3"
+    }
+    $null = Press-FocusedKey 0x1b
+    $null = Wait-Until 'Esc closes search but leaves scrolling paused' {
+        !(Find-Element 'Find in analysis' $edit) -and (Find-Element 'Resume scrolling' $button)
+    }
+    Click 'Resume scrolling'
+    $null = Wait-Until 'the reply follows again after closing search' {
+        (Find-Element 'Pause scrolling' $button) -and $scroll.Current.VerticalScrollPercent -ge 97
+    }
     $scroll.SetScrollPercent(-1, 0)
-    $null = Wait-Until 'reading the beginning while the reply is paused' { $scroll.Current.VerticalScrollPercent -le 1 }
+    $null = Wait-Until 'scrolling back pauses before another chunk arrives' {
+        $scroll.Current.VerticalScrollPercent -le 1 -and (Find-Element 'Resume scrolling' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'advance'), '')
+    $null = Wait-Until 'the reader can reveal the first update' {
+        (Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Get-StreamControl 'openrouter-preview').Current.Name -notlike '*First update while reading*'
+    }
+    Click 'Read new text'
+    $null = Wait-Until 'the first update is visible without following the end' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*First update while reading*' -and
+            !(Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Find-Element 'Resume scrolling' $button) -and $scroll.Current.VerticalScrollPercent -le 1
+    }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
     $null = Wait-Until 'an update arrived while the previous text stayed in place' {
         Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
@@ -54,10 +103,50 @@ function Test-StreamViewport {
         (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
         throw 'Reading was interrupted by an incoming chunk'
     }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' 'Buffered marker'
+    $null = Wait-Until 'buffered lines stay outside paused search' {
+        Find-Element 'No matches in the paused reply'
+    }
+    Click 'Search new text'
+    $null = Wait-Until 'one refresh searches buffered lines without resuming the stream' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus -and
+            !(Find-Element 'Search new text' $button).Current.IsEnabled -and
+            (Find-Element 'Resume scrolling' $button)
+    }
     Click 'Resume scrolling'
     $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
         (Get-StreamControl 'openrouter-preview').Current.Name -like 'Discard this*Long reply marker*Buffered marker*' -and
             $scroll.Current.VerticalScrollPercent -ge 97 -and (Find-Element 'Stop waiting' $button -Visible)
+    }
+}
+
+function Wait-ReaderHeading([string]$Name) {
+    $stateInfo = @{ Heading = $Name }
+    try {
+        $null = Wait-Until "reader scrolls to $Name" {
+            $reader = Get-StreamControl 'analysis-match-reader'
+            if (!$reader) { return }
+            $pattern = $reader.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+            $box = $reader.Current.BoundingRectangle
+            $stateInfo.View = $box.ToString()
+            $stateInfo.Scroll = $pattern.Current.VerticalScrollPercent
+            $stateInfo.Size = $pattern.Current.VerticalViewSize
+            $elements = $reader.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($element in $elements) {
+                if (([string]$element.Current.Name).TrimEnd() -cne $Name) { continue }
+                $bounds = $element.Current.BoundingRectangle
+                $stateInfo.Bounds = $bounds.ToString()
+                if ($pattern.Current.VerticallyScrollable -and !$element.Current.IsOffscreen -and
+                    $bounds.Height -gt 0 -and $bounds.Top -ge $box.Top - 1 -and $bounds.Bottom -le $box.Bottom + 1) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        $stateInfo.Match = (Get-NativeTextLabels) -like 'Match * of *'
+        throw "$_ Reader details $($stateInfo | ConvertTo-Json -Compress)"
     }
 }
 
@@ -89,6 +178,66 @@ function Test-ReplyJumps {
     }
     if ((Read-AnalysisField 'Ask a follow-up') -cne 'draft remains here') {
         throw 'Local navigation changed the unsent follow-up'
+    }
+    Click 'Find in analysis'
+    $null = Wait-Until 'analysis search field receives keyboard focus' {
+        (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' '##'
+    Wait-ReaderHeading 'Next steps'
+    if (!(Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus) {
+        throw 'Revealing the matching block stole focus from the search field'
+    }
+    $null = Press-FocusedKey 0x0d
+    Wait-ReaderHeading 'New answer'
+    if (!(Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus) {
+        throw 'Stepping between matches lost keyboard focus'
+    }
+    Click 'Next analysis match'
+    Wait-ReaderHeading 'Next steps'
+    Select-NativeComboItem 'Search analysis in' 'Original input' -Close
+    $null = Wait-Until 'restricting search hides the matching reply and retains the phrase' {
+        (Find-Element 'No matches in this selection') -and
+            (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            !(Find-Element 'New analysis from match' $button)
+    }
+    Set-Field 'Find in analysis' 'show the uptime'
+    $null = Wait-Until 'original input is searchable in isolation' {
+        !(Find-Element 'Show in reply' $button) -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Original input * Line 1'
+    }
+    Select-NativeComboItem 'Search analysis in' 'Replies' -Close
+    $null = Wait-Until 'replies exclude the original request' { Find-Element 'No matches in this selection' }
+    Set-Field 'Find in analysis' '##'
+    Wait-ReaderHeading 'Next steps'
+    Click 'Show in reply'
+    $null = Wait-Until 'the selected heading is in view in the conversation' {
+        if ((Find-Element 'Find in analysis' $edit) -or !(Find-Element $menu $button -Visible)) { return }
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $elements | Where-Object { !$_.Current.IsOffscreen -and ([string]$_.Current.Name).TrimEnd() -eq 'Next steps' } | Select-Object -First 1
+    }
+    $null = Wait-Until 'the unsent follow-up survives search navigation' {
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
+    }
+    Click 'Back to search results'
+    Wait-ReaderHeading 'Next steps'
+    $null = Wait-Until 'the original match and phrase return with focus in Find' {
+        (Get-NativeTextLabels) -like 'Match 2 of 2 * Reply 1 *' -and
+            (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    $null = Press-FocusedKey 0x0d
+    Wait-ReaderHeading 'New answer'
+    Click 'Show in reply'
+    Click 'Back to search results'
+    Wait-ReaderHeading 'New answer'
+    $null = Wait-Until 'returning keeps the first occurrence selected' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2 * Reply 1 * Line 1'
+    }
+    Click 'Close analysis search'
+    $null = Wait-Until 'closing the restored search returns to the draft once' {
+        !(Find-Element 'Back to search results' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
     }
     Set-Field 'Ask a follow-up' ''
 }
@@ -343,8 +492,28 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
-    $prefix = "## New answer`n`n" + ("An early observation.`n" * 100) + "`n## Next steps"
-    $scroll = Wait-Until 'only the second request is visible and scrollable' {
+    $null = Wait-Until 'partial answer before disconnect' { Find-Element 'Local fragment' }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' 'Last partial line'
+    $null = Wait-Until 'search starts before the last chunk' { Find-Element 'No matches in the paused reply' }
+    [IO.File]::WriteAllText((Join-Path $State 'interrupted'), '')
+    $null = Wait-Until 'an interrupted answer keeps Find and catches the final delta' {
+        (Find-Element 'Back to draft' $button) -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
+            (Read-AnalysisField 'Find in analysis') -ceq 'Last partial line'
+    }
+    foreach ($name in 'Copy response','Stop waiting','Find in full reply','Show formatted reply','Send reviewed request') {
+        if (Find-Element $name $button) { throw "Interrupted preview exposed $name" }
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'disconnect restores the unsent draft without a partial turn' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
+            !(Get-StreamControl 'openrouter-preview') -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Review OpenRouter request'
+    Click 'Send reviewed request'
+    $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
+    $scroll = Wait-Until 'only the retried request is visible and scrollable' {
         $preview = Get-StreamControl 'openrouter-preview'
         if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }
         $viewer = Get-StreamControl 'openrouter-stream-viewport'
@@ -352,22 +521,66 @@ try {
         if ($pattern.Current.VerticallyScrollable) { $pattern }
     }
     Click 'Pause scrolling'
-    $null = Wait-Until 'the second reply is paused' { Find-Element 'Resume scrolling' $button }
+    $null = Wait-Until 'the retried reply is paused' { Find-Element 'Resume scrolling' $button }
     $scroll.SetScrollPercent(-1, 35)
     $position = Wait-Until 'reading in the middle of the reply' {
         $at = $scroll.Current.VerticalScrollPercent
         if ($at -ge 32 -and $at -le 38) { $at }
     }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' '##'
+    $null = Wait-Until 'search the pending reply before the final event' {
+        (Find-Element 'Next analysis match' $button).Current.IsEnabled
+    }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'the completed reply waits for the reader' {
-        (Find-Element 'Show formatted reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+        (Find-Element 'Find in full reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+    }
+    if ((Read-AnalysisField 'Find in analysis') -cne '##') { throw 'Completion closed streaming Find' }
+    Click 'Close analysis search'
+    $null = Wait-Until 'close Find at the same paused position' {
+        !(Find-Element 'Find in analysis' $edit) -and
+            [Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -le 1
     }
     if ([Math]::Abs($scroll.Current.VerticalScrollPercent - $position) -gt 1 -or
         (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -cne $prefix -or
         (Find-Element 'Copy response' $button)) {
         throw 'Finishing the reply changed the paused text, position or controls'
     }
-    Click 'Show formatted reply'
+    $null = Wait-Until 'without a search the normal formatted reply button returns' {
+        Find-Element 'Show formatted reply' $button -Visible
+    }
+    # Offset in viewport heights stays constant when the document grows.
+    $before = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
+    Click 'Read new text'
+    $null = Wait-Until 'the last chunk can be read in place after completion' {
+        $after = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text' -and
+            [Math]::Abs($before - $after) -le 2 -and
+            !(Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Find-Element 'Show formatted reply' $button)
+    }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' '##'
+    $null = Wait-Until 'both headings are in the paused answer' {
+        (Find-Element 'Next analysis match' $button).Current.IsEnabled
+    }
+    Click 'Previous analysis match'
+    $null = Wait-Until 'first streaming heading selected' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2 * Paused reply * Line 1'
+    }
+    Click 'Find in full reply'
+    Wait-ReaderHeading 'New answer'
+    $null = Wait-Until 'the original occurrence is selected in formatted Markdown' {
+        (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            (Get-NativeTextLabels) -like 'Match 1 of 2 * Reply 1 * Line 1' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' 'Complete text'
+    $null = Wait-Until 'the remainder of this answer is now searchable' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 1 *'
+    }
+    Click 'Close analysis search'
     $null = Wait-Until 'preview becomes Markdown with final usage' {
         $separator = [char]0xb7
         if (!(Find-Element "Tokens 60 input $separator 18 output $separator 78 total") -or !(Find-Element 'Copy response' $button)) { return $false }
@@ -433,6 +646,57 @@ try {
         }
     }
     Set-Field 'Ask a follow-up' 'next check'
+    Click 'Find in analysis'
+    Select-NativeComboItem 'Search analysis in' 'Latest reply' -Close
+    Set-Field 'Find in analysis' 'answer'
+    $null = Wait-Until 'the latest reply excludes matching older answers' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 13 * Line 1'
+    }
+    Select-NativeComboItem 'Search analysis in' 'Replies' -Close
+    Set-Field 'Find in analysis' 'answer 11'
+    $null = Wait-Until 'the selected hit belongs to an earlier reply' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 11 * Line 1'
+    }
+    Click 'Show in reply'
+    $null = Wait-Until 'Find closes and preserves the draft when opening an older match' {
+        !(Find-Element 'Find in analysis' $edit) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'next check'
+    }
+    $null = Wait-Until 'the matched answer exists in expanded history' { Find-Element 'answer 11' }
+    $null = Wait-Until 'scroll the matched answer into view in expanded history' { Find-Element 'answer 11' -Visible }
+    Click 'Back to search results'
+    $null = Wait-Until 'return to the same older answer in Find' {
+        (Read-AnalysisField 'Find in analysis') -ceq 'answer 11' -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 11 * Line 1'
+    }
+    Click 'Close analysis search'
+    Set-NativeExpansion 'Earlier replies' $false
+    $jump = 'Jump in analysis'
+    Invoke-NativeMenuAction $jump 'Top of analysis'
+    $null = Wait-Until 'return to top before jumping to an earlier answer' {
+        Find-Element 'Model settings' $button -Visible
+    }
+    Invoke-NativeMenuAction $jump "Reply 2 $sep check 2" -Submenu 'Earlier replies'
+    $null = Wait-Until 'earlier replies open' { Find-Element 'answer 2' }
+    $null = Wait-Until 'jump opens earlier replies and scrolls past the long first answer' {
+        Find-Element 'answer 2' -Visible
+    }
+    Invoke-NativeMenuAction $jump "Reply 11 $sep check 11" -Submenu 'Earlier replies'
+    $null = Wait-Until 'jump works again inside expanded earlier replies' {
+        Find-Element 'answer 11' -Visible
+    }
+    Set-NativeExpansion 'Earlier replies' $false
+    Invoke-NativeMenuAction $jump 'Top of analysis'
+    $null = Wait-Until 'top visible after closing history' { Find-Element 'Model settings' $button -Visible }
+    Invoke-NativeMenuAction $jump "Reply 11 $sep check 11" -Submenu 'Earlier replies'
+    $null = Wait-Until 'reopening a long history reveals the new target' {
+        Find-Element 'answer 11' -Visible
+    }
+    Invoke-NativeMenuAction $jump 'Ask a follow-up'
+    $null = Wait-Until 'returning to the question keeps the unsent draft' {
+        (Find-Element 'Ask a follow-up' $edit -Visible).Current.HasKeyboardFocus -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'next check'
+    }
     $null = Wait-Until 'full context explains why review is unavailable' {
         (Find-Element 'Too many replies. Choose fewer replies to continue.') -and
             !(Find-Element 'Review follow-up' $button).Current.IsEnabled

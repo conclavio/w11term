@@ -42,6 +42,8 @@ Right-click a tab in the strip or sidebar and choose **Copy SSH address** to cop
 
 When a direct SSH, PowerShell or named WSL shell reports its folder, the same menus offer **Copy current directory**. You can copy a path from a hidden split while another pane stays zoomed. If the shell changes folders or reconnects after you open the menu, reopen it to copy the new path.
 
+Choose **Open files here** to focus the reporting SSH pane and browse its folder in [Files](files.md). Selecting a hidden split keeps the tab zoomed on that pane. **Open current folder in File Explorer** uses the reported PowerShell or named WSL folder without selecting the tab. Both actions check the original shell and folder again when you click.
+
 Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. Reopening it restores your last choice of **Left** or **Top and left**. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
 
 Drag the right edge of the tab sidebar to resize it. Release the divider to save the width for future windows. While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.

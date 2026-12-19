@@ -3931,6 +3931,16 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# PID ")
+            || command.starts_with(b"/bin/sh -c '# Interface ")
+            || command.starts_with(b"/bin/sh -c '# Block device ")
+            || command.starts_with(b"/bin/sh -c '# Docker container ")
+            || command.starts_with(b"systemctl --system --no-pager show ")
+            || command.starts_with(b"journalctl --system --no-pager -n 60 ")
+        {
+            return self.inspected_scratchpad_exec(c, command, s);
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("scratchpad-exec").is_file() {
             if self.root.join("scratchpad-recheck").is_file() {
                 anyhow::ensure!(self.root.join("approve-recheck").is_file());
@@ -3969,12 +3979,46 @@ impl server::Handler for Peer {
                     ),
                     0,
                 ),
+                cmd if cmd == w11term::ssh::triage_intervals::MEMORY.as_bytes() => (
+                    "approve-paging",
+                    concat!(
+                        "pgpgin 10\npgpgout 20\npswpin 30\npswpout 40\npgmajfault 50\n",
+                        "pgpgin 15\npgpgout 28\npswpin 37\npswpout 46\npgmajfault 59\n",
+                    ),
+                    0,
+                ),
                 b"cat /proc/meminfo" => (
                     "approve-meminfo",
                     "MemTotal: 8192 kB\nMemFree: 1024 kB\nMemAvailable: 6144 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
                     0,
                 ),
                 b"cat /proc/loadavg" => ("approve-loadavg", "1.25 0.50 0.20 2/50 123\n", 0),
+                cmd if cmd.starts_with(b"/bin/sh -c '# Pressure interval\n") => (
+                    "approve-pressure",
+                    concat!(
+                        "uptime=100.25\n",
+                        "resource=cpu\n",
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "resource=memory\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "resource=io\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                        "uptime=102.50\n",
+                        "resource=cpu\n",
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=822496\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "resource=memory\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=234512\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "resource=io\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2114876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=501110\n",
+                    ),
+                    0,
+                ),
                 b"cat /proc/pressure/cpu\ncat /proc/pressure/memory\ncat /proc/pressure/io" => (
                     "approve-pressure",
                     concat!(

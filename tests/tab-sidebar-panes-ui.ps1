@@ -121,6 +121,21 @@ try {
     Wait-Focus $other
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
     $row = Wait-SidebarPane $remote 'Production' ''
+    Invoke-Button (Open-Context $row.Current.Name 'Open files here' -SidebarButton)
+    Wait-Focus $remote
+    $null = Wait-Until 'Files opens the hidden SSH folder on the original connection' {
+        (Find-Element '/srv/Build Logs') -and (Find-Element 'folder-witness.txt' $button)
+    }
+    Click-Sidebar 'Close files'
+    $null = Wait-Until 'close Files and return to the reporting pane' { !(Find-Element 'Close files' $button) }
+    $null = Wait-SidebarPane $remote 'Production' 'Selected, zoomed'
+    $layout = Control @('get-tab-layout','--pane',"$remote")
+    if (!$layout.zoomed -or $layout.focused_pane -ne $remote) { throw 'Opening a hidden folder lost zoom' }
+    Invoke-Button (Wait-SidebarPane $localPane 'Palette PowerShell' '')
+    Wait-Focus $localPane
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    $row = Wait-SidebarPane $remote 'Production' ''
     Invoke-Button $row
     Wait-Focus $remote
     $null = Wait-SidebarPane $remote 'Production' 'Selected, zoomed'

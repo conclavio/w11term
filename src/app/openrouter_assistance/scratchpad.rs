@@ -18,13 +18,17 @@ mod history;
 #[cfg(test)]
 mod initial;
 mod intervals;
+mod original;
 mod progress;
 mod reading;
 mod results;
 mod review;
+mod save;
 mod saved;
+mod sets;
 #[cfg(test)]
 mod tests;
+mod values;
 mod view;
 
 type Source = (u64, u64);
@@ -48,6 +52,7 @@ pub(super) struct State {
     removal: Option<Removal>,
     editing: Option<Arc<()>>,
     editor_number: u64,
+    original: Option<original::Panel>,
     finder: Option<finder::Panel>,
     finder_number: u64,
     comparison: Option<comparison::Preview>,
@@ -80,9 +85,26 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     saved: Option<saved::Picker>,
+    sets: sets::State,
+    values: Option<values::Values>,
     choices: Option<choices::Offers>,
     commands: Vec<Arc<str>>,
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
+}
+
+impl Draft {
+    fn new(target: Destination, commands: Vec<Arc<str>>) -> Self {
+        Self {
+            target,
+            commands,
+            saved: None,
+            sets: Default::default(),
+            values: None,
+            choices: None,
+            ticket: Arc::new(()),
+            previous: Default::default(),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -128,6 +150,10 @@ pub enum Edit {
     },
     Command(Arc<()>, usize, String),
     Saved(Arc<()>, saved::Action),
+    CheckSets(Arc<()>, sets::Action),
+    FillChecks(Arc<()>, Vec<Arc<str>>),
+    CheckValue(Arc<()>, command_template::Action),
+    UseInspectedValue(Arc<()>, health::CheckSubject),
     SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
     AddAlternative(Arc<()>, std::sync::Weak<TriageReport>, usize),
@@ -141,6 +167,9 @@ pub enum Edit {
     Dismiss(Arc<()>),
     ViewResult(Arc<()>),
     Expand(Arc<()>),
+    ShowOriginal(Arc<()>, u64),
+    CloseOriginal(Arc<()>),
+    OriginalPage(Arc<()>, usize),
     Find(Arc<()>, u64),
     FindAll(Arc<()>),
     Query(Arc<()>, String),
@@ -151,9 +180,11 @@ pub enum Edit {
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     AppendResult(Arc<()>, u64, [u8; 32]),
     AppendSelected(Arc<()>, [u8; 32]),
+    SaveText(Arc<()>, Option<finder::SaveTarget>),
     Compare(Arc<()>),
     ComparisonQuery(Arc<()>, String),
     FilterComparison(Arc<()>, bool),
+    IgnoreTimestamps(Arc<()>, bool),
     SwapSides(Arc<()>),
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
@@ -224,6 +255,10 @@ impl State {
         }
     }
 
+    pub(super) fn has_results(&self) -> bool {
+        !self.results.entries.is_empty()
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.running.is_some()
             || self.sample.is_some()
@@ -249,6 +284,11 @@ impl State {
             .filter(|review| Arc::ptr_eq(&review.version, &self.revision))
     }
 
+    fn next_editor(&mut self) {
+        self.editor_number += 1;
+        self.original = None;
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.history = None;
         self.draft = None;
@@ -257,7 +297,7 @@ impl State {
         self.activity = None;
         self.finder = None;
         // A restored analysis can reopen the same entry in a new native editor.
-        self.editor_number += 1;
+        self.next_editor();
         self.invalidate_results();
     }
 
@@ -317,6 +357,202 @@ impl State {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn can_open_ssh_scratchpad(&self, origin: clipboard_paste::Origin) -> bool {
+        let source = (origin.pane, origin.connection);
+        self.check_pane(source).is_ok()
+            && self.tabs.entries().iter().all(|tab| {
+                let Page::OpenRouter(page) = &tab.value.page else {
+                    return true;
+                };
+                page.is_scratchpad_for(source)
+                    || (page.conversation_visible()
+                        && !page.direct.editing()
+                        && (!page.turns.is_empty()
+                            || !page.scratchpad.has_results()
+                            || page.keep_draft())
+                        && page.key.is_empty()
+                        && !page.needs_provider
+                        && page.review.is_none())
+            })
+    }
+    pub(in crate::app) fn live_scratchpad_return(
+        &self,
+        id: TabId,
+        pane: u64,
+        generation: u64,
+    ) -> bool {
+        let source = (pane, generation);
+        matches!(self.tabs.get(id).map(|t| &t.page),
+            Some(Page::OpenRouter(page)) if page.is_scratchpad_for(source))
+            && self.suggestion_source(Some(source)).is_some()
+    }
+
+    pub(in crate::app) fn health_checks_problem(
+        &self,
+        origin: clipboard_paste::Origin,
+    ) -> Option<&'static str> {
+        if self.picker.is_some() {
+            return Some("Close the palette before starting a Health review.");
+        }
+        self.new_checks_problem(origin, 2)
+    }
+
+    pub(in crate::app) fn new_checks_problem(
+        &self,
+        origin: clipboard_paste::Origin,
+        count: usize,
+    ) -> Option<&'static str> {
+        let source = (origin.pane, origin.connection);
+        if self.paste_origin() != Some(origin)
+            || self.check_pane(source).is_err()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+        {
+            return Some("Choose the original writable SSH pane when it is ready.");
+        }
+        if !self.can_prepare_analysis() || !self.can_open_ssh_scratchpad(origin) {
+            return Some("Finish the current analysis or command review first.");
+        }
+        self.tabs.entries().iter().find_map(|entry| {
+            let Page::OpenRouter(page) = &entry.value.page else {
+                return None;
+            };
+            page.new_checks_problem(source, count)
+        })
+    }
+
+    pub(in crate::app) fn review_saved_checks(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        commands: &[String],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.can_start_analysis() || self.saved_command_origin() != Some(origin) {
+            self.window_error = Some("Return to the original SSH pane and try again.".into());
+            return;
+        }
+        if !(1..=ReviewedCheck::MAX_GROUP).contains(&commands.len()) {
+            return;
+        }
+        if let Some(reason) = self.new_checks_problem(origin, commands.len()) {
+            self.window_error = Some(reason.into());
+            return;
+        }
+        if let Err(reason) = commands
+            .iter()
+            .try_for_each(|line| ReviewedCheck::validate(line))
+        {
+            self.window_error = Some(reason.to_string());
+            return;
+        }
+        let checks = commands
+            .iter()
+            .map(|line| Arc::from(line.as_str()))
+            .collect();
+        if let Some(source) = self.tab_for_pane(origin.pane)
+            && let Some(id) = self.start_scratchpad(origin, Some(checks), ctx)
+            && let Some(page) = self.openrouter_page(id)
+        {
+            page.source_tab = Some(source);
+        }
+    }
+
+    pub(in crate::app) fn review_health_checks(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        checks: [String; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health_checks_problem(origin).is_some()
+            || checks
+                .iter()
+                .any(|check| ReviewedCheck::validate(check).is_err())
+        {
+            return;
+        }
+        let commands = checks.into_iter().map(Arc::from).collect();
+        if let Some(id) = self.start_scratchpad(origin, Some(commands), ctx) {
+            self.preserve_health_for_capture(health::Capture::Scratchpad(id));
+        }
+    }
+
+    pub(in crate::app) fn open_ssh_scratchpad(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.start_scratchpad(origin, None, ctx);
+    }
+
+    fn start_scratchpad(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        checks: Option<Vec<Arc<str>>>,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<TabId> {
+        if self.paste_origin() != Some(origin) || !self.can_open_ssh_scratchpad(origin) {
+            return None;
+        }
+        let source = (origin.pane, origin.connection);
+        let current = self.scratchpad_tab(source);
+        // The palette can return to an unfinished edit. Only a new review
+        // needs an idle page and a freshly verified destination.
+        let draft = if current.is_some() && checks.is_none() {
+            None
+        } else {
+            let (target, _) = match self.check_destination(source, None) {
+                Ok(destination) => destination,
+                Err(reason) => {
+                    self.window_error = Some(reason);
+                    return None;
+                }
+            };
+            Some(Draft::new(
+                target,
+                checks.unwrap_or_else(|| vec![Arc::from("")]),
+            ))
+        };
+        let id = self.focus_scratchpad(source, current, ctx)?;
+        let page = self.openrouter_page(id)?;
+        if let Some(draft) = draft {
+            page.source_tab = None;
+            page.scratchpad.activity = None;
+            page.scratchpad.notice = None;
+            page.scratchpad.draft = Some(draft);
+        }
+        Some(id)
+    }
+
+    fn scratchpad_tab(&self, source: Source) -> Option<TabId> {
+        self.tabs.entries().iter().find_map(|entry| {
+            matches!(&entry.value.page, Page::OpenRouter(page) if page.is_scratchpad_for(source))
+                .then_some(entry.id)
+        })
+    }
+
+    fn focus_scratchpad(
+        &mut self,
+        source: Source,
+        current: Option<TabId>,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<TabId> {
+        if let Some(id) = current {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        } else {
+            self.show_openrouter(Task::Scratchpad, Evidence::Scratchpad(source), ctx);
+        }
+        let id = self.tabs.active_id()?;
+        let page = self
+            .openrouter_page(id)
+            .filter(|p| p.is_scratchpad_for(source))?;
+        if current.is_none() {
+            page.set_settings_visible(false);
+        }
+        Some(id)
+    }
+
     fn check_pane(&self, source: Source) -> Result<(TabId, TabId, &LiveTab), String> {
         let changed =
             "The SSH connection changed or closed. Review the check on a live connection.";
@@ -437,6 +673,14 @@ impl TerminalApp {
                 let count = commands.len();
                 page.run_checks(id, ctx, bound, target, commands);
                 page.track_checks(bound.0, count);
+            } else if let Edit::UseInspectedValue(ticket, subject) = edit {
+                if source == Some(draft.target.source)
+                    && self.scratchpad_subject(id, draft.target.source).as_ref() == Some(&subject)
+                    && let Some(page) = self.openrouter_page(id)
+                    && let Some(draft) = &mut page.scratchpad.draft
+                {
+                    draft.use_inspected_value(&ticket, &subject);
+                }
             } else if let Edit::SaveCommand(ticket, revision) = edit {
                 if let Some(page) = self.openrouter_page(id)
                     && let Some(draft) = &mut page.scratchpad.draft
@@ -451,6 +695,23 @@ impl TerminalApp {
             return;
         }
         if !page.conversation_visible() {
+            return;
+        }
+        if let Edit::SaveText(version, excerpt) = edit {
+            if self.export.pending.is_some() {
+                return;
+            }
+            let snapshot = match excerpt {
+                Some(target) => target.snapshot(page, &version),
+                None => page.scratchpad.save_snapshot(&version),
+            };
+            if let Some(snapshot) = snapshot {
+                self.begin_text_export(
+                    snapshot.subject(),
+                    move |file| snapshot.write_to(file),
+                    ctx,
+                );
+            }
             return;
         }
         if let Edit::KeepOriginals(request) = edit {
@@ -553,14 +814,8 @@ impl TerminalApp {
                 Ok((target, _)) => {
                     page.review = None;
                     state.notice = None;
-                    let mut draft = Draft {
-                        target,
-                        saved: None,
-                        choices,
-                        ticket: Arc::new(()),
-                        commands,
-                        previous: Default::default(),
-                    };
+                    let mut draft = Draft::new(target, commands);
+                    draft.choices = choices;
                     if close_report {
                         draft.prefer_missing_alternative(page);
                     }
@@ -617,12 +872,51 @@ impl PageState {
         report.recheck_command(index)
     }
 
+    fn new_checks_problem(&self, source: Source, count: usize) -> Option<&'static str> {
+        if !self.is_scratchpad_for(source) {
+            return None;
+        }
+        self.scratchpad_review_problem(source).or_else(|| {
+            (self.scratchpad.capacity() < count).then_some(match count {
+                1 => "Make room for a result in the SSH scratchpad.",
+                2 => "Make room for two results in the SSH scratchpad.",
+                _ => "Make room for three results in the SSH scratchpad.",
+            })
+        })
+    }
+
+    fn scratchpad_review_problem(&self, source: Source) -> Option<&'static str> {
+        let pad = &self.scratchpad;
+        if !self.conversation_visible()
+            || self.direct.editing()
+            || self.needs_provider
+            || !self.key.is_empty()
+            || self.review.is_some()
+            || pad.finder.is_some()
+            || pad.removal.is_some()
+            || pad.comparison.is_some()
+            || pad.origin.is_some_and(|origin| origin != source)
+        {
+            return Some("Finish the current scratchpad review first.");
+        }
+        None
+    }
+
+    fn is_scratchpad_for(&self, source: Source) -> bool {
+        self.task == Some(Task::Scratchpad) && self.pane == Some(source)
+    }
+
     fn check_source(&self) -> Option<Source> {
         if self.turns.is_empty() {
             // Before the first reply, accept only the original capture's
             // source. A linked saved conversation is never a first draft.
             return match self.task? {
-                Task::Viewport | Task::Explain | Task::CommandOutput | Task::LogEntry => self.pane,
+                Task::Viewport
+                | Task::Explain
+                | Task::Scrollback
+                | Task::CommandOutput
+                | Task::LogEntry
+                | Task::Scratchpad => self.pane,
                 Task::Triage => self.scratchpad.triage,
                 _ => None,
             };
@@ -780,14 +1074,14 @@ impl PageState {
                     .notice
                     .as_ref()
                     .filter(|notice| Arc::ptr_eq(&notice.ticket, &ticket))
-                    .and_then(|notice| notice.anchor.as_ref())
+                    .and_then(|notice| notice.anchor.clone())
                 {
                     if !pad
                         .editing
                         .as_ref()
                         .is_some_and(|t| Arc::ptr_eq(t, &ticket))
                     {
-                        pad.editor_number += 1;
+                        pad.next_editor();
                         pad.finder = None;
                         pad.editing = Some(ticket);
                     }
@@ -797,6 +1091,37 @@ impl PageState {
                 }
                 false
             }
+            Edit::ShowOriginal(ticket, number) => {
+                if pad.finder.is_none()
+                    && pad.original.is_none()
+                    && pad.editor_number == number
+                    && pad.open_result().is_some_and(|(_, entry)| {
+                        entry.shell_id().is_some() && Arc::ptr_eq(&entry.ticket, &ticket)
+                    })
+                {
+                    pad.original = Some(original::Panel::default());
+                }
+                return;
+            }
+            Edit::CloseOriginal(owner) => {
+                if pad
+                    .original
+                    .as_ref()
+                    .is_some_and(|panel| Arc::ptr_eq(&panel.owner, &owner))
+                {
+                    pad.original = None;
+                }
+                return;
+            }
+            Edit::OriginalPage(owner, to) => {
+                if let Some(panel) = &mut pad.original
+                    && Arc::ptr_eq(&panel.owner, &owner)
+                {
+                    panel.owner = Arc::new(());
+                    panel.page = to;
+                }
+                return;
+            }
             Edit::Expand(ticket) => {
                 if pad
                     .results
@@ -804,7 +1129,7 @@ impl PageState {
                     .iter()
                     .any(|e| Arc::ptr_eq(&e.ticket, &ticket))
                 {
-                    pad.editor_number += 1;
+                    pad.next_editor();
                     pad.finder = None;
                     pad.editing = if pad
                         .editing
@@ -900,6 +1225,14 @@ impl PageState {
                 }
                 return;
             }
+            Edit::IgnoreTimestamps(version, ignore) if Arc::ptr_eq(&version, &pad.revision) => {
+                if let Some(preview) = &mut pad.comparison
+                    && preview.set_ignore_timestamps(&pad.results, ignore)
+                {
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
             Edit::SwapSides(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
                 if let Some(preview) = &pad.comparison
                     && !preview.pending()
@@ -971,7 +1304,7 @@ impl PageState {
                 if !pad.finder.as_ref().is_some_and(|panel| panel.all_results()) {
                     pad.finder = None;
                 }
-                pad.editor_number += 1;
+                pad.next_editor();
             }
             if pad.results.entries.is_empty() {
                 pad.origin = None;

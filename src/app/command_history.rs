@@ -14,7 +14,7 @@ mod compare;
 pub(super) mod filters;
 mod matching_lines;
 pub(super) mod navigation;
-mod pages;
+pub(super) mod pages;
 mod setup;
 mod visible;
 pub use compare::Request as CompareRequest;
@@ -239,7 +239,7 @@ pub enum Action {
     ComparisonReady {
         page: TabId,
         request: Arc<()>,
-        result: Result<text_diff::Difference, &'static str>,
+        result: Result<text_diff::OutputComparison, &'static str>,
     },
 }
 
@@ -247,6 +247,12 @@ pub enum Action {
 pub enum SetupAccount {
     Saved(String),
     OneTime,
+}
+
+#[derive(Clone)]
+pub struct ScratchpadCapture {
+    pub(super) entry: Weak<CompletedCommand>,
+    pub(super) existing: Option<Arc<()>>,
 }
 
 pub enum HistoryAction {
@@ -267,6 +273,7 @@ pub enum HistoryAction {
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
     ExplainOutput((u64, u64)),
+    Collect(clipboard_paste::Origin, ScratchpadCapture),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
     OpenShell(CommandLink, directory_split::Destination),
@@ -305,7 +312,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput => None,
+            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput | Self::Collect => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -315,7 +322,7 @@ impl InView {
         let link = frame.command_in_view()?;
         let entry = frame.command_for_link(link)?;
         match self {
-            Self::Explain if !can_analyze(entry) => return None,
+            Self::Explain | Self::Collect if !can_analyze(entry) => return None,
             Self::SaveOutput if entry.output.is_err() => return None,
             Self::Manual
                 if entry
@@ -987,6 +994,33 @@ impl TerminalApp {
         }
     }
 
+    fn history_scratchpad_origin(
+        &self,
+        pane: u64,
+        connection: u64,
+    ) -> Option<clipboard_paste::Origin> {
+        let (tab, live) = self.suggestion_source(Some((pane, connection)))?;
+        if live.read_only.get() || self.sibling_history_preview(pane).is_some() {
+            return None;
+        }
+        Some(clipboard_paste::Origin {
+            pane,
+            group: self.tabs.group_id(tab)?,
+            connection,
+        })
+    }
+
+    fn scratchpad_capture(
+        &self,
+        origin: clipboard_paste::Origin,
+        entry: &Arc<CompletedCommand>,
+    ) -> ScratchpadCapture {
+        ScratchpadCapture {
+            entry: Arc::downgrade(entry),
+            existing: self.collected_shell_result((origin.pane, origin.connection), entry.id),
+        }
+    }
+
     pub(super) fn sibling_history_preview(&self, pane: u64) -> Option<WindowTarget> {
         let Page::CommandHistory(page) = &self.tabs.get(self.history_tab_for_pane(pane)?)?.page
         else {
@@ -1378,6 +1412,28 @@ impl TerminalApp {
             return;
         }
         if let Action::InView(operation, target) = action {
+            if operation == InView::Collect {
+                if let Some((origin, link)) = target
+                    && self.paste_origin() == Some(origin)
+                    && let Some(return_to) = self.tab_for_pane(origin.pane)
+                    && let Some(frame) = self.history_frame(origin.pane)
+                    && operation.target(&frame) == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && self.can_open_ssh_scratchpad(origin)
+                {
+                    let capture = self.scratchpad_capture(origin, entry);
+                    if let Err(reason) =
+                        self.collect_from_command_history(return_to, origin, &[capture], ctx)
+                    {
+                        self.export.status = Some(reason.into());
+                    }
+                } else {
+                    self.export.status = Some(
+                        "Choose a retained command in a writable SSH pane and try again.".into(),
+                    );
+                }
+                return;
+            }
             if operation == InView::Explain {
                 if let Some((origin, link)) = target
                     && self.can_start_analysis()
@@ -1798,6 +1854,24 @@ impl TerminalApp {
             }
             HistoryAction::OpenLogs(link, destination) => {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
+                return;
+            }
+            HistoryAction::Collect(origin, capture) => {
+                if page.comparison.is_none()
+                    && page.browser.is_none()
+                    && page.setup_review.is_none()
+                    && origin.pane == pane
+                    && let Some(entry) = capture.entry.upgrade()
+                    && page.selected == Some((origin.connection, entry.id))
+                    && page.search.includes(&frame, &entry, page.status)
+                    && self.sibling_history_preview(pane).is_none()
+                    && let Err(reason) =
+                        self.collect_from_command_history(id, origin, &[capture], ctx)
+                    && let Some(Page::CommandHistory(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    page.feedback = reason.into();
+                }
                 return;
             }
             HistoryAction::ExplainOutput(target) => {
@@ -2272,6 +2346,28 @@ impl TerminalApp {
                     export_target,
                     HistoryAction::ExportOutput,
                 ),
+                if browser.is_none()
+                    && let Some(entry) = selected.filter(|e| can_analyze(e))
+                    && let Some(capture) = frame.command_for_link(CommandLink { generation, id: entry.id })
+                    && let Some(origin) = self.history_scratchpad_origin(pane, generation)
+                {
+                    let capture = self.scratchpad_capture(origin, capture);
+                    let (label, glyph, tip) = if capture.existing.is_some() {
+                        ("View collected output in SSH scratchpad", "\u{e8a5}", "Open your existing local result with its edits")
+                    } else {
+                        ("Collect output in SSH scratchpad", "\u{e896}", "Review the captured output in the SSH scratchpad without running the command again")
+                    };
+                    title_tools::button(label)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(ctx.callback(move |_| {
+                            action(HistoryAction::Collect(origin, capture.clone()))
+                        }))
+                        .content(FontIcon::new().glyph(glyph))
+                        .tooltip_with(title_tools::below(tip))
+                } else {
+                    View::empty()
+                },
                 if let Some(browser) = browser {
                     browser.review_button(pane, page.stepping.is_some(), None, ctx)
                 } else {

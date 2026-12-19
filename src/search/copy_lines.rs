@@ -6,6 +6,10 @@ pub enum LineRequest {
     CopyCurrent,
     CopyAll,
     SaveAll,
+    PinAll,
+    CompareAll,
+    ReviewCurrent,
+    ReviewAll,
 }
 
 // The app verifies pane, connection and Find edit epoch. The worker verifies
@@ -71,7 +75,10 @@ impl Search {
             }
             true
         };
-        let complete = if request == LineRequest::CopyCurrent {
+        let complete = if matches!(
+            request,
+            LineRequest::CopyCurrent | LineRequest::ReviewCurrent
+        ) {
             collect(target.start)
         } else if self.incomplete {
             return Err(PARTIAL);
@@ -108,16 +115,23 @@ impl Search {
         let rows = ranges
             .into_iter()
             .flat_map(|range| screen.physical_lines().skip(range.start).take(range.len()));
-        let (limit, error) = if request == LineRequest::SaveAll {
-            (
+        let (limit, error) = match request {
+            LineRequest::SaveAll => (
                 crate::terminal::TEXT_EXPORT_LIMIT,
                 "Matching lines exceed the 32 MiB file limit",
-            )
-        } else {
-            (
+            ),
+            LineRequest::PinAll | LineRequest::CompareAll => (
+                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
+                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
+            ),
+            LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
+                crate::openrouter::HARD_INPUT,
+                "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
+            ),
+            LineRequest::CopyCurrent | LineRequest::CopyAll => (
                 crate::clipboard::MAX_TEXT,
                 "Matching lines exceed 1 MiB. Save them to a file instead.",
-            )
+            ),
         };
         let text = plain_text(
             rows.take_while(|_| !cancelled())
@@ -132,7 +146,7 @@ impl Search {
             return Err(STALE);
         }
         if text.is_empty() {
-            return Err("No visible text to copy or save");
+            return Err("No visible text on matching lines");
         }
         Ok(text)
     }
@@ -173,6 +187,48 @@ mod tests {
             "  A雪 error error here"
         );
     }
+    #[test]
+    fn analysis_and_comparison_use_only_visible_logical_matches_from_the_offered_scan() {
+        let mut term = screen(
+            12,
+            4,
+            "not shared\r\nWARN one WARN\r\nprivate\r\nwarn \x1b[8msecret\x1b[28m 雪\r\n",
+        );
+        let mut search = Search::default();
+        search.configure("warn".into(), false, &term, 0);
+        search.jump_to_edge(true, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        assert_eq!(
+            search
+                .matching_lines(&term, target, LineRequest::ReviewCurrent, || false)
+                .unwrap(),
+            "warn        雪"
+        );
+        for request in [
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
+            assert_eq!(
+                search
+                    .matching_lines(&term, target, request, || false)
+                    .unwrap(),
+                "WARN one WARN\r\nwarn        雪"
+            );
+        }
+        term.advance_bytes("more");
+        for request in [
+            LineRequest::ReviewCurrent,
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
+            assert_eq!(
+                search.matching_lines(&term, target, request, || false),
+                Err(STALE)
+            );
+        }
+    }
 
     #[test]
     fn matching_lines_mask_concealed_cells_and_refuse_changed_screen_or_closed_find() {
@@ -211,7 +267,13 @@ mod tests {
             for newest in [false, true] {
                 search.jump_to_edge(newest, &term, 0);
                 let target = search.line_target(&term).unwrap();
-                for request in [LineRequest::CopyAll, LineRequest::SaveAll] {
+                for request in [
+                    LineRequest::CopyAll,
+                    LineRequest::SaveAll,
+                    LineRequest::ReviewAll,
+                    LineRequest::PinAll,
+                    LineRequest::CompareAll,
+                ] {
                     assert_eq!(
                         search
                             .matching_lines(&term, target, request, || false)
@@ -237,10 +299,17 @@ mod tests {
         search.jump_to_edge(false, &term, 0);
         assert!(search.truncated && !search.incomplete);
         let target = search.line_target(&term).unwrap();
-        assert_eq!(
-            search.matching_lines(&term, target, LineRequest::SaveAll, || false),
-            Err(PARTIAL)
-        );
+        for request in [
+            LineRequest::SaveAll,
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
+            assert_eq!(
+                search.matching_lines(&term, target, request, || false),
+                Err(PARTIAL)
+            );
+        }
         assert_eq!(
             search
                 .matching_lines(&term, target, LineRequest::CopyCurrent, || false)
@@ -263,12 +332,22 @@ mod tests {
         let mut search = Search::default();
         search.configure("hit".into(), true, &term, 0);
         let target = search.line_target(&term).unwrap();
-        assert!(
-            search
-                .matching_lines(&term, target, LineRequest::CopyAll, || false)
-                .unwrap_err()
-                .contains("1 MiB")
-        );
+        for request in [LineRequest::PinAll, LineRequest::CompareAll] {
+            assert!(
+                search
+                    .matching_lines(&term, target, request, || false)
+                    .unwrap_err()
+                    .contains("256 KiB")
+            );
+        }
+        for request in [LineRequest::CopyAll, LineRequest::ReviewAll] {
+            assert!(
+                search
+                    .matching_lines(&term, target, request, || false)
+                    .unwrap_err()
+                    .contains("1 MiB")
+            );
+        }
         assert_eq!(
             search
                 .matching_lines(&term, target, LineRequest::SaveAll, || false)

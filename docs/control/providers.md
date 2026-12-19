@@ -53,11 +53,17 @@ To collect several passages from this run, choose **Keep excerpt**, search for a
 
 To compare different runs in this session, choose **Keep and browse** to save the edited output and return to the command list. If you kept excerpts in Find, only those excerpts go into the collection. Choose whether to include the command separately for each run. Refreshing the list preserves your choices. To replace a run, remove its copy first.
 
-Choose **Review kept outputs** to inspect or remove individual runs. Use the up and down arrows to put a baseline before a later reading. Each output moves with its header and any command you included, without contacting the server. Choose **Use kept outputs** to stage the collection in the order shown.
+Choose **Review kept outputs** to inspect or remove individual runs. Uncheck any output you want to leave out, then choose **Use selected outputs** to stage just the checked copies. With all outputs checked, **Use kept outputs** stages the whole collection. The header shows the selected count and byte size, including the blank lines between outputs.
 
-With exactly two runs, choose **Compare outputs** to preview changed lines in the kept text. Minus lines come from the first run and plus lines from the second. Line numbers include headers and any commands you chose to keep. Large differences mark omissions and can include unchanged lines in sections that could not be aligned. **Back** restores both copies so you can change their order. **Use changes** stages only the displayed comparison for editing and review.
+Unchecked copies remain local and still take up room in the collection. While any copy is unchecked, newly kept copies start unchecked too. Use the up and down arrows to reorder outputs. Each checkbox moves with its text. With three or more outputs, choose **Clear output selection** to start over or **Select all kept outputs** to restore the full selection.
+
+Check any two outputs and choose **Compare outputs**. For example, check outputs 1 and 3 to compare them while keeping output 2 for later. Minus lines come from the first checked output and plus lines from the second. The header uses their numbers in the full collection. Line numbers include headers and any commands you chose to keep. Large differences mark omissions and can include unchanged lines in sections that could not be aligned. **Back** restores the collection and your selection. **Use changes** stages only the displayed comparison for editing and review.
 
 To focus on one metric or message, enter a phrase in **Filter Open Terminal comparison** and choose **Apply output filter**. Matching is literal and ignores case. The comparison uses matching lines from both edited copies and keeps the original line numbers. Changing the filter disables **Use changes** until you apply it again or choose **Clear output filter**. The filter itself stays local.
+
+Choose **Swap sides** in the comparison to reverse the minus and plus sides while keeping your current filter. The header shows the output numbers in comparison order. **Back** leaves both kept copies in their original order.
+
+For logs, select **Ignore timestamps** to compare messages without a leading time such as `2026-11-01T10:42:00Z`. Filters still search the complete edited lines. Changed lines keep their timestamps and the preview explains the setting. If the clocks were the only difference, **Use changes** stays disabled.
 
 The input limit covers all headers, selected commands and the blank line between runs. Closing the importer discards the collection. Staging leaves the draft ready to review before you send it.
 
@@ -99,7 +105,9 @@ If the chat has alternate replies or edited prompts, open **Branch 1 of …** be
 
 A path can contain at most 512 messages and 512 KiB of readable text. Malformed or oversized alternatives are skipped. An invalid active branch stops the chat from opening.
 
-Use **Find in this chat** to search the downloaded conversation on this PC. It matches a literal phrase up to 1 KiB, ignores case and starts at the newest occurrence. The arrows step through individual matches across pages and wrap at either end. **Show in chat** opens the page containing the result. Clearing the search restores the page you were browsing. The search phrase stays on this PC and the counter tells you how many checked messages are outside the current view.
+Use **Find in this chat** to search the downloaded conversation on this PC. It matches a literal phrase up to 1 KiB, ignores case and starts at the newest occurrence. The arrows step through individual matches across pages and wrap at either end. Clearing the search restores the page you were browsing. The search phrase stays on this PC and the counter tells you how many checked messages are outside the current view.
+
+**Show in chat** brings the matching message into view with its neighbors. The marker gives the message and line number. Use **Back to match** on that message to restore the phrase and exact occurrence, including repeated matches in one reply. Changes to checked messages stay in place. Browsing to another page or starting a new search clears the marker.
 
 For a long message, **Quote excerpt** selects the current match with up to two lines on each side, limited to 1,536 bytes of context in either direction. The excerpt keeps the original line numbers and marks omitted text. The button appears when it would shorten the message. It replaces the selection for that message only and opens the selection review. Other checked messages stay included. **Use whole chat message** restores the complete text. The combined quote uses **Input limit for this analysis**, which defaults to 256 KiB. Raise or lower it in the chat reader without losing checked messages or excerpts. The same limit applies when quoting a code block. The 512 KiB import cap per chat branch still applies. You can still edit and redact it before sending.
 

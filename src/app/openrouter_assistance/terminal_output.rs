@@ -53,6 +53,12 @@ struct Preview {
     include_command: bool,
 }
 
+pub enum ComparisonEdit {
+    Filter { clear: bool },
+    IgnoreTimestamps(bool),
+    Swap,
+}
+
 pub enum Edit {
     Close,
     Back,
@@ -81,9 +87,10 @@ pub enum Edit {
     UseKept(Arc<()>),
     KeepRun(Arc<()>),
     ReviewOutputs,
+    SelectOutput(Arc<()>, Option<usize>, bool),
     CompareOutputs(Arc<()>),
     ComparisonQuery(String),
-    FilterComparison(Arc<()>, bool),
+    UpdateComparison(Arc<()>, ComparisonEdit),
     UseChanges(Arc<()>),
     SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),

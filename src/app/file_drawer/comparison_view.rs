@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::text_diff::{ChangePosition, Edit, FileChanges};
 use std::fmt::Write as _;
+use w11term::sftp::{TextComparison, comparison_lines};
 
 #[derive(Clone)]
 pub enum Action {
@@ -8,56 +9,121 @@ pub enum Action {
     Step(u64, bool),
     Filter(String),
     IgnoreEndings(u64, bool),
+    IgnoreTimestamps(u64, bool),
 }
 
-pub(super) const MATCH_WITHOUT_ENDINGS: &str =
-    "The captured text matches when line endings are ignored.";
-
-/// Compute both alignments on the reader thread and retain the alternative
-/// only when it changes which lines the user can inspect.
-pub(super) struct Differences {
-    exact: FileChanges,
+// Determine all useful alignments on the reader thread. A changed timestamp
+// plus a changed separator may match only when both options are on.
+#[derive(PartialEq, Eq)]
+struct Alignments {
+    with_endings: FileChanges,
     without_endings: Option<FileChanges>,
+}
+
+impl Alignments {
+    fn new(before: &str, after: &str, ignore_timestamps: bool) -> Self {
+        let compare = |ignore_line_endings| {
+            FileChanges::with_options(
+                before,
+                after,
+                TextComparison {
+                    ignore_line_endings,
+                    ignore_timestamps,
+                },
+            )
+        };
+        let with_endings = if ignore_timestamps {
+            compare(false)
+        } else {
+            FileChanges::compare(before, after)
+        };
+        let without_endings = (!with_endings.is_empty())
+            .then(|| compare(true))
+            .filter(|changes| *changes != with_endings);
+        Self {
+            with_endings,
+            without_endings,
+        }
+    }
+}
+
+pub(super) struct Differences {
+    original: Alignments,
+    without_timestamps: Option<Alignments>,
 }
 
 impl Differences {
     pub(super) fn new(before: &str, after: &str) -> Self {
-        let exact = FileChanges::compare(before, after);
-        let without_endings = (!exact.is_empty())
-            .then(|| FileChanges::ignoring_line_endings(before, after))
-            .filter(|changes| *changes != exact);
+        let original = Alignments::new(before, after, false);
+        let without_timestamps = (!original.with_endings.is_empty()
+            && comparison_lines(before)
+                .chain(comparison_lines(after))
+                .any(crate::app::text_diff::has_timestamp))
+        .then(|| Alignments::new(before, after, true))
+        .filter(|changes| *changes != original);
         Self {
-            exact,
-            without_endings,
+            original,
+            without_timestamps,
         }
     }
 
+    fn can_ignore_endings(&self) -> bool {
+        self.original.without_endings.is_some()
+            || self
+                .without_timestamps
+                .as_ref()
+                .is_some_and(|a| a.without_endings.is_some())
+    }
+
     pub(super) fn selected(&self, state: &State) -> &FileChanges {
-        self.without_endings
+        let alignment = self
+            .without_timestamps
             .as_ref()
-            .filter(|_| state.ignore_endings)
-            .unwrap_or(&self.exact)
+            .filter(|_| state.options.ignore_timestamps)
+            .unwrap_or(&self.original);
+        alignment
+            .without_endings
+            .as_ref()
+            .filter(|_| state.options.ignore_line_endings)
+            .unwrap_or(&alignment.with_endings)
     }
 
     pub(super) fn toggle(
         &self,
         state: &State,
         enabled: bool,
-        inspect: impl Fn(Action) -> Message + 'static,
+        inspect: impl Fn(Action) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
-        if self.without_endings.is_none() {
-            return View::empty();
-        }
         let id = state.id;
-        CheckBox::new()
-            .automation_name("Ignore line endings")
-            .is_enabled(enabled)
-            .is_checked(state.ignore_endings)
-            .on_is_checked_changed(
-                context.callback(move |checked| inspect(Action::IgnoreEndings(id, checked))),
+        let option = |name: &'static str, checked: bool, choice: fn(u64, bool) -> Action| {
+            let send = inspect.clone();
+            CheckBox::new()
+                .automation_name(name)
+                .is_enabled(enabled)
+                .is_checked(checked)
+                .on_is_checked_changed(context.callback(move |value| send(choice(id, value))))
+                .content(name)
+        };
+        let endings = self.can_ignore_endings().then(|| {
+            option(
+                "Ignore line endings",
+                state.options.ignore_line_endings,
+                Action::IgnoreEndings,
             )
-            .content("Ignore line endings")
+        });
+        let timestamps = self.without_timestamps.as_ref().map(|_| {
+            option(
+                "Ignore timestamps",
+                state.options.ignore_timestamps,
+                Action::IgnoreTimestamps,
+            )
+        });
+        match (endings, timestamps) {
+            (Some(a), Some(b)) => StackPanel::new().children((a, b)),
+            (Some(toggle), None) | (None, Some(toggle)) => toggle,
+            (None, None) => View::empty(),
+        }
     }
 }
 
@@ -69,7 +135,7 @@ struct Filter {
 
 pub(super) struct State {
     pub(super) position: ChangePosition,
-    pub(super) ignore_endings: bool,
+    pub(super) options: TextComparison,
     id: u64,
     revision: u64,
     filter: Option<Filter>,
@@ -79,7 +145,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             position: ChangePosition::FIRST,
-            ignore_endings: false,
+            options: TextComparison::default(),
             id: next_comparison_id(),
             revision: 0,
             filter: None,
@@ -114,10 +180,18 @@ impl State {
         match action {
             Action::IgnoreEndings(id, ignore)
                 if id == self.id
-                    && choices.without_endings.is_some()
-                    && self.ignore_endings != ignore =>
+                    && choices.can_ignore_endings()
+                    && self.options.ignore_line_endings != ignore =>
             {
-                self.ignore_endings = ignore;
+                self.options.ignore_line_endings = ignore;
+                self.refreshed(choices, before, after);
+            }
+            Action::IgnoreTimestamps(id, ignore)
+                if id == self.id
+                    && choices.without_timestamps.is_some()
+                    && self.options.ignore_timestamps != ignore =>
+            {
+                self.options.ignore_timestamps = ignore;
                 self.refreshed(choices, before, after);
             }
             Action::Step(id, forward) if id == self.id => {
@@ -153,13 +227,14 @@ impl State {
     }
 
     pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
-        self.ignore_endings &= choices.without_endings.is_some();
+        self.options.ignore_line_endings &= choices.can_ignore_endings();
+        self.options.ignore_timestamps &= choices.without_timestamps.is_some();
         let old = self.filter.take();
         self.id = next_comparison_id();
         self.revision = self.revision.wrapping_add(1);
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
-            && !choices.exact.is_empty()
+            && !choices.original.with_endings.is_empty()
         {
             self.update(Action::Filter(old.query), choices, before, after);
         }
@@ -399,11 +474,89 @@ mod tests {
         assert!(state.update(Action::IgnoreEndings(state.id, false), &diff, before, after));
         assert_eq!(state.query(), "last");
         assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
-        assert!(
-            Differences::new("first\n", "second\n")
-                .without_endings
-                .is_none()
+        assert!(!Differences::new("first\n", "second\n").can_ignore_endings());
+    }
+
+    #[test]
+    fn timestamp_and_line_ending_options_can_be_needed_together() {
+        let (before, after) = (
+            "[2026-11-01T01:30:00-07:00] ready\r\n",
+            "2026-11-01 01:30:00-0800 ready\n",
         );
+        let diff = Differences::new(before, after);
+        assert!(diff.can_ignore_endings() && diff.without_timestamps.is_some());
+        for timestamps_first in [true, false] {
+            let mut state = State::default();
+            let old = state.id;
+            let toggle = |id, timestamps, on| {
+                if timestamps {
+                    Action::IgnoreTimestamps(id, on)
+                } else {
+                    Action::IgnoreEndings(id, on)
+                }
+            };
+            assert!(state.update(Action::Filter("ready".into()), &diff, before, after));
+            assert!(state.update(toggle(old, timestamps_first, true), &diff, before, after));
+            assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+            assert!(!state.update(toggle(old, !timestamps_first, true), &diff, before, after));
+            assert!(state.update(
+                toggle(state.id, !timestamps_first, true),
+                &diff,
+                before,
+                after
+            ));
+            assert!(diff.selected(&state).is_empty() && state.keyboard_field(&diff).is_none());
+            assert!(state.update(
+                Action::IgnoreTimestamps(state.id, false),
+                &diff,
+                before,
+                after
+            ));
+            assert_eq!(state.query(), "ready");
+            assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn timestamps_align_only_recognized_prefixes_and_keep_original_changed_lines() {
+        let before = "2026-12-05T01:02:03Z ready\n2026-12-05T01:02:04Z old\n";
+        let after = "ready\n2026-12-05T01:02:05Z new\n";
+        let diff = Differences::new(before, after);
+        assert!(!diff.can_ignore_endings());
+        let mut state = State::default();
+        assert!(state.update(
+            Action::IgnoreTimestamps(state.id, true),
+            &diff,
+            before,
+            after
+        ));
+        let changes = diff.selected(&state);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            changes.matching(before, after, "01:02:04").unwrap().len(),
+            1
+        );
+        let lines = changes.lines(before, after, ChangePosition::FIRST);
+        assert_eq!(lines[0].line, 2);
+        assert_eq!(lines[0].text, "2026-12-05T01:02:04Z old [LF]");
+        assert_eq!(lines[1].text, "2026-12-05T01:02:05Z new [LF]");
+        for prefix in [
+            "2026-12-05T01:02:03",
+            "2026-02-30T01:02:03Z",
+            "at 2026-12-05T01:02:03Z",
+            "2026-12-05T01:02:03Z ",
+        ] {
+            let changed = format!("{prefix} ready");
+            let next = Differences::new(&changed, "ready");
+            state.refreshed(&next, &changed, "ready");
+            assert!(!state.options.ignore_timestamps && next.without_timestamps.is_none());
+            assert!(!state.update(
+                Action::IgnoreTimestamps(state.id, true),
+                &next,
+                &changed,
+                "ready"
+            ));
+        }
     }
 
     #[test]

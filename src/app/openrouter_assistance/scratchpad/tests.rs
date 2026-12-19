@@ -343,6 +343,53 @@ fn removing_earlier_readings_preserves_the_editor_and_masked_attachment() {
 }
 
 #[test]
+fn changing_timestamp_mode_retires_old_approvals_and_stages_exactly_the_displayed_diff() {
+    let mut page = page();
+    capture(
+        &mut page,
+        SOURCE,
+        "[2026-11-01T01:42:00-07:00] ready\n[2026-11-01T01:43:00-07:00] load 3\n",
+    );
+    capture(
+        &mut page,
+        SOURCE,
+        "2026-11-01T10:42:00Z ready\n2026-11-01T10:43:00Z load 7\n",
+    );
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let exact = page.scratchpad.revision.clone();
+    let preview = |page: &PageState| {
+        page.scratchpad
+            .comparison
+            .as_ref()
+            .unwrap()
+            .export_text()
+            .unwrap()
+            .to_string()
+    };
+    let original = preview(&page);
+    assert!(original.contains("ready"));
+    page.edit_scratchpad(Edit::IgnoreTimestamps(exact.clone(), true));
+    page.edit_scratchpad(Edit::AttachChanges(exact));
+    assert!(page.attachment.is_none());
+    let messages = preview(&page);
+    assert!(messages.contains("Leading timestamps ignored for comparison."));
+    assert!(!messages.contains("ready"));
+    assert!(messages.contains("[2026-11-01T01:43:00-07:00] load 3"));
+    assert!(messages.contains("2026-11-01T10:43:00Z load 7"));
+    page.edit_scratchpad(Edit::IgnoreTimestamps(
+        page.scratchpad.revision.clone(),
+        false,
+    ));
+    assert_eq!(preview(&page), original);
+    page.edit_scratchpad(Edit::IgnoreTimestamps(
+        page.scratchpad.revision.clone(),
+        true,
+    ));
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    assert_eq!(page.draft_text(), messages.replace('\n', "\r"));
+}
+
+#[test]
 fn cleanup_retires_comparisons_and_refreshes_search_positions() {
     let mut page = page();
     let first = capture(&mut page, SOURCE, "hit A");
@@ -719,6 +766,44 @@ fn all_matching_lines_stay_scoped_to_the_current_edited_result_and_reject_stale_
         &second
     ));
     assert!(p.scratchpad.results.entries[1].can_append());
+}
+
+#[test]
+fn saving_search_uses_current_checked_matches_without_staging_or_revealing_other_lines() {
+    let mut p = page();
+    let excluded = capture(&mut p, SOURCE, "hit unchecked");
+    let included = capture(&mut p, SOURCE, "private\nhit checked\nother");
+    p.edit_scratchpad(Edit::Select(excluded, false));
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    let target = |p: &PageState| {
+        finder::SaveTarget::new(p.scratchpad.finder.as_ref().unwrap(), p.input_limit.bytes())
+    };
+    let version = p.scratchpad.revision.clone();
+    assert!(target(&p).snapshot(&p, &version).is_none());
+    p.edit_scratchpad(Edit::Query(ticket.clone(), "hit".into()));
+    let old = target(&p);
+    let mode = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(mode, Some(search::Excerpt::ALL.len())));
+    assert!(old.snapshot(&p, &version).is_none());
+    let current = target(&p);
+    let Some(save::Snapshot::Excerpt(text)) = current.snapshot(&p, &version) else {
+        panic!("expected checked matches")
+    };
+    assert!(text.starts_with("Scratchpad result 2 · Matching lines\n"));
+    assert!(text.ends_with(": hit checked"));
+    assert!(!text.contains("private") && !text.contains("unchecked"));
+    assert!(p.attachment.is_none());
+    p.attachment = Some(Attachment::Scratchpad {
+        scratchpad: "earlier edit".into(),
+    });
+    assert!(current.snapshot(&p, &version).is_none());
+    p.attachment = None;
+    p.edit_scratchpad(Edit::Select(included, false));
+    assert!(current.snapshot(&p, &version).is_none());
+    assert!(target(&p).snapshot(&p, &p.scratchpad.revision).is_none());
+    p.edit_scratchpad(Edit::CloseFind(ticket));
+    assert!(current.snapshot(&p, &p.scratchpad.revision).is_none());
 }
 
 #[test]
@@ -1246,6 +1331,8 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
     let mut state = State {
         draft: Some(Draft {
             saved: None,
+            sets: Default::default(),
+            values: None,
             choices: None,
             ticket: ticket.clone(),
             target: Destination {
@@ -1300,6 +1387,8 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
     let first = Arc::<str>::from("vmstat 1 3");
     page.scratchpad.draft = Some(Draft {
         saved: None,
+        sets: Default::default(),
+        values: None,
         choices: None,
         ticket: start.clone(),
         target: Destination {
@@ -1932,6 +2021,8 @@ fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
         },
         ticket: ticket.clone(),
         saved: None,
+        sets: Default::default(),
+        values: None,
         choices: Some(offered),
         commands: Vec::new(),
         previous: Default::default(),
@@ -2018,6 +2109,8 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
         ticket: ticket.clone(),
         choices: Some(offered),
         saved: None,
+        sets: Default::default(),
+        values: None,
         commands: Vec::new(),
         previous: Default::default(),
     });
@@ -2052,6 +2145,71 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
     assert_eq!(
         page.scratchpad.reviewed(&draft.ticket, &choices[..2]),
         Some(SOURCE)
+    );
+}
+
+#[test]
+fn shared_check_values_require_a_new_review_and_preserve_undo_for_each_line() {
+    use command_template::Action;
+    let mut page = page();
+    let commands: Vec<Arc<str>> = vec![
+        "status {{unit}}".into(),
+        "logs {{unit}}".into(),
+        "uptime".into(),
+    ];
+    let before = Arc::new(());
+    page.scratchpad.draft = Some(Draft {
+        saved: None,
+        sets: Default::default(),
+        values: None,
+        choices: None,
+        ticket: before.clone(),
+        target: Destination {
+            source: SOURCE,
+            tab: 1,
+            group: 2,
+            label: "sample".into(),
+            fingerprint: "fp".into(),
+        },
+        commands: commands.clone(),
+        previous: Default::default(),
+    });
+    let draft = |p: &PageState| p.scratchpad.draft.as_ref().unwrap().ticket.clone();
+    page.edit_check_review(Edit::FillChecks(before.clone(), vec![commands[0].clone()]));
+    assert!(Arc::ptr_eq(&before, &draft(&page)));
+    page.edit_check_review(Edit::FillChecks(before.clone(), commands.clone()));
+    let filling = draft(&page);
+    assert!(page.scratchpad.reviewed(&before, &commands).is_none());
+    assert!(page.scratchpad.reviewed(&filling, &commands).is_none());
+    page.edit_check_review(Edit::Command(before.clone(), 1, "stale".into()));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::FillText(0, "api".into()),
+    ));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::ApplyFill("stale".into()),
+    ));
+    assert!(Arc::ptr_eq(&filling, &draft(&page)));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::ApplyFill("status api\nlogs api\nuptime".into()),
+    ));
+    let updated = page.scratchpad.draft.as_ref().unwrap();
+    assert_eq!(updated.previous[0], Some(commands[0].clone()));
+    assert_eq!(updated.previous[1], Some(commands[1].clone()));
+    assert!(updated.previous[2].is_none());
+    assert!(Arc::ptr_eq(&commands[2], &updated.commands[2]));
+    assert_eq!(updated.commands[1].as_ref(), "logs api");
+    let now = updated.ticket.clone();
+    let lines = updated.commands.clone();
+    assert!(page.scratchpad.reviewed(&filling, &lines).is_none());
+    assert!(page.scratchpad.reviewed(&now, &commands).is_none());
+    assert_eq!(page.scratchpad.reviewed(&now, &lines), Some(SOURCE));
+    page.edit_check_review(Edit::Alternative(now, 0, lines[0].clone()));
+    assert_eq!(
+        page.scratchpad.draft.as_ref().unwrap().commands[0],
+        commands[0]
     );
 }
 

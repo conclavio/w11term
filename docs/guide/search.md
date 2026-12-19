@@ -62,6 +62,8 @@ Press **F4** or select **Show surrounding lines** to preview the highlighted mat
 
 Choose **Copy surrounding lines** inside the preview to copy the match line and its neighbors as plain text. The copy includes complete lines even if the preview shortens them, preserves blank lines and omits line numbers. **Ctrl+Shift+C** still copies just the match.
 
+To check what changed around a message, open **Compare surrounding lines → Use as pane text reference**. Pick another result, adjust the line count if needed, then choose **Compare surrounding lines → Compare with pane text reference**. Each side uses the complete lines from its own preview, without the number column. The [comparison](capture.md#compare-pane-snapshots) opens in this window and leaves the clipboard untouched. Close it to return to the selected hit.
+
 When a pane has several matches, press **Ctrl+Enter** or choose **List matches in this pane** to see a page of excerpts from it. Use **Up**, **Down**, **Page Up** and **Page Down** to browse. **Enter** opens the selected occurrence. **Escape** or the back arrow restores the original list of panes and the preview you left there. Editing the search or pressing **F5** returns to results for the selected scope. If the pane changes and the original match is no longer there, refresh the search.
 
 Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text. You get the original spelling from the displayed result, including for case-insensitive and regex searches. The search stays open. If the match itself exceeds the 16 KiB preview limit, copying is disabled. **Ctrl+C** still copies selected text in the search field.
@@ -112,7 +114,15 @@ In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C
 
 Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
 
+To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.
+
 Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
+
+In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
+
+Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow-up-checks) for secrets and add a question. The model gets a reminder that intervening output can be missing. Nothing goes to the clipboard or the model when the draft opens. Use the source pane link to return to Find. If the full capture exceeds 1 MiB or a regex skipped lines, narrow the search or choose a single line.
+
+To add more evidence to an existing conversation, return to its source pane, search again and choose **Attach to follow-up → Current line** or **All matching lines** from the same arrow. This submenu appears after a reply when the pane and connection still match and the draft has no pending attachment. Edit or redact the lines and review your follow-up again. Your question stays in place.
 
 ## Bookmark scrollback
 

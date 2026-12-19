@@ -7,6 +7,18 @@ pub(super) struct Observation {
 }
 
 pub(super) fn summarize(command: &str, check: &super::ReviewedCheck) -> Option<Observation> {
+    if let Some(health) = triage_intervals::summarize_process_check(command, check)
+        .or_else(|| triage_intervals::summarize_service_check(command, check))
+        .or_else(|| triage_intervals::summarize_container_check(command, check))
+        .or_else(|| triage_intervals::summarize_interface_check(command, check))
+        .or_else(|| triage_intervals::summarize_block_check(command, check))
+        .or_else(|| triage_intervals::summarize_pressure_interval(command, check))
+    {
+        return Some(Observation {
+            text: format!("Local summary · {}", health.summary),
+            label: Some(health.label),
+        });
+    }
     if let Some(pressure) = triage_intervals::summarize_pressure(command, check) {
         return Some(Observation {
             text: format!("Local snapshot · {}", pressure.summary),

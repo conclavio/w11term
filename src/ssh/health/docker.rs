@@ -100,6 +100,22 @@ impl ContainerId {
         &self.0
     }
 
+    /// Each command verifies the ID in its own response. Docker may resolve
+    /// a missing ID as a name, even when given all 64 characters.
+    pub fn scratchpad_checks(&self) -> [String; 2] {
+        [
+            include_str!("docker/scratchpad_state.sh"),
+            include_str!("docker/scratchpad_usage.sh"),
+        ]
+        .map(|script| {
+            format!(
+                "/bin/sh -c {} w11term-docker-check {}",
+                triage::quote(script.trim_end()),
+                self.full()
+            )
+        })
+    }
+
     pub fn shell_command(&self) -> String {
         let script = include_str!("docker/container_shell.sh");
         format!(
@@ -418,6 +434,31 @@ mod tests {
         assert!(inventory_hint(None, denied).is_none());
         assert!(inventory_hint(Some(0), down).is_none());
         assert!(parse(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn scratchpad_checks_project_only_the_selected_containers_state_and_usage() {
+        let id = ContainerId::parse("ab".repeat(32)).unwrap();
+        let [state, usage] = id.scratchpad_checks();
+        for command in [&state, &usage] {
+            crate::ssh::ReviewedCheck::validate(command).unwrap();
+            assert!(command.ends_with(&format!(" w11term-docker-check {}", id.full())));
+            assert!(command.contains("exit 82"));
+            for forbidden in [
+                ".Config",
+                ".Args",
+                ".Name",
+                ".Error",
+                ".Log",
+                "json .",
+                "docker exec",
+            ] {
+                assert!(!command.contains(forbidden));
+            }
+        }
+        assert!(state.contains("{{.Id}} State: {{.State.Status}}"));
+        assert!(usage.contains("stats --no-stream --no-trunc"));
+        assert!(usage.contains("{{.ID}} CPU: {{.CPUPerc}}"));
     }
 
     #[test]

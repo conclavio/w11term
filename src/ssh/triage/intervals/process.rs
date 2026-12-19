@@ -1,6 +1,6 @@
 //! Paired /proc/PID/stat CPU counters. The collector matches PID, start ticks
 //! and command across snapshots, then emits only processes with CPU activity.
-use super::counter;
+use super::{centiseconds, counter};
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 pub struct Interval<'a> {
@@ -18,16 +18,6 @@ pub struct Reading<'a> {
     pub cpu: f64,
     /// One-based line in the original stdout, including the header.
     pub line: usize,
-}
-
-fn centiseconds(value: &str) -> Option<u64> {
-    let (seconds, fraction) = value.split_once('.')?;
-    if fraction.len() != 2 {
-        return None;
-    }
-    counter(seconds)?
-        .checked_mul(100)?
-        .checked_add(counter(fraction)?)
 }
 
 /// Parse one complete proc-cpu-v1 sample, busiest processes first.

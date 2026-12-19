@@ -9,6 +9,48 @@
 
 ## Run a check in the SSH scratchpad
 
+To start without capturing any terminal text, open the command palette in a writable direct SSH pane and choose **Open SSH scratchpad…**. Enter a new check or choose **Check sets…** and review a saved set. The action returns to an existing scratchpad on the same pane and connection, including unfinished edits. If you switch to another analysis after collecting results, **Recent analyses** keeps the scratchpad as an in-memory draft. Nothing runs until you choose **Run on SSH** or confirm the group.
+
+Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
+
+From **SSH Health**, expand **CPU** or **Memory** and choose the review icon beside the chart caption. **Run 2 together** collects fresh readings over the current SSH connection. The CPU pair checks load averages and per-core activity. The memory pair checks available RAM and swap, then measures paging, swapping and major faults. The counter checks wait two seconds between samples. **Summaries only** lets you review the measurements without including the commands or raw rows. **Back** restores the charts.
+
+From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
+
+Choose **Summaries only** to include the service state, result, automatic restart count and any recorded main exit or signal. The journal summary shows how many entries came back, the time between the first and last, and the busiest one-second window. It also counts matching systemd failure and restart scheduling messages for this unit when present. These counts describe the excerpt. They can differ from the current restart counter.
+
+The unit name stays on the local result row. The summary copy leaves out commands, hostnames, PIDs, timestamps and journal text. A changed command, unknown state, incomplete result or backwards journal clock can prevent a summary. Deselect that result or review an excerpt instead.
+
+From **SSH Health → Containers**, inspect a Docker container and choose **Review container checks in SSH scratchpad**. Review its state, health, restart count, out-of-memory flag and exit code alongside a single CPU, memory, I/O and task sample. These are independent readings. A stopped container can report zero counters. The resource check does not start a monitor.
+
+Both checks use the full container ID and withhold output if Docker returns a different ID. If the container was replaced, refresh the list and inspect the replacement. The checks leave out logs, arguments, environment variables and mount paths. The full command text includes the ID.
+
+Choose **Summaries only** to leave the container ID, commands and raw lines out of the attachment. The state summary includes an exit code for an exited, dead or restarting container. The usage summary shows CPU, memory, tasks and cumulative network and block I/O totals. CPU can exceed 100% across cores. An all-zero reading with no memory limit appears as unavailable. If a check is incomplete or the command changes, review its raw output instead.
+
+From **SSH Health → Disk I/O**, expand **Show history** beside a device and choose **Review disk checks in SSH scratchpad**. Review the two commands before running them. One reads size in 512-byte sectors, read-only state and queue settings. The other samples reads, writes, sector counts, elapsed I/O time and requests in flight twice, one second apart. A partition has its own counters and shares the parent disk’s queue settings.
+
+The original checks verify the device name, major and minor numbers and disk sequence before and after reading. The shortcut requires a Linux disk sequence number. If the device changed, refresh Health before reviewing it again. In a template, **Use inspected block device** fills `{{device}}` with the quoted kernel name, such as `'nvme0n1'`. Custom commands need their own identity checks.
+
+Choose **Summaries only** to share capacity, queue settings, read and write rates, busy time, requests still in flight, average waits and queue depth. Rates use the measured interval. A dash for wait means no requests completed in that direction or timing was unavailable. The device name, number, sequence, timestamps, commands and cumulative counters stay local. Incomplete readings, counter resets and modified checks keep the raw result available for review.
+
+From **SSH Health → Network**, choose **Show history** for a named interface and then **Review interface checks in SSH scratchpad**. The first check reads the link state, carrier, MTU, speed, duplex and transmit queue length from Linux sysfs. Virtual devices can report unavailable settings. The second reads cumulative RX and TX counters twice with a one-second wait. Compare the two readings for changes during that interval.
+
+Each unedited command checks the Linux interface index against the Health sample before and after reading. If the name now points to a different device, reopen its history and review fresh checks. For your own templates, **Use inspected interface** fills `{{interface}}` with the quoted name alone. It does not add an index check to custom commands.
+
+Choose **Summaries only** to share the link settings and traffic during the measured interval. RX and TX show average bytes per second. Packets, errors and drops show increases during that interval. The interface name, Linux index, uptime, cumulative counters and commands stay local. Edited checks, partial readings and counter resets leave the raw results available for review.
+
+To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
+
+Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.
+
+For the original, unedited checks, **Summaries only** includes RSS, peak RSS, thread count and swap usage when available, plus the changes in storage and system call counters. These are differences between the two samples. The requested one-second pause does not measure the exact elapsed time. Cancelled writeback is shown separately when it increases.
+
+The PID stays in the local result label. The summary copy omits the PID, start time, commands and original lines. A changed command, failed or incomplete check, or decreasing counter leaves the raw result available for review without an automatic summary. Editing a result removes its automatic summary.
+
+Use the toolbar **Back** arrow or select the original SSH pane to return to the same process, service or container details. Reopen the scratchpad from its tab or the palette to continue reviewing results. The inspection stays with the original pane and connection.
+
+An unfinished command review stays in the scratchpad. Finish or cancel it before starting another pair. The scratchpad needs two free result slots.
+
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
 
 For the first question, **Include scratchpad results** adds an editable copy beside the original evidence. Use **Edit terminal text** or **Edit triage report** to trim the original and **Edit excerpt** to return to the copy. **Remove scratchpad results** leaves the question and original evidence intact. The final request includes both inputs when the copy is attached.
@@ -31,6 +73,10 @@ From a live SSH pane or its Linux performance report, open an analysis and ask f
 
 Scratchpad results stay in memory with the analysis. Editing or clearing the scratchpad leaves an already attached copy unchanged. Review the attachment and your question before sending. Only the submitted copy becomes part of the completed conversation and can appear in saved analyses or Open WebUI exports.
 
+To keep a local text file, check the readings you need and choose **Save selected scratchpad results…**. This saves the full edited text in list order, even if it exceeds the model input limit. It omits unchecked readings, local names and the original versions of edited text. Any commands or sensitive values still in the editors will be in the file.
+
+During a comparison the same button becomes **Save scratchpad differences…**. Apply or clear a pending filter first. The file contains exactly the displayed comparison, with the current pair selection, direction and line numbers. Both saves suggest timestamped names. They leave your selection and any staged attachment unchanged.
+
 While a check runs, switch to another tab in the same window and open **Diagnostics overview → Activity → SSH scratchpad** to return to the analysis. The row identifies the original SSH pane and shows elapsed time or progress for a group. After collection, it shows the result count and exit status while the scratchpad notice is available. Commands, captured output and remote error messages stay out of the overview. Returning to the analysis leaves the results local.
 
 With multiple results, use **Select scratchpad results** beside the count. **Select failed results** checks only commands with a recorded nonzero exit. **Select finished results** checks all completed readings, including those without an exit status. Both skip empty and partial results. Check a partial result individually if you want it. **Clear selection** unchecks every row while keeping the readings. Changing the selection leaves an existing draft attachment intact.
@@ -43,11 +89,37 @@ Choose **View and edit** to give a reading a local name such as **Before restart
 
 ## Collect overlapping samples
 
+### Reuse a set of checks
+
+Open **New SSH scratchpad check** or start a review from a suggestion. Add up to three distinct commands in the order you want to see them. Choose **Check sets… → Save current checks…**, review the commands and give the set a name. Remove secrets first. The local file `saved-check-sets.json` stores up to 64 named sets in plain text. It contains the name and commands only. Save templates before filling them to reuse their placeholders later.
+
+In a writable direct SSH pane, press **Ctrl+Shift+K** and search for a set by name. Type **Review SSH check set** to see all sets. For example, `^service\ pair$` matches **Service pair**. The palette shows names and counts and keeps command bodies out of search. **Enter** opens the checks in saved order. Fill shared values or edit individual commands, verify the host and choose **Run on SSH** or **Run 2 together** or **Run 3 together** when ready. Finish any current review and make room for all results first.
+
+On any SSH review, open **Check sets…** and search by name or command. Select a set to preview every check. **Load for review** replaces your unsent checks with that set, keeping the current SSH destination. To undo a load before editing the checks, choose **Check sets… → Restore previous checks**. If the set changed in another window, review its latest version before loading. A set needs enough free scratchpad slots for every result.
+
+Choose the pencil in a set preview to edit its name and checks. Move a check up, remove it, or add a new one. **Save changes to set** updates the local copy and leaves the open SSH review unchanged. **Discard edits** returns to the library without writing. If another window has updated the same set, reopen the library to review that version.
+
+**Remove set…** asks for confirmation and leaves the open review intact. Saving, loading and removing sets never starts a check or sends anything to a model.
+
+### Fill and review checks
+
+Use **Fill…** to set a common value across one to three single-line checks. For example, load `systemctl status {{unit}}` and `journalctl -u {{unit}}` and enter the service name once. Each line must fit within 4,096 UTF-8 bytes. Values go in verbatim, so check shell quoting in the preview. **Apply to checks** returns to the editable drafts. Use **Undo replacement** on a changed line to recover its template. Only the separate Run button starts collection.
+
+When you come from a process or service in **SSH Health**, use **Fill… → Use inspected PID** or **Use inspected unit**. This works with saved sets too. Put `{{pid}}` in a check such as `ps -p {{pid}}`, or use `systemctl status -- {{unit}}`. Leave the placeholder unquoted. The service value includes shell quotes around the canonical unit name. A service’s **Inspect main process** page offers its numeric PID.
+
+For a Docker container, use **Fill… → Use inspected container ID** with a template such as `docker container port {{container}}`. The preview uses the full 64-character ID, even when two rows have identical short IDs. Check the target again before running a custom command.
+
+You can replace one built-in check with a single-line template and keep the other script. **Fill…** labels each check in run order. Multiline scripts stay unchanged, including Docker format expressions such as `{{.ID}}`. Review each check before running the group.
+
+The button fills only the matching placeholder while it still has its initial value. Check the preview and choose **Apply to checks**. The saved template stays unchanged. A custom command using just a PID can still reach a replacement process if the original exits. Only the built-in process checks verify the start time.
+
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
 
 Choose **Collect SSH Health** beside **Collect shell output** to take one fresh reading on the source SSH connection. The scratchpad shows logical CPU count, load averages, available RAM, swap and Linux pressure stall averages. A single reading cannot measure CPU utilization. Missing pressure data is marked unavailable. The reading excludes process details, host identifiers and mount paths.
 
 Collect again within 30 seconds to see activity since the previous reading. **Local interval** can show total CPU utilization, the busiest logical CPU, swap rates, major page faults and the increase in OOM kills. The elapsed time comes from the remote host. The readings must be from the same connection and Linux boot. Missing or reset counters are omitted.
+
+The interval also shows how many milliseconds tasks spent waiting on CPU, memory and I/O. Compare these durations with the snapshot’s rolling pressure averages to spot short stalls. **Full** counts periods when every active task stalled and is already part of **some**. The summary omits missing counters and shows a measured zero as **0.000 ms**. Raw totals stay out of the scratchpad and its attachments.
 
 The same pair of readings can show the block device with the highest busy percentage and the interface with the most combined receive and transmit traffic. Each shows its own measurement duration and byte rates. Device wait times and average queue depth appear when available. Interface errors and drops are increases over the interval. A high busy percentage alone does not establish storage saturation.
 
@@ -61,9 +133,19 @@ Use **View result** to edit it locally. To check for changes, collect again, sel
 
 Use **Collect shell output** beside **New SSH scratchpad check** to gather commands you already ran in the source SSH shell. The picker shows the last 64 completed commands recorded through OSC 133, newest first. Select the readings you want and choose **Add to scratchpad**. They appear in shell order with numbered output and exit status. You can edit them, search them and compare any two. Adding them runs nothing and sends nothing.
 
+If you already found a command in **Command history**, choose **Collect output in SSH scratchpad**. The picker puts that capture first and checks it for you. Select any other readings you need, then choose **Add to scratchpad**. Even if you picked a failed command after its successful retry, the results follow the order they ran. The original SSH pane and connection must still be available.
+
+After collection the same button becomes **View collected output in SSH scratchpad**. It takes you to your existing result, including any edits, local name and selection state. This works even when all 12 result slots are in use. To collect a fresh copy of the original, first remove the local result while the command is still in history.
+
+In **View and edit**, choose **View original output** to read the retained shell output above your local edit. The page controls work independently of Command history. **Back** hides the original first. Saving or attaching the result still uses your edit. The preview omits the recorded command line, but the output itself may contain sensitive text. It becomes unavailable when the original command leaves history or the connection changes.
+
+To bring over a pair from **Command output differences**, choose **Compare in SSH scratchpad**. Both captures must come from the same writable SSH pane and connection. **Add and compare** collects only missing readings and compares the edited copies in reference order. The list keeps its original order and checkboxes. If both copies already exist, the comparison opens immediately. Change the picker selection to collect a different set without opening a comparison. No commands run and nothing is sent.
+
 Search by command or exit status, including abbreviations. **Failed only** shows known nonzero exits. The header counts selected commands hidden by the current filters. **Add to scratchpad** includes those selections too, so you can choose a successful retry and then find its failed predecessor.
 
 **Include command lines** is off each time the picker opens. Turn it on to include recorded arguments when available. The working directory metadata stays out of the copy. Check the output itself for sensitive values. A command already in the scratchpad cannot be imported twice. Removing its result makes the command available again while it remains in history. Imported text never becomes a runnable check.
+
+From the command palette or **Find saved command…** in a direct SSH pane, highlight a saved command and press **F3** to start a scratchpad review. The play icon beside a filled template opens the same review with your values. Finish or cancel an existing check draft first. The review needs one free result slot.
 
 Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
 
@@ -82,6 +164,10 @@ If the same report has other missing utilities, **Add check ▾** offers their s
 The alternatives collect different measurements. For example, `/proc/stat` supplies two readings of cumulative counters in place of `mpstat`. The `ps` snapshot shows CPU averaged over process lifetimes in place of `pidstat` or `top`. **Undo replacement** restores the original command until you edit the replacement. Review the command and destination before choosing **Run on SSH**. Opening the draft, undoing or canceling sends nothing.
 
 **Local snapshot** appears above recognized readings. Run `cat /proc/meminfo` to see available memory, total memory and swap usage when reported. The summary requires `MemAvailable`. Run `cat /proc/loadavg` for the 1-, 5- and 15-minute load averages. This file cannot tell you uptime or the number of logged-in users.
+
+From **SSH Health → Pressure stalls**, choose **Review pressure checks in SSH scratchpad**. The two commands read fresh kernel averages and measure stalls during a short interval. Choose **Run 2 together** to start them. The interval check reads the [Linux pressure counters](https://docs.kernel.org/accounting/psi.html) twice with a two-second wait. It shows the increase in milliseconds beside the actual elapsed time. **Full** is part of **some**. Adding the two would count time twice. The review includes each resource for which Health reported all required readings.
+
+**Summaries only** keeps the averages and measured stall times with line references. Commands, uptime and raw cumulative counters stay local. Missing rows, a counter reset or an edited interval command leave the raw result available for inspection.
 
 To check [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), review any of these commands separately or paste several into one **New SSH scratchpad check**. Use one command per line and list each file once.
 
@@ -130,6 +216,10 @@ After repeating a group, select both readings of each check and choose **Compare
 
 To isolate a counter or device, enter text in **Compare lines containing…** and choose **Apply comparison filter**. The comparison keeps whole lines containing that literal text on either side, ignoring case. Filtering runs before the limit on displayed changes, so a late difference can appear even if earlier messages filled the original preview. Row numbers still refer to each edited reading. Swapping sides preserves the filter and pair choices. **Clear comparison filter** restores the full comparison. Only the displayed comparison is attached. The filter field itself stays local.
 
+For timestamped logs, select **Ignore timestamps**. This skips a leading time with an explicit zone, such as `[2026-11-01T01:42:00-07:00]`, and one following space or tab. When both readings came from shell history, w11term also recognizes the time after the numbered row label. Row labels, embedded times and exit statuses still count. The filter searches the original edited lines first. Swapping sides and changing filters keep the setting.
+
+Changed lines retain their timestamps. The preview, saved differences and attachment identify when timestamps were ignored. If only the times changed, you can save the comparison locally and there are no differences to attach.
+
 Under **Select scratchpad results**, choose **Select latest per check** for a current snapshot. This checks the newest completed reading of each distinct command, including commands you ran only once. If the last attempt was partial, the previous completed reading stays eligible. Review the selected results before attaching them.
 
 To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.
@@ -153,6 +243,8 @@ After a reply, w11term unchecks the results you included. New checks stay select
 With two or more results, choose the magnifying glass in the **Scratchpad** heading to search all local readings, including unchecked ones. For just one reading, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. The arrows move between occurrences, skipping results without matches and wrapping at either end. The match number is within the current result.
 
 While either scratchpad search is open, **F3** and **Shift+F3** move between matches. **Ctrl+Shift+F** returns focus to that search box. These shortcuts follow your Find bindings. In the search box, **Enter** moves forward, **Shift+Enter** moves back and **Esc** closes the search. The result editor and question keep their normal typing behavior.
+
+To keep a local copy, choose **Save scratchpad excerpt…** in the scratchpad header. This writes just the numbered preview, including any context, omissions and coverage limits shown. It follows the current search mode, including **Matching lines in checked results**. With no preview the button is disabled. Saving leaves the draft, checkboxes and search unchanged. Close search to save full edited results or a comparison again.
 
 Use **Scratchpad excerpt** to choose what to include. The choice stays in effect until you close the search.
 

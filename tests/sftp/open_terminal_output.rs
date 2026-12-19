@@ -7,36 +7,53 @@ fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
 }
 
 #[test]
-#[ignore = "compares two edited Open Terminal results without rereading or sending them"]
+#[ignore = "compares any two of three edited Open Terminal results without rereading or sending them"]
 fn native_open_terminal_compares_only_kept_text_before_staging() {
     run_output_ui("open-terminal-compare-ui.ps1", |listener, root| {
-        let first = json!({"id":"a","command":"private-first","status":"completed","exit_code":0});
-        let second =
-            json!({"id":"b","command":"private-second","status":"completed","exit_code":0});
-        let output = |mut row: Value| {
-            row["output"] = json!([{"type":"stdout","data":"private-original"}]);
-            row["next_offset"] = json!(1);
-            row["truncated"] = json!(false);
-            row
-        };
-        serve_requests(
-            listener,
-            root,
-            [
-                ("list", "/lab/execute", json!([first, second])),
-                (
-                    "first",
-                    "/lab/execute/a/status?wait=0&tail=100",
-                    output(first),
-                ),
-                (
-                    "second",
-                    "/lab/execute/b/status?wait=0&tail=100",
-                    output(second),
-                ),
-            ],
-        )
+        serve_kept_outputs(listener, root, true)
     });
+}
+
+#[test]
+#[ignore = "stages a checked Open Terminal result without the other edited copy"]
+fn native_open_terminal_stages_only_checked_outputs() {
+    run_output_ui("open-terminal-compare-ui.ps1", |listener, root| {
+        fs::write(root.join("stage-selection"), []).unwrap();
+        serve_kept_outputs(listener, root, false)
+    });
+}
+
+fn serve_kept_outputs(listener: TcpListener, root: &Path, compare: bool) -> TcpListener {
+    let first = json!({"id":"a","command":"private-first","status":"completed","exit_code":0});
+    let second = json!({"id":"b","command":"private-second","status":"completed","exit_code":0});
+    let third = json!({"id":"c","command":"private-third","status":"completed","exit_code":0});
+    let output = |mut row: Value| {
+        row["output"] = json!([{"type":"stdout","data":"private-original"}]);
+        row["next_offset"] = json!(1);
+        row["truncated"] = json!(false);
+        row
+    };
+    let mut requests = vec![
+        ("list", "/lab/execute", json!([first, second, third])),
+        (
+            "first",
+            "/lab/execute/a/status?wait=0&tail=100",
+            output(first),
+        ),
+        (
+            "second",
+            "/lab/execute/b/status?wait=0&tail=100",
+            output(second),
+        ),
+    ];
+    if compare {
+        requests.push((
+            "third",
+            "/lab/execute/c/status?wait=0&tail=100",
+            output(third),
+        ));
+    }
+    serve_requests(listener, root, requests)
 }
 
 #[test]

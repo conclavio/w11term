@@ -64,6 +64,30 @@ impl ServiceMainProcess {
     }
 }
 
+/// Prepare editable diagnostics using only the numeric identity inspected in Health.
+/// Enter the proc directory once so subsequent relative reads cannot follow a
+/// replacement process if the original exits during the one-second interval.
+pub fn process_scratchpad_checks(pid: NonZeroU32, started: u64) -> [String; 2] {
+    let guard = format!(
+        r#"set -ef
+cd /proc/{pid}
+entry=$(cat stat)
+set -- ${{entry##*) }}
+[ "${{20}}" = "{started}" ] || {{ echo "PID {pid} changed since inspection" >&2; exit 82; }}"#
+    );
+    [
+        ("Memory and threads", r#"grep -E "^(State|Threads|VmRSS|VmHWM|RssAnon|RssFile|RssShmem|VmSwap|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):" status"#),
+        ("I/O counters", r#"echo "Before"
+cat io
+sleep 1
+echo "After one second"
+cat io"#),
+    ].map(|(title, body)| {
+        let script = format!("# PID {pid} - {title}\n{guard}\n{body}");
+        format!("/bin/sh -c {}", triage::quote(&script))
+    })
+}
+
 impl ProcessDetails {
     pub fn files_executable(&self) -> Option<&str> {
         let path = str::from_utf8(&self.executable).ok()?;
@@ -258,6 +282,25 @@ mod tests {
         }
         output.extend_from_slice(raw);
         output
+    }
+
+    #[test]
+    fn scratchpad_reads_stay_relative_to_one_verified_process() -> Result<()> {
+        let pid = NonZeroU32::new(42).unwrap();
+        let [status, io] = process_scratchpad_checks(pid, 9876);
+        for check in [&status, &io] {
+            crate::ssh::ReviewedCheck::validate(check)?;
+            assert!(check.starts_with("/bin/sh -c '# PID 42 - "));
+            assert!(check.contains("cd /proc/42\nentry=$(cat stat)\nset -- ${entry##*) }\n"));
+            assert!(check.contains("[ \"${20}\" = \"9876\" ] ||"));
+            assert!(check.contains("exit 82; }\n"));
+            assert_eq!(check.matches("/proc/").count(), 1);
+            assert!(!check.contains("cmdline") && !check.contains("environ"));
+        }
+        assert!(status.ends_with(" status'") && status.contains("VmRSS"));
+        assert_eq!(io.matches("cat io").count(), 2);
+        assert!(io.contains("cat io\nsleep 1\n"));
+        Ok(())
     }
 
     #[test]

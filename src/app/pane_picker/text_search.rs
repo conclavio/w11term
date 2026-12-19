@@ -146,6 +146,14 @@ impl SearchRange {
     }
 }
 
+pub struct ContextAction {
+    pane: u64,
+    index: usize,
+    radius: u8,
+    text: String,
+    comparison: Option<(pane_text::ReferenceTarget, pane_text::ExcerptAction)>,
+}
+
 pub enum Action {
     Close(u64),
     Edit(u64, String),
@@ -165,7 +173,7 @@ pub enum Action {
     Invalid(u64, String),
     Choose(u64, u64, usize),
     Copy(u64, u64, usize),
-    CopyContext(u64, u64, usize, u8, String),
+    Context(u64, ContextAction),
     ContextSize(u64, u8),
     Revealed(u64, u64, ScreenId, bool),
     RemoteFinished(u64, u64, bool),
@@ -1130,6 +1138,10 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        let comparison_blocked = matches!(&action, Action::Context(_, request) if request.comparison.is_some())
+            && (!self.can_open_window_dialog()
+                || self.export.pending.is_some()
+                || self.switcher.is_some());
         let origin = self.paste_origin();
         let Some(picker) = self.picker.as_mut().filter(|p| p.mode == Mode::Text) else {
             return;
@@ -1151,7 +1163,7 @@ impl TerminalApp {
             | Action::Choose(e, ..)
             | Action::ToggleList(e, ..)
             | Action::Copy(e, ..)
-            | Action::CopyContext(e, ..)
+            | Action::Context(e, _)
             | Action::ContextSize(e, _)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
@@ -1453,7 +1465,16 @@ impl TerminalApp {
             }
             Action::Copy(_, pane, index) => self.copy_text_match(Some((pane, index)), ctx),
             Action::ContextSize(_, radius) => self.resize_text_context(Some(radius), ctx),
-            Action::CopyContext(_, pane, index, radius, text) => {
+            Action::Context(
+                _,
+                ContextAction {
+                    pane,
+                    index,
+                    radius,
+                    text,
+                    comparison,
+                },
+            ) => {
                 if !picker.text.show_context
                     || picker.text.context_radius != radius
                     || picker.text.task.is_some()
@@ -1464,11 +1485,39 @@ impl TerminalApp {
                 {
                     return;
                 }
-                picker.text.copy_notice = Some(if w11term::clipboard::write(&text).is_ok() {
-                    "Surrounding lines copied"
-                } else {
-                    "Could not copy surrounding lines"
-                });
+                let notice = match comparison {
+                    None if w11term::clipboard::write(&text).is_ok() => "Surrounding lines copied",
+                    None => "Could not copy surrounding lines",
+                    Some(_) if comparison_blocked => "Finish the active review or dialog first.",
+                    Some((target, operation)) => {
+                        let label = format!("Search context · Pane {pane} · Match {}", index + 1);
+                        match self
+                            .pane_text
+                            .apply_excerpt(Some(target), operation, label, text)
+                        {
+                            Err(reason) => reason,
+                            Ok(pane_text::ExcerptResult::Pinned(status)) => {
+                                self.export.status = Some(status);
+                                "Surrounding lines pinned"
+                            }
+                            Ok(pane_text::ExcerptResult::Compare(read)) => {
+                                picker.text.copy_notice = None;
+                                let Some(picker) = self.picker.take() else {
+                                    return;
+                                };
+                                self.keyboard.set_picker(None);
+                                let prior = Box::new(TextReturn {
+                                    active: self.tabs.active_id(),
+                                    origin,
+                                    picker,
+                                });
+                                self.inspect_search_context(prior, read, ctx);
+                                return;
+                            }
+                        }
+                    }
+                };
+                picker.text.copy_notice = Some(notice);
                 self.announce_text_selection();
                 self.focus_picker_input(0, ctx);
             }

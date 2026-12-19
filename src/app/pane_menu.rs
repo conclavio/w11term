@@ -18,6 +18,7 @@ pub struct Offer {
 pub enum Action {
     CopyAddress,
     CopyDirectory(Arc<directory_split::Origin>),
+    OpenDirectory(Arc<directory_split::Origin>),
     Restart(u64),
     Stop(PendingSshAttempt),
     Retry(PendingSshRetry),
@@ -41,10 +42,16 @@ impl Offer {
         if live.quick_connect_address().is_some() {
             items.push(MenuItem::item("copy-address", live_profile::COPY_ADDRESS));
         }
-        if self.directory.is_some() {
+        if let Some(origin) = &self.directory {
             items.push(MenuItem::item(
                 "copy-directory",
                 KeyAction::CopyCurrentDirectory.binding().label,
+            ));
+            items.push(command_menu_item(
+                "open-directory",
+                origin.open_folder_label(),
+                !live.dialog_open()
+                    && (!matches!(live.source, Source::Ssh(_)) || live.files.can_reveal_path()),
             ));
         }
         if self.restart.is_some() {
@@ -66,6 +73,12 @@ impl Offer {
             live_profile::COPY_ADDRESS => Some(Action::CopyAddress),
             label if label == KeyAction::CopyCurrentDirectory.binding().label => {
                 self.directory.clone().map(Action::CopyDirectory)
+            }
+            label
+                if let Some(origin) = &self.directory
+                    && origin.open_folder_label() == label =>
+            {
+                Some(Action::OpenDirectory(origin.clone()))
             }
             RESTART_EXITED_PANE => self.restart.map(Action::Restart),
             STOP_SSH_ATTEMPT => self.attempt.map(Action::Stop),
@@ -104,6 +117,7 @@ impl TerminalApp {
             Action::CopyDirectory(origin) => {
                 self.copy_listed_directory(leaf, Arc::unwrap_or_clone(origin), context)
             }
+            Action::OpenDirectory(origin) => self.open_listed_directory(leaf, &origin, context),
             Action::Restart(token) => {
                 self.update(Message::RestartExited(ExitedPane { pane, token }), context)
             }
@@ -142,6 +156,7 @@ mod tests {
             ssh_disconnects: None,
         };
         assert_eq!(empty.action(label), None);
+        assert_eq!(empty.action(directory_split::OPEN_FILES_HERE), None);
         let directory =
             |generation, path| Arc::new(directory_split::Origin::listing(4, generation, path, 1));
         let offered = Offer {
@@ -152,6 +167,11 @@ mod tests {
         assert_eq!(action, Some(Action::CopyDirectory(directory(2, "/work"))));
         assert_ne!(action, Some(Action::CopyDirectory(directory(3, "/work"))));
         assert_ne!(action, Some(Action::CopyDirectory(directory(2, "/tmp"))));
+        let open = offered.action(directory_split::OPEN_FILES_HERE);
+        assert_eq!(open, Some(Action::OpenDirectory(directory(2, "/work"))));
+        assert_ne!(open, Some(Action::OpenDirectory(directory(3, "/work"))));
+        assert_ne!(open, Some(Action::OpenDirectory(directory(2, "/tmp"))));
+        assert_eq!(offered.action(directory_split::OPEN_EXPLORER), None);
     }
 
     #[test]

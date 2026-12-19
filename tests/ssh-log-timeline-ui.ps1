@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
@@ -141,6 +142,27 @@ try {
         $filtered.Contains('**Source 1**') -or $filtered.Contains('journal.txt') -or
         $filtered.Contains('## Saved context') -or $filtered.Contains('retry detail')) {
         throw 'The filtered export did not preserve the latest query and its full matching line'
+    }
+    Click-Timeline 'Inspect timeline entry 13'
+    Click-Timeline 'Measure from this timeline event'
+    Select-NativeComboItem 'Timeline time window' ([string][char]0xb1 + '5 s')
+    Write-TimelineField $filter @($previousFilter)
+    $null = Wait-Until 'the journal window ends just before the filtered application reference' {
+        (Find-Element "Matches 1${dash}5 of 5 ${dot} 13 saved") -and
+            (Find-Element 'Inspect timeline entry 8' $button) -and !(Find-Element 'Inspect timeline entry 13' $button)
+    }
+    $timed = Save-TimelineMarkdown (Join-Path $State 'nearby journal') $saveMatchingMarkdown
+    if (!$timed.Contains('Within 5 s of event 13') -or !$timed.Contains($previousFilter) -or
+        !$timed.Contains('5 of 13 saved entries') -or !$timed.Contains('**Entry 8**') -or
+        !$timed.Contains('**Entry 12**') -or $timed.Contains('**Entry 7**') -or
+        $timed.Contains('**Source 2**') -or $timed.Contains('application.txt') -or
+        $timed.Contains('application failure') -or $timed.Contains('## Saved context')) {
+        throw 'The timed export lost a boundary or included a hidden source'
+    }
+    Click-Timeline 'Clear timeline time reference'
+    Write-TimelineField $filter @($latestFilter)
+    $null = Wait-Until 'the original application filter works after clearing the clock' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and (Find-Element 'Inspect timeline entry 13' $button)
     }
     Click-Timeline 'Inspect timeline entry 13'
     Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
@@ -303,9 +325,16 @@ try {
     $null = Wait-Until 'return restores the same page and selected hit' {
         (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)
     }
+    Click-Timeline 'Measure from this timeline event'
+    $clock = 'Go to timeline time reference'
+    $null = Wait-Until 'the reference is the selected application entry' {
+        (Find-Element $clock $button).Current.IsEnabled -and (Find-Element '0 s')
+    }
     Click-Timeline 'Continue SSH log search'
     $null = Wait-Until 'the continuation respects the saved filters and advances past the saved hits' {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element '+2 s') -and (Find-Element $clock $button) -and
+            !(Find-Element $clock $button).Current.IsEnabled -and
             (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
     }
     Click-Timeline 'Inspect timeline entry 14'
@@ -327,8 +356,10 @@ try {
     Click-Timeline 'Return to SSH log timeline'
     Click-Timeline 'Previous timeline page'
     $null = Wait-Until 'previous restores the saved page and its selected hit' {
+        (Find-Element $clock $button).Current.IsEnabled -and (Find-Element '0 s') -and
         (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button)
     }
+    Click-Timeline 'Clear timeline time reference'
 
     $original = [IO.File]::ReadAllText($source)
     [IO.File]::WriteAllText($source, $original.Replace('10:30:12Z', '10:30:13Z'), [Text.UTF8Encoding]::new($false))
@@ -685,6 +716,19 @@ try {
     Click-Timeline 'Return to SSH log timeline'
     $null = Wait-Until 'return restores the filter and selected entry' {
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 2 saved") -and (Find-Element 'Open original log line' $button)
+    }
+    Click-Timeline ('Review timeline page with OpenRouter' + [char]0x2026)
+    $draft = Read-AnalysisField 'OpenRouter request preview'
+    if (!$draft.Contains("[event:2] Source 1 $dot Line 1 $dot time unknown $dot selected | untimestamped source context") -or
+        !$draft.Contains('A local filter limits this page') -or
+        $draft -match '\[event:1\]|private-label|My local label|Review application context|rvwctxt|application failure|snapshot-02|user@app|/var/log' -or
+        (Find-Element 'Send reviewed request' $button) -or
+        (Control @('list')).sessions.Count -ne 0) {
+        throw 'Timeline review included an unselected row, local metadata, an approval or a shell'
+    }
+    Write-TimelineField 'OpenRouter request preview' @('Manually edited timeline evidence')
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Manually edited timeline evidence') {
+        throw 'Timeline evidence could not be edited before review'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

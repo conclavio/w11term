@@ -1052,6 +1052,7 @@ pub enum Action {
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
+    ReviewChecks(Arc<()>, clipboard_paste::Origin, CheckSubject),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -2478,6 +2479,23 @@ impl Browser {
 
     fn can_inspect_target(&self) -> bool {
         self.can_refresh() || self.reading_docker_usage()
+    }
+
+    pub(super) fn scratchpad_inspection(&self) -> Option<CheckSubject> {
+        if self.pending() || self.action_review.is_some() || self.selected.is_some() {
+            return None;
+        }
+        let inspection = self.inspection.as_ref()?;
+        if let Some(service) = inspection.current_service() {
+            return Some(CheckSubject::Service(service.unit.clone()));
+        }
+        if inspection.showing_details()
+            && let Some((id, _)) = inspection.current_container()
+        {
+            return Some(CheckSubject::Container(id.clone()));
+        }
+        let (pid, started) = inspection.handle_identity(&inspection.main_process_visit()?)?;
+        Some(CheckSubject::Process(pid, started))
     }
 
     pub(super) fn main_process_visit(&self) -> Option<Arc<()>> {
@@ -3974,6 +3992,33 @@ impl TerminalApp {
         } = action
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
+        }
+        if let Action::ReviewChecks(visit, origin, subject) = &action {
+            let current = self
+                .health
+                .inventory
+                .as_ref()
+                .filter(|browser| {
+                    browser
+                        .inspection
+                        .as_ref()
+                        .is_some_and(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+                })
+                .and_then(Browser::scratchpad_inspection);
+            if self.inspection_checks_origin() == Some(*origin) && current.as_ref() == Some(subject)
+            {
+                let checks = match subject {
+                    CheckSubject::Service(unit) => unit.scratchpad_checks(),
+                    CheckSubject::Container(id) => Some(id.scratchpad_checks()),
+                    CheckSubject::Process(..)
+                    | CheckSubject::Interface(_)
+                    | CheckSubject::BlockDevice(_) => None,
+                };
+                if let Some(checks) = checks {
+                    self.review_health_checks(*origin, checks, ctx);
+                }
+            }
+            return;
         }
         if let Action::OpenServiceTimers(visit) = &action {
             return self.open_service_timers(visit);

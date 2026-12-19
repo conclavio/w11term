@@ -600,6 +600,32 @@ async fn native_cpu_flame_graph_reopens_profiles_offline_and_exports_the_zoom() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens frozen recent history at CPU, RAM and pressure peaks from the live charts"]
+async fn native_ssh_health_chart_peaks_choose_their_original_interval() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-chart-peaks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    assert!(trace.contains("process-probe ") && !trace.contains("process-details "));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "inspects frozen process rankings at the actual CPU and RAM peaks"]
 async fn native_ssh_health_peak_processes_follow_the_selected_interval() {
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -938,7 +964,14 @@ async fn native_ssh_health_inspects_parent_processes() {
     .unwrap();
     fs::write(root.join("process-details-mode"), "parents").unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("process-check-peer"),
+        root.to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("ssh-health-parent-process-ui.ps1", &ssh, state.path());
+    assert!(root.join("checked-status").is_file());
+    assert!(root.join("checked-io").is_file());
     let reads = fs::read_to_string(root.join("health-trace")).unwrap();
     // Each explicit inspection asks for the pinned PID and start ticks.
     // Neither switching shared shells nor Back should fetch details again.
@@ -2093,6 +2126,192 @@ async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
     assert!(storage_channels.len() >= 2, "{trace}");
     assert!(!storage_channels.contains(&shell_channels[0]), "{trace}");
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews rolling pressure and timed stalls and stages summaries without sending shell input"]
+async fn native_ssh_health_reviews_pressure_intervals() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("scratchpad-exec", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "pressure\tcpu\tsome avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                "pressure\tcpu\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                "pressure\tmemory\tsome avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                "pressure\tmemory\tfull avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                "pressure\tio\tsome avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                "pressure\tio\tfull avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                "end\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-pressure-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let sent = fs::read_to_string(root.join("scratchpad-exec")).unwrap();
+    use w11term::ssh::{
+        health::{PressureStalls, ResourceStalls},
+        triage_intervals::PressureChecks,
+    };
+    let resource = || ResourceStalls {
+        some: Some([0.; 3]),
+        full: Some([0.; 3]),
+    };
+    let stalls = PressureStalls {
+        cpu_some: Some([0.; 3]),
+        memory: resource(),
+        io: resource(),
+    };
+    let [a, b] = PressureChecks::available(&stalls).unwrap().commands();
+    assert!(sent == format!("{a}\n{b}\n") || sent == format!("{b}\n{a}\n"));
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews CPU and memory checks from live histories and stages summaries without sending shell input"]
+async fn native_ssh_health_reviews_cpu_and_memory_checks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("scratchpad-exec", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "end\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-overview-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let sent = fs::read_to_string(root.join("scratchpad-exec")).unwrap();
+    use w11term::ssh::triage_intervals::{CPU, LOADAVG, MEMINFO, MEMORY};
+    assert_eq!(sent.lines().count(), 4);
+    for expected in [LOADAVG, CPU, MEMINFO, MEMORY] {
+        assert_eq!(sent.lines().filter(|line| *line == expected).count(), 1);
+    }
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens two disk checks from a live block device history without sending shell input"]
+async fn native_ssh_health_reviews_block_device_checks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "network\teth0.25\t7\t400\t500\nnetwork\tany\t3\t100\t200\n",
+                "network-end\t100.0\tcomplete\n",
+                "block-io\t259\t1\tnvme0n1p1\t15\t100\t200\t8000\t7\n",
+                "block-io\t8\t16\tsdb\t0\t0\t0\t0\t0\nblock-io-end\t100.0\tcomplete\nend\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-block-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert!(root.join("checked-queue").is_file());
+    assert!(root.join("checked-storage").is_file());
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens two interface checks from a live network history without sending shell input"]
+async fn native_ssh_health_reviews_network_interface_checks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "network\teth0.25\t7\t400\t500\nnetwork\tany\t3\t100\t200\n",
+                "network-end\t100.0\tcomplete\nend\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-interface-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert!(root.join("checked-link").is_file());
+    assert!(root.join("checked-traffic").is_file());
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
     server.abort();
 }
 
@@ -4570,12 +4789,27 @@ async fn native_window_placement_can_stay_fixed_across_profile_switches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses mixed split panes in a background tab and preserves zoom and the original shells"]
 async fn native_tab_sidebar_selects_zoomed_background_split_panes() {
-    check_mixed_tab_layout(
-        "tab-sidebar-panes-ui.ps1",
-        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/",
-        1,
-    )
-    .await;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let folder = remote.path().join("srv/Build Logs");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("folder-witness.txt"), b"ready").unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(state.path().join("data")).unwrap();
+    drive_mixed_gui("tab-sidebar-panes-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "SSH logins");
+    assert_eq!(channels.load(Ordering::Relaxed), 2, "shell and SFTP");
+    assert_eq!(
+        fs::read(trace).unwrap(),
+        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/"
+    );
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4772,6 +5006,16 @@ async fn native_find_from_selected_text_uses_a_literal_and_keeps_input_on_the_or
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review selected SSH scrollback matches and return to Find without sending input"]
+async fn native_find_review_keeps_matching_lines_private_until_approval() {
+    let history = format!(
+        "warn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
+        "other private rows\r\n".repeat(80)
+    );
+    run_palette_fixture("find-analysis-ui.ps1", b"", Some(&history)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "finds offscreen text across SSH and PowerShell tabs and checks both viewports and local Find state"]
 async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_match() {
     let mut history = String::new();
@@ -4787,6 +5031,16 @@ async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_mat
     }
     history.push_str("ssh-window-search-ready\r\n");
     run_palette_fixture("find-all-panes-ui.ps1", b"global-ssh-ok", Some(&history)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares only filtered lines across SSH and PowerShell without clipboard writes"]
+async fn native_find_compares_filtered_lines_across_ssh_and_powershell() {
+    let history = format!(
+        "result=ssh-before\x1b[8mhidden-field\x1b[28m\r\n{}result=ssh-end\r\nssh-ready\r\n",
+        "outside-filter\r\n".repeat(75)
+    );
+    run_palette_fixture("find-compare-ui.ps1", b"", Some(&history)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4847,6 +5101,73 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
     assert_eq!(fs::read(trace).unwrap(), expected_input);
     assert_eq!(opens.load(Ordering::Relaxed), 1);
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares timestamped outputs from two SSH hosts and checks the exit-only change"]
+async fn native_ssh_group_compares_timestamped_runs() {
+    use in_band_resize::Wire;
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, hour) in [("East", 10), ("West", 11)] {
+        let (wire, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (Source::Ssh(ssh), root, opens, server) =
+            fixture_with_wire(false, 1, Arc::default(), Some(wire)).await
+        else {
+            unreachable!()
+        };
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        let (sent, trace) = tokio::sync::mpsc::unbounded_channel();
+        let responder = tokio::spawn(async move {
+            let prompt = format!("\x1b]133;A\x07{name}$ \x1b]133;B\x07");
+            let mut peer = None;
+            while let Some(message) = received.recv().await {
+                match message {
+                    Wire::Shell(id, handle) => {
+                        handle.data(id, prompt.clone().into_bytes()).await.unwrap();
+                        peer = Some(handle);
+                    }
+                    Wire::Window(..) => {}
+                    Wire::Input(id, bytes) => {
+                        sent.send(bytes.clone()).unwrap();
+                        let line = std::str::from_utf8(&bytes).unwrap().trim_end_matches('\r');
+                        let minute = if line == "first" { 1 } else { 2 };
+                        let code = if name == "West" && line == "second" {
+                            17
+                        } else {
+                            0
+                        };
+                        let output = format!(
+                            "{line}\r\n\x1b]133;C\x07[2026-11-01T{hour}:0{minute}:00Z] ready\r\n\x1b]133;D;{code}\x07{prompt}"
+                        );
+                        peer.as_ref()
+                            .unwrap()
+                            .data(id, output.into_bytes())
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        peers.push((root, opens, server, responder, trace));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles":profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-time-comparison-ui.ps1", state.path());
+    for (_root, opens, server, responder, mut trace) in peers {
+        let mut observed = Vec::new();
+        while let Ok(bytes) = trace.try_recv() {
+            observed.extend(bytes);
+        }
+        assert_eq!(observed, b"first\rsecond\r");
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        responder.abort();
+        server.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -10685,10 +11006,13 @@ async fn native_sftp_markdown_preview_renders_and_preserves_source() {
         "| Host | Port |\n|---|---:|\n| edge | 2222 |\n\n",
         "```sh\n  cargo test\n```\n\n",
         "![tracker](https://example.invalid/pixel) [unsafe](<javascript:alert(1)>)\n\n",
-        "<img src=\"https://example.invalid/raw\">\n",
-    );
+        "<img src=\"https://example.invalid/raw\">\n\n",
+    )
+    .to_owned()
+        + &"Further notes on release checks.\n\n".repeat(35)
+        + "## Restart **service**\n\nReview health.\n";
     let path = parent.join("Deployment.MD");
-    fs::write(&path, source).unwrap();
+    fs::write(&path, &source).unwrap();
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();

@@ -91,6 +91,9 @@ pub enum Subject {
         selected: u64,
     },
     CommandOutputArchive,
+    ScratchpadResults,
+    ScratchpadDifferences,
+    ScratchpadExcerpt,
     WindowCommandHistory,
     HostGroupResults {
         submission: u64,
@@ -200,6 +203,9 @@ impl Subject {
             Self::CommandOutput { pane, .. } => format!("command output from pane {pane}"),
             Self::CommandOutputDiff { .. } => "command output differences".into(),
             Self::CommandOutputArchive => "command output comparison".into(),
+            Self::ScratchpadResults => "selected scratchpad results".into(),
+            Self::ScratchpadDifferences => "scratchpad differences".into(),
+            Self::ScratchpadExcerpt => "scratchpad excerpt".into(),
             Self::WindowCommandHistory => "command history results".into(),
             Self::HostGroupResults { format, shown, .. } => {
                 let scope = if shown { "shown " } else { "" };
@@ -347,6 +353,9 @@ impl Subject {
                 "command-diff-{reference_pane}-{reference}-to-{selected_pane}-{selected}.txt"
             )),
             Self::CommandOutputArchive => file_picker::Purpose::CommandOutputArchive,
+            Self::ScratchpadResults => file_picker::Purpose::ScratchpadResults,
+            Self::ScratchpadDifferences => file_picker::Purpose::ScratchpadDifferences,
+            Self::ScratchpadExcerpt => file_picker::Purpose::ScratchpadExcerpt,
             Self::WindowCommandHistory => file_picker::Purpose::WindowCommandHistory,
             Self::HostGroupResults {
                 submission,

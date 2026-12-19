@@ -16,33 +16,107 @@ const MAX_LINE_BYTES: usize = 2048;
 #[derive(Clone, Copy)]
 enum LineFormat {
     Output,
+    OutputWithoutTimestamps,
+    Review(ReviewMode),
     File,
-    WithoutEndings,
+    Normalized(TextComparison),
 }
 
-use w11term::sftp::comparison_lines as file_lines;
+use w11term::sftp::{TextComparison, comparison_lines as file_lines};
+
+const WITHOUT_TIMESTAMPS: TextComparison = TextComparison {
+    ignore_line_endings: false,
+    ignore_timestamps: true,
+};
+
+/// Analysis reviews compare edited text. Numbered command captures have an
+/// additional "N: " label before the message. That label stays significant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewMode {
+    Exact,
+    Messages,
+    NumberedMessages,
+}
+
+impl ReviewMode {
+    fn key(self, line: &str) -> (&str, &str) {
+        if self == Self::Exact {
+            return ("", line);
+        }
+        let (label, rest) = if self == Self::NumberedMessages
+            && let Some((label, rest)) = line.split_once(": ")
+            && (1..=20).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_digit())
+        {
+            (&line[..label.len() + 2], rest)
+        } else {
+            ("", line)
+        };
+        let (body, ending) = WITHOUT_TIMESTAMPS.line_key(rest);
+        (label, &rest[rest.len() - body.len() - ending.len()..])
+    }
+
+    pub(super) fn has_timestamp(self, text: &str) -> bool {
+        text.split(['\r', '\n']).any(|line| {
+            let (label, message) = self.key(line);
+            label.len() + message.len() != line.len()
+        })
+    }
+}
+
+// Align the unescaped edits first so a real tab after a timestamp is a
+// separator, while a typed backslash and 't' are still literal content.
+fn safe_review_line(raw: &str) -> String {
+    let mut safe = w11term::diagnostic_text::approval_multiline_text(raw.trim_end_matches("\r\n"));
+    if raw.ends_with("\r\n") {
+        safe.push_str("\r\n");
+    }
+    safe
+}
+
+pub(super) fn has_timestamp(line: &str) -> bool {
+    let (body, ending) = WITHOUT_TIMESTAMPS.line_key(line);
+    body.len() + ending.len() != line.len()
+}
+
+// Command outputs use LF row numbering even when a message contains a bare CR.
+pub(super) fn output_messages(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split_inclusive('\n')
+        .map(|line| WITHOUT_TIMESTAMPS.line_key(line))
+}
+
+pub(super) fn has_output_timestamp(before: &str, after: &str) -> bool {
+    before
+        .split_inclusive('\n')
+        .chain(after.split_inclusive('\n'))
+        .any(has_timestamp)
+}
 
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
-            Self::Output => text.split_inclusive('\n').collect(),
-            Self::File | Self::WithoutEndings => file_lines(text).collect(),
+            Self::Output | Self::OutputWithoutTimestamps | Self::Review(_) => {
+                text.split_inclusive('\n').collect()
+            }
+            Self::File | Self::Normalized(_) => file_lines(text).collect(),
         }
     }
 
-    // Only strip the separator for matching. Keep each source slice intact
-    // for line numbering, context navigation and the full text report.
-    fn key(self, line: &str) -> &str {
+    // Match using the same keys as the CLI. Keep the original slices intact
+    // for line numbers, context, filtering and text reports.
+    fn key(self, line: &str) -> (&str, &str) {
         match self {
-            Self::WithoutEndings => line.trim_end_matches(['\r', '\n']),
-            _ => line,
+            Self::Normalized(options) => options.line_key(line),
+            Self::OutputWithoutTimestamps => WITHOUT_TIMESTAMPS.line_key(line),
+            Self::Review(mode) => mode.key(line),
+            _ => (line, ""),
         }
     }
 
     fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
         let (mut text, mut ending) = line_parts(text);
         let mut bom = "";
-        if matches!(self, Self::File | Self::WithoutEndings) {
+        if matches!(self, Self::File | Self::Normalized(_)) {
             if ending.is_empty() {
                 ending = " [CRLF]";
             } else if let Some(body) = text.strip_suffix('\r') {
@@ -87,6 +161,7 @@ pub struct Difference {
     pub(super) changes: Vec<Change>,
     pub(super) unaligned: bool,
     pub(super) limited: bool,
+    pub(super) ignore_timestamps: bool,
 }
 
 struct ChangedSections<'a> {
@@ -212,7 +287,48 @@ fn line_parts(text: &str) -> (&str, &'static str) {
     }
 }
 
+// Retain the two bounded previews, never a second copy of the raw commands.
+pub struct OutputComparison {
+    pub(super) shown: Difference,
+    other: Option<Box<Difference>>,
+}
+
+impl OutputComparison {
+    pub(super) fn new(before: &str, after: &str) -> Self {
+        let shown = Difference::build(before, after);
+        let other = (!shown.changes.is_empty() && has_output_timestamp(before, after)).then(|| {
+            Box::new(Difference::build_with(
+                before,
+                after,
+                LineFormat::OutputWithoutTimestamps,
+            ))
+        });
+        Self { shown, other }
+    }
+
+    pub(super) fn timestamp_option(&self) -> Option<bool> {
+        self.other.as_ref().map(|_| self.shown.ignore_timestamps)
+    }
+
+    pub(super) fn set_ignore_timestamps(&mut self, ignore: bool) -> bool {
+        if let Some(other) = &mut self.other
+            && self.shown.ignore_timestamps != ignore
+        {
+            std::mem::swap(&mut self.shown, other);
+            return true;
+        }
+        false
+    }
+}
+
 impl Difference {
+    pub(super) fn output_key<'a>(&self, line: &'a str) -> (&'a str, &'a str) {
+        if self.ignore_timestamps {
+            WITHOUT_TIMESTAMPS.line_key(line)
+        } else {
+            (line, "")
+        }
+    }
     fn preview_counts(before: usize, after: usize) -> (usize, usize) {
         let removed = before.min(MAX_CHANGED_LINES - after.min(MAX_CHANGED_LINES / 2));
         (removed, after.min(MAX_CHANGED_LINES - removed))
@@ -224,8 +340,8 @@ impl Difference {
 
     /// A single replaced line is unambiguous. If both previews would show
     /// just the common prefix, keep some context around the first change.
-    pub(super) fn review_output(before: &str, after: &str) -> Self {
-        let mut diff = Self::build(before, after);
+    pub(super) fn review_output(before: &str, after: &str, mode: ReviewMode) -> Self {
+        let mut diff = Self::build_with(before, after, LineFormat::Review(mode));
         if let [old, new] = diff.changes.as_mut_slice()
             && old.edit == Edit::Removed
             && new.edit == Edit::Added
@@ -233,19 +349,30 @@ impl Difference {
             && (old.omitted_bytes > 0 || new.omitted_bytes > 0)
             && let Some(left) = before.split_inclusive('\n').nth(old.line - 1)
             && let Some(right) = after.split_inclusive('\n').nth(new.line - 1)
+            && mode.key(left).0 == mode.key(right).0
         {
+            let excerpts = [left, right].map(|line| {
+                let (_, message) = mode.key(line);
+                let prefix = &line[..line.len() - message.len()];
+                (safe_review_line(prefix), safe_review_line(message))
+            });
+            let [(a, left), (b, right)] = &excerpts;
             let common = left
                 .bytes()
                 .zip(right.bytes())
                 .take_while(|(a, b)| a == b)
                 .count();
-            // A scalar starting just inside the limit may still be clipped.
-            if common >= MAX_LINE_BYTES - 3 {
-                let start = left.floor_char_boundary(common - MAX_LINE_BYTES / 4);
-                for (change, raw) in [(old, left), (new, right)] {
-                    let (visible, omitted) =
-                        LineFormat::Output.preview_line(change.line, &raw[start..]);
-                    change.text = format!("[{start} earlier bytes omitted] …{visible}");
+            // The clock and line number can differ in width. Find the cut
+            // inside the shared message and preserve both original prefixes.
+            if common + a.len().max(b.len()) >= MAX_LINE_BYTES - 3 {
+                let start = left.floor_char_boundary(common.saturating_sub(MAX_LINE_BYTES / 4));
+                for (change, (prefix, raw)) in [old, new].into_iter().zip(excerpts) {
+                    let (visible, omitted) = LineFormat::Output.display_line(
+                        change.line,
+                        &raw[start..],
+                        MAX_LINE_BYTES.saturating_sub(prefix.len()),
+                    );
+                    change.text = format!("{prefix}[{start} earlier bytes omitted] …{visible}");
                     change.omitted_bytes = omitted;
                 }
             }
@@ -260,6 +387,11 @@ impl Difference {
     fn build_with(before: &str, after: &str, format: LineFormat) -> Self {
         let sections = ChangedSections::new(before, after, format);
         let mut difference = Self {
+            ignore_timestamps: matches!(
+                format,
+                LineFormat::OutputWithoutTimestamps
+                    | LineFormat::Review(ReviewMode::Messages | ReviewMode::NumberedMessages)
+            ),
             unaligned: sections.unaligned(),
             ..Self::default()
         };
@@ -271,8 +403,10 @@ impl Difference {
             let _ = sections.visit_sources(removed, added, |edit, line, text| {
                 difference.push(edit, line, text, format)
             });
-        } else if matches!(format, LineFormat::Output)
-            && !sections.before().is_empty()
+        } else if matches!(
+            format,
+            LineFormat::Output | LineFormat::OutputWithoutTimestamps | LineFormat::Review(_)
+        ) && !sections.before().is_empty()
             && !sections.after().is_empty()
             && sections.before().len() + sections.after().len() > MAX_CHANGED_LINES
         {
@@ -325,6 +459,9 @@ impl Difference {
 
 impl LineFormat {
     fn preview_line(self, line: usize, text: &str) -> (String, usize) {
+        if matches!(self, Self::Review(_)) {
+            return self.display_line(line, &safe_review_line(text), MAX_LINE_BYTES);
+        }
         self.display_line(line, text, MAX_LINE_BYTES)
     }
 
@@ -389,6 +526,26 @@ pub(super) fn write_changes(
     write_changes_with(file, before, after, identical, LineFormat::Output)
 }
 
+pub(super) fn write_command_changes(
+    mut file: impl Write,
+    before: &str,
+    after: &str,
+    ignore_timestamps: bool,
+    identical: &str,
+) -> io::Result<()> {
+    if !ignore_timestamps {
+        return write_changes(file, before, after, identical);
+    }
+    writeln!(file, "Leading timestamps ignored for comparison.\r")?;
+    write_changes_with(
+        file,
+        before,
+        after,
+        identical,
+        LineFormat::OutputWithoutTimestamps,
+    )
+}
+
 pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) -> io::Result<()> {
     write_changes_with(
         file,
@@ -399,21 +556,28 @@ pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) ->
     )
 }
 
+pub(super) fn match_message(options: TextComparison, exact: &str) -> &str {
+    match (options.ignore_line_endings, options.ignore_timestamps) {
+        (false, false) => exact,
+        (true, false) => "The captured text matches when line endings are ignored.",
+        (false, true) => "The captured text matches when timestamps are ignored.",
+        (true, true) => "The captured text matches when timestamps and line endings are ignored.",
+    }
+}
+
 pub(super) fn write_snapshot_changes(
     file: impl Write,
     before: &str,
     after: &str,
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> io::Result<()> {
-    let (message, format) = if ignore_endings {
-        (
-            "The captured text matches when line endings are ignored.",
-            LineFormat::WithoutEndings,
-        )
-    } else {
-        ("The captured text is identical.", LineFormat::File)
-    };
-    write_changes_with(file, before, after, message, format)
+    write_changes_with(
+        file,
+        before,
+        after,
+        match_message(options, "The captured text is identical."),
+        LineFormat::Normalized(options),
+    )
 }
 
 fn write_changes_with(
@@ -439,8 +603,8 @@ fn write_changes_with(
     })
 }
 
-pub(super) fn output_view(
-    result: Option<&Result<Difference, &'static str>>,
+pub(super) fn command_output_view(
+    result: Option<&Result<OutputComparison, &'static str>>,
     identical: &str,
 ) -> View {
     let text = |value: &str| {
@@ -448,38 +612,77 @@ pub(super) fn output_view(
             .text(value)
             .text_wrapping(TextWrapping::Wrap)
     };
-    match result {
-        None => text("Comparing output lines…").into(),
-        Some(Err(message)) => text(message).into(),
-        Some(Ok(diff)) if diff.changes.is_empty() => text(identical).into(),
-        Some(Ok(diff)) => StackPanel::new().spacing(5.0).children((
-            if diff.unaligned {
-                text("The changed sections are too large to align. Lines are shown by source.")
-                    .into()
-            } else {
-                View::empty()
-            },
-            if diff.limited {
-                text("More changed lines are available in the full output.").into()
-            } else {
-                View::empty()
-            },
-            StackPanel::new()
-                .spacing(4.0)
-                .keyed_children(diff.changes.iter().enumerate().map(|(index, change)| {
-                    let verb = change.edit.verb();
-                    KeyedView::new(
-                        index,
-                        text(&format!("{verb} line {} · {}", change.line, change.text)),
-                    )
-                })),
-        )),
+    let diff = match result {
+        None => return text("Comparing output lines…").into(),
+        Some(Err(message)) => return text(message).into(),
+        Some(Ok(diff)) => &diff.shown,
+    };
+    if diff.changes.is_empty() {
+        return text(identical).into();
     }
+    StackPanel::new().spacing(5.0).children((
+        if diff.unaligned {
+            text("The changed sections are too large to align. Lines are shown by source.").into()
+        } else {
+            View::empty()
+        },
+        if diff.limited {
+            text("More changed lines are available in the full output.").into()
+        } else {
+            View::empty()
+        },
+        StackPanel::new()
+            .spacing(4.0)
+            .keyed_children(diff.changes.iter().enumerate().map(|(index, change)| {
+                let verb = change.edit.verb();
+                KeyedView::new(
+                    index,
+                    text(&format!("{verb} line {} · {}", change.line, change.text)),
+                )
+            })),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_mode_preserves_output_numbers_and_report_bytes_on_changed_rows() {
+        let before = "2026-12-04T18:30:01Z same\r\n[2026-12-04T18:30:02Z] slow\r\n";
+        let after = "2026-12-04T10:30:01-08:00 same\r\nfast\r\n";
+        let mut result = OutputComparison::new(before, after);
+        assert_eq!(result.timestamp_option(), Some(false));
+        assert_eq!(result.shown.changes.len(), 4);
+        assert!(result.set_ignore_timestamps(true));
+        assert!(!result.set_ignore_timestamps(true));
+        assert_eq!(result.shown.changes.len(), 2);
+        assert_eq!(result.shown.changes[0].line, 2);
+        assert_eq!(result.shown.changes[0].text, "[2026-12-04T18:30:02Z] slow");
+        let mut bytes = vec![];
+        write_command_changes(
+            &mut bytes,
+            before,
+            after,
+            result.shown.ignore_timestamps,
+            "same",
+        )
+        .unwrap();
+        let report = String::from_utf8(bytes).unwrap();
+        assert!(report.contains("Leading timestamps ignored for comparison."));
+        assert!(report.contains("Removed line 2 · [2026-12-04T18:30:02Z] slow"));
+        assert!(report.contains("Added line 2 · fast") && !report.contains("same"));
+        assert!(result.set_ignore_timestamps(false));
+        assert_eq!(result.shown.changes.len(), 4);
+        assert_eq!(
+            OutputComparison::new("before", "after").timestamp_option(),
+            None
+        );
+        assert_eq!(
+            OutputComparison::new(before, before).timestamp_option(),
+            None
+        );
+    }
 
     #[test]
     fn change_context_reads_only_nearby_lines_from_the_corresponding_snapshot() {
@@ -557,6 +760,53 @@ mod tests {
     }
 
     #[test]
+    fn numbered_review_skips_only_clocks_and_keeps_long_edited_messages_safe() {
+        let first = "12: [2026-11-01T01:42:00-07:00] ";
+        let next = "12: 2026-11-01T10:42:00Z\t";
+        let mode = ReviewMode::NumberedMessages;
+        assert!(!ReviewMode::Messages.has_timestamp(first));
+        assert!(mode.has_timestamp(next));
+        let left = format!("{first}ready\r\n");
+        let right = format!("{next}ready\r\n");
+        assert!(
+            Difference::review_output(&left, &right, mode)
+                .changes
+                .is_empty()
+        );
+        for other in [
+            right.replace("12:", "13:"),
+            right.replace('\t', "\\t"),
+            right.replace('\t', "  "),
+            right.trim_end().to_owned(),
+        ] {
+            assert_eq!(
+                Difference::review_output(&left, &other, mode).changes.len(),
+                2
+            );
+        }
+        let large = "雪".repeat(2_000);
+        let review = Difference::review_output(
+            &format!("{first}{large}\u{200b}old\r\n"),
+            &format!("{next}{large}\\u{{200b}}new\r\n"),
+            mode,
+        );
+        assert!(review.changes[0].text.starts_with(first));
+        assert!(review.changes[0].text.ends_with(r"\u{200b}old"));
+        assert!(
+            review.changes[1]
+                .text
+                .starts_with(r"12: 2026-11-01T10:42:00Z\t")
+        );
+        assert!(review.changes[1].text.ends_with(r"\\u{200b}new"));
+        assert!(
+            review
+                .changes
+                .iter()
+                .all(|change| change.text.contains("earlier bytes omitted"))
+        );
+    }
+
+    #[test]
     fn review_reveals_late_replacements_appends_and_changed_endings() {
         let long = "雪".repeat(8000);
         for (prefix, left, right) in [
@@ -567,6 +817,7 @@ mod tests {
             let diff = Difference::review_output(
                 &format!("same\r\n{prefix}{left}\r\n"),
                 &format!("same\r\n{prefix}{right}\r\n"),
+                ReviewMode::Exact,
             );
             for (row, suffix) in diff.changes.iter().zip([left, right]) {
                 assert_eq!(row.line, 2);
@@ -577,7 +828,7 @@ mod tests {
             assert_eq!(diff.changes.len(), 2);
             assert_ne!(diff.changes[0].text, diff.changes[1].text);
         }
-        let diff = Difference::review_output(&long, &format!("{long}\r\n"));
+        let diff = Difference::review_output(&long, &format!("{long}\r\n"), ReviewMode::Exact);
         assert!(diff.changes[0].text.ends_with(" [no newline]"));
         assert!(diff.changes[1].text.ends_with('雪'));
     }

@@ -492,6 +492,8 @@ mod tests {
             commands: vec!["uptime".into(), "df -h".into()],
             previous: Default::default(),
             saved: None,
+            sets: Default::default(),
+            values: None,
             choices: None,
         }
     }

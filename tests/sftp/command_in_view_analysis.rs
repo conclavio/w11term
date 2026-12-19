@@ -1,6 +1,71 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "attach filtered scrollback to an existing conversation and inspect both loopback requests"]
+async fn native_scrollback_matches_revoke_previous_review_and_keep_the_question() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(
+        root.join("copy-history.vt"),
+        concat!(
+            "start sample\r\n",
+            "WARN first WARN\r\n",
+            "not-for-the-model\r\n",
+            "warn second \x1b[8msecret\x1b[28m end\r\n",
+            "private-note\r\nfind-ready\r\n",
+        ),
+    )
+    .unwrap();
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "find-follow-up-ui.ps1",
+        ["First line reviewed", "More lines reviewed"],
+        |index, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            assert_eq!(messages[1]["content"], "start sample");
+            assert_eq!(messages[2]["content"], "What happened?");
+            for hidden in [
+                "not-for-the-model",
+                "secret",
+                "private-note",
+                "find-ready",
+                "second",
+            ] {
+                assert!(
+                    !messages[1..].iter().any(|m| m.to_string().contains(hidden)),
+                    "{hidden}"
+                );
+            }
+            if index == 0 {
+                assert!(!request.to_string().contains("WARN"));
+            } else {
+                assert_eq!(messages[3]["content"], "First line reviewed");
+                let extra = messages[4]["content"].as_str().unwrap();
+                assert!(
+                    extra.contains("Only matching lines")
+                        && extra.ends_with("WARN first WARN\nwarn [redacted]")
+                );
+                assert_eq!(messages[5]["content"], "What changed?");
+            }
+        },
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "resizes both sides of an OSC 133 comparison before reviewing only the redacted changes"]
 async fn native_command_comparison_rebuilds_only_untouched_changes() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
@@ -10,7 +75,7 @@ async fn native_command_comparison_rebuilds_only_untouched_changes() {
     let mut history = String::new();
     for (command, metric, code) in [("baseline", "before", 0), ("retry", "after", 17)] {
         history.push_str(&format!(
-            "\x1b]133;C;cmdline_url={command}%20--private\x07shared data\r\n"
+            "\x1b]133;C;cmdline_url={command}%20--private\x072026-12-14T00:02:{code:02}Z shared data\r\n"
         ));
         for row in 1..=100 {
             history.push_str(&format!("{metric}-{row} {}\r\n", "z".repeat(82)));
@@ -36,6 +101,7 @@ async fn native_command_comparison_rebuilds_only_untouched_changes() {
             let messages = request["messages"].as_array().unwrap();
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.len() > 16 * 1024);
+            assert!(text.contains("Leading timestamps ignored for comparison."));
             assert!(text.contains("Reference line 102 · before-end"));
             assert!(text.contains("Selected line 102 · [redacted]"));
             assert_eq!(messages[2]["content"], "What changed?");

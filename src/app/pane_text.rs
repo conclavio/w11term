@@ -68,6 +68,40 @@ pub(super) enum Refresh {
 
 type Reader = Box<dyn FnOnce() -> anyhow::Result<ComparisonArchive> + Send>;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ReferenceTarget {
+    revision: u64,
+    pinned: bool,
+}
+
+pub enum ExcerptAction {
+    Pin,
+    Compare,
+}
+
+pub(super) enum ExcerptResult {
+    Pinned(String),
+    Compare(Reader),
+}
+
+pub(super) const PIN_EXCERPT: &str = "Use as pane text reference";
+pub(super) const COMPARE_EXCERPT: &str = "Compare with pane text reference";
+
+pub(super) fn excerpt_items(target: Option<ReferenceTarget>) -> [MenuItem; 2] {
+    [
+        if target.is_some() {
+            MenuItem::item("pin", PIN_EXCERPT)
+        } else {
+            MenuItem::disabled("pin", PIN_EXCERPT)
+        },
+        if target.is_some_and(|t| t.pinned) {
+            MenuItem::item("compare", COMPARE_EXCERPT)
+        } else {
+            MenuItem::disabled("compare", COMPARE_EXCERPT)
+        },
+    ]
+}
+
 pub(super) fn readable(frame: &terminal::Snapshot, connection: u64) -> bool {
     frame.connection_generation == connection && frame.prompt.is_none()
 }
@@ -205,6 +239,48 @@ impl State {
         })
     }
 
+    pub(super) fn excerpt_target(&self) -> Option<ReferenceTarget> {
+        (!self.pending).then_some(ReferenceTarget {
+            revision: self.revision,
+            pinned: self.reference.is_some(),
+        })
+    }
+
+    // A menu can outlive the reference it offered, especially during a rescan.
+    pub(super) fn apply_excerpt(
+        &mut self,
+        target: Option<ReferenceTarget>,
+        action: ExcerptAction,
+        label: String,
+        text: String,
+    ) -> Result<ExcerptResult, &'static str> {
+        if target.is_none() || self.excerpt_target() != target {
+            return Err("Pane text reference changed. Try again.");
+        }
+        if text.len() > w11term::sftp::TEXT_PREVIEW_MAX_BYTES {
+            return Err("Text exceeds the 256 KiB comparison limit.");
+        }
+        if text.trim().is_empty() {
+            return Err("No visible text to compare.");
+        }
+        let current = Capture { label, text };
+        match action {
+            ExcerptAction::Pin => {
+                self.revision += 1;
+                Ok(ExcerptResult::Pinned(self.replace(current)))
+            }
+            ExcerptAction::Compare => {
+                let reference = self
+                    .reference
+                    .clone()
+                    .ok_or("Set a pane text reference first.")?;
+                Ok(ExcerptResult::Compare(Box::new(move || {
+                    current.compare(reference)
+                })))
+            }
+        }
+    }
+
     fn clear(&mut self) {
         self.revision += 1;
         self.pending = false;
@@ -281,13 +357,20 @@ impl Input {
     }
 
     fn compare(self, label: String, reference: Arc<Capture>) -> anyhow::Result<ComparisonArchive> {
-        let current = self.capture(label).map_err(anyhow::Error::msg)?;
+        self.capture(label)
+            .map_err(anyhow::Error::msg)?
+            .compare(reference)
+    }
+}
+
+impl Capture {
+    fn compare(self, reference: Arc<Capture>) -> anyhow::Result<ComparisonArchive> {
         ComparisonArchive::pane_text(
             (
                 format!("Reference · {}", reference.label),
                 reference.text.clone(),
             ),
-            (format!("Current · {}", current.label), current.text),
+            (format!("Current · {}", self.label), self.text),
         )
     }
 }
@@ -540,6 +623,66 @@ mod tests {
         assert!(enabled(&state, None, false, Operation::SaveReference));
         state.begin();
         assert!(!enabled(&state, None, false, Operation::SaveReference));
+    }
+
+    #[test]
+    fn search_excerpts_require_the_offered_reference_and_freeze_both_sides() {
+        use ExcerptAction::{Compare, Pin};
+        let mut state = State::default();
+        let initial = state.excerpt_target();
+        assert!(
+            state
+                .apply_excerpt(initial, Compare, "a".into(), "first".into())
+                .is_err()
+        );
+        state
+            .apply_excerpt(initial, Pin, "a".into(), "first\r\nsecond".into())
+            .unwrap();
+        let pinned = state.excerpt_target();
+        for action in [Compare, Pin] {
+            assert!(
+                state
+                    .apply_excerpt(initial, action, "b".into(), "late".into())
+                    .is_err()
+            );
+        }
+        for invalid in [
+            " \n".to_string(),
+            "x".repeat(w11term::sftp::TEXT_PREVIEW_MAX_BYTES + 1),
+        ] {
+            assert!(
+                state
+                    .apply_excerpt(pinned, Pin, "b".into(), invalid)
+                    .is_err()
+            );
+        }
+        let ExcerptResult::Compare(read) = state
+            .apply_excerpt(pinned, Compare, "b".into(), "third".into())
+            .unwrap()
+        else {
+            panic!("expected comparison")
+        };
+        state.clear();
+        assert!(
+            state
+                .apply_excerpt(pinned, Pin, "c".into(), "late".into())
+                .is_err()
+        );
+        state.begin();
+        assert!(
+            state
+                .apply_excerpt(state.excerpt_target(), Pin, "c".into(), "pending".into())
+                .is_err()
+        );
+        let archive = read().unwrap();
+        assert_eq!(
+            archive.pane_reference(Side::Before, false).unwrap(),
+            ("a".into(), "first\r\nsecond")
+        );
+        assert_eq!(
+            archive.pane_reference(Side::After, false).unwrap(),
+            ("b".into(), "third")
+        );
     }
 
     #[test]

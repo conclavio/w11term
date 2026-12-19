@@ -80,12 +80,25 @@ function Wait-Saved([string]$Path, [string]$Subject = 'scrollback for pane') {
     $prefix = "Saved $Subject $remote to "
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $exportEvidence = @{ Status = '(no export status)' }
+    $title = if ($Subject -eq 'image of pane') { 'Save pane image' } else { 'Save scrollback as text' }
+    $exportEvidence = @{ Status = '(no export status)'; Provider = '(no provider error)' }
     try {
         $null = Wait-Until "export to $Path" {
-            foreach ($button in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-                $name = $button.Current.Name
+            # The Shell provider can retire between accepting Save and
+            # publishing the status. Check its HWND before touching UIA.
+            if (Find-OwnedDialog $title) { return }
+            try {
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $names = foreach ($button in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                    $button.Current.Name
+                }
+            } catch {
+                $cause = $_.Exception.GetBaseException()
+                if (!(Test-RetiredNativeProvider $_) -and $cause.Message -ne 'Could not open the process token') { throw }
+                $exportEvidence.Provider = $cause.Message
+                return
+            }
+            foreach ($name in $names) {
                 if ($name.StartsWith($prefix)) {
                     $exportEvidence.Status = $name
                     # Match the file actually reported. Shell display names can differ
@@ -96,13 +109,8 @@ function Wait-Saved([string]$Path, [string]$Subject = 'scrollback for pane') {
             }
         }
     } catch {
-        $open = foreach ($handle in [FixtureDialog]::Windows($app.Id)) {
-            $candidate = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-            if ($candidate.Current.ClassName -eq '#32770') {
-                "$($candidate.Current.Name) (HWND $handle, owner $([FixtureDialog]::GetWindow($handle,4)))"
-            }
-        }
-        throw "$_ Destination exists: $([IO.File]::Exists($Path)). Status: $($exportEvidence.Status). Open fixture dialogs: [$($open -join ', ')]."
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination exists: $([IO.File]::Exists($Path)). Status: $($exportEvidence.Status). Last UIA error: $($exportEvidence.Provider). Fixture windows: $windows"
     }
     Wait-Focus $remote
 }

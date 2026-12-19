@@ -136,8 +136,10 @@ pub fn unpack(
         !cancel.is_cancelled(),
         "Unpacking the SSH log comparison was canceled"
     );
-    crate::local_files::publish_new_directory(directory.path(), destination)
-        .with_context(|| format!("Publishing SSH log snapshots in {}", destination.display()))?;
+    crate::local_files::publish_new_directory(directory.path(), destination, || {
+        cancel.is_cancelled()
+    })
+    .with_context(|| format!("Publishing SSH log snapshots in {}", destination.display()))?;
     // The old staging name is free after the move.
     let _ = directory.keep();
     let [before, after] = std::array::from_fn(|side| UnpackedSnapshot {

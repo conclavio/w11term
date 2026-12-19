@@ -6,6 +6,8 @@
 - [Timestamps and live logs](#timestamps-and-live-logs)
 - [Copy and review entries](#copy-and-review-entries)
 - [Bookmarks and timelines](#bookmarks-and-timelines)
+- [Measure time across logs](#measure-time-across-logs)
+- [Review an incident timeline](#review-an-incident-timeline)
 - [Reopen and search logs from scripts](#reopen-and-search-logs-from-scripts)
 - [Search and compare saved captures](#search-and-compare-saved-captures)
 
@@ -136,6 +138,32 @@ Scripts can list, export, and import the same bookmarks without opening a window
 Choose **Build SSH log bookmark timeline…** in **Diagnostics → More diagnostic file actions** to turn bookmarked lines across several saved snapshots into an incident report. Timestamped entries appear in chronological order, followed by entries without a timestamp. Each entry keeps its label and original line and opens against the verified snapshot. [Offline timeline builder](../control/logs.md#build-a-timeline-from-saved-ssh-log-bookmarks)
 
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
+
+## Measure time across logs
+
+Choose **Gaps** beside the page count to jump to either end of the five longest delays between consecutive matching events across all pages in the loaded report or search batch. The menu appears when there is a positive interval of at least a millisecond. Ties favor earlier entries. Missing or backward timestamps exclude that pair. A gap describes the current results, so unrelated log activity may have continued during that time.
+
+In an SSH log search or bookmark timeline, expand a timestamped event and choose the clock beside **Open original log line**. Each result now shows signed seconds from that event alongside the local timestamp. Negative values occurred earlier. A dash means the entry has no usable timestamp. Offsets account for time zones and daylight saving changes. Differences between machines can also reflect clock skew.
+
+Choose **Time from event** to jump back to the reference. If the filter hides that event or it is outside the loaded batch, the jump is disabled and the offsets stay visible. You can measure from a different event or use **Clear timeline time reference** to hide the offsets. Starting a new search resets the reference. The measurement is local to this view and does not change exports or the time origin of a model review.
+
+In a saved timeline, use **All times** next to the reference to limit results to **±5 s**, **±30 s**, **±5 min** or **±1 h** around that event. Both endpoints are included. The window applies to the whole saved report, including other pages and files. Only timestamped events that also match your text filter appear. Choose **All times** again to keep the reference and remove the time limit. Clearing the reference also removes the time limit. Neither action clears your text filter.
+
+**Save matching entries as Markdown…** includes only the matching rows and identifies the window by event number and duration. **Save as Markdown…** still exports the entire saved timeline. The model review uses the currently visible page within the window.
+
+## Review an incident timeline
+
+Open a saved search or bookmark timeline, filter it if needed and select the event you want to investigate. Choose **Review timeline page with OpenRouter…** beside the page count. The editable draft includes only the current page of up to 12 events. Each row identifies the original timeline entry, source number and log line. Offsets are relative to the first timed entry on this page. Untimed events are marked **time unknown**. The selected event is marked even when its timestamp is missing.
+
+To compare **two specific events**, set a [time reference](#measure-time-across-logs), then expand another timestamped event and choose **Review timeline pair with OpenRouter…** beside the clock. Both events must match the current filter in the same loaded report. They can be on different pages. The new draft lists the reference first at zero, followed by the selected event with its signed offset. It omits intervening rows. This starts a fresh review of the original local messages, so check both for sensitive values even if you redacted them in a previous conversation.
+
+Source numbers identify snapshot files. Multiple files may come from one host. The draft excludes bookmark names, query and filter text, source paths, SSH metadata and surrounding lines. It includes up to 2 KiB per matching log message, which can reveal more than the short list preview. Check for secrets, addresses and hostnames in the messages themselves. Edit the draft and review it before choosing **Send reviewed request**. Opening the draft neither sends data nor connects to a server.
+
+If the answer cites an event such as `[event:2]`, expand **Cited evidence** to bring that entry into view on the original timeline. Its locally displayed message can include text you removed from the draft. The link preserves your follow-up question. It does not open a file or contact the server. A filter can hide cited rows. Clear it to see those links again. Links require the same timeline to remain open.
+
+To ask about an event outside the original page or pair, select it on the same timeline and choose **Attach timeline event** beside your follow-up. The draft adds only that event and keeps your question. Its time is relative to the first timed event in the original draft, so an earlier event can have a negative offset. If the original page had no timestamps, the draft reports that there is no common time origin.
+
+Edit the message, choose **Review follow-up**, then **Send reviewed request**. **Remove timeline event** discards the attachment before sending. Events already included in a draft you sent are excluded from the attachment choices, including rows you edited or removed. This prevents accidentally bringing back a redacted message.
 
 ## Reopen and search logs from scripts
 

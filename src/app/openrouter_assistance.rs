@@ -29,6 +29,7 @@ mod library;
 mod line_search;
 mod link;
 pub(super) mod log_comparison;
+mod log_timeline;
 mod logs;
 mod matches;
 mod memory;
@@ -107,6 +108,7 @@ pub enum Section {
 
 pub enum Action {
     Jump(TabId, Arc<()>, String),
+    RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
@@ -131,7 +133,9 @@ pub enum Action {
     InspectWatch(watch::Citation),
     InspectPacket(packets::Citation),
     InspectComparedLog(log_comparison::Citation),
+    InspectTimelineEvent(log_timeline::Citation),
     AttachLogChange(log_comparison::Target),
+    AttachTimelineEvent(log_timeline::Target),
     AttachCpuChange(cpu_comparison::Target),
     AttachTriageChange(triage_changes::Target),
     AttachPacketRange(packets::Citation),
@@ -209,8 +213,9 @@ pub enum Action {
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
     ShowProcesses(TabId, u64, Option<usize>),
-    Preview(TabId, Arc<()>, String),
+    Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
+    ReadNewText(TabId, Arc<()>, usize),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -321,6 +326,7 @@ pub(super) enum CommandStart<'a> {
 
 enum Evidence {
     Saved,
+    Scratchpad((u64, u64)),
     Report {
         report: Arc<TriageReport>,
         origin: Option<(u64, u64)>,
@@ -340,6 +346,7 @@ enum Evidence {
     Watch(watch::Source, String),
     Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
+    LogTimeline(log_timeline::Source, String),
     ProcessPage {
         text: String,
         local_key: Option<Arc<health::ReviewedProcesses>>,
@@ -369,6 +376,10 @@ enum Evidence {
         text: String,
     },
     MissingSelection,
+    Scrollback {
+        pane: (u64, u64),
+        text: String,
+    },
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
 }
@@ -383,6 +394,7 @@ impl Evidence {
     fn prepare(self) -> Result<(String, Option<usize>), &'static str> {
         let text = match self {
             Self::Saved => Ok(String::new()),
+            Self::Scratchpad(_) => Ok("SSH scratchpad".into()),
             Self::Report {
                 lines: Some(text), ..
             } => Ok(text),
@@ -400,6 +412,7 @@ impl Evidence {
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
+            | Self::Scrollback { text, .. }
             | Self::ProcessPage { text, .. }
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
@@ -407,6 +420,7 @@ impl Evidence {
             | Self::Watch(_, text)
             | Self::Packets(_, text)
             | Self::LogComparison(_, text)
+            | Self::LogTimeline(_, text)
             | Self::Interval(_, _, text)
             | Self::Memory(_, _, text)
             | Self::Command { text, .. }
@@ -443,6 +457,7 @@ enum CapturedOutput {
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
+    TimelineEvent(log_timeline::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
     PacketRange(packets::Reading),
@@ -517,79 +532,75 @@ impl Turn {
         ctx: &ViewContext<TerminalApp>,
         ssh: bool,
         checks_enabled: bool,
-    ) -> View {
-        self.formatted
-            .get_or_init(|| {
-                let mut checks = Vec::new();
-                let mut snippets = Vec::new();
-                let mut commands = Vec::new();
-                let mut outline = outline::Outline::default();
-                let view = file_drawer::markdown::Document::response_with_headings(
-                    &self.reply.text,
-                    &mut |code, lang| {
-                        let snippet = Arc::<str>::from(code);
-                        snippets.push(snippet.clone());
-                        let label = format!("Copy code block {}", snippets.len());
-                        // A Markdown parser can close an unfinished fence at EOF.
-                        // Never offer a potentially partial line for insertion.
-                        let review =
-                            if ssh && !self.reply.truncated && suggestion::eligible(lang, code) {
-                                commands.push(snippet.clone());
-                                suggestion::button(id, ctx, snippet.clone())
-                            } else {
-                                View::empty()
-                            };
-                        Some(
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(4.0)
-                                .children((
-                                    review,
-                                    if checks_enabled
-                                        && !self.reply.truncated
-                                        && scratchpad::eligible(lang, code)
-                                    {
-                                        checks.push(snippet.clone());
-                                        scratchpad::run_button(id, ctx, snippet.clone())
-                                    } else {
-                                        View::empty()
-                                    },
-                                    if !self.reply.truncated {
-                                        suggestion::manual_button(
-                                            id,
-                                            ctx,
-                                            lang,
-                                            snippet.clone(),
-                                            None,
-                                        )
-                                    } else {
-                                        View::empty()
-                                    },
-                                    title_tools::button(&label)
-                                        .on_click(ctx.callback(move |_| {
-                                            message(Action::CopyCode(id, snippet.clone()))
-                                        }))
-                                        .content(
-                                            FontIcon::new()
-                                                .glyph("\u{e8c8}")
-                                                .tooltip_with(title_tools::below("Copy code")),
-                                        ),
-                                )),
-                        )
-                    },
-                    &mut |text, block| outline.mark(text, block),
-                )
-                .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
-                Formatted {
-                    view,
-                    outline,
-                    snippets,
-                    checks,
-                    commands,
-                }
-            })
-            .view
-            .clone()
+        jump: Option<&find::ReplyJump>,
+    ) -> &Formatted {
+        self.formatted.get_or_init(|| {
+            let mut checks = Vec::new();
+            let mut snippets = Vec::new();
+            let mut commands = Vec::new();
+            let mut outline = outline::Outline::default();
+            let view = file_drawer::markdown::Document::response_at(
+                &self.reply.text,
+                &mut |code, lang| {
+                    let snippet = Arc::<str>::from(code);
+                    snippets.push(snippet.clone());
+                    let label = format!("Copy code block {}", snippets.len());
+                    // A Markdown parser can close an unfinished fence at EOF.
+                    // Never offer a potentially partial line for insertion.
+                    let review = if ssh && !self.reply.truncated && suggestion::eligible(lang, code)
+                    {
+                        commands.push(snippet.clone());
+                        suggestion::button(id, ctx, snippet.clone())
+                    } else {
+                        View::empty()
+                    };
+                    Some(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
+                            .children((
+                                review,
+                                if checks_enabled
+                                    && !self.reply.truncated
+                                    && scratchpad::eligible(lang, code)
+                                {
+                                    checks.push(snippet.clone());
+                                    scratchpad::run_button(id, ctx, snippet.clone())
+                                } else {
+                                    View::empty()
+                                },
+                                if !self.reply.truncated {
+                                    suggestion::manual_button(id, ctx, lang, snippet.clone(), None)
+                                } else {
+                                    View::empty()
+                                },
+                                title_tools::button(&label)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::CopyCode(id, snippet.clone()))
+                                    }))
+                                    .content(
+                                        FontIcon::new()
+                                            .glyph("\u{e8c8}")
+                                            .tooltip_with(title_tools::below("Copy code")),
+                                    ),
+                            )),
+                    )
+                },
+                &mut |text, block| outline.mark(text, block),
+                jump.map(|target| target.position()),
+            )
+            .unwrap_or_else(|| match jump {
+                Some(target) => target.plain(&self.reply.text),
+                None => selectable_text(&self.reply.text, ""),
+            });
+            Formatted {
+                view,
+                outline,
+                snippets,
+                checks,
+                commands,
+            }
+        })
     }
 }
 
@@ -621,6 +632,7 @@ pub(super) struct PageState {
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
+    log_timeline: Option<log_timeline::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
     watch_source: Option<watch::Source>,
@@ -818,6 +830,10 @@ impl TerminalApp {
         if !self.active_selection() {
             return None;
         }
+        self.terminal_text_follow_up()
+    }
+
+    pub(super) fn terminal_text_follow_up(&self) -> Option<ConversationTarget> {
         let (origin, _) = self.openrouter_viewport()?;
         self.tabs.entries().iter().find_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
@@ -1130,7 +1146,13 @@ impl TerminalApp {
     }
 
     pub(super) fn can_start_analysis(&self) -> bool {
-        self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
+        self.picker.is_none() && self.can_prepare_analysis()
+    }
+
+    // Palette offers are computed with the picker still open. Activation
+    // checks can_start_analysis again after the picker closes.
+    fn can_prepare_analysis(&self) -> bool {
+        self.can_open_window_dialog() && self.switcher.is_none()
             && !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
                     if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
@@ -1143,6 +1165,37 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> bool {
         self.review_detached_text(Task::ManualExample, example, ctx)
+    }
+
+    pub(super) fn attach_scrollback(
+        &mut self,
+        target: ConversationTarget,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(page) = self.openrouter_page(target.analysis).filter(|page| {
+            page.conversation_target(target.analysis, target.origin) == Some(target)
+        }) else {
+            return;
+        };
+        page.stage_excerpt(Attachment::Scrollback { scrollback: text });
+        self.show_follow_up(target.analysis, ctx);
+    }
+
+    pub(super) fn review_scrollback(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(
+            Task::Scrollback,
+            Evidence::Scrollback {
+                pane: (origin.pane, origin.connection),
+                text,
+            },
+            ctx,
+        );
     }
 
     pub(super) fn review_log_entry_with_openrouter(
@@ -1220,7 +1273,9 @@ impl TerminalApp {
         };
         let pane = match &evidence {
             Evidence::LogEntry { pane, .. } => *pane,
-            Evidence::Command { pane, .. } => Some(*pane),
+            Evidence::Scrollback { pane, .. }
+            | Evidence::Command { pane, .. }
+            | Evidence::Scratchpad(pane) => Some(*pane),
             Evidence::Viewport(frame) => self
                 .paste_origin()
                 .map(|o| (o.pane, frame.connection_generation)),
@@ -1283,6 +1338,14 @@ impl TerminalApp {
         page.command = None;
         page.question.clear();
         page.task = Some(task);
+        // A local scratchpad can load preferences with setup hidden. Reusing
+        // that tab for a model request skips the normal first-load setup.
+        if page.loaded
+            && task != Task::Scratchpad
+            && (!page.can_submit() || page.selected_model().is_empty())
+        {
+            page.set_settings_visible(true);
+        }
         page.source_tab = match &mut evidence {
             Evidence::ProcessPage { local_key, .. } => {
                 // Keep identities on the local page, outside the draft and saved chat.
@@ -1311,6 +1374,10 @@ impl TerminalApp {
             }
             Evidence::LogComparison(source, _) => {
                 page.compared_logs = Some(source.clone());
+                None
+            }
+            Evidence::LogTimeline(source, _) => {
+                page.log_timeline = Some(source.clone());
                 None
             }
             Evidence::LogEntry { view, .. } => {
@@ -1619,6 +1686,10 @@ impl TerminalApp {
                 self.attach_log_change(*target);
                 return;
             }
+            Action::AttachTimelineEvent(target) => {
+                self.attach_timeline_event(*target);
+                return;
+            }
             Action::InspectPacket(citation) => {
                 self.inspect_packet_citation(*citation);
                 return;
@@ -1637,6 +1708,10 @@ impl TerminalApp {
             }
             Action::InspectComparedLog(citation) => {
                 self.inspect_compared_log(*citation, ctx);
+                return;
+            }
+            Action::InspectTimelineEvent(citation) => {
+                self.inspect_timeline_event(*citation);
                 return;
             }
             Action::InspectSyscall(citation) => {
@@ -1866,9 +1941,11 @@ impl TerminalApp {
             }
             Action::Ready(id, ..)
             | Action::Jump(id, ..)
+            | Action::RevealEarlier(id, ..)
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
+            | Action::ReadNewText(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -1917,6 +1994,7 @@ impl TerminalApp {
             action,
             Action::Send(..)
                 | Action::Jump(..)
+                | Action::RevealEarlier(..)
                 | Action::ReplyLimit(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
@@ -1948,6 +2026,7 @@ impl TerminalApp {
         };
         match action {
             Action::Jump(_, ticket, label) => page.jump(&ticket, &label),
+            Action::RevealEarlier(_, ticket, token) => page.reveal_earlier(&ticket, &token),
             Action::ReplyLimit(_, sequence, opinion, index) => {
                 if sequence == page.sequence
                     && opinion == page.opinion.is_some()
@@ -1957,16 +2036,19 @@ impl TerminalApp {
                 }
             }
             Action::Budget(_, notice) => page.accept_reminder(notice),
-            Action::Preview(_, ticket, text) => {
+            Action::Preview(_, ticket) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
                     && let Some(preview) = &mut pending.preview
                 {
-                    preview.append(&text);
+                    preview.flush();
                 }
             }
             Action::ScrollPreview(_, ticket, follow) => {
                 page.scroll_preview(&ticket, follow);
+            }
+            Action::ReadNewText(_, ticket, previous_len) => {
+                page.read_new_text(&ticket, previous_len);
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
@@ -2083,6 +2165,9 @@ impl TerminalApp {
                 if open {
                     page.expanded.insert(section);
                 } else {
+                    if section == Section::Earlier {
+                        page.cancel_earlier_jump();
+                    }
                     page.expanded.remove(&section);
                 }
             }
@@ -2163,8 +2248,12 @@ impl PageState {
         self.resize_report_preview();
     }
 
+    fn waiting_for_checks(&self) -> bool {
+        self.task == Some(Task::Scratchpad) && self.turns.is_empty() && self.attachment.is_none()
+    }
+
     fn editable(&self) -> bool {
-        self.turns.is_empty() || self.attachment.is_some()
+        (self.turns.is_empty() && !self.waiting_for_checks()) || self.attachment.is_some()
     }
 
     fn draft_text(&self) -> &str {
@@ -2184,6 +2273,8 @@ impl PageState {
 
     fn dismiss_analysis_panels(&mut self) {
         self.paused_reply = None;
+        self.anchors.matched = None;
+        self.cancel_earlier_jump();
         self.scratchpad.dismiss();
         // Saved analyses can open over an existing draft without switch_away.
         // Retire the importer's credentials and callbacks before a library read.
@@ -2430,6 +2521,8 @@ impl PageState {
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
         self.paused_reply = None;
+        self.anchors.matched = None;
+        self.cancel_earlier_jump();
         let ticket = Arc::new(());
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
@@ -2513,6 +2606,15 @@ impl PageState {
                     self.initialize_provider(*startup);
                 }
                 self.loaded = true;
+                if self.task == Some(Task::Scratchpad) {
+                    if self.needs_provider {
+                        // An unavailable startup profile opens a blocking choice.
+                        // Do not leave an invisible review blocking that choice.
+                        self.scratchpad.dismiss();
+                    } else {
+                        self.set_settings_visible(false);
+                    }
+                }
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
@@ -2608,7 +2710,15 @@ impl PageState {
                     reply,
                 });
             }
-            Err(error) => self.status = Some(error),
+            Err(error) => {
+                // Keep only the local reader. Retire callbacks from the live
+                // stream so a queued Resume cannot discard this preview.
+                self.paused_reply = pending
+                    .preview
+                    .and_then(streaming::Preview::interrupt)
+                    .map(|preview| (Arc::new(()), preview));
+                self.status = Some(error);
+            }
         }
     }
 
@@ -2787,18 +2897,18 @@ impl PageState {
                 };
                 let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
-                // Batch new text for a single UI update per timer tick. The
-                // final result travels independently through the normal worker.
-                let latest = Arc::new(std::sync::Mutex::new(streaming::Updates::default()));
+                // The timer only signals. Completion can overtake a pending
+                // UI tick, so the reader drains any final text on interruption.
+                let preview = streaming::Preview::default();
+                let latest = preview.updates.clone();
                 let reader = latest.clone();
                 let sender = ctx.sender();
                 let request = ticket.clone();
                 let pending = self.pending.as_mut().unwrap();
-                pending.preview = Some(streaming::Preview::default());
+                pending.preview = Some(preview);
                 pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
-                    let next = reader.lock().unwrap().take();
-                    if let Some(text) = next {
-                        sender.send(message(Action::Preview(id, request.clone(), text)));
+                    if reader.lock().unwrap().queue_tick() {
+                        sender.send(message(Action::Preview(id, request.clone())));
                     }
                 })
                 .ok();
@@ -2992,6 +3102,7 @@ impl PageState {
                 Attachment::Viewport { .. } => {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
                 }
+                Attachment::Scrollback { .. } => "Scrollback matches · Check these filtered lines for secrets before sending.",
                 Attachment::Selection { .. } => {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
@@ -3002,6 +3113,7 @@ impl PageState {
                 | Attachment::SyscallPair { .. }
                 | Attachment::SyscallSamples { .. }
                 | Attachment::LogChange { .. }
+                | Attachment::TimelineEvent { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
                 | Attachment::PacketRange { .. }
@@ -3019,7 +3131,9 @@ impl PageState {
         }
         match self.task.unwrap_or(Task::Draft) {
             Task::Viewport => "Explain visible terminal output",
+            Task::Scratchpad => "SSH scratchpad",
             Task::Explain => "Explain terminal output",
+            Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",
@@ -3041,6 +3155,7 @@ impl PageState {
             Task::PacketInterval => "Explain selected packet interval",
             Task::LogEntry => "Review the log excerpt for secrets before sharing it",
             Task::LogComparison => "Review SSH log changes",
+            Task::LogTimeline => "Review timeline messages for secrets before sharing",
             Task::WatchComparison => "Review SSH Health watch changes",
             Task::HealthInterval => "Review SSH Health interval readings",
         }
@@ -3058,6 +3173,7 @@ impl PageState {
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::Scrollback { .. } => "Remove scrollback matches",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
@@ -3070,6 +3186,7 @@ impl PageState {
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
                 Attachment::SyscallSamples { .. } => "Remove slow calls",
                 Attachment::LogChange { .. } => "Remove log change",
+                Attachment::TimelineEvent { .. } => "Remove timeline event",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",
                 Attachment::PacketRange { .. } => "Remove packet interval",
@@ -3081,7 +3198,7 @@ impl PageState {
                 .is_enabled(idle && !self.redaction_pending())
                 .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
                 .content(label);
-            let controls = if self.has_initial_quote() {
+            let controls = if self.has_initial_quote() && self.task != Some(Task::Scratchpad) {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
@@ -3325,6 +3442,7 @@ impl PageState {
                         .enumerate()
                         .map(|(i, turn)| {
                             let keep = i + 1;
+                            let answer = turn.answer(id, ctx, ssh, checks, self.reply_jump(i));
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
@@ -3338,8 +3456,12 @@ impl PageState {
                                         Section::Attachment(i),
                                         ctx,
                                     )),
-                                    history_heading(&turn.reply, keep),
-                                    turn.answer(id, ctx, ssh, checks),
+                                    Grid::new().element_ref(&answer.outline.earlier).children((
+                                        StackPanel::new().spacing(6.0).children((
+                                            history_heading(&turn.reply, keep),
+                                            answer.view.clone(),
+                                        )),
+                                    )),
                                     billing::usage_view(&turn.reply),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
@@ -3396,14 +3518,14 @@ impl PageState {
                     "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
-            let response = turn.answer(id, ctx, ssh, checks);
+            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(self.turns.len() - 1));
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
                     .automation_id("openrouter-response")
                     .padding(Thickness::uniform(14.0))
                     .background(Color::rgb(35, 37, 41))
-                    .content(response),
+                    .content(response.view.clone()),
             ));
             fields.push(KeyedView::new("usage", billing::usage_view(reply)));
             if let Some(total) = billing::conversation(&self.turns) {
@@ -3525,6 +3647,7 @@ impl PageState {
         let pending = self.redaction_pending();
         let sequence = self.sequence;
         let can_review = idle
+            && !self.waiting_for_checks()
             && (!self.has_initial_quote()
                 || (!self.evidence.trim().is_empty()
                     && self
@@ -3860,15 +3983,11 @@ impl PageState {
         }
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
+        if let Some((ticket, preview)) = self.stream_preview() {
+            return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
+        }
+        self.reveal_reply_match(ctx);
         let button = panel_button(id, ctx);
-        if let Some(pending) = &self.pending
-            && let Some(preview) = &pending.preview
-        {
-            return preview.view(self, id, &pending.ticket, ctx);
-        }
-        if let Some((ticket, preview)) = &self.paused_reply {
-            return preview.view(self, id, ticket, ctx);
-        }
         if let Some(panel) = &self.opinion {
             return panel.view(self, id, ctx);
         }
@@ -3921,7 +4040,11 @@ impl PageState {
             fields.push(self.startup_control(id, ctx, idle));
             self.billing.fields(id, ctx, idle, &mut fields);
         }
-        fields.push(line("purpose", task.purpose()));
+        if self.waiting_for_checks() {
+            fields.push(line("purpose", "Checks stay local. Choose Include scratchpad results to prepare a model request. No pane text was captured."));
+        } else {
+            fields.push(line("purpose", task.purpose()));
+        }
         fields.extend(self.process_key_field(id, app, ctx));
         self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
@@ -3946,6 +4069,9 @@ impl PageState {
         if let Some(target) = app.log_change_target() {
             fields.push(target.button(ctx));
         }
+        if let Some(target) = app.timeline_event_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.interval_attachment_target() {
             fields.push(target.button(ctx));
         }
@@ -3959,10 +4085,18 @@ impl PageState {
         if let Some(editor) = &self.redaction {
             fields.push(editor.view(id, self, ctx, idle, self.relative_log_time(id, app)));
         }
-        if self.source_tab.is_some() {
+        if let Some(source) = self.source_tab {
             let label = match self.task {
                 Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
+                Some(Task::Scratchpad)
+                    if matches!(
+                        app.tabs.get(source).map(|tab| &tab.page),
+                        Some(Page::Terminal(_))
+                    ) =>
+                {
+                    "Back to SSH pane"
+                }
                 _ => "Back to command history",
             };
             fields.insert(
@@ -4002,15 +4136,21 @@ impl PageState {
                 .max_width(900.0)
                 .keyed_children(fields),
         );
+        // Find can open history before the newest outline has been built.
+        self.schedule_earlier_jump(id, ctx);
         let body = self.with_outline(id, app, ctx, body, idle);
-        self.scratchpad.with_bar(id, ctx, body, self)
+        if self.loaded {
+            self.scratchpad.with_bar(id, ctx, body, self, app)
+        } else {
+            body
+        }
     }
 }
 
 fn panel_button<'a>(
     id: TabId,
     ctx: &'a ViewContext<TerminalApp>,
-) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + 'a {
+) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + Copy + 'a {
     move |label: &str, enabled, action: fn(TabId) -> Action| {
         Button::new()
             .is_enabled(enabled)

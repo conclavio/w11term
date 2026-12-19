@@ -35,6 +35,12 @@ Each profile can store up to 64 pins per verified SSH destination. Pins store th
 
 Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
 
+In **Preview**, use **Jump to heading** to move to a section or return to **Top of file**. The list shows the first 100 document headings in order. It skips headings inside quotes, lists and code blocks. Jumping uses the open preview without reading the file again.
+
+After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code.
+
+When you have a search match or source line selected, **Preview** scrolls to the corresponding block and marks it with a blue bar. A line inside a list, table or fenced code block selects the whole block. **Source** returns to your selection, including any column number. Choose **Show full file** to read from the beginning.
+
 ## Preview images
 
 Choose **Preview image…** on a PNG, JPEG or GIF in the SFTP listing or search results to see the image and its original dimensions. The preview reads a regular file over the pane’s existing connection and displays a scaled still image, including the first frame of an animated GIF. It accepts files up to 8 MiB with dimensions up to 4096 pixels per side and up to 8,388,608 pixels in total.

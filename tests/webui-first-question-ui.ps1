@@ -199,6 +199,20 @@ try {
         ($labels -like 'Match 1 of 1*Original input*Line 3') -and
             ($labels -like '*review-head*') -and ($labels -like '*review-tail*')
     }
+    $readerId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'analysis-match-reader')
+    $readerScroll = Wait-Until 'the matching final line is in view beyond the long input' {
+        $reader = Find-NativeFixtureElement $readerId
+        if (!$reader) { return }
+        $pattern = $reader.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if ($pattern.Current.VerticallyScrollable -and $pattern.Current.VerticalScrollPercent -ge 95) {
+            return $pattern
+        }
+    }
+    Set-Field 'Find in analysis' 'review-head'
+    $null = Wait-Until 'searching the same evidence brings the first line back into view' {
+        $readerScroll.Current.VerticalScrollPercent -le 5
+    }
     Click 'Close analysis search'
     $null = Wait-Until 'search preserved the unsent question' {
         (Read-AnalysisField 'Ask a follow-up') -ceq 'Private new draft'

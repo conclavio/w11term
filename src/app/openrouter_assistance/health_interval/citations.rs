@@ -90,6 +90,7 @@ impl PageState {
                         | CapturedOutput::MemorySample(_)
                         | CapturedOutput::Syscall(_)
                         | CapturedOutput::LogChange(_)
+                        | CapturedOutput::TimelineEvent(_)
                         | CapturedOutput::CpuChange(_)
                         | CapturedOutput::TriageChange(_)
                         | CapturedOutput::PacketRange(_)

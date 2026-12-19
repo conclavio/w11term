@@ -1,4 +1,5 @@
 //! Line comparison for explicitly selected, edited analysis evidence.
+pub(super) use crate::app::text_diff::ReviewMode;
 use crate::app::text_diff::{Difference, Edit as Change};
 use std::fmt::Write;
 use w11term::openrouter;
@@ -18,9 +19,7 @@ pub(super) fn normalized(text: &str) -> Result<String, &'static str> {
     if text.matches('\n').take(200_001).count() > 200_000 {
         return Err("Shorten each result to 200,000 line breaks to compare them.");
     }
-    // Also escape literal backslashes, so an invisible character cannot
-    // compare equal to a typed escape. The diff expects CRLF separators.
-    Ok(w11term::diagnostic_text::approval_multiline_text(&text).replace('\n', "\r\n"))
+    Ok(text.replace('\n', "\r\n"))
 }
 
 pub(super) fn pattern(query: &str) -> Result<Option<regex::Regex>, &'static str> {
@@ -36,10 +35,14 @@ pub(super) fn compare(
     first: &str,
     second: &str,
     pattern: Option<&regex::Regex>,
+    mode: ReviewMode,
     header: &mut String,
 ) -> Result<Difference, &'static str> {
+    if mode != ReviewMode::Exact {
+        header.push_str("\nLeading timestamps ignored for comparison.");
+    }
     if let Some(pattern) = pattern {
-        let (diff, [left, right]) = filter::compare(first, second, pattern)?;
+        let (diff, [left, right]) = filter::compare(first, second, pattern, mode)?;
         let _ = write!(
             header,
             "\nMatching lines only · {left} before · {right} after"
@@ -49,6 +52,7 @@ pub(super) fn compare(
         Ok(Difference::review_output(
             &normalized(first)?,
             &normalized(second)?,
+            mode,
         ))
     }
 }

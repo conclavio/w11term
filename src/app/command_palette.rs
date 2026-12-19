@@ -7,11 +7,13 @@ use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::{BookmarkKey, BookmarkScreen};
 
+mod check_sets;
 pub(super) mod drop_down;
 mod highlight;
 mod pins;
 mod profile_details;
 mod recent;
+mod saved_text;
 pub(super) mod tab_position;
 pub(super) mod title_bar;
 pub(super) use pins::PinnedActions;
@@ -372,6 +374,11 @@ pub enum CommandId {
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
     PaneText(pane_text::Request),
+    OpenSshScratchpad(clipboard_paste::Origin),
+    ReviewCheckSet(
+        clipboard_paste::Origin,
+        Arc<w11term::saved_check_sets::CheckSet>,
+    ),
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
@@ -643,10 +650,22 @@ impl Row {
         (self.enabled && current == *address).then_some(address)
     }
 
-    fn saved_command_name(&self) -> Option<&str> {
+    fn saved_item_name(&self) -> Option<&str> {
         match &self.id {
-            CommandId::SavedCommand(_, entry) | CommandId::GroupSavedCommand(_, entry) => {
-                Some(&entry.name)
+            CommandId::ReviewCheckSet(_, set) => Some(&set.name),
+            _ => self.saved_command().map(|(_, entry)| entry.name.as_str()),
+        }
+    }
+
+    pub(super) fn saved_command(
+        &self,
+    ) -> Option<(SavedCommandTarget, &w11term::saved_commands::Entry)> {
+        match &self.id {
+            CommandId::SavedCommand(origin, entry) => {
+                Some((SavedCommandTarget::Pane(*origin), entry))
+            }
+            CommandId::GroupSavedCommand(group, entry) => {
+                Some((SavedCommandTarget::Group(*group), entry))
             }
             _ => None,
         }
@@ -756,7 +775,7 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
             let label = row.label.to_lowercase();
             let chord = row.chord.to_lowercase();
             let saved_name = row
-                .saved_command_name()
+                .saved_item_name()
                 .map(|name| (name, name.to_lowercase()));
             let rank = if let Some((name, folded)) = &saved_name {
                 pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
@@ -1590,6 +1609,15 @@ impl TerminalApp {
                 });
             }
         }
+        if let Some(origin) = origin.filter(|o| self.can_open_ssh_scratchpad(*o)) {
+            rows.push(Row {
+                id: CommandId::OpenSshScratchpad(origin),
+                label: "Open SSH scratchpad…".into(),
+                chord: String::new(),
+                enabled: true,
+            });
+            self.add_palette_check_sets(origin, &mut rows);
+        }
         if let Some(target) = self.scrollback_follow_up() {
             rows.push(Row {
                 id: CommandId::AttachInView(target),
@@ -1850,6 +1878,7 @@ impl TerminalApp {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
                     row.enabled = target.is_some_and(|(source, link)| match operation {
                         InView::SaveOutput => self.export.pending.is_none(),
+                        InView::Collect => self.can_open_ssh_scratchpad(source),
                         InView::Manual => {
                             self.captured_reference_query(source.pane, link).is_some()
                         }
@@ -2125,7 +2154,7 @@ impl TerminalApp {
         )
     }
 
-    fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
+    pub(super) fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
         match target {
             SavedCommandTarget::Pane(origin) => {
                 origin.is_some() && self.saved_command_origin() == origin
@@ -2157,7 +2186,7 @@ impl TerminalApp {
     }
 
     pub(super) fn saved_library_rows(&self, target: SavedCommandTarget, query: &str) -> Vec<Row> {
-        filter_commands(self.saved_command_rows(target).collect(), query)
+        saved_text::filter(self.saved_command_rows(target).collect(), query)
     }
 
     pub(super) fn group_recent_command_rows(
@@ -2450,6 +2479,10 @@ impl TerminalApp {
                 Message::Export(text_export::Action::CopyPaneText(pane))
             }
             CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
+            CommandId::OpenSshScratchpad(origin) => return self.open_ssh_scratchpad(origin, ctx),
+            CommandId::ReviewCheckSet(origin, set) => {
+                return self.review_palette_check_set(origin, &set, ctx);
+            }
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),
@@ -2994,11 +3027,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::SavedCommands(_) => (
             "Saved command search syntax",
             [
-                "stschk matches Status check by letters in order.",
-                "'check' matches a whole word. ^status matches the start of a saved name.",
-                r"^status\ check$ matches the full name.",
+                "stschk matches Status check by letters in order. ^status matches the start of a name.",
+                r"^status\ check$ matches the full name. 'check' matches a whole word.",
+                "text: --since searches command lines and shows matching text. text: alone previews all.",
                 "!backup excludes a term. status | logs accepts either term.",
-                "Enter inserts the command in the shell or loads it into the group draft for review.",
+                "Enter inserts the original. F2 fills placeholders. F3 opens a review on direct SSH.",
             ],
         ),
         _ => (
@@ -3626,7 +3659,12 @@ pub(super) fn view(
     } else {
         search
     };
+    let command_text = match mode {
+        Search::SavedCommands(_) => saved_text::pattern(query),
+        _ => None,
+    };
     let pattern = match mode {
+        Search::SavedCommands(_) if command_text.is_some() => None,
         Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
@@ -3742,7 +3780,7 @@ pub(super) fn view(
                             .map(|range| (range.start + offset)..(range.end + offset)),
                     );
                     [path_matches, Vec::new()]
-                } else if let Some(name) = row.saved_command_name()
+                } else if let Some(name) = row.saved_item_name()
                     && let Some(prefix) = row.label.strip_suffix(name)
                 {
                     let [name, mut label] =
@@ -3771,7 +3809,28 @@ pub(super) fn view(
             .on_click(ctx.callback(move |_| {
                 Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
             }));
-        let button = if let CommandId::UsePaneLayout(choice) = &row.id {
+        let button = if let Some(pattern) = &command_text
+            && let Some((_, entry)) = row.saved_command()
+        {
+            let (preview, spans) = saved_text::excerpt(&entry.text, pattern);
+            button
+                .automation_name(format!("{caption}    {preview}"))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Star(2.0), GridLength::Star(3.0)])
+                        .column_spacing(8.0)
+                        .children((
+                            highlight::caption(
+                                &entry.name,
+                                vec![],
+                                0,
+                                TextTrimming::CharacterEllipsis,
+                            ),
+                            highlight::caption(&preview, spans, 1, TextTrimming::CharacterEllipsis),
+                        )),
+                )
+                .tooltip_with(title_tools::below(approval_multiline_text(&entry.text)))
+        } else if let CommandId::UsePaneLayout(choice) = &row.id {
             button.content(
                 Grid::new()
                     .columns([
@@ -3860,7 +3919,46 @@ pub(super) fn view(
             )),
             _ => None,
         };
-        let result = if let Some((name, panes)) = profile_target {
+        let result = if let Some((target, entry)) = row.saved_command() {
+            let fill = if command_template::Form::parse(&entry.text).is_some() {
+                let id = row.id.clone();
+                Button::new()
+                    .grid_column(1)
+                    .height(32.0)
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(row.enabled)
+                    .automation_name(format!("Fill placeholders for {}", entry.name))
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(
+                            id.clone(),
+                            pane_picker::CommandAction::FillSavedCommand,
+                        )
+                    }))
+                    .content("Fill…")
+                    .tooltip_with(title_tools::below(
+                        "Fill placeholders and review the command · F2",
+                    ))
+            } else {
+                View::empty()
+            };
+            let id = row.id.clone();
+            let review = app.saved_check_button(
+                target,
+                entry,
+                "Review in SSH scratchpad · F3",
+                Some(move || {
+                    Message::PaletteChoose(
+                        id.clone(),
+                        pane_picker::CommandAction::ReviewSavedCommand,
+                    )
+                }),
+                ctx,
+            );
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((button, fill, review))
+        } else if let Some((name, panes)) = profile_target {
             let open = if let Some(count) = panes {
                 let id = row.id.clone();
                 let unit = if count == 1 { "pane" } else { "panes" };

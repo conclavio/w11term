@@ -154,6 +154,9 @@ impl PageState {
             if let Some(source) = &mut self.compared_logs {
                 source.retain_reviewed(&self.evidence);
             }
+            if let Some(source) = &mut self.log_timeline {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.syscall_source {
                 source.retain_reviewed(&self.evidence);
             }
@@ -192,6 +195,12 @@ impl PageState {
             (CapturedOutput::LogChange(source), Attachment::LogChange { log_change }) => {
                 source.retain_reviewed(log_change);
             }
+            (
+                CapturedOutput::TimelineEvent(source),
+                Attachment::TimelineEvent { timeline_event },
+            ) => {
+                source.retain_reviewed(timeline_event);
+            }
             (CapturedOutput::Syscall(source), Attachment::SyscallPair { syscall_pair }) => {
                 source.retain_reviewed(syscall_pair);
             }
@@ -224,6 +233,7 @@ impl PageState {
                 | CapturedOutput::MemorySample(_)
                 | CapturedOutput::Syscall(_)
                 | CapturedOutput::LogChange(_)
+                | CapturedOutput::TimelineEvent(_)
                 | CapturedOutput::CpuChange(_)
                 | CapturedOutput::TriageChange(_)
                 | CapturedOutput::PacketRange(_)

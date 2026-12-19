@@ -93,6 +93,8 @@ struct Reader {
     code: Option<code::Prompt>,
     page: usize,
     find: find::Find,
+    context: Option<find::Context>,
+    find_input: ElementRef<TextBox>,
     review_page: Option<usize>,
     title: String,
     messages: Vec<Quoted>,
@@ -148,6 +150,8 @@ impl Reader {
             code: None,
             page: 0,
             find: Default::default(),
+            context: None,
+            find_input: Default::default(),
             review_page: None,
             title,
             messages: chat.messages.into_iter().map(Quoted::from).collect(),
@@ -566,6 +570,7 @@ impl PageState {
                         m.rendered.take();
                     }
                     reader.page = page;
+                    reader.context = None;
                 }
             }
             Action::Include(ticket, index, include) => {

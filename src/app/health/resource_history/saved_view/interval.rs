@@ -3,6 +3,7 @@ use w11term::ssh::health::PacketProblems;
 
 mod compare;
 mod markdown;
+mod quick;
 mod range;
 pub use range::RangeNavigation;
 mod review;
@@ -116,7 +117,18 @@ pub(super) fn view(
             .children((
                 selector,
                 peaks::button(&loaded.peaks, visit, ctx),
-                baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                StackPanel::new()
+                    .grid_column(2)
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                        quick::menu(
+                            inspection,
+                            std::array::from_fn(|i| slot(i).is_some()),
+                            visit,
+                            ctx,
+                        ),
+                    )),
                 title_tools::button(review_label)
                     .grid_column(3)
                     .width(32.0)
@@ -214,7 +226,6 @@ fn baseline_button(
     };
     let visit = visit.clone();
     title_tools::button(label)
-        .grid_column(2)
         .width(32.0)
         .height(32.0)
         .is_enabled(pinned || sampled)

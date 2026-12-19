@@ -54,6 +54,17 @@ struct Connection {
     generation: u64,
 }
 
+/// Live Health context for a local placeholder preview. A process includes
+/// its start tick so queued actions cannot match a replacement with the same PID.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CheckSubject {
+    Process(std::num::NonZeroU32, u64),
+    Service(w11term::ssh::health::ServiceUnit),
+    Container(w11term::ssh::health::ContainerId),
+    Interface(w11term::ssh::health::NamedInterface),
+    BlockDevice(w11term::ssh::health::NamedBlockDevice),
+}
+
 enum Resource {
     Cpu,
     Memory,
@@ -61,6 +72,45 @@ enum Resource {
     Pressure,
     Network,
     BlockIo,
+}
+
+#[derive(Clone, Copy)]
+pub enum OverviewChecks {
+    Cpu,
+    Memory,
+    Pressure(w11term::ssh::triage_intervals::PressureChecks),
+}
+
+impl OverviewChecks {
+    fn commands(self) -> [String; 2] {
+        use w11term::ssh::triage_intervals::{CPU, LOADAVG, MEMINFO, MEMORY};
+        match self {
+            Self::Cpu => [LOADAVG, CPU],
+            Self::Memory => [MEMINFO, MEMORY],
+            Self::Pressure(checks) => return checks.commands(),
+        }
+        .map(str::to_owned)
+    }
+
+    fn button(self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let (label, hint) = match self {
+            Self::Cpu => (
+                "Review CPU checks in SSH scratchpad",
+                "Review load averages and a two-second per-core CPU sample.",
+            ),
+            Self::Memory => (
+                "Review memory checks in SSH scratchpad",
+                "Review memory, paging, swap and major faults.",
+            ),
+            Self::Pressure(_) => (
+                "Review pressure checks in SSH scratchpad",
+                "Review rolling pressure averages and measure stall time over two seconds.",
+            ),
+        };
+        process_tools::checks_button(app, ctx, label, hint, true, move |origin| {
+            Message::Health(Action::CheckOverview(origin, self))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,6 +138,7 @@ pub enum Action {
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
     CaptureInspected(Arc<()>, process_tools::Tool),
+    ReviewProcessChecks(Arc<()>, clipboard_paste::Origin, std::num::NonZeroU32, u64),
     ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
     InspectedService(Arc<()>, inventory::ProcessDestination),
@@ -110,16 +161,22 @@ pub enum Action {
     ProcessStorageHistory(process_storage_history::HistoryAction),
     CaptureInterface(flame_graph::Connection, network::InterfaceId),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
+    CheckInterface(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedInterface,
+    ),
+    CheckOverview(clipboard_paste::Origin, OverviewChecks),
+    CheckBlockDevice(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedBlockDevice,
+    ),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
     SavedPeakJournal(saved_logs::PeakRequest),
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
-    InspectRecent(
-        flame_graph::Connection,
-        Option<Arc<resource_history::NetworkPeak>>,
-    ),
+    InspectRecent(flame_graph::Connection, Option<resource_history::Peak>),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -150,6 +207,7 @@ pub enum Action {
     LocateSavedLogBookmark(Arc<()>),
     SavedLogBookmarkLocated(Arc<()>, Result<Option<PathBuf>, String>),
     ToggleSavedHistoryBaseline(Arc<()>),
+    CompareSavedHistoryIntervals(Arc<()>, usize, usize),
     SavedHistoryChangesOnly(Arc<()>, bool),
     SavedHistoryProcessReview(Arc<()>, IntervalReview, bool),
     SavedHistoryTrace(Arc<()>, resource_history::saved_view::TraceAction),
@@ -284,6 +342,7 @@ pub(super) struct Panel {
     command_logs: Option<command_logs::Context>,
     files_return: Option<Connection>,
     process_return_row: Option<process_tools::ReturnRow>,
+    timeline_jump: Option<log_timeline::Jump>,
     capture_return: Option<Capture>,
     pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
@@ -305,6 +364,8 @@ pub(super) struct Panel {
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
     disk_history: Option<disk::Device>,
+    // Network and Disk I/O histories can be open at the same time.
+    prefer_disk_checks: bool,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -397,6 +458,7 @@ impl Panel {
         self.command_logs = None;
         self.files_return = None;
         self.process_return_row = None;
+        self.timeline_jump = None;
         self.capture_return = None;
         self.resize.close();
         self.timer = None;
@@ -1211,6 +1273,27 @@ fn detail_with_caption(label: &str, subtitle: View) -> View {
         ))
 }
 
+// The log reader and the multi-file timeline show the same signed seconds.
+fn log_elapsed(delta: chrono::TimeDelta) -> String {
+    if delta.is_zero() {
+        return "0 s".into();
+    }
+    let sign = if delta < chrono::TimeDelta::zero() {
+        "−"
+    } else {
+        "+"
+    };
+    let elapsed = delta.abs();
+    let seconds = elapsed.num_seconds();
+    let fraction = elapsed.subsec_nanos();
+    if fraction == 0 {
+        format!("{sign}{seconds} s")
+    } else {
+        let digits = format!("{fraction:09}");
+        format!("{sign}{seconds}.{} s", digits.trim_end_matches('0'))
+    }
+}
+
 fn caption(value: &str) -> TextBlock {
     TextBlock::new()
         .text(value)
@@ -1453,6 +1536,18 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::ReviewProcessChecks(owner, origin, pid, started) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && let Some((_, current_pid, current_start)) = self.inspected_process(&owner)
+                    && (current_pid, current_start) == (pid, started)
+                {
+                    self.review_health_checks(
+                        origin,
+                        w11term::ssh::health::process_scratchpad_checks(pid, started),
+                        ctx,
+                    );
+                }
+            }
             Action::InspectedShell(owner, origin, destination) => {
                 self.open_inspected_shell(&owner, origin, destination, ctx)
             }
@@ -1495,6 +1590,50 @@ impl TerminalApp {
             }
             Action::CaptureInterface(source, id) => self.capture_health_interface(source, id),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
+            Action::CheckInterface(origin, interface) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_interface().as_ref() == Some(&interface)
+                {
+                    self.health.prefer_disk_checks = false;
+                    self.review_health_checks(origin, interface.scratchpad_checks(), ctx);
+                }
+            }
+            Action::CheckOverview(origin, checks) => {
+                let resource = match checks {
+                    OverviewChecks::Cpu => Resource::Cpu,
+                    OverviewChecks::Memory => Resource::Memory,
+                    OverviewChecks::Pressure(requested) => {
+                        // A later Health sample may have changed the available files.
+                        let current = self.health.reading.as_ref().and_then(|reading| {
+                            w11term::ssh::triage_intervals::PressureChecks::available(
+                                &reading.snapshot.pressure,
+                            )
+                        });
+                        if current != Some(requested) {
+                            return;
+                        }
+                        Resource::Pressure
+                    }
+                };
+                let source = flame_graph::Connection {
+                    pane: origin.pane,
+                    generation: origin.connection,
+                };
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.resource_is_open(resource, source)
+                    && self.health.reading.is_some()
+                {
+                    self.review_health_checks(origin, checks.commands(), ctx);
+                }
+            }
+            Action::CheckBlockDevice(origin, device) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_block_device().as_ref() == Some(&device)
+                {
+                    self.health.prefer_disk_checks = true;
+                    self.review_health_checks(origin, device.scratchpad_checks(), ctx);
+                }
+            }
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::OpenOomJournal(request) => {
                 self.open_oom_journal(request);
@@ -1572,6 +1711,9 @@ impl TerminalApp {
                 self.saved_health_log_loaded(ticket, result, ctx)
             }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
+            Action::CompareSavedHistoryIntervals(visit, selected, other) => {
+                self.compare_saved_health_intervals(&visit, selected, other)
+            }
             Action::SavedHistoryChangesOnly(visit, enabled) => self
                 .set_saved_history_filter(&visit, |inspection| inspection.changes_only = enabled),
             Action::SavedHistoryProcessReview(visit, review, enabled) => {
@@ -1667,6 +1809,7 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
         // Closing or moving the source pane can bypass Files' close action.
         // Keep a covered inspector only while its original SSH session exists.
@@ -1966,9 +2109,8 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, true, ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
-                    health,
+                    self,
                     reading,
-                    self.packet_capture.pending.is_none(),
                     can_export,
                     files_allowed,
                     ctx,
@@ -2215,14 +2357,25 @@ fn sampling_label(
 }
 
 fn health_resources(
-    health: &Panel,
+    app: &TerminalApp,
     reading: &Reading,
-    capture_idle: bool,
     can_export: bool,
     files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
+    let health = &app.health;
     let snapshot = &reading.snapshot;
+    let sender = ctx.sender();
+    let links = health
+        .connection
+        .filter(|_| can_export && health.baseline_picker.is_none())
+        .map(|Connection { pane, generation }| {
+            resource_history::Links::new(
+                &reading.history,
+                flame_graph::Connection { pane, generation },
+                &sender,
+            )
+        });
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
         let expanded = health.expanded[index];
@@ -2268,8 +2421,10 @@ fn health_resources(
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
-                reading.history.cpu_overview(),
-                resource_history::core_rows(reading, health.core_page, ctx),
+                reading
+                    .history
+                    .cpu_overview(OverviewChecks::Cpu.button(app, ctx), links),
+                resource_history::core_rows(reading, health.core_page, ctx, links),
                 process_ranking(health, reading, true, ctx),
             ))
         }),
@@ -2297,7 +2452,9 @@ fn health_resources(
                         .content("Rank processes by major faults")
                 });
                 StackPanel::new().children((
-                    reading.history.memory_overview(),
+                    reading
+                        .history
+                        .memory_overview(OverviewChecks::Memory.button(app, ctx), links),
                     detail("Used (from available)", &bytes(memory.used())),
                     detail("Free", &bytes(memory.free)),
                     detail("Cache and reclaimable memory", &bytes(memory.cache)),
@@ -2336,19 +2493,19 @@ fn health_resources(
             Resource::BlockIo,
             "Disk I/O",
             block_io::summary(reading.block_io.as_ref()).into(),
-            &|| block_io::view(reading, health, ctx.sender()),
+            &|| block_io::view(reading, app, links.is_some(), ctx),
         ),
         expand(
             Resource::Pressure,
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
-            &|| pressure::view(&snapshot.pressure, &reading.history),
+            &|| pressure::view(&snapshot.pressure, &reading.history, app, ctx, links),
         ),
         expand(
             Resource::Network,
             "Network",
             network::summary(reading),
-            &|| network::view(reading, health, capture_idle, can_export, ctx.sender()),
+            &|| network::view(reading, app, can_export, ctx),
         ),
         KeyedView::new(
             "load",

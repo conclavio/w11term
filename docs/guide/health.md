@@ -60,9 +60,15 @@ Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s le
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and follows the verified SSH connection.
 
+Select a live chart in **CPU**, **Memory** or **Pressure stalls** to inspect its peak. With the keyboard, tab to the chart and press **Enter**. History pauses at the latest five-second interval with that value and selects the matching core or pressure resource. Open **Processes at interval peaks** to check which tasks ranked highest during the same interval when rankings were collected. **Return to SSH Health** restores the expanded charts.
+
+Choose **Review CPU checks in SSH scratchpad** beside the chart caption for load averages and a fresh two-second sample across logical CPUs. [Review both commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before collecting. Back returns to the same charts.
+
 ## Check memory and swap
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
+
+Choose **Review memory checks in SSH scratchpad** beside the chart caption to check current memory and swap use and measure changes in paging and major faults over two seconds.
 
 **Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
 
@@ -76,11 +82,17 @@ Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU,
 
 The charts beneath the table show two minutes of 10-second averages on a shared scale. Each position shows the highest reading in its five-second interval. Dots mark missing readings and underscores mark measured zero pressure. Recent peaks stay visible when a later sample omits pressure readings.
 
+Choose **Review pressure checks in SSH scratchpad** beside the legend to compare the averages with [stall time over a fresh two-second interval](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad). The review includes only resources with complete readings. Back restores the pressure charts.
+
 ## Inspect Linux network traffic
 
 Open **Network** to see average receive and transmit rates and the number of interface errors and drops since the previous Health sample. The collapsed header shows how many interfaces reported an increase in errors or drops. New interfaces and reset counters need two comparable readings. The probe reports up to 512 interfaces and flags a partial sample. Linux includes receive packets missed by the device in the receive drop counter. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
 
 Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
+
+Select an RX, TX, error or drop chart to open recent history at that counter’s highest reading for the expanded interface. History pauses at the most recent tied peak and selects the same interface index. Choose **Return to SSH Health** to go back to the expanded row.
+
+With an interface history expanded, choose **Review interface checks in SSH scratchpad** to inspect the Linux link settings and take two readings of the byte, packet, error and drop counters. [Review the commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before running them. This uses the current SSH login and reads counters without capturing any packets.
 
 An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
 
@@ -109,6 +121,10 @@ Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Swit
 Open a device's two-minute history to see how its waits and queue depth changed. In a saved history or recording, **Jump to peak** opens the bucket with the highest measured wait or queue depth. History comparisons track coverage separately for each measurement and keep replacement devices separate. [Compare saved SSH Health histories](../control/health.md#compare-saved-ssh-health-histories)
 
 Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
+
+Select any live disk chart to inspect its peak, including read and write waits and average queue depth. The timeline selects that device by name, device number and sequence. You can compare the interval with CPU, memory or network readings before returning to the device.
+
+When Linux reports a disk sequence number, expanding a device also reveals **Review disk checks in SSH scratchpad**. [Inspect its settings and I/O counters](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) without leaving the SSH login. Back returns to the same history.
 
 Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
 

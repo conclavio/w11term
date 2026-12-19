@@ -25,7 +25,7 @@ mod network;
 mod oom;
 pub use block_io::{
     BlockDeviceReading, BlockIoSample, BlockIoTiming, BlockIoUsage,
-    MAX_DEVICES as MAX_BLOCK_DEVICES,
+    MAX_DEVICES as MAX_BLOCK_DEVICES, NamedBlockDevice,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
@@ -47,7 +47,9 @@ pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
-pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
+pub use network::{
+    MAX_INTERFACES, NamedInterface, NetworkSample, PacketProblemReading, PacketProblems,
+};
 pub use oom::OomIncrease;
 mod pressure;
 mod process_details;
@@ -62,8 +64,9 @@ mod report;
 pub mod saved;
 mod services;
 mod snapshot_tail;
-pub use pressure::{PressureStalls, ResourceStalls};
-pub use process_details::{ProcessDetails, ServiceMainProcess};
+pub(super) use pressure::stall_delta;
+pub use pressure::{PressureStalls, ResourceStalls, StallTimes};
+pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
 pub use processes::{
@@ -134,12 +137,12 @@ async fn run_queued<'a, T>(
     }
 }
 
-fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
+pub(super) fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
     let elapsed = now.checked_sub(previous)?;
     (!elapsed.is_zero() && elapsed <= Duration::from_secs(30)).then_some(elapsed)
 }
 
-fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
+pub(super) fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
     u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
 }
 
@@ -377,6 +380,7 @@ pub struct Snapshot {
     memory_activity: memory_activity::Counters,
     uptime: Duration,
     pub pressure: PressureStalls,
+    pressure_totals: StallTimes,
     pub network: Option<NetworkSample>,
     pub block_io: Option<BlockIoSample>,
     pub mounts: Vec<Mount>,
@@ -542,6 +546,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut capacity_section = FilesystemSection::default();
     let mut processes = processes::Decoder::default();
     let mut pressure = PressureStalls::default();
+    let mut pressure_totals = StallTimes::default();
     let mut network = network::Decoder::default();
     let mut block_io = block_io::Decoder::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
@@ -668,7 +673,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 );
             }
             "space-end" => capacity_section.record_end(fields, true),
-            "pressure" => pressure.record(fields),
+            "pressure" => pressure.record(&mut pressure_totals, fields),
             "network" | "network-end" => network.record(raw_line),
             "block-io" | "block-io-end" => block_io.record(raw_line),
             kind @ ("process-units" | "process-io-units" | "process" | "process-linked"
@@ -694,6 +699,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         oom_kills,
         memory_activity,
         pressure,
+        pressure_totals,
         network: network.finish(),
         block_io: block_io.finish(),
         mounts,

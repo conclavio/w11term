@@ -39,13 +39,25 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 ## Read replies and review shell commands
 
-While a reply streams, the text fills the available tab and follows the newest line. Choose **Pause scrolling** to read earlier lines or select text while the provider continues responding. **Resume scrolling** reveals any buffered text and jumps to the latest line.
+While a reply streams, the text fills the available tab and follows the newest line. Scroll up to pause at an earlier line. You can also choose **Pause scrolling** before selecting text. The provider continues responding while you read. **Resume scrolling** reveals any buffered text and jumps to the latest line.
+
+Choose **Read new text** to reveal the lines that arrived since you paused. Your position stays fixed and later lines wait for another click. This also works after completion if the final answer continues the text you were reading. While Find is open, use **Search new text** instead.
+
+Choose **Find in streaming reply** or press **Ctrl+Shift+F** to pause and search the text received up to that point. **Enter** and **Shift+Enter** move between matches. **Esc** closes Find and leaves scrolling paused. While the reply is streaming, **Search new text** searches the lines received since you paused. It keeps your current match selected and leaves scrolling paused. Later text waits for another click. Choose **Resume scrolling** during the request to return to the live text. Searching is local and leaves the question and evidence alone.
+
+When the answer finishes, choose **Find in full reply** to continue searching in formatted Markdown. Your phrase stays in Find. If you selected the first of several identical matches, the reader keeps that occurrence when more matches arrive. A phrase that was missing from the paused text can now match the rest of the answer. Close Find first to use **Show formatted reply** without carrying the search over.
 
 If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
 
-**Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
+If the connection drops mid-reply, the text received so far stays in a **local preview**. You can select text or search it, including lines that arrived while scrolling was paused. Choose **Back to draft** to discard the partial answer and return to the original request. Review it again before trying another send. The preview stays out of the conversation, saved history and subsequent requests.
+
+**Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
+
+Choose **Show in reply** beside a Find result to open the matching paragraph, heading or code block with its normal controls. Earlier replies expand automatically. Your follow-up draft stays in place. The shortcut is available for matches in a model reply. Use **Back to search results** beside **Jump in analysis** to return to the same occurrence with your search text and filter intact.
 
 After a reply, the **Jump in analysis** menu stays beside the title while you scroll. Choose **Top of analysis**, **Latest reply**, **Ask a follow-up**, or a numbered heading. Jumping to the question puts the cursor in the existing draft. These actions are local and never send a request.
+
+For a conversation with several answers, open **Jump in analysis → Earlier replies**. Each entry shows its reply number and a short preview of your question when available. Choosing one expands the history and scrolls to that reply. Select **Ask a follow-up** to return to your draft.
 
 The menu lists up to 100 top-level Markdown headings in the latest reply. Longer lists are grouped by tens. Numbering distinguishes repeated titles. Headings inside code or block quotes are excluded. Use **Find in analysis** to search earlier replies or text beyond the list.
 

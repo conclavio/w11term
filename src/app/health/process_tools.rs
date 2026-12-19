@@ -63,6 +63,37 @@ impl ReturnRow {
 }
 
 impl Panel {
+    pub(super) fn can_review_inspection(&self) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.log_inspection.is_none()
+            && self.handles.is_none()
+            && self.process_inspection.is_none()
+            && self.trace_draft.is_none()
+            && self.command_logs.is_none()
+            && !self.inventory_control.busy()
+    }
+
+    pub(super) fn scratchpad_inspection(&self) -> Option<CheckSubject> {
+        if let Some(inventory) = &self.inventory {
+            return inventory.scratchpad_inspection();
+        }
+        if self.processes.is_none() {
+            let device = || self.inspected_block_device().map(CheckSubject::BlockDevice);
+            let interface = || self.inspected_interface().map(CheckSubject::Interface);
+            return if self.prefer_disk_checks {
+                device().or_else(interface)
+            } else {
+                interface().or_else(device)
+            };
+        }
+        let inspection = self.processes.as_ref()?.inspection()?;
+        if Some(inspection.source()) != self.connection {
+            return None;
+        }
+        inspection.check_subject()
+    }
+
     pub(super) fn process_grid(
         &self,
         owner: &Arc<()>,
@@ -156,6 +187,18 @@ impl TerminalApp {
         {
             let _ = point.target.request_bring_into_view();
         }
+    }
+
+    pub(super) fn inspection_checks_origin(&self) -> Option<clipboard_paste::Origin> {
+        let panel = &self.health;
+        let origin = self.paste_origin()?;
+        (panel.can_review_inspection()
+            && panel.connection
+                == Some(Connection {
+                    pane: origin.pane,
+                    generation: origin.connection,
+                }))
+        .then_some(origin)
     }
 
     pub(super) fn inspected_process(
@@ -261,7 +304,7 @@ pub(super) fn heading(
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let actions = if app.inspected_process(owner).is_some() {
+    let actions = if let Some((_, pid, started)) = app.inspected_process(owner) {
         // A service's Main PID is already inside its own inventory. Do not
         // replace that browser with another service lookup.
         let service_action = |label: &str, glyph: &str, destination| {
@@ -288,6 +331,22 @@ pub(super) fn heading(
             "\u{e8a5}",
             inventory::ProcessDestination::Journal,
         );
+        let check_owner = owner.clone();
+        let checks = checks_button(
+            app,
+            ctx,
+            "Review process checks in SSH scratchpad",
+            "Review memory, thread counts and two I/O readings for this PID",
+            true,
+            move |origin| {
+                Message::Health(Action::ReviewProcessChecks(
+                    check_owner.clone(),
+                    origin,
+                    pid,
+                    started,
+                ))
+            },
+        );
         let trace_owner = owner.clone();
         let owner = owner.clone();
         StackPanel::new()
@@ -311,6 +370,7 @@ pub(super) fn heading(
                         Message::Health(Action::CaptureInspected(trace_owner.clone(), Tool::Trace))
                     }),
                 ),
+                checks,
                 details,
                 journal,
             ))
@@ -327,6 +387,25 @@ pub(super) fn heading(
                 .vertical_alignment(VerticalAlignment::Center),
             actions,
         ))
+}
+
+pub(super) fn checks_button(
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
+    label: &'static str,
+    hint: &'static str,
+    ready: bool,
+    action: impl Fn(clipboard_paste::Origin) -> Message + 'static,
+) -> View {
+    let Some(origin) = app.inspection_checks_origin() else {
+        return View::empty();
+    };
+    let problem = app.health_checks_problem(origin);
+    title_tools::button(label)
+        .is_enabled(ready && problem.is_none())
+        .on_click(ctx.callback(move |_| action(origin)))
+        .content(FontIcon::new().glyph("\u{e70f}"))
+        .tooltip_with(title_tools::below(problem.unwrap_or(hint)))
 }
 
 pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<()>) -> View {

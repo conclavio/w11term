@@ -52,6 +52,101 @@ function Wait-ParallelReview([string[]]$Commands, [bool]$Enabled) {
     }
 }
 
+function Test-CheckSets([string[]]$Templates) {
+    $sets = 'Check sets' + [char]0x2026
+    $file = Join-Path $env:W11TERM_DATA_DIR 'saved-check-sets.json'
+    $preview = 'Preview check set Service pair'
+    Click $sets
+    Click ('Save current checks' + [char]0x2026)
+    $null = Wait-Until 'saving shows both checks without Run' {
+        (Find-Element $Templates[0]) -and (Find-Element $Templates[1]) -and !(Find-Element 'Run 2 together' $button)
+    }
+    Set-Field 'Check set name' 'Service pair'
+    Click 'Save set'
+    $null = Wait-Until 'saved set is listed' { Find-Element $preview $button }
+    $saved = [IO.File]::ReadAllText($file)
+    $entry = (ConvertFrom-Json -InputObject $saved)[0]
+    if ($entry.name -cne 'Service pair' -or ($entry.commands -join '|') -cne ($Templates -join '|') -or
+        ($entry.PSObject.Properties.Name -join ',') -cne 'name,commands') { throw 'Unexpected check set data' }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    Set-Field 'Scratchpad command' 'first unsent draft'
+    Set-Field 'Scratchpad command 2' 'second unsent draft'
+    $draft = @('first unsent draft', 'second unsent draft')
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Set-Field 'Search check sets' 'missing-witness'
+    $null = Wait-Until 'set search reports no matches' { Find-Element 'No matching check sets.' }
+    Set-Field 'Search check sets' 'srvcpair journalctl'
+    Click $preview
+    $null = Wait-Until 'the selected set is previewed before loading' {
+        (Find-Element $Templates[1]) -and (Find-Element 'Load for review' $button) -and !(Find-Element 'Run 2 together' $button)
+    }
+    [IO.File]::WriteAllText($file, $saved.Replace('systemctl status', 'systemctl show'))
+    Click 'Load for review'
+    $null = Wait-Until 'stale set requires a fresh preview' {
+        Find-Element 'That check set changed. Review the current version before loading.'
+    }
+    [IO.File]::WriteAllText($file, $saved)
+    Click 'Back to check review'
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Click $preview
+    Click 'Load for review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click 'Restore previous checks'
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Click $preview
+    Click 'Load for review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click $preview
+    Click 'Edit check set'
+    Set-Field 'Check set name' 'Discard this'
+    Click 'Discard edits'
+    $null = Wait-Until 'discarding edits keeps the original set' { Find-Element $preview $button }
+    if ([IO.File]::ReadAllText($file) -cne $saved) { throw 'Discarding set edits changed storage' }
+    Click $preview
+    Click 'Edit check set'
+    Set-Field 'Check set name' 'Service log first'
+    Click 'Move saved check 2 up'
+    $null = Wait-Until 'checks reordered in the local editor' {
+        (Read-AnalysisField 'Saved check 1') -ceq $Templates[1] -and
+        (Read-AnalysisField 'Saved check 2') -ceq $Templates[0]
+    }
+    Click 'Add check to set'
+    $null = Wait-Until 'a blank check cannot be saved' {
+        (Find-Element 'Saved check 3' $edit) -and !(Find-Element 'Save changes to set' $button).Current.IsEnabled
+    }
+    Set-Field 'Saved check 3' 'uptime'
+    Click 'Remove saved check 2'
+    $null = Wait-Until 'removal leaves two ordered checks' {
+        (Read-AnalysisField 'Saved check 2') -ceq 'uptime' -and !(Find-Element 'Saved check 3' $edit)
+    }
+    Click 'Save changes to set'
+    $renamed = 'Preview check set Service log first'
+    $null = Wait-Until 'only the revised name remains in the library' {
+        (Find-Element $renamed $button) -and !(Find-Element $preview $button)
+    }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click $renamed
+    $saved = [IO.File]::ReadAllText($file)
+    $entry = (ConvertFrom-Json -InputObject $saved)[0]
+    if (($entry.commands -join '|') -cne ($Templates[1] + '|uptime')) { throw 'Unexpected revised commands' }
+    Click ('Remove set' + [char]0x2026)
+    $null = Wait-Until 'removal needs confirmation' { Find-Element 'Confirm removal' $button }
+    if ([IO.File]::ReadAllText($file) -cne $saved) { throw 'Removed a set before approval' }
+    Click 'Confirm removal'
+    $null = Wait-Until 'the set is gone' { Find-Element 'Check set removed.' }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    if ([IO.File]::ReadAllText($trace)) { throw 'Browsing saved sets submitted a check' }
+}
+
 function Test-SavedScratchpadCommand {
     if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'data')) { throw 'Expected isolated saved commands' }
     $library = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
@@ -131,6 +226,26 @@ function Test-SavedScratchpadCommand {
     }
     Click 'Back to check review'
     Wait-ParallelReview @($first, 'manual draft') $true
+    $templates = @('systemctl status {{unit}}', 'journalctl -u {{unit}}')
+    Set-Field 'Scratchpad command' $templates[0]
+    Set-Field 'Scratchpad command 2' $templates[1]
+    Wait-ParallelReview $templates $true
+    Test-CheckSets $templates
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'worker'
+    $null = Wait-Until 'one value updates both lines and Run stays hidden' {
+        (Find-Element "systemctl status worker`njournalctl -u worker") -and !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Cancel placeholder values'
+    Wait-ParallelReview $templates $true
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'api'
+    $null = Wait-Until 'every preview uses the new service' { Find-Element "systemctl status api`njournalctl -u api" }
+    Click 'Apply to checks'
+    Wait-ParallelReview @('systemctl status api', 'journalctl -u api') $true
+    if (![string]::IsNullOrEmpty([IO.File]::ReadAllText($trace))) { throw 'Filling placeholders ran SSH checks' }
+    Set-Field 'Scratchpad command' $first
+    Wait-ParallelReview @($first, 'journalctl -u api') $true
     Click 'Remove check 2'
     $null = Wait-Until 'the original approved target still has only the top draft' {
         (Find-Element 'Run on SSH' $button) -and (Read-AnalysisField 'Scratchpad command') -ceq $first
@@ -217,11 +332,13 @@ function Test-HealthScratchpad {
     Click 'Edit scratchpad result 2'
     $latest = Read-AnalysisField 'Scratchpad result 2'
     foreach ($expected in 'SSH Health over 5 s', 'CPU busy 50%', 'Busiest CPU 1 at 100%',
+                          'CPU some stalls 123.400 ms', 'Memory full stalls 0.000 ms', 'I/O full stalls 0.000 ms',
                           'Busy 40%', 'Write 10240 B/s', 'RX 20 B/s', 'TX 20 B/s', 'RX drops 1',
                           'Swap in 0.000 pages/s', 'Swap out 20.000 pages/s', 'Major page faults 0.200 faults/s') {
         if (!$latest.Contains($expected)) { throw "Missing '$expected' in the measured interval" }
     }
     if ($latest.Contains('OOM kills')) { throw 'Missing OOM counts became a measured value' }
+    if ($latest -match 'total=|CPU full|252800') { throw 'Health intervals must omit raw pressure counters and CPU full' }
     Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]').Replace('Busiest CPU 1', 'Busiest CPU [masked]'))
     $null = Wait-Until 'editing retires the automatic interval excerpt' {
         !(Find-Element 'Include local summaries only' $button)
@@ -252,6 +369,7 @@ function Test-HealthScratchpad {
     if (!$timed.Contains('CPU busy 25%') -or !$timed.Contains('Swap out 6.000 pages/s') -or
         !$timed.Contains('Busy 12%') -or !$timed.Contains('Write 9216 B/s') -or
         !$timed.Contains('TX 18 B/s') -or !$timed.Contains('RX drops 3') -or
+        !$timed.Contains('CPU some stalls 37.020 ms') -or
         !$timed.Contains('Major page faults 0.600 faults/s')) {
         throw 'Timed result did not use its own fresh baseline'
     }
@@ -889,6 +1007,74 @@ function Read-ScratchpadPreview([string]$AutomationId = 'scratchpad-match-previe
     return ''
 }
 
+function Test-StandaloneScratchpad {
+    $action = 'Open SSH scratchpad' + [char]0x2026
+    Run-Palette $action
+    $null = Wait-Until 'a blank check review without a terminal capture or API key' {
+        (Find-Element 'Scratchpad command' $edit) -and
+            (Find-Element ('Check sets' + [char]0x2026) $button) -and
+            !(Find-Element 'OpenRouter request preview' $edit) -and !(Find-Element $send $button)
+    }
+    Set-Field 'Scratchpad command' 'uptime -p'
+    $null = Control @('focus-pane','--pane',"$ssh")
+    $null = Wait-Until 'the SSH pane has focus' { !(Find-Element 'Scratchpad command' $edit) }
+    Run-Palette $action
+    $null = Wait-Until 'returning to a review keeps the unsent command' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p'
+    }
+    Click 'Cancel'
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    $sets = Join-Path $env:W11TERM_DATA_DIR 'saved-check-sets.json'
+    $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+    [IO.File]::WriteAllText($sets, '[{"name":"Service pair","commands":["systemctl status {{unit}}","journalctl -u {{unit}}"]},{"name":"Boot duration","commands":["uptime -p"]}]')
+    $prefix = 'Review SSH check set ' + [char]0xb7 + ' '
+    $field = Open-Palette 'Service pair'
+    $field.GetCurrentPattern($value).SetValue('^service\ pair$')
+    Invoke-PaletteResult ($prefix + 'Service pair    2 checks') -Enter
+    Wait-ParallelReview @('systemctl status {{unit}}', 'journalctl -u {{unit}}') $true
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'api'
+    $null = Wait-Until 'both commands use the filled value' { Find-Element "systemctl status api`njournalctl -u api" }
+    Click 'Apply to checks'
+    Wait-ParallelReview @('systemctl status api', 'journalctl -u api') $true
+    Click 'Cancel'
+    Click 'Back to SSH pane'
+    Wait-Focus $ssh
+    $field = Open-Palette 'Boot duration'
+    $field.GetCurrentPattern($value).SetValue('btdrtn')
+    Invoke-PaletteResult ($prefix + 'Boot duration    1 check')
+    $null = Wait-Until 'only the saved uptime check awaits approval' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p' -and
+            !(Find-Element 'Scratchpad command 2' $edit) -and (Find-Element 'Run on SSH' $button)
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'An SSH command ran before approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')
+    Click 'Run on SSH'
+    $null = Wait-Until 'local check before provider setup' {
+        $review = Find-Element 'Review OpenRouter request' $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit)
+    }
+    Click $include
+    $copy = Wait-Until 'only the explicitly included result is editable' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        if ($text.Contains('uptime-result') -and !(Find-Element 'Edit terminal text' $button)) { $text }
+    }
+    Set-Field 'Scratchpad results' ($copy.Replace('uptime-result', '[masked reading]'))
+    Set-Field 'Question or context (optional)' 'Compare the two readings'
+    Click 'Model settings'
+    Set-MaskedKey 'OpenRouter API key' 'router-only-key'
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'fixture key ready' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Click 'Review OpenRouter request'
+    Send-Reviewed 0
+    $null = Wait-Until 'scratchpad conversation accepts follow-ups' {
+        (Find-Element 'Ask a follow-up' $edit) -and (Find-Element 'Copy response' $button)
+    }
+}
+
 function Test-InitialScratchpad {
     $question = 'Question or context (optional)'
     Set-Field $question 'Compare the two readings'
@@ -1102,6 +1288,10 @@ try {
     $window = Wait-AnalysisWindow
     $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-ssh-connected','--pane',"$ssh",'--timeout','15')
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-standalone'))) {
+        Test-StandaloneScratchpad
+        return
+    }
     Run-Palette 'Linux performance triage'
     # These two scenarios serve exactly 16 KiB for top. An unsuccessful
     # command below the requested stream limit is a normal command error.

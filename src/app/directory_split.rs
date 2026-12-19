@@ -10,6 +10,7 @@ use w11term::{
     workspace::SshStartup,
 };
 
+pub(super) const OPEN_FILES_HERE: &str = "Open files here";
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
 pub(super) const SHARED_ACTIONS: [KeyAction; 3] = [
     KeyAction::NewTabOnSshConnection,
@@ -154,6 +155,13 @@ pub(super) struct PendingCopy {
 }
 
 impl Origin {
+    pub(super) fn open_folder_label(&self) -> &'static str {
+        match self.directory {
+            Directory::Ssh(_) => OPEN_FILES_HERE,
+            Directory::Local(_) | Directory::Wsl(_) => OPEN_EXPLORER,
+        }
+    }
+
     pub(super) fn listing(pane: u64, generation: u64, directory: &str, revision: u64) -> Self {
         Self {
             pane,
@@ -834,11 +842,59 @@ impl TerminalApp {
         }
     }
 
-    fn can_copy_directory(&self, leaf: TabId, origin: &Origin) -> bool {
+    fn listed_directory_is_current(&self, leaf: TabId, origin: &Origin) -> bool {
         let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
             return false;
         };
         !self.clipboard.is_open() && live.copyable_directory().as_ref() == Some(origin)
+    }
+
+    pub(super) fn open_listed_directory(
+        &mut self,
+        leaf: TabId,
+        origin: &Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
+            return;
+        };
+        if !self.can_open_window_dialog()
+            || self.selection_pending
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+            || live.dialog_open()
+            || live.copyable_directory().as_ref() != Some(origin)
+        {
+            return;
+        }
+
+        // Explorer is independent of the selected pane. Files belongs to the
+        // reporting SSH pane, even if it is hidden behind a zoomed sibling.
+        let Directory::Ssh(path) = &origin.directory else {
+            if let Some(folder) = origin.directory.explorer_location(&live.source) {
+                explorer::open_location(folder, ctx);
+            }
+            return;
+        };
+        if !live.files.can_reveal_path() {
+            return;
+        }
+        if self.tabs.active_id() != Some(leaf) {
+            if self.existing_destination_blocked() || !self.tabs.select(leaf) {
+                return;
+            }
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
+        // Never let a missing or changed OSC 7 report fall back to the SFTP home.
+        if self.tabs.active_id() == Some(leaf) && self.listed_directory_is_current(leaf, origin) {
+            self.file_action(
+                FileAction::Reveal(origin.pane, origin.generation, path.clone(), None),
+                ctx,
+            );
+        }
     }
 
     pub(super) fn copy_listed_directory(
@@ -847,7 +903,7 @@ impl TerminalApp {
         origin: Origin,
         ctx: &ComponentContext<Self>,
     ) {
-        if !self.can_copy_directory(leaf, &origin) {
+        if !self.listed_directory_is_current(leaf, &origin) {
             return;
         }
         self.cancel_directory_copy();
@@ -917,7 +973,7 @@ impl TerminalApp {
             return;
         }
         let copy = self.pending_directory_copy.take().unwrap();
-        if !self.can_copy_directory(copy.leaf, &copy.origin) {
+        if !self.listed_directory_is_current(copy.leaf, &copy.origin) {
             return;
         }
         self.directory_copy_result(result.map_err(anyhow::Error::msg).and_then(|path| {
@@ -1412,6 +1468,20 @@ mod tests {
             directory: Directory::Ssh("/srv/client v2".into()),
             drawer: None,
         };
+        assert_eq!(origin.open_folder_label(), OPEN_FILES_HERE);
+        for directory in [
+            Directory::Wsl("/srv".into()),
+            Directory::Local(r"C:\Projects".into()),
+        ] {
+            assert_eq!(
+                Origin {
+                    directory,
+                    ..origin.clone()
+                }
+                .open_folder_label(),
+                OPEN_EXPLORER
+            );
+        }
         for (label, expected) in [
             ("New tab in current directory    F9", Destination::Tab),
             (

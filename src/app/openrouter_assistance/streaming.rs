@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Updates {
     received: usize,
     delta: String,
+    tick_queued: bool,
 }
 
 impl Updates {
@@ -14,20 +15,72 @@ impl Updates {
         self.received = answer.len();
     }
 
-    pub(super) fn take(&mut self) -> Option<String> {
+    pub(super) fn queue_tick(&mut self) -> bool {
+        if self.delta.is_empty() || self.tick_queued {
+            return false;
+        }
+        self.tick_queued = true;
+        true
+    }
+
+    fn take(&mut self) -> Option<String> {
+        self.tick_queued = false;
         (!self.delta.is_empty()).then(|| std::mem::take(&mut self.delta))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Completion {
+    Ready,
+    Limited,
+    Interrupted,
 }
 
 #[derive(Default)]
 pub(super) struct Preview {
     text: String,
     paused_at: Option<usize>,
-    completion: Option<&'static str>,
+    completion: Option<Completion>,
+    pub(super) updates: Arc<std::sync::Mutex<Updates>>,
     end: ElementRef<Grid>,
+    pub(super) find: Option<Box<find::Panel>>,
 }
 
 impl PageState {
+    pub(super) fn stream_preview(&self) -> Option<(&Arc<()>, &Preview)> {
+        if let Some(pending) = &self.pending {
+            Some((&pending.ticket, pending.preview.as_ref()?))
+        } else {
+            self.paused_reply
+                .as_ref()
+                .map(|(ticket, preview)| (ticket, preview))
+        }
+    }
+
+    pub(super) fn read_new_text(&mut self, ticket: &Arc<()>, previous_len: usize) {
+        let preview = if let Some(pending) = &mut self.pending {
+            if !Arc::ptr_eq(ticket, &pending.ticket) {
+                return;
+            }
+            pending.preview.as_mut()
+        } else {
+            self.paused_reply
+                .as_mut()
+                .filter(|(owner, _)| Arc::ptr_eq(ticket, owner))
+                .map(|(_, preview)| preview)
+        };
+        let Some(preview) = preview else { return };
+        if preview.paused_at != Some(previous_len) || preview.find.is_some() {
+            return;
+        }
+        if let Some(tail) = preview.final_tail(&self.turns, self.opinion.as_deref()) {
+            preview.text.push_str(tail);
+        }
+        if preview.has_buffered_text() {
+            preview.include_buffered_text();
+        }
+    }
+
     pub(super) fn scroll_preview(&mut self, ticket: &Arc<()>, follow: bool) {
         if let Some(pending) = &mut self.pending
             && Arc::ptr_eq(ticket, &pending.ticket)
@@ -41,6 +94,50 @@ impl PageState {
 }
 
 impl Preview {
+    // A completed stream releases its buffer. Only append a suffix of the
+    // exact displayed prefix, from the destination that received this reply.
+    fn final_tail<'a>(
+        &self,
+        turns: &'a [Turn],
+        opinion: Option<&'a opinion::Panel>,
+    ) -> Option<&'a str> {
+        if !matches!(
+            self.completion,
+            Some(Completion::Ready | Completion::Limited)
+        ) {
+            return None;
+        }
+        let reply = match opinion {
+            Some(panel) => panel.second.as_ref()?,
+            None => &turns.last()?.reply,
+        };
+        reply
+            .text
+            .strip_prefix(self.visible())
+            .filter(|tail| !tail.is_empty())
+    }
+
+    pub(super) fn flush(&mut self) {
+        let delta = self.updates.lock().unwrap().take();
+        if let Some(delta) = delta {
+            self.append(&delta);
+        }
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.completion == Some(Completion::Interrupted)
+    }
+
+    pub(super) fn interrupt(mut self) -> Option<Self> {
+        self.flush();
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        self.include_buffered_text();
+        self.completion = Some(Completion::Interrupted);
+        Some(self)
+    }
+
     pub(super) fn append(&mut self, delta: &str) {
         self.text.push_str(&display_safe(delta));
         if self.paused_at.is_none() {
@@ -50,6 +147,7 @@ impl Preview {
 
     pub(super) fn follow(&mut self, enabled: bool) {
         if enabled {
+            self.find = None;
             self.paused_at = None;
             let _ = self.end.request_bring_into_view();
         } else {
@@ -57,16 +155,35 @@ impl Preview {
         }
     }
 
-    fn visible(&self) -> &str {
+    pub(super) fn has_buffered_text(&self) -> bool {
+        self.paused_at.is_some_and(|end| end < self.text.len())
+    }
+
+    pub(super) fn search_snapshot(&self) -> String {
+        self.visible().replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    pub(super) fn include_buffered_text(&mut self) {
+        // Advance the pause point once. Further chunks must stay buffered.
+        self.paused_at = Some(self.text.len());
+        if let Some(mut panel) = self.find.take() {
+            panel.extend_snapshot(self.search_snapshot());
+            self.find = Some(panel);
+        }
+    }
+
+    pub(super) fn visible(&self) -> &str {
         &self.text[..self.paused_at.unwrap_or(self.text.len())]
     }
 
     pub(super) fn finish(mut self, truncated: bool) -> Option<Self> {
         self.text.truncate(self.paused_at?);
+        // The completed answer already owns the rest of the response.
+        drop(self.updates.lock().unwrap().take());
         self.completion = Some(if truncated {
-            "Reply limit reached · scrolling paused"
+            Completion::Limited
         } else {
-            "Reply ready · scrolling paused"
+            Completion::Ready
         });
         Some(self)
     }
@@ -76,15 +193,65 @@ impl Preview {
         page: &PageState,
         id: TabId,
         ticket: &Arc<()>,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
+        tag: String,
     ) -> View {
         let paused = self.paused_at.is_some();
+        let reader = self
+            .find
+            .as_ref()
+            .map(|panel| panel.view(page, id, ctx, tag));
+        let search = find::stream_button(
+            id,
+            ticket,
+            !self.visible().is_empty() && reader.is_none(),
+            ctx,
+        );
+        let continuation = page.full_reply_search();
+        let continue_search = continuation.is_some();
+        let viewport = ScrollViewer::new()
+            .automation_id("openrouter-stream-viewport")
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto);
+        let viewport = if paused || self.text.is_empty() {
+            viewport
+        } else {
+            let stream = ticket.clone();
+            viewport.on_scroll_up(
+                ctx.callback(move |_| message(Action::ScrollPreview(id, stream.clone(), false))),
+            )
+        };
+        let advance =
+            if paused && reader.is_none() && !self.interrupted() {
+                let stream = ticket.clone();
+                let previous_len = self.visible().len();
+                let enabled = self.has_buffered_text()
+                    || self
+                        .final_tail(&page.turns, page.opinion.as_deref())
+                        .is_some();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Read new text")
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::ReadNewText(id, stream.clone(), previous_len))
+                    }))
+                    .content(TextBlock::new().text("Read new text").tooltip_with(
+                        title_tools::below("Show the latest text below without jumping to the end"),
+                    ))
+            } else {
+                View::empty()
+            };
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
-            status
+            match status {
+                Completion::Ready => "Reply ready · scrolling paused",
+                Completion::Limited => "Reply limit reached · scrolling paused",
+                Completion::Interrupted => "Reply interrupted · local preview only",
+            }
         } else if self.text.is_empty() {
             page.waiting_label()
-        } else if self.paused_at.is_some_and(|end| end < self.text.len()) {
+        } else if self.has_buffered_text() {
             "Receiving reply · new text below"
         } else if paused {
             "Receiving reply · scrolling paused"
@@ -105,7 +272,12 @@ impl Preview {
                 Grid::new()
                     .grid_row(1)
                     .column_spacing(8.0)
-                    .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .children((
                         if self.completion.is_some() {
                             View::empty()
@@ -116,30 +288,50 @@ impl Preview {
                             .grid_column(1)
                             .is_enabled(!self.text.is_empty())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::ScrollPreview(id, ticket.clone(), paused))
+                                if let Some(selected) = &continuation {
+                                    message(Action::Find(
+                                        id,
+                                        find::Action::FullReply(selected.clone()),
+                                    ))
+                                } else {
+                                    message(Action::ScrollPreview(id, ticket.clone(), paused))
+                                }
                             }))
-                            .content(if self.completion.is_some() {
+                            .content(if continue_search {
+                                "Find in full reply"
+                            } else if self.interrupted() {
+                                "Back to draft"
+                            } else if self.completion.is_some() {
                                 "Show formatted reply"
                             } else if paused {
                                 "Resume scrolling"
                             } else {
                                 "Pause scrolling"
                             }),
-                        TextBlock::new()
+                        Grid::new()
                             .grid_column(2)
-                            .text(caption)
-                            .text_trimming(TextTrimming::CharacterEllipsis)
-                            .vertical_alignment(VerticalAlignment::Center),
+                            .columns([GridLength::Auto, GridLength::STAR])
+                            .column_spacing(6.0)
+                            .children((
+                                advance,
+                                TextBlock::new()
+                                    .grid_column(1)
+                                    .text(caption)
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                        search,
                     )),
-                Border::new()
+                Grid::new()
                     .grid_row(2)
-                    .background(Color::rgb(35, 37, 41))
-                    .content(
-                        ScrollViewer::new()
-                            .automation_id("openrouter-stream-viewport")
-                            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                            .content(
+                    .rows(if reader.is_some() {
+                        [GridLength::Pixel(0.0), GridLength::STAR]
+                    } else {
+                        [GridLength::STAR, GridLength::Pixel(0.0)]
+                    })
+                    .children((
+                        Border::new().background(Color::rgb(35, 37, 41)).content(
+                            viewport.content(
                                 StackPanel::new()
                                     .margin(14.0)
                                     .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -152,7 +344,11 @@ impl Preview {
                                             .horizontal_alignment(HorizontalAlignment::Left),
                                     )),
                             ),
-                    ),
+                        ),
+                        Grid::new()
+                            .grid_row(1)
+                            .children((reader.unwrap_or_else(View::empty),)),
+                    )),
             ))
     }
 }
@@ -205,25 +401,77 @@ mod tests {
     }
 
     #[test]
-    fn only_paused_successful_requests_hold_the_preview() {
+    fn interrupted_reads_keep_the_draft_and_ignore_old_request_events() {
         let mut page = PageState::default();
         let first = pending_reply(&mut page, false);
         page.finish(first, Ok(Outcome::Reply(reply(false))));
         assert!(page.conversation_visible());
+        page.question = "What next?".into();
         let second = pending_reply(&mut page, true);
-        page.finish(second, Err("Disconnected".into()));
+        page.finish(second.clone(), Err("Disconnected".into()));
+        page.scroll_preview(&second, true);
+        page.finish(second, Ok(Outcome::Reply(reply(false))));
+        let (reader, preview) = page.stream_preview().unwrap();
+        assert!(preview.interrupted());
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let reader = reader.clone();
+        page.scroll_preview(&reader, true);
         assert!(page.conversation_visible());
         assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.question, "What next?");
+        assert_eq!(page.status.as_deref(), Some("Disconnected"));
+    }
+
+    #[test]
+    fn paused_unrecorded_replies_keep_the_limit_notice() {
+        let mut page = PageState::default();
         let third = pending_reply(&mut page, true);
         page.finish(third, Ok(Outcome::Unrecorded(reply(true))));
         let (_, preview) = page.paused_reply.as_ref().unwrap();
-        assert_eq!(
-            preview.completion,
-            Some("Reply limit reached · scrolling paused")
-        );
+        assert_eq!(preview.completion, Some(Completion::Limited));
         assert!(page.status.as_deref().unwrap().contains("usage"));
         page.dismiss_analysis_panels();
         assert!(page.paused_reply.is_none());
+    }
+
+    #[test]
+    fn connection_loss_drains_queued_and_unpublished_text_without_an_extra_tick() {
+        for queue in [false, true] {
+            let mut page = PageState::default();
+            let (ticket, _) = page.begin("Waiting", true);
+            let preview = Preview::default();
+            let updates = preview.updates.clone();
+            page.pending.as_mut().unwrap().preview = Some(preview);
+            {
+                let mut received = updates.lock().unwrap();
+                assert!(!received.queue_tick());
+                received.receive("first");
+                if queue {
+                    assert!(received.queue_tick());
+                    assert!(!received.queue_tick());
+                }
+                received.receive("first 雪\u{202e}");
+            }
+            page.finish(ticket, Err("Disconnected".into()));
+            let (_, partial) = page.stream_preview().unwrap();
+            assert_eq!(partial.visible(), display_safe("first 雪\u{202e}"));
+            assert!(page.turns.is_empty());
+            assert!(updates.lock().unwrap().take().is_none());
+            page.dismiss_analysis_panels();
+            assert!(page.stream_preview().is_none());
+        }
+    }
+
+    #[test]
+    fn failed_empty_stream_goes_straight_back_to_the_request() {
+        let mut page = PageState::default();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = Preview::default();
+        preview.append(" \n");
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.finish(ticket, Err("No reply".into()));
+        assert!(page.conversation_visible());
+        assert_eq!(page.status.as_deref(), Some("No reply"));
     }
 
     #[test]
@@ -239,6 +487,63 @@ mod tests {
         answer.push_str("final 🎯");
         updates.receive(&answer);
         assert_eq!(updates.take().as_deref(), Some("final 🎯"));
+    }
+
+    #[test]
+    fn advance_shows_one_batch_and_keeps_a_stable_position_through_completion() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        let first = "first 雪".len();
+        page.read_new_text(&Arc::new(()), first);
+        assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
+        page.read_new_text(&ticket, first);
+        let preview = page.pending.as_mut().unwrap().preview.as_mut().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let shown = preview.visible().len();
+        preview.append(" and");
+        page.read_new_text(&ticket, first);
+        assert_eq!(page.stream_preview().unwrap().1.visible().len(), shown);
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(true))));
+        page.read_new_text(&ticket, shown);
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered and final");
+        assert_eq!(preview.paused_at, Some(preview.text.len()));
+        assert_eq!(preview.completion, Some(Completion::Limited));
+        assert!(preview.final_tail(&page.turns, None).is_none());
+        assert_eq!(page.turns.len(), 1);
+    }
+
+    #[test]
+    fn advancing_a_second_opinion_only_uses_its_own_answer() {
+        let mut page = PageState::default();
+        page.saved_key = true;
+        let first = pending_reply(&mut page, false);
+        page.finish(first, Ok(Outcome::Reply(reply(false))));
+        page.opinion_action(opinion::Action::Open(page.sequence, 1));
+        assert!(page.opinion.is_some());
+        let second = pending_reply(&mut page, true);
+        let mut answer = reply(false);
+        answer.text = "first 雪 from the other model".into();
+        page.finish(second.clone(), Ok(Outcome::Reply(answer)));
+        page.read_new_text(&second, "first 雪".len());
+        assert_eq!(
+            page.stream_preview().unwrap().1.visible(),
+            "first 雪 from the other model"
+        );
+        assert_eq!(page.turns[0].reply.text, "first 雪 buffered and final");
+    }
+
+    #[test]
+    fn a_different_final_prefix_never_gets_spliced_into_the_reader() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        let mut changed = reply(false);
+        changed.text = "different final answer".into();
+        page.finish(ticket.clone(), Ok(Outcome::Reply(changed)));
+        page.read_new_text(&ticket, "first 雪".len());
+        assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
+        page.scroll_preview(&ticket, true);
+        assert_eq!(page.turns[0].reply.text, "different final answer");
     }
 
     #[test]

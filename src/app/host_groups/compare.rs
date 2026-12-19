@@ -1,5 +1,10 @@
 use super::*;
-use std::{cmp::Reverse, collections::HashMap};
+use crate::app::text_diff;
+use std::{
+    cmp::Reverse,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 use wezterm_term::CompletedCommand;
 
 mod diff;
@@ -21,6 +26,14 @@ pub enum Action {
         pane: u64,
     },
     CloseDiff,
+    IgnoreTimestamps {
+        revision: u64,
+        ignore: bool,
+    },
+    IgnoreDiffTimestamps {
+        revision: u64,
+        ignore: bool,
+    },
     SaveDiff {
         revision: u64,
     },
@@ -32,7 +45,7 @@ pub enum Action {
     },
     DiffReady {
         revision: u64,
-        result: Result<diff::Difference, &'static str>,
+        result: Result<text_diff::OutputComparison, &'static str>,
     },
     Ready {
         revision: u64,
@@ -54,7 +67,12 @@ struct Open {
     comparison: Option<Result<Comparison, &'static str>>,
     feedback: Option<&'static str>,
     diff: Option<diff::Panel>,
-    updating_reference: bool,
+    updating: bool,
+}
+
+enum Update {
+    Reference(Option<u64>),
+    IgnoreTimestamps(bool),
 }
 
 impl State {
@@ -92,6 +110,8 @@ struct Unavailable {
 #[derive(Clone)]
 struct Group {
     members: Vec<Member>,
+    // A merged group may contain several different original timestamps.
+    representative: Option<u64>,
     exit_code: i32,
     size: usize,
     preview: String,
@@ -118,7 +138,9 @@ pub struct FollowUp {
 
 #[derive(Clone)]
 pub struct Comparison {
-    compared: usize,
+    samples: Arc<[Sample]>,
+    timestamps_available: bool,
+    ignore_timestamps: bool,
     largest: Option<u64>,
     reference: Option<u64>,
     preferred: Option<u64>,
@@ -186,9 +208,51 @@ fn preview(text: &str) -> String {
     preview
 }
 
-fn first_difference(baseline: &str, text: &str) -> Option<usize> {
+// Borrow the captured output. Hashes narrow down the candidates only. Compare
+// the full line keys as well, preserving LF boundaries and the final newline.
+#[derive(Clone, Copy)]
+struct OutputKey<'a> {
+    text: &'a str,
+    ignore_timestamps: bool,
+}
+
+impl Hash for OutputKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.ignore_timestamps.hash(state);
+        if self.ignore_timestamps {
+            for message in text_diff::output_messages(self.text) {
+                message.hash(state);
+            }
+        } else {
+            self.text.hash(state);
+        }
+    }
+}
+
+impl PartialEq for OutputKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ignore_timestamps == other.ignore_timestamps
+            && first_difference(self.text, other.text, self.ignore_timestamps).is_none()
+    }
+}
+
+impl Eq for OutputKey<'_> {}
+
+fn first_difference(baseline: &str, text: &str, ignore_timestamps: bool) -> Option<usize> {
     if baseline == text {
         return None;
+    }
+    if ignore_timestamps {
+        let mut left = text_diff::output_messages(baseline);
+        let mut right = text_diff::output_messages(text);
+        let mut line = 1;
+        loop {
+            match (left.next(), right.next()) {
+                (None, None) => return None,
+                (Some(a), Some(b)) if a == b => line += 1,
+                _ => return Some(line),
+            }
+        }
     }
     let shared = baseline
         .split_inclusive('\n')
@@ -199,13 +263,48 @@ fn first_difference(baseline: &str, text: &str) -> Option<usize> {
 }
 
 impl Comparison {
-    fn build(samples: Vec<Sample>, unavailable: Vec<Unavailable>, preferred: Option<u64>) -> Self {
-        let compared = samples.len();
+    fn build(
+        samples: Vec<Sample>,
+        unavailable: Vec<Unavailable>,
+        preferred: Option<u64>,
+        ignore_timestamps: bool,
+    ) -> Self {
+        let timestamps_available = samples.len() > 1
+            && samples.iter().any(|sample| {
+                sample
+                    .output
+                    .text()
+                    .split_inclusive('\n')
+                    .any(text_diff::has_timestamp)
+            });
+        let mut comparison = Self {
+            samples: samples.into(),
+            timestamps_available,
+            ignore_timestamps: false,
+            largest: None,
+            reference: None,
+            preferred,
+            groups: Vec::new(),
+            unavailable,
+        };
+        comparison.regroup(ignore_timestamps);
+        comparison
+    }
+
+    fn regroup(&mut self, ignore_timestamps: bool) {
+        self.ignore_timestamps = self.timestamps_available && ignore_timestamps;
+        let samples = &self.samples;
         let mut grouped: Vec<Vec<usize>> = Vec::new();
-        let mut exact = HashMap::new();
+        let mut indices = HashMap::new();
         for (index, sample) in samples.iter().enumerate() {
-            let key = (sample.exit_code, sample.output.text());
-            let group = exact.entry(key).or_insert_with(|| {
+            let key = (
+                sample.exit_code,
+                OutputKey {
+                    text: sample.output.text(),
+                    ignore_timestamps: self.ignore_timestamps,
+                },
+            );
+            let group = indices.entry(key).or_insert_with(|| {
                 grouped.push(Vec::new());
                 grouped.len() - 1
             });
@@ -216,12 +315,15 @@ impl Comparison {
             .enumerate()
             .max_by_key(|(index, items)| (items.len(), Reverse(*index)))
             .map(|(index, _)| index);
-        let largest = baseline.map(|index| samples[grouped[index][0]].member.pane);
+        self.largest = baseline.map(|index| samples[grouped[index][0]].member.pane);
         let mut groups = Vec::with_capacity(grouped.len());
         for members in &grouped {
             let sample = &samples[members[0]];
+            let representative =
+                (self.ignore_timestamps && members.len() > 1).then_some(sample.member.pane);
             let text = sample.output.text();
             groups.push(Group {
+                representative,
                 members: members
                     .iter()
                     .map(|&member| samples[member].member.clone())
@@ -234,16 +336,8 @@ impl Comparison {
             });
         }
         groups.sort_by_key(|group| group.members.len());
-        let mut comparison = Self {
-            compared,
-            largest,
-            reference: None,
-            preferred: None,
-            groups,
-            unavailable,
-        };
-        comparison.set_reference(preferred);
-        comparison
+        self.groups = groups;
+        self.set_reference(self.preferred);
     }
 
     fn set_reference(&mut self, preferred: Option<u64>) {
@@ -256,6 +350,26 @@ impl Comparison {
         });
         self.preferred = selected.map(|(pane, _)| pane);
         self.reference = selected.map(|(_, group)| group).or(self.largest);
+        // Never label the first host's timestamps with a different host's name.
+        for group in &mut self.groups {
+            let Some(current) = group.representative else {
+                continue;
+            };
+            let first = group.members[0].pane;
+            let pane = if Some(first) == self.reference {
+                self.preferred.unwrap_or(first)
+            } else {
+                first
+            };
+            if current != pane
+                && let Some(sample) = self.samples.iter().find(|s| s.member.pane == pane)
+            {
+                group.representative = Some(pane);
+                group.output = sample.output.clone();
+                group.size = group.output.text().len();
+                group.preview = preview(group.output.text());
+            }
+        }
         let Some(reference) = self.reference.and_then(|pane| self.group(pane)) else {
             return;
         };
@@ -277,7 +391,7 @@ impl Comparison {
                         "Largest result group".into()
                     };
                 }
-                match first_difference(output.text(), group.output.text()) {
+                match first_difference(output.text(), group.output.text(), self.ignore_timestamps) {
                     Some(line) => format!("First different line from {reference_label} · {line}"),
                     None => format!("Same output as {reference_label}"),
                 }
@@ -294,10 +408,14 @@ impl Comparison {
     fn caption(&self) -> String {
         let count = self.groups.len();
         let result = if count == 1 { "result" } else { "results" };
-        let host = if self.compared == 1 { "host" } else { "hosts" };
+        let host = if self.samples.len() == 1 {
+            "host"
+        } else {
+            "hosts"
+        };
         format!(
             "{count} distinct {result} · {} {host} compared · {} pending or unavailable",
-            self.compared,
+            self.samples.len(),
             self.unavailable.len()
         )
     }
@@ -325,11 +443,10 @@ impl HostGroup {
         else {
             return;
         };
-        let Some(open) = self
-            .comparison
-            .open
-            .as_ref()
-            .filter(|open| open.submission == submission)
+        let Some(open) =
+            self.comparison.open.as_ref().filter(|open| {
+                open.submission == submission && !open.updating && open.diff.is_none()
+            })
         else {
             return;
         };
@@ -376,7 +493,8 @@ impl TerminalApp {
                     page.comparison.open.as_ref().is_some_and(|open| {
                         open.submission == submission_id
                             && open.comparison.is_some()
-                            && !open.updating_reference
+                            && !open.updating
+                            && open.diff.is_none()
                     })
                 }) {
                     self.begin_host_group_comparison(id, submission_id, ctx);
@@ -403,7 +521,34 @@ impl TerminalApp {
                 self.open_group_diff(id, submission_id, revision, pane, ctx);
             }
             Action::SetReference { revision, pane } => {
-                self.set_group_comparison_reference(id, submission_id, revision, pane, ctx);
+                self.update_group_comparison(
+                    id,
+                    submission_id,
+                    revision,
+                    Update::Reference(pane),
+                    ctx,
+                );
+            }
+            Action::IgnoreTimestamps { revision, ignore } => {
+                self.update_group_comparison(
+                    id,
+                    submission_id,
+                    revision,
+                    Update::IgnoreTimestamps(ignore),
+                    ctx,
+                );
+            }
+            Action::IgnoreDiffTimestamps { revision, ignore } => {
+                if let Some(page) = self.host_group_mut(id)
+                    && page.comparison.revision == revision
+                    && let Some(open) = page.comparison.open.as_mut()
+                    && open.submission == submission_id
+                    && let Some(panel) = &mut open.diff
+                    && let Some(Ok(diff)) = panel.result.as_mut()
+                    && diff.set_ignore_timestamps(ignore)
+                {
+                    page.comparison.revision += 1;
+                }
             }
             Action::CloseDiff => {
                 if let Some(page) = self.host_group_mut(id)
@@ -436,7 +581,7 @@ impl TerminalApp {
                     && let Some(open) = &mut page.comparison.open
                     && open.submission == submission_id
                 {
-                    let changing = std::mem::take(&mut open.updating_reference);
+                    let changing = std::mem::take(&mut open.updating);
                     open.feedback = match &comparison {
                         Err(message) if changing => Some(*message),
                         Ok(comparison) if preferred.is_some() && comparison.preferred.is_none() => {
@@ -469,12 +614,14 @@ impl TerminalApp {
         let Some(submission) = page.viewed_submission(submission_id) else {
             return;
         };
-        let preferred = page
+        let previous = page
             .comparison
             .open
             .as_ref()
             .filter(|open| open.submission == submission_id)
-            .and_then(|open| open.comparison.as_ref()?.as_ref().ok()?.preferred);
+            .and_then(|open| open.comparison.as_ref()?.as_ref().ok());
+        let preferred = previous.and_then(|comparison| comparison.preferred);
+        let ignore_timestamps = previous.is_some_and(|comparison| comparison.ignore_timestamps);
         let mut samples = Vec::new();
         let mut unavailable = Vec::new();
         for delivery in &submission.results {
@@ -496,20 +643,20 @@ impl TerminalApp {
             comparison: None,
             feedback: None,
             diff: None,
-            updating_reference: false,
+            updating: false,
         }));
         let revision = state.revision;
         Self::queue_comparison(id, submission_id, revision, preferred, ctx, move || {
-            Comparison::build(samples, unavailable, preferred)
+            Comparison::build(samples, unavailable, preferred, ignore_timestamps)
         });
     }
 
-    fn set_group_comparison_reference(
+    fn update_group_comparison(
         &mut self,
         id: TabId,
         submission: u64,
         revision: u64,
-        preferred: Option<u64>,
+        update: Update,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(page) = self.host_group_mut(id) else {
@@ -519,25 +666,41 @@ impl TerminalApp {
         if state.revision != revision {
             return;
         }
-        let Some(open) = state.open.as_mut().filter(|open| {
-            open.submission == submission && !open.updating_reference && open.diff.is_none()
-        }) else {
+        let Some(open) = state
+            .open
+            .as_mut()
+            .filter(|open| open.submission == submission && !open.updating && open.diff.is_none())
+        else {
             return;
         };
         let Some(Ok(comparison)) = &open.comparison else {
             return;
         };
-        if preferred == comparison.preferred
-            || preferred.is_some_and(|pane| comparison.group(pane).is_none())
-        {
-            return;
-        }
+        let preferred = match update {
+            Update::Reference(pane) => {
+                if pane == comparison.preferred
+                    || pane.is_some_and(|id| comparison.group(id).is_none())
+                {
+                    return;
+                }
+                pane
+            }
+            Update::IgnoreTimestamps(ignore) => {
+                if !comparison.timestamps_available || ignore == comparison.ignore_timestamps {
+                    return;
+                }
+                comparison.preferred
+            }
+        };
         let mut comparison = comparison.clone();
-        open.updating_reference = true;
+        open.updating = true;
         open.feedback = None;
         state.revision += 1;
         Self::queue_comparison(id, submission, state.revision, preferred, ctx, move || {
-            comparison.set_reference(preferred);
+            match update {
+                Update::Reference(pane) => comparison.set_reference(pane),
+                Update::IgnoreTimestamps(ignore) => comparison.regroup(ignore),
+            }
             comparison
         });
     }
@@ -602,14 +765,25 @@ impl TerminalApp {
         }
         let mut rows = Vec::new();
         let mut reset_reference = View::empty();
+        let mut timestamps = View::empty();
         let status = match &open.comparison {
             Some(Ok(comparison)) => {
                 let targets = self.host_group_targets();
                 let visible = page.visible_comparison_addresses(&targets);
                 let revision = page.comparison.revision;
+                if comparison.timestamps_available {
+                    timestamps = CheckBox::new()
+                        .automation_name("Ignore timestamps")
+                        .is_enabled(!open.updating)
+                        .is_checked(comparison.ignore_timestamps)
+                        .on_is_checked_changed(ctx.callback(move |ignore| {
+                            action(Action::IgnoreTimestamps { revision, ignore })
+                        }))
+                        .content("Ignore timestamps");
+                }
                 if comparison.preferred.is_some() {
                     reset_reference = Button::new()
-                        .is_enabled(!open.updating_reference)
+                        .is_enabled(!open.updating)
                         .on_click(ctx.callback(move |_| {
                             action(Action::SetReference {
                                 revision,
@@ -626,7 +800,7 @@ impl TerminalApp {
                     {
                         Button::new()
                             .automation_name(format!("View differences for pane {pane}"))
-                            .is_enabled(!open.updating_reference)
+                            .is_enabled(!open.updating)
                             .on_click(
                                 ctx.callback(move |_| action(Action::OpenDiff { revision, pane })),
                             )
@@ -638,7 +812,7 @@ impl TerminalApp {
                         if comparison.preferred.is_none() || comparison.reference != Some(pane) {
                             Button::new()
                                 .automation_name(format!("Use pane {pane} as comparison reference"))
-                                .is_enabled(!open.updating_reference)
+                                .is_enabled(!open.updating)
                                 .on_click(ctx.callback(move |_| {
                                     action(Action::SetReference {
                                         revision,
@@ -649,11 +823,16 @@ impl TerminalApp {
                         } else {
                             View::empty()
                         };
-                    let follow_up = submission.content.command().map(|_| FollowUp {
-                        revision,
-                        group: pane,
-                        panes: group.visible_members(&visible),
-                    });
+                    let follow_up =
+                        submission
+                            .content
+                            .command()
+                            .filter(|_| !open.updating)
+                            .map(|_| FollowUp {
+                                revision,
+                                group: pane,
+                                panes: group.visible_members(&visible),
+                            });
                     rows.push(KeyedView::new(
                         format!("group-{pane}"),
                         self.comparison_group(
@@ -685,8 +864,8 @@ impl TerminalApp {
                         ));
                     }
                 }
-                if open.updating_reference {
-                    "Updating comparison reference…".into()
+                if open.updating {
+                    "Updating comparison…".into()
                 } else {
                     comparison.caption()
                 }
@@ -727,13 +906,12 @@ impl TerminalApp {
                                     .on_click(ctx.callback(move |_| action(Action::Back)))
                                     .content("Back to results"),
                                 Button::new()
-                                    .is_enabled(
-                                        open.comparison.is_some() && !open.updating_reference,
-                                    )
+                                    .is_enabled(open.comparison.is_some() && !open.updating)
                                     .on_click(ctx.callback(move |_| action(Action::Refresh)))
                                     .content("Refresh comparison"),
                                 reset_reference,
                             )),
+                        timestamps,
                     )),
                     ScrollViewer::new()
                         .grid_row(1)
@@ -755,8 +933,10 @@ impl TerminalApp {
         let host = if count == 1 { "host" } else { "hosts" };
         let first = group.members[0].pane;
         let history = group.members.iter().find(|member| {
-            self.history_frame(member.pane)
-                .is_some_and(|frame| frame.has_command(member.link))
+            group.representative.is_none_or(|pane| member.pane == pane)
+                && self
+                    .history_frame(member.pane)
+                    .is_some_and(|frame| frame.has_command(member.link))
         });
         let details = history.map(|member| (member.pane, member.link));
         let follow_up = follow_up.map_or_else(View::empty, |offer| {
@@ -794,10 +974,17 @@ impl TerminalApp {
             )
         });
         StackPanel::new().spacing(4.0).children((
-            TextBlock::new().font_size(18.0).text(format!(
-                "Exit {} · {count} {host} · {} bytes",
-                group.exit_code, group.size
-            )),
+            TextBlock::new()
+                .font_size(18.0)
+                .text(format!(
+                    "Exit {} · {count} {host} · {} bytes{}",
+                    group.exit_code,
+                    group.size,
+                    group
+                        .representative
+                        .map_or_else(String::new, |pane| format!(" · Preview from pane {pane}"))
+                ))
+                .text_wrapping(TextWrapping::Wrap),
             group.note.as_ref().map_or_else(View::empty, |note| {
                 TextBlock::new()
                     .text(note)
@@ -890,10 +1077,10 @@ mod tests {
             revision: 2,
             open: Some(Box::new(Open {
                 submission: 1,
-                comparison: Some(Ok(Comparison::build(samples, Vec::new(), None))),
+                comparison: Some(Ok(Comparison::build(samples, Vec::new(), None, false))),
                 feedback: None,
                 diff: None,
-                updating_reference: false,
+                updating: false,
             })),
             ..Default::default()
         };
@@ -902,6 +1089,10 @@ mod tests {
             group: 2,
             panes: BTreeSet::from([2]),
         };
+        page.comparison.open.as_mut().unwrap().updating = true;
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster);
+        assert_eq!(page.draft, "working draft");
+        page.comparison.open.as_mut().unwrap().updating = false;
         page.prepare_comparison_follow_up(
             1,
             FollowUp {
@@ -945,7 +1136,7 @@ mod tests {
             .iter()
             .map(|item| sample(item, |_| None).unwrap())
             .collect();
-        let results = Comparison::build(samples, Vec::new(), None);
+        let results = Comparison::build(samples, Vec::new(), None, false);
         assert_eq!(
             results.caption(),
             "3 distinct results · 4 hosts compared · 0 pending or unavailable"
@@ -970,6 +1161,68 @@ mod tests {
             [1, 2]
         );
         assert_eq!(largest.note.as_deref(), Some("Largest result group"));
+    }
+
+    #[test]
+    fn regrouping_uses_complete_messages_and_keeps_the_chosen_hosts_capture() {
+        let east = "[2026-11-01T10:01:00Z] ready\nvalue\n";
+        let west = "2026-11-01T11:01:00+01:00 ready\nvalue\n";
+        let samples = [
+            (1, 0, east),
+            (2, 0, west),
+            (3, 17, east),
+            (4, 0, "ready\nchanged\n"),
+        ]
+        .into_iter()
+        .map(|(id, code, output)| {
+            sample(&completed(id, Some(code), capture(output, false)), |_| None).unwrap()
+        })
+        .collect();
+        let mut comparison = Comparison::build(samples, Vec::new(), Some(2), false);
+        assert_eq!(comparison.groups.len(), 4);
+        assert!(comparison.timestamps_available);
+        assert_eq!(comparison.reference, Some(2));
+        comparison.regroup(true);
+        assert_eq!(comparison.groups.len(), 3);
+        assert_eq!(comparison.reference, Some(1));
+        assert_eq!(comparison.preferred, Some(2));
+        let merged = comparison.group(1).unwrap();
+        assert_eq!(merged.members.len(), 2);
+        assert_eq!(merged.representative, Some(2));
+        assert_eq!(merged.output.text(), west);
+        assert_eq!(merged.size, west.len());
+        assert_eq!(
+            comparison.group(3).unwrap().note.as_deref(),
+            Some("Same output as selected reference")
+        );
+        assert_eq!(
+            comparison.group(4).unwrap().note.as_deref(),
+            Some("First different line from selected reference · 2")
+        );
+        comparison.regroup(false);
+        assert_eq!(comparison.groups.len(), 4);
+        assert_eq!(comparison.reference, Some(2));
+        assert_eq!(comparison.group(1).unwrap().output.text(), east);
+        comparison.regroup(true);
+        comparison.set_reference(None);
+        assert_eq!(comparison.reference, Some(1));
+        assert_eq!(comparison.group(1).unwrap().output.text(), east);
+    }
+
+    #[test]
+    fn message_comparison_preserves_line_endings_spaces_and_unrecognized_prefixes() {
+        let tag = "[2026-11-01T11:01:00Z] ";
+        let output = format!("{tag}a\n{tag}b\n");
+        assert_eq!(first_difference(&output, "a\nb\n", true), None);
+        assert_eq!(first_difference(&output, "a\nb\n", false), Some(1));
+        for other in ["a\nb", "a\nb \n", "a\nb\r\n", "a\n", "a\n[12:01] b\n"] {
+            assert_eq!(first_difference(&output, other, true), Some(2));
+        }
+        assert_eq!(first_difference(&output, "a\nb\nc", true), Some(3));
+        assert_eq!(
+            first_difference("a\rb", &format!("a\r{tag}b"), true),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1016,6 +1269,7 @@ mod tests {
             ],
             Vec::new(),
             None,
+            false,
         );
         assert_eq!(results.groups.len(), 2);
         assert_eq!(
@@ -1033,7 +1287,7 @@ mod tests {
                     sample(&completed(pane, Some(0), capture(text, false)), |_| None).unwrap()
                 })
                 .collect();
-            Comparison::build(samples, Vec::new(), preferred)
+            Comparison::build(samples, Vec::new(), preferred, false)
         };
         let mut results = build(&[(1, "common"), (2, "common"), (3, "outlier")], None);
         assert_eq!(results.reference, Some(1));
@@ -1075,7 +1329,7 @@ mod tests {
             preview(&"row\n".repeat(9)).lines().count(),
             PREVIEW_LINES + 1
         );
-        assert_eq!(first_difference("a\n", "a\nb"), Some(2));
-        assert_eq!(first_difference("", "b"), Some(1));
+        assert_eq!(first_difference("a\n", "a\nb", false), Some(2));
+        assert_eq!(first_difference("", "b", false), Some(1));
     }
 }

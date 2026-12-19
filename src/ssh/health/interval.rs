@@ -19,6 +19,7 @@ pub struct ActivityCounters {
     cpu: CpuTicks,
     cores: BTreeMap<u32, CpuTicks>,
     memory: memory_activity::Counters,
+    pressure: super::StallTimes,
     oom_kills: Option<u64>,
     disks: Option<AnonymousSet<block_io::Counters>>,
     interfaces: Option<AnonymousSet<network::Interface>>,
@@ -29,6 +30,7 @@ pub struct ActivityInterval {
     pub cpu: Option<u8>,
     pub busiest: Option<(u32, u8)>,
     pub memory: memory_activity::Rates,
+    pub pressure: super::StallTimes,
     pub oom_kills: Option<u64>,
     pub disk: Option<DiskActivity>,
     pub network: Option<InterfaceActivity>,
@@ -126,6 +128,7 @@ impl Snapshot {
             cpu: self.cpu,
             cores: self.cores,
             memory: self.memory_activity,
+            pressure: self.pressure_totals,
             oom_kills: self.oom_kills,
             disks: self.block_io.and_then(|sample| sample.into_activity(&KEY)),
             interfaces: self.network.and_then(|sample| sample.into_activity(&KEY)),
@@ -157,6 +160,7 @@ impl ActivityCounters {
         let cpu = self.cpu.utilization(before.cpu);
         let busiest = cpu.and_then(|_| self.busiest_since(before));
         let memory = self.memory.rates_since(&before.memory, elapsed);
+        let pressure = self.pressure.since(&before.pressure, elapsed);
         let oom_kills = self
             .oom_kills
             .zip(before.oom_kills)
@@ -187,6 +191,7 @@ impl ActivityCounters {
             });
         (cpu.is_some()
             || memory.available()
+            || pressure.available()
             || oom_kills.is_some()
             || disk.is_some()
             || network.is_some())
@@ -195,6 +200,7 @@ impl ActivityCounters {
             cpu,
             busiest,
             memory,
+            pressure,
             oom_kills,
             disk,
             network,
@@ -295,6 +301,96 @@ mod tests {
         let link = reset.since(&before).unwrap().network.unwrap();
         assert_eq!(link.rx_bytes_per_second, 150);
         assert_eq!(link.problems, None);
+    }
+
+    fn pressure_reading(clock: &str, rows: &[(&str, &str, &str)]) -> Snapshot {
+        let mut text = format!(
+            "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\nuptime\t{clock}\nload\t0\t0\t0\ncpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8\nmemory\tMemFree\t4\n"
+        );
+        for (resource, scope, total) in rows {
+            text.push_str(&format!(
+                "pressure\t{resource}\t{scope} avg10=0.01 avg60=0.00 avg300=0.00 {total}\n"
+            ));
+        }
+        text.push_str("end\n");
+        parse(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn pressure_alone_can_measure_an_interval_without_adding_full_to_some() {
+        let reading = |clock: &str, cpu: &str, memory: &str, full: &str| {
+            pressure_reading(
+                clock,
+                &[
+                    ("cpu", "some", cpu),
+                    ("cpu", "full", cpu),
+                    ("memory", "some", memory),
+                    ("memory", "full", full),
+                    ("io", "some", "total=9"),
+                    ("io", "full", "total=0"),
+                ],
+            )
+            .into_activity_counters()
+            .unwrap()
+        };
+        let first = reading("100.00", "total=7654321", "total=123", "total=100");
+        let second = reading("105.00", "total=7666666", "total=900", "total=105");
+        let interval = second.since(&first).unwrap();
+        assert_eq!(interval.cpu, None);
+        assert_eq!(
+            interval.pressure.measurements().collect::<Vec<_>>(),
+            [
+                ("CPU some", Duration::from_micros(12_345)),
+                ("Memory some", Duration::from_micros(777)),
+                ("Memory full", Duration::from_micros(5)),
+                ("I/O some", Duration::ZERO),
+                ("I/O full", Duration::ZERO),
+            ]
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_reset_pressure_omits_only_that_counter_and_preserves_averages() {
+        let first = pressure_reading(
+            "10.25",
+            &[
+                ("cpu", "some", "total=1"),
+                ("memory", "some", "total=10"),
+                ("io", "some", "total=20"),
+            ],
+        )
+        .into_activity_counters()
+        .unwrap();
+        for total in [
+            "",
+            "total=4",
+            "total=+30",
+            "total=30 total=31",
+            "total=bad",
+            "total=9990000",
+            "total=18446744073709551616",
+        ] {
+            let next = pressure_reading(
+                "11.25",
+                &[
+                    ("cpu", "some", "total=2"),
+                    ("cpu", "some", "total=3"),
+                    ("memory", "some", total),
+                    ("memory", "full", "total=3"),
+                    ("io", "some", "total=21"),
+                ],
+            );
+            assert_eq!(next.pressure.memory.some, Some([0.01, 0.0, 0.0]));
+            let interval = next
+                .into_activity_counters()
+                .unwrap()
+                .since(&first)
+                .unwrap();
+            assert_eq!(
+                interval.pressure.measurements().collect::<Vec<_>>(),
+                [("I/O some", Duration::from_micros(1)),]
+            );
+        }
     }
 
     #[test]

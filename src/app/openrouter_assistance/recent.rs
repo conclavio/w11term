@@ -108,6 +108,7 @@ pub(super) struct Analysis {
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
+    log_timeline: Option<log_timeline::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
     watch_source: Option<watch::Source>,
@@ -198,17 +199,21 @@ impl Analysis {
 }
 
 impl PageState {
+    pub(super) fn keep_draft(&self) -> bool {
+        self.input_edited
+            || !self.question.is_empty()
+            || self.attachment.is_some()
+            || (self.task == Some(Task::Scratchpad) && self.scratchpad.has_results())
+            || self.redaction_pending()
+    }
+
     pub(super) fn switch_away(&mut self) {
         self.direct = direct::State::default();
         self.terminal_output = None;
         let alternates = self.take_edited_alternates();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.
-        let draft = (self.input_edited
-            || !self.question.is_empty()
-            || self.attachment.is_some()
-            || self.redaction_pending())
-        .then(|| {
+        let draft = self.keep_draft().then(|| {
             let mut redaction = self.redaction.take();
             if let Some(editor) = &mut redaction {
                 // Keep unfinished replacements blocking review, never the pre-mask text.
@@ -242,6 +247,7 @@ impl PageState {
         self.syscall_source = None;
         self.timing_source = None;
         self.compared_logs = None;
+        self.log_timeline = None;
         self.cpu_comparison = None;
         self.triage_changes = None;
         self.watch_source = None;
@@ -303,6 +309,7 @@ impl PageState {
                 syscall_source: self.syscall_source.clone(),
                 timing_source: self.timing_source.clone(),
                 compared_logs: self.compared_logs.clone(),
+                log_timeline: self.log_timeline.clone(),
                 cpu_comparison: self.cpu_comparison.clone(),
                 triage_changes: self.triage_changes.clone(),
                 watch_source: self.watch_source.clone(),
@@ -353,6 +360,7 @@ impl PageState {
         self.syscall_source = saved.syscall_source;
         self.timing_source = saved.timing_source;
         self.compared_logs = saved.compared_logs;
+        self.log_timeline = saved.log_timeline;
         self.cpu_comparison = saved.cpu_comparison;
         self.triage_changes = saved.triage_changes;
         self.watch_source = saved.watch_source;

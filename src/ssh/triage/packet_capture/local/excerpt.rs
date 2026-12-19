@@ -237,7 +237,7 @@ fn publish_pair<T>(parent: &Path, write: impl FnOnce(&Path, &Path) -> Result<T>)
         .context("Naming the packet excerpt folder")?;
     let folder = parent.join(format!("packet-excerpts-{suffix}"));
     let prepared = write(stage.path(), &folder)?;
-    crate::local_files::publish_new_directory(stage.path(), &folder)
+    crate::local_files::publish_new_directory(stage.path(), &folder, || false)
         .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
     // The old staging name is free after the move. Disarm its cleanup.
     let _ = stage.keep();

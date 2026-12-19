@@ -3,6 +3,9 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use url::Url;
 
 mod bounded;
+pub(in crate::app) use bounded::pieces as text_pieces;
+mod sections;
+pub(in crate::app) use sections::Sections;
 
 /// Display the complete, already sanitized text without asking WinUI to
 /// measure an arbitrarily large selection in a single control.
@@ -23,6 +26,9 @@ const MAX_WEB_LINK_BYTES: usize = 2_048;
 pub enum Action {
     Show(bool),
     Parsed(Result<Arc<Document>, String>),
+    Jump(Arc<()>, usize),
+    RevealMatch(Arc<()>),
+    SourceLine(Arc<()>, usize),
 }
 
 pub(super) type PreviewResult = Result<Arc<Document>, String>;
@@ -32,12 +38,113 @@ pub(super) struct Preview {
     pub(super) shown: bool,
     pub(super) result: Option<PreviewResult>,
     pub(super) parsing: bool,
+    rendered: std::cell::OnceCell<Rendered>,
+    selection: Option<usize>,
 }
 
+// Element references belong to this mounted preview, never to the document
+// parsed on the background worker.
+struct Rendered {
+    ticket: Arc<()>,
+    top: ElementRef<Grid>,
+    matched: Option<ElementRef<Grid>>,
+    sections: Sections,
+    view: View,
+}
+
+const TOP: &str = "Top of file";
+
 impl Preview {
-    pub(super) fn view(&self) -> View {
+    pub(super) fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.rendered.take();
+            self.selection = None;
+        }
+    }
+
+    pub(super) fn outline_picker(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let rendered = self.rendered.get().filter(|r| !r.sections.is_empty())?;
+        let ticket = rendered.ticket.clone();
+        // Reactor does not support a menu or tooltip inside a ContentDialog.
+        Some(
+            ComboBox::new()
+                .automation_name("Jump to heading")
+                .placeholder_text("Jump to heading")
+                .width(208.0)
+                .items_source(std::iter::once(TOP).chain(rendered.sections.labels()))
+                .selected_index(self.selection)
+                .on_selection_changed(context.callback(move |index: Option<usize>| {
+                    index.map_or(Message::ControlIdle, |index| {
+                        Message::Files(FileAction::Markdown(
+                            pane,
+                            generation,
+                            serial,
+                            Action::Jump(ticket.clone(), index),
+                        ))
+                    })
+                }))
+                .into(),
+        )
+    }
+
+    pub(super) fn selected_line(&self) -> Option<(&Arc<()>, usize)> {
+        let rendered = self.rendered.get()?;
+        let line = rendered
+            .sections
+            .source_line(self.selection?.checked_sub(1)?)?;
+        Some((&rendered.ticket, line))
+    }
+
+    pub(super) fn jump(&mut self, ticket: &Arc<()>, index: usize) {
+        let Some(rendered) = self
+            .rendered
+            .get()
+            .filter(|r| Arc::ptr_eq(&r.ticket, ticket))
+        else {
+            return;
+        };
+        let anchor = if index == 0 {
+            Some(&rendered.top)
+        } else {
+            rendered.sections.anchor_at(index - 1)
+        };
+        if let Some(anchor) = anchor {
+            self.selection = Some(index);
+            let _ = anchor.request_bring_into_view();
+        }
+    }
+
+    pub(super) fn reveal_match(&self, ticket: &Arc<()>) {
+        if self.selection.is_none()
+            && let Some(rendered) = self.rendered.get()
+            && Arc::ptr_eq(ticket, &rendered.ticket)
+            && let Some(anchor) = &rendered.matched
+        {
+            let _ = anchor.request_bring_into_view();
+        }
+    }
+
+    pub(super) fn view(&self, line: Option<NonZeroUsize>, reveal: impl FnOnce(Action)) -> View {
         match &self.result {
-            Some(Ok(document)) => document.view(),
+            Some(Ok(document)) => self
+                .rendered
+                .get_or_init(|| {
+                    let rendered = document.render(line);
+                    // Scroll once, after Reactor binds the new preview's references.
+                    if rendered.matched.is_some() {
+                        reveal(Action::RevealMatch(rendered.ticket.clone()));
+                    }
+                    rendered
+                })
+                .view
+                .clone(),
             Some(Err(error)) => TextBlock::new()
                 .text(error)
                 .text_wrapping(TextWrapping::Wrap)
@@ -48,7 +155,15 @@ impl Preview {
     }
 }
 
-pub struct Document(Vec<Node>);
+pub struct Document {
+    blocks: Vec<Node>,
+    starts: Vec<BlockStart>,
+}
+
+struct BlockStart {
+    line: usize,
+    byte: usize,
+}
 
 type CodeTool<'a> = dyn FnMut(&str, Option<&str>) -> Option<View> + 'a;
 
@@ -75,8 +190,58 @@ impl Document {
         tool: &mut CodeTool<'_>,
         heading: &mut dyn FnMut(&str, View) -> View,
     ) -> Option<View> {
-        let mut doc = Self::parse(source, &TransferCancel::default()).ok()?;
-        if let [Node::Group(Tag::Paragraph, children)] = doc.0.as_slice()
+        Self::response_at(source, tool, heading, None)
+    }
+
+    pub(in crate::app) fn response_at(
+        source: &str,
+        tool: &mut CodeTool<'_>,
+        heading: &mut dyn FnMut(&str, View) -> View,
+        target: Option<(usize, &ElementRef<Grid>)>,
+    ) -> Option<View> {
+        let doc = Self::inert_reply(source, target.is_some())?;
+        let selected = target.map(|(byte, anchor)| (doc.block_at_byte(byte), anchor));
+        Some(block_stack(top_level_blocks(
+            &doc.blocks,
+            tool,
+            |range, title, block| {
+                let block = match title {
+                    Some(title) => heading(title, block),
+                    None => block,
+                };
+                if let Some((index, anchor)) = selected
+                    && range.contains(&index)
+                {
+                    Grid::new().element_ref(anchor).children((block,))
+                } else {
+                    block
+                }
+            },
+        )))
+    }
+
+    fn block_at_byte(&self, byte: usize) -> usize {
+        self.starts
+            .partition_point(|start| start.byte <= byte)
+            .saturating_sub(1)
+    }
+
+    /// The read-only Find view never gets the live command tools.
+    pub(in crate::app) fn searchable_reply(
+        source: &str,
+        mut mark: impl FnMut(usize, View) -> View,
+    ) -> Option<View> {
+        let doc = Self::inert_reply(source, true)?;
+        Some(block_stack(top_level_blocks(
+            &doc.blocks,
+            &mut |_, _| None,
+            |range, _, block| mark(doc.starts[range.start].line, block),
+        )))
+    }
+
+    fn inert_reply(source: &str, index_lines: bool) -> Option<Self> {
+        let mut doc = Self::parse_blocks(source, &TransferCancel::default(), index_lines).ok()?;
+        if let [Node::Group(Tag::Paragraph, children)] = doc.blocks.as_slice()
             && children
                 .iter()
                 .all(|node| matches!(node, Node::Leaf(Event::Text(_))))
@@ -95,19 +260,38 @@ impl Document {
                 }
             }
         }
-        disable_links(&mut doc.0);
-        Some(block_stack(top_level_blocks(&doc.0, tool, heading)))
+        disable_links(&mut doc.blocks);
+        Some(doc)
     }
 
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
+        Self::parse_blocks(source, cancel, true)
+    }
+
+    fn parse_blocks(source: &str, cancel: &TransferCancel, index_lines: bool) -> Result<Self> {
         const COMPLEX: &str =
             "This document is too complex for formatted preview. Use Source to read it.";
         let parser = Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
         let mut root = Vec::new();
         let mut groups: Vec<(Tag<'static>, Vec<Node>)> = Vec::new();
-        for (count, event) in parser.enumerate() {
+        let mut starts = Vec::new();
+        let (mut last, mut line) = (0, 1);
+        for (count, (event, range)) in parser.into_offset_iter().enumerate() {
             ensure!(!cancel.is_cancelled(), "Markdown preview cancelled");
             ensure!(count < MAX_EVENTS, COMPLEX);
+            if index_lines && groups.is_empty() {
+                // Each top-level group or leaf becomes one entry in root.
+                // Match Find in preview's one-based LF lines in a single pass.
+                line += source.as_bytes()[last..range.start]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count();
+                last = range.start;
+                starts.push(BlockStart {
+                    line,
+                    byte: range.start,
+                });
+            }
             let node = match event {
                 Event::Start(tag) => {
                     ensure!(groups.len() < MAX_DEPTH, COMPLEX);
@@ -128,58 +312,106 @@ impl Document {
                 .map_or(&mut root, |(_, nodes)| nodes)
                 .push(node);
         }
-        Ok(Self(root))
+        Ok(Self {
+            blocks: root,
+            starts,
+        })
     }
 
-    fn view(&self) -> View {
-        let blocks = if self.0.is_empty() {
+    fn block_at(&self, line: NonZeroUsize) -> Option<usize> {
+        self.starts
+            .partition_point(|start| start.line <= line.get())
+            .checked_sub(1)
+    }
+
+    fn render(&self, line: Option<NonZeroUsize>) -> Rendered {
+        let mut sections = Sections::default();
+        let target = line.and_then(|line| self.block_at(line));
+        let mut matched = None;
+        let blocks = if self.blocks.is_empty() {
             vec![TextBlock::new().text("Empty file").into()]
         } else {
-            render_blocks(&self.0, &mut |_, _| None)
+            top_level_blocks(&self.blocks, &mut |_, _| None, |range, title, block| {
+                let block = match title {
+                    Some(title) => sections.mark_at(
+                        title,
+                        block,
+                        self.starts.get(range.start).map(|start| start.line),
+                    ),
+                    None => block,
+                };
+                if target.is_some_and(|index| range.contains(&index)) {
+                    let anchor = ElementRef::default();
+                    let view = Grid::new().element_ref(&anchor).children((Border::new()
+                        .border_brush(Color::rgb(80, 176, 224))
+                        .border_thickness(Thickness::new(3.0, 0.0, 0.0, 0.0))
+                        .padding(Thickness::new(8.0, 0.0, 0.0, 0.0))
+                        .content(block),));
+                    matched = Some(anchor);
+                    view
+                } else {
+                    block
+                }
+            })
         };
-        ScrollViewer::new()
+        let top = ElementRef::default();
+        let view = ScrollViewer::new()
             .automation_name("Rendered Markdown")
             .automation_id("sftp-rendered-markdown")
             .max_height(420.0)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(block_stack(blocks))
+            .content(StackPanel::new().children((
+                Grid::new().height(1.0).element_ref(&top),
+                block_stack(blocks),
+            )));
+        Rendered {
+            ticket: Arc::new(()),
+            top,
+            matched,
+            sections,
+            view,
+        }
     }
 }
 
 fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
-    top_level_blocks(nodes, tool, &mut |_, block| block)
+    top_level_blocks(nodes, tool, |_, _, block| block)
 }
 
 fn top_level_blocks(
     nodes: &[Node],
     tool: &mut CodeTool<'_>,
-    heading: &mut dyn FnMut(&str, View) -> View,
+    mut finish: impl FnMut(std::ops::Range<usize>, Option<&str>, View) -> View,
 ) -> Vec<View> {
     let mut blocks = Vec::new();
     let mut start = 0;
     for (position, node) in nodes.iter().enumerate() {
         if let Some(block) = render_block(node, tool) {
             if start < position {
-                blocks.push(paragraph(
-                    &nodes[start..position],
-                    14.0,
-                    false,
-                    "sftp-markdown-paragraph",
+                blocks.push(finish(
+                    start..position,
+                    None,
+                    paragraph(
+                        &nodes[start..position],
+                        14.0,
+                        false,
+                        "sftp-markdown-paragraph",
+                    ),
                 ));
             }
-            blocks.push(match node {
-                Node::Group(Tag::Heading { .. }, children) => heading(&plain(children), block),
-                _ => block,
-            });
+            let title = match node {
+                Node::Group(Tag::Heading { .. }, children) => Some(plain(children)),
+                _ => None,
+            };
+            blocks.push(finish(position..position + 1, title.as_deref(), block));
             start = position + 1;
         }
     }
     if start < nodes.len() {
-        blocks.push(paragraph(
-            &nodes[start..],
-            14.0,
-            false,
-            "sftp-markdown-paragraph",
+        blocks.push(finish(
+            start..nodes.len(),
+            None,
+            paragraph(&nodes[start..], 14.0, false, "sftp-markdown-paragraph"),
         ));
     }
     blocks
@@ -472,6 +704,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_matches_map_to_top_level_blocks_including_whole_fences_and_lists() {
+        let source = concat!(
+            "\r\n# Heading\r\n\r\nRésumé\r\nsecond line\r\n\r\n",
+            "~~~sh\r\n# comment\r\nuname\r\n~~~\r\n\r\n",
+            "- one\r\n- two\r\n\r\n---\r\n\r\n",
+            "Host | Load\r\n---|---\r\nedge | 1\r\n\r\nLast",
+        );
+        let doc = Document::parse(source, &TransferCancel::default()).unwrap();
+        assert_eq!(
+            doc.starts.iter().map(|s| s.line).collect::<Vec<_>>(),
+            [2, 4, 7, 12, 15, 17, 21]
+        );
+        assert_eq!(doc.starts.len(), doc.blocks.len());
+        assert_eq!(doc.block_at_byte(source.find("uname").unwrap()), 2);
+        assert_eq!(doc.block_at_byte(source.find("Last").unwrap()), 6);
+        assert_eq!(doc.block_at(NonZeroUsize::MIN), None);
+        for (line, expected) in [(5, 1), (8, 2), (10, 2), (13, 3), (15, 4), (19, 5), (21, 6)] {
+            let line = NonZeroUsize::new(line).unwrap();
+            assert_eq!(doc.block_at(line), Some(expected));
+            assert!(doc.render(Some(line)).matched.is_some());
+        }
+        assert!(doc.render(None).matched.is_none());
+        assert!(
+            Document::parse_blocks(source, &TransferCancel::default(), false)
+                .unwrap()
+                .starts
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn large_ssh_advice_keeps_exactly_one_action_for_each_complete_code_block() {
         let long = "z".repeat(256 * 1024);
         let rows = "echo 雪\n".repeat(400);
@@ -528,7 +791,7 @@ mod tests {
             &cancel,
         )?;
         assert!(matches!(
-            document.0[0],
+            document.blocks[0],
             Node::Group(
                 Tag::Heading {
                     level: HeadingLevel::H1,
@@ -537,11 +800,15 @@ mod tests {
                 _
             )
         ));
-        assert!(matches!(document.0[1], Node::Group(Tag::List(Some(7)), _)));
+        assert!(matches!(
+            document.blocks[1],
+            Node::Group(Tag::List(Some(7)), _)
+        ));
         assert!(
-            matches!(document.0[2], Node::Group(Tag::Table(ref columns), _) if columns.len() == 2)
+            matches!(document.blocks[2], Node::Group(Tag::Table(ref columns), _) if columns.len() == 2)
         );
-        let Node::Group(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)), ref code) = document.0[3]
+        let Node::Group(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)), ref code) =
+            document.blocks[3]
         else {
             panic!("expected a fenced code block");
         };
@@ -562,7 +829,7 @@ mod tests {
             &TransferCancel::default(),
         )?;
         let mut inlines = Vec::new();
-        append_inlines(&doc.0, false, false, &mut inlines);
+        append_inlines(&doc.blocks, false, false, &mut inlines);
         let mut links = Vec::new();
         let mut text = String::new();
         for inline in inlines {
@@ -593,7 +860,7 @@ mod tests {
             &TransferCancel::default(),
         )?;
         let mut inlines = Vec::new();
-        append_inlines(&document.0, false, false, &mut inlines);
+        append_inlines(&document.blocks, false, false, &mut inlines);
         let links: Vec<_> = inlines
             .into_iter()
             .filter_map(|inline| match inline {

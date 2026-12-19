@@ -280,6 +280,26 @@ mod tests {
     }
 
     #[test]
+    fn collecting_in_view_follows_the_visible_completion_and_connection() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(TerminalSize::default(), tx);
+        let target = |term: &wezterm_term::Terminal, generation| {
+            let mut frame = Snapshot::capture(term, None, 0, 0, String::new(), 0);
+            frame.connection_generation = generation;
+            InView::Collect.target(&frame)
+        };
+        assert_eq!(target(&term, 7), None);
+        term.advance_bytes(b"\x1b]133;C;cmdline_url=check\x07down\x1b]133;D;3\x07\r\n");
+        let first = target(&term, 7).unwrap();
+        assert_eq!(first.generation, 7);
+        assert_ne!(target(&term, 8), Some(first));
+        term.advance_bytes(b"\x1b]133;C;cmdline_url=check\x07up\x1b]133;D;0\x07\r\n");
+        assert_ne!(target(&term, 7).unwrap().id, first.id);
+        term.advance_bytes(b"\x1b[?1049h");
+        assert!(target(&term, 7).is_none());
+    }
+
+    #[test]
     fn palette_tracks_the_visible_run_and_only_distinct_retained_baselines() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let mut term = w11term::terminal::create(TerminalSize::default(), tx);

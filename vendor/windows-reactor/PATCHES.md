@@ -57,3 +57,9 @@ navigation property cannot be set. The rest of the paragraph still renders.
 RichTextInline::Action uses the WinUI Hyperlink Click event from the SDK
 2.4.0 WinMD. It queues a local numeric action through RichText::on_action
 without setting NavigateUri. Detached log readers use it for line numbers.
+
+`ScrollViewer::on_scroll_up` uses WinUI's VerticalOffset dependency property
+and checks ScrollableHeight to ignore movement clamped to the bottom during
+layout. It registers a native callback only while the app is following a
+streaming analysis reply. The bindings expose the existing property slots
+and IDependencyObject.GetValue.

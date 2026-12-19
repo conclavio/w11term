@@ -29,10 +29,17 @@ struct Input {
     sender: mpsc::UnboundedSender<Command>,
     anchor: PaneSearchAnchor,
     matched_text: Option<String>,
+    reference: Option<pane_text::ReferenceTarget>,
 }
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
+        self.reference == other.reference && self.same_query(other)
+    }
+}
+
+impl Input {
+    fn same_query(&self, other: &Self) -> bool {
         // The parent keys this component by search epoch, pane and occurrence.
         self.sender.same_channel(&other.sender)
             && self.radius == other.radius
@@ -43,7 +50,7 @@ impl PartialEq for Input {
 
 type Lines = Result<Arc<[ContextLine]>, &'static str>;
 
-fn clipboard_text(lines: &[ContextLine]) -> String {
+fn snapshot_text(lines: &[ContextLine]) -> String {
     lines
         .iter()
         .map(|line| line.text.as_str())
@@ -52,6 +59,7 @@ fn clipboard_text(lines: &[ContextLine]) -> String {
 }
 
 struct Preview {
+    source: Input,
     request: u64,
     _stop: oneshot::Sender<()>,
     lines: Option<Lines>,
@@ -96,6 +104,7 @@ impl Component for Preview {
             (request, Err(UNAVAILABLE)),
         );
         Self {
+            source: input.clone(),
             request,
             _stop: stop,
             lines: None,
@@ -103,7 +112,10 @@ impl Component for Preview {
     }
 
     fn input_changed(&mut self, input: &Input, ctx: &ComponentContext<Self>) {
-        *self = Self::create(input, ctx);
+        // Pinning updates the menu without fetching new lines behind the user's back.
+        if !self.source.same_query(input) {
+            *self = Self::create(input, ctx);
+        }
     }
 
     fn update(&mut self, (request, lines): Self::Message, _: &ComponentContext<Self>) {
@@ -194,28 +206,56 @@ impl Preview {
         let snapshot = Arc::clone(lines);
         let (epoch, pane, index) = (input.epoch, input.pane, input.anchor.index());
         let radius = input.radius;
+        let action = move |comparison| {
+            Message::PaneText(Action::Context(
+                epoch,
+                ContextAction {
+                    pane,
+                    index,
+                    radius,
+                    text: snapshot_text(&snapshot),
+                    comparison,
+                },
+            ))
+        };
+        let copy_action = action.clone();
         let copy = title_tools::button("Copy surrounding lines")
             .grid_column(1)
             .vertical_alignment(VerticalAlignment::Top)
             .width(32.0)
             .height(32.0)
-            .on_click(input.app.callback(move |_| {
-                Message::PaneText(Action::CopyContext(
-                    epoch,
-                    pane,
-                    index,
-                    radius,
-                    clipboard_text(&snapshot),
-                ))
-            }))
+            .on_click(input.app.callback(move |_| copy_action(None)))
             .content(FontIcon::new().glyph("\u{e8c8}"))
             .tooltip_with(title_tools::below(
                 "Copy full surrounding lines without line numbers",
             ));
+        let reference = input.reference;
+        let compare = title_tools::button("Compare surrounding lines")
+            .grid_column(2)
+            .vertical_alignment(VerticalAlignment::Top)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(reference.is_some())
+            .content(FontIcon::new().glyph("\u{e8ab}"))
+            .tooltip_with(title_tools::below("Pin or compare these surrounding lines"))
+            .menu(Menu::new(
+                pane_text::excerpt_items(reference),
+                input.app.callback(move |choice: String| {
+                    let Some(target) = reference else {
+                        return Message::ControlIdle;
+                    };
+                    let operation = match choice.as_str() {
+                        pane_text::PIN_EXCERPT => pane_text::ExcerptAction::Pin,
+                        pane_text::COMPARE_EXCERPT => pane_text::ExcerptAction::Compare,
+                        _ => return Message::ControlIdle,
+                    };
+                    action(Some((target, operation)))
+                }),
+            ));
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(4.0)
-            .children((content, copy))
+            .children((content, copy, compare))
     }
 }
 
@@ -259,6 +299,7 @@ impl Picker {
                     sender,
                     anchor: row.anchor.clone(),
                     matched_text: row.matched_text().map(str::to_owned),
+                    reference: app.pane_text.excerpt_target(),
                 })),
         )
     }
@@ -336,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_keeps_blank_and_full_lines_without_preview_gutters() {
+    fn copy_and_comparison_keep_blank_and_full_lines_without_preview_gutters() {
         let long = "λ".repeat(log_text::DISPLAY_COLUMNS + 20);
         let lines = [" first ", "", long.as_str(), ""]
             .into_iter()
@@ -348,6 +389,6 @@ mod tests {
                 occurrences: vec![i + 1],
             })
             .collect::<Vec<_>>();
-        assert_eq!(clipboard_text(&lines), format!(" first \r\n\r\n{long}\r\n"));
+        assert_eq!(snapshot_text(&lines), format!(" first \r\n\r\n{long}\r\n"));
     }
 }

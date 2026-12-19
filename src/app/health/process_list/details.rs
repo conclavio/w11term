@@ -164,6 +164,11 @@ impl Inspection {
         }
     }
 
+    pub(in crate::app::health) fn check_subject(&self) -> Option<CheckSubject> {
+        let (pid, started) = self.handle_identity(&self.visit)?;
+        Some(CheckSubject::Process(pid, started))
+    }
+
     pub(in crate::app::health) fn handle_identity(
         &self,
         owner: &Arc<()>,

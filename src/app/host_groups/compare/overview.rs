@@ -1,5 +1,6 @@
 use super::runs::Side;
 use super::*;
+use crate::app::text_diff;
 mod report;
 
 pub enum Action {
@@ -15,6 +16,10 @@ pub enum Action {
     Ready {
         revision: u64,
         result: Result<Vec<Row>, &'static str>,
+    },
+    IgnoreTimestamps {
+        revision: u64,
+        ignore: bool,
     },
     ViewDiff {
         revision: u64,
@@ -44,6 +49,7 @@ pub(super) struct Open {
     baseline: Option<u64>,
     host_search: filter::Filter,
     scope: Scope,
+    pub(super) ignore_timestamps: bool,
     comparison: ComparisonState,
     export_feedback: Option<String>,
 }
@@ -137,6 +143,7 @@ pub struct Row {
     pane: u64,
     names: filter::Names,
     change: Change,
+    without_timestamps: Option<Change>,
     sides: Option<(Side, Side)>,
     detail: Option<String>,
 }
@@ -163,36 +170,52 @@ fn pair_hosts<'a>(
     rows
 }
 
-fn classify(previous: &str, current: &str, before: i32, after: i32) -> Change {
-    match (previous == current, before == after) {
+fn classify(previous: &str, current: &str, before: i32, after: i32) -> (Change, Option<Change>) {
+    let status = |same_output| match (same_output, before == after) {
         (true, true) => Change::Unchanged,
         (false, true) => Change::Output,
         (true, false) => Change::ExitCode,
         (false, false) => Change::OutputAndExit,
+    };
+    let same = previous == current;
+    // This runs with the captured outputs on the worker. The UI switches only
+    // classifications, even when a group contains long command transcripts.
+    let adjusted = (!same && text_diff::has_output_timestamp(previous, current)).then(|| {
+        status(text_diff::output_messages(previous).eq(text_diff::output_messages(current)))
+    });
+    (status(same), adjusted)
+}
+
+impl Row {
+    fn classification(&self, ignore_timestamps: bool) -> Change {
+        self.without_timestamps
+            .filter(|_| ignore_timestamps)
+            .unwrap_or(self.change)
     }
 }
 
 impl From<Candidate> for Row {
     fn from(candidate: Candidate) -> Self {
-        let (change, sides, detail) = match candidate.sides {
+        let (change, without_timestamps, sides, detail) = match candidate.sides {
             Contents::Both(Ok((before, after))) => {
-                let change = classify(
+                let (change, adjusted) = classify(
                     before.output.text(),
                     after.output.text(),
                     before.exit_code,
                     after.exit_code,
                 );
                 let detail = format!("Exit {} → {}", before.exit_code, after.exit_code);
-                (change, Some((before, after)), Some(detail))
+                (change, adjusted, Some((before, after)), Some(detail))
             }
-            Contents::Both(Err(reason)) => (Change::Unavailable, None, Some(reason)),
-            Contents::EarlierOnly => (Change::EarlierOnly, None, None),
-            Contents::CurrentOnly => (Change::CurrentOnly, None, None),
+            Contents::Both(Err(reason)) => (Change::Unavailable, None, None, Some(reason)),
+            Contents::EarlierOnly => (Change::EarlierOnly, None, None, None),
+            Contents::CurrentOnly => (Change::CurrentOnly, None, None, None),
         };
         Self {
             pane: candidate.pane,
             names: candidate.names,
             change,
+            without_timestamps,
             sides,
             detail,
         }
@@ -209,10 +232,10 @@ struct Counts {
 }
 
 impl Counts {
-    fn capture(rows: &[Row]) -> Self {
+    fn capture(rows: &[Row], ignore_timestamps: bool) -> Self {
         let mut counts = Self::default();
         for row in rows {
-            match row.change {
+            match row.classification(ignore_timestamps) {
                 Change::Output | Change::ExitCode | Change::OutputAndExit => counts.changed += 1,
                 Change::Unchanged => counts.unchanged += 1,
                 Change::EarlierOnly => counts.earlier_only += 1,
@@ -261,6 +284,7 @@ impl TerminalApp {
                         host_search: filter::Filter::default(),
                         scope: Scope::default(),
                         comparison: ComparisonState::Idle,
+                        ignore_timestamps: false,
                         export_feedback: None,
                     }));
                 }
@@ -279,6 +303,7 @@ impl TerminalApp {
                 {
                     open.baseline = baseline;
                     open.comparison = ComparisonState::Idle;
+                    open.ignore_timestamps = false;
                     open.export_feedback = None;
                     page.comparison.revision += 1;
                 }
@@ -291,7 +316,22 @@ impl TerminalApp {
                     && let Some(open) = page.comparison.overview_mut(run, revision)
                     && matches!(open.comparison, ComparisonState::Pending)
                 {
+                    open.ignore_timestamps &= result
+                        .as_ref()
+                        .is_ok_and(|rows| rows.iter().any(|r| r.without_timestamps.is_some()));
                     open.comparison = ComparisonState::Ready(result);
+                }
+            }
+            Action::IgnoreTimestamps { revision, ignore } => {
+                if let Some(page) = self.host_group_mut(tab)
+                    && let Some(open) = page.comparison.overview_mut(run, revision)
+                    && open.ignore_timestamps != ignore
+                    && let ComparisonState::Ready(Ok(rows)) = &open.comparison
+                    && rows.iter().any(|r| r.without_timestamps.is_some())
+                {
+                    open.ignore_timestamps = ignore;
+                    open.export_feedback = None;
+                    page.comparison.revision += 1;
                 }
             }
             Action::ViewDiff { revision, pane } => {
@@ -442,7 +482,8 @@ impl State {
 
 impl Open {
     fn includes(&self, row: &Row) -> bool {
-        self.scope.includes(row.change)
+        self.scope
+            .includes(row.classification(self.ignore_timestamps))
             && self
                 .host_search
                 .matches_profile(&row.names.label, Some(row.names.address()))
@@ -491,7 +532,7 @@ impl Open {
                     .collect();
                 let status = StackPanel::new().spacing(4.0).children((
                     TextBlock::new()
-                        .text(Counts::capture(rows).caption())
+                        .text(Counts::capture(rows, self.ignore_timestamps).caption())
                         .text_wrapping(TextWrapping::Wrap),
                     Grid::new()
                         .column_spacing(8.0)
@@ -542,6 +583,17 @@ impl Open {
                                     ctx.callback(move |_| send(Action::SaveSummary { revision })),
                                 )
                                 .content("Save comparison as JSON…"),
+                            if rows.iter().any(|row| row.without_timestamps.is_some()) {
+                                CheckBox::new()
+                                    .automation_name("Ignore timestamps")
+                                    .is_checked(self.ignore_timestamps)
+                                    .on_is_checked_changed(ctx.callback(move |ignore| {
+                                        send(Action::IgnoreTimestamps { revision, ignore })
+                                    }))
+                                    .content("Ignore timestamps")
+                            } else {
+                                View::empty()
+                            },
                         )),
                     self.export_feedback
                         .as_ref()
@@ -555,11 +607,14 @@ impl Open {
                 let entries = if shown.is_empty() {
                     TextBlock::new().text("No hosts match these filters").into()
                 } else {
-                    StackPanel::new().spacing(10.0).keyed_children(
-                        shown.into_iter().map(|(index, row)| {
-                            KeyedView::new(index, row.view(revision, send, ctx))
-                        }),
-                    )
+                    StackPanel::new()
+                        .spacing(10.0)
+                        .keyed_children(shown.into_iter().map(|(index, row)| {
+                            KeyedView::new(
+                                index,
+                                row.view(revision, self.ignore_timestamps, send, ctx),
+                            )
+                        }))
                 };
                 (status, entries)
             }
@@ -611,6 +666,7 @@ impl Row {
     fn view(
         &self,
         revision: u64,
+        ignore_timestamps: bool,
         action: impl Fn(Action) -> Message + Copy + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -620,7 +676,7 @@ impl Row {
                 .text(format!(
                     "{} · {}",
                     self.names.display(pane),
-                    self.change.label()
+                    self.classification(ignore_timestamps).label()
                 ))
                 .text_wrapping(TextWrapping::Wrap),
             self.detail.as_ref().map_or_else(View::empty, |detail| {
@@ -703,9 +759,33 @@ mod tests {
 
     #[test]
     fn classifies_changes_in_output_and_exit_status_independently() {
-        assert_eq!(classify("same", "same", 0, 0), Change::Unchanged);
-        assert_eq!(classify("old", "new", 0, 0), Change::Output);
-        assert_eq!(classify("same", "same", 0, 17), Change::ExitCode);
-        assert_eq!(classify("old", "new", 0, 17), Change::OutputAndExit);
+        assert_eq!(classify("same", "same", 0, 0), (Change::Unchanged, None));
+        assert_eq!(classify("old", "new", 0, 0), (Change::Output, None));
+        assert_eq!(classify("same", "same", 0, 17), (Change::ExitCode, None));
+        assert_eq!(classify("old", "new", 0, 17), (Change::OutputAndExit, None));
+    }
+
+    #[test]
+    fn timestamps_alone_never_hide_exit_or_message_differences() {
+        use Change::*;
+        let first = "[2026-11-01T01:30:00-07:00] ready\r\ndone\n";
+        let second = "2026-11-01 01:30:00-0800 ready\r\ndone\n";
+        assert_eq!(classify(first, second, 0, 0), (Output, Some(Unchanged)));
+        assert_eq!(
+            classify(first, second, 0, 1),
+            (OutputAndExit, Some(ExitCode))
+        );
+        for other in [
+            "ready\ndone\n",
+            " ready\r\ndone\n",
+            "ready\r\nfailed\n",
+            "ready\r\ndone",
+            "2026-11-01T01:30:00 ready\r\ndone\n",
+        ] {
+            assert_eq!(
+                classify(first, other, 0, 1),
+                (OutputAndExit, Some(OutputAndExit))
+            );
+        }
     }
 }

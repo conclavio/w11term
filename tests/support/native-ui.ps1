@@ -653,6 +653,25 @@ function Move-NativeControlIntoView($Element, [hashtable]$Search, [switch]$HalfP
         $Search.scroll = $null
     }
 }
+function Set-NativeTerminalScroll([string]$Label, [double]$Percent, [string]$Marker) {
+    $title = 'Terminal ' + [char]0xb7 + " $Label"
+    $type = [System.Windows.Automation.ControlType]::Document
+    $null = Wait-Until "terminal '$Label' to show '$Marker' at $Percent%" {
+        try {
+            # Returning from a drawer or analysis can retire the document
+            # between lookup, scroll and verification. Reacquire it each time.
+            $document = Find-Element $title $type
+            if (!$document) { return }
+            $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+            $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $Percent)
+            $text = $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+            $ranges = $text.GetVisibleRanges()
+            $ranges.Length -gt 0 -and $ranges[0].GetText(-1).Contains($Marker)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Select-NativeTerminalText([string]$Label, [string]$Text) {
     $document = [System.Windows.Automation.ControlType]::Document
     $pattern = [System.Windows.Automation.TextPattern]::Pattern

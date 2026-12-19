@@ -16,6 +16,10 @@ Choose **Previous command output** or **Next command output** from the command p
 
 Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
 
+When several commands are visible, **middle-click** an output row to open that command in history. If commands share a row, the newest one wins. This requires retained shell integration markers. Applications that request mouse input keep their middle button.
+
+On a writable direct SSH pane, choose **Add command output in view to SSH scratchpad**. Review the preselected capture and choose **Add to scratchpad**. The recorded command line starts unchecked. If you already collected the output, this opens the edited copy directly. **Back** returns to the same pane and scroll position. Assign `collect_command_in_view` for keyboard access.
+
 **Explain command in view with OpenRouter** opens an editable preview for that same capture. Add the command line only if you want to share its arguments. Nothing goes to the model until you review and send. Assign `explain_command_in_view` in Shortcuts for direct access. After a reply, return to the pane and scroll to an earlier result. **Attach command in view to OpenRouter follow-up** adds that capture to the conversation and keeps your unsent question.
 
 **Copy command in view** and **Copy command output in view** use the same selection without opening history or moving the pane. They copy the shell-reported command line or the full captured output, including lines outside the viewport. If the chosen text is missing or empty, the clipboard stays unchanged. Assign `copy_command_in_view` and `copy_command_output_in_view` in Shortcuts to use them from the keyboard. **Copy last command output** still targets the latest completion.
@@ -41,6 +45,10 @@ When a command has an earlier capture, choose **Compare earlier runs** on the Ou
 From the pane, choose **Compare command in view with previous run** in the palette. In scrollback this follows the first visible command, even if its first line is above the viewport. At the live edge it follows the newest visible completion. **Compare command in view with previous successful run** appears when a different successful baseline is available. Choose **Return to pane** to continue where you were reading.
 
 To compare two captures, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. To include captures from other windows, use **Find command history…** with **All windows** checked. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
+
+For repeated log checks, turn on **Ignore timestamps** to align messages that start with different dates and times. The timestamp needs an explicit zone such as `Z` or `-08:00`. This leaves exit codes, original line numbers and changed lines intact. The text report and **Review command differences with OpenRouter…** use the displayed comparison. **Save both command outputs…** keeps both original captures.
+
+For two captures from the same writable SSH pane and connection, choose **Compare in SSH scratchpad**. Review the reference and selected output, then choose **Add and compare**. The [scratchpad](../control/scratchpad.md#repeat-and-compare-checks) uses existing local edits and leaves other readings out. **Back** returns to the original differences.
 
 You can also work directly from the terminal. Choose **Use command output in view as reference** in the palette, switch to another command in the same window, then choose **Compare command in view with reference**. Both panes can be on different hosts. The reference is shared with command history and its window-wide search. It stops working if the original capture is evicted, the source pane closes or the connection changes. Use **Clear command output reference** to remove it, or select a new one. Pinning a palette action saves only the action, never the command or its output.
 
@@ -73,6 +81,8 @@ Choose **+** beside **Open command directory** to start a fresh shell there. Pic
 Command history shows the selected capture’s timestamps in the Windows time zone and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
 
 Choose **Insert command** to paste the selected one-line command into its source pane for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. You can still copy commands that contain line breaks or tabs.
+
+On a writable direct SSH pane, choose **Collect output in SSH scratchpad** in the Output toolbar. The selected capture appears first and checked. Review the selection and choose **Add to scratchpad**. This copies the recorded output and status locally without running the command or contacting a model. **Include command lines** starts off. Use **Back** to return to your history selection. [Compare the collected readings](../control/scratchpad.md#repeat-and-compare-checks)
 
 Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. Use `w11term-cli find-command-output --pane 2 --status failed --regex 'error|timeout'` to get matching lines with their command IDs and line numbers, even after the output leaves scrollback. Add `--context 2` to include two lines on each side within the same command. [Command history in the control reference](../control/commands.md#completed-shell-commands)
 

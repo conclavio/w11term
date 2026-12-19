@@ -115,11 +115,17 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
     .unwrap();
     let path = dir.to_owned();
     let server = std::thread::spawn(move || {
+        // Keep the reply taller than the search viewport after Markdown
+        // collapses soft line breaks. The first and last hits must scroll.
         let long = format!(
             "## New answer\n\n{}\n## Next steps",
-            "An early observation.\n".repeat(100)
+            "An early observation.\n\n".repeat(60)
         );
-        for (gate, preview) in [("cancelled", "Discard this"), ("received", long.as_str())] {
+        for (gate, preview) in [
+            ("cancelled", "Discard this"),
+            ("interrupted", "Local fragment"),
+            ("received", long.as_str()),
+        ] {
             let (mut client, _) = listener.accept().unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -131,6 +137,8 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             assert_eq!(request["stream"], true);
             assert_eq!(request["messages"].as_array().unwrap().len(), 2);
             assert!(!request.to_string().contains("Discard this"));
+            assert!(!request.to_string().contains("Local fragment"));
+            assert!(!request.to_string().contains("Last partial line"));
             let mut first =
                 json!({"choices":[{"delta":{"content":preview,"reasoning":"private thoughts"}}]});
             if gate == "cancelled" {
@@ -157,6 +165,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                             "a short line\n".repeat(85)
                         ),
                     ),
+                    ("advance", "\nFirst update while reading".to_owned()),
                     (
                         "reading",
                         format!("\n{}Buffered marker", "another line\n".repeat(22)),
@@ -168,6 +177,12 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 }
             }
             wait_for(gate);
+            if gate == "interrupted" {
+                let tail = json!({"choices":[{"delta":{"content":"\nLast partial line"}}]});
+                // Close immediately without [DONE], racing the preview timer.
+                write!(client, "data: {tail}\n\n").unwrap();
+                continue;
+            }
             let last = json!({"choices":[{"delta":{"content":"\n\nComplete text"},"finish_reason":"stop"}]});
             // Repeated cumulative usage frames still belong to a single reply.
             let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":18,"total_tokens":78,"cost":0.012345}});

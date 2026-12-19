@@ -3,7 +3,7 @@
 use super::*;
 
 impl Draft {
-    fn problem(&self) -> Option<String> {
+    pub(super) fn problem(&self) -> Option<String> {
         for (i, command) in self.commands.iter().enumerate() {
             if command.trim().is_empty() {
                 return Some(format!(
@@ -42,12 +42,24 @@ impl Draft {
         self.ticket = Arc::new(());
     }
 
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        page: &PageState,
+        app: &TerminalApp,
+    ) -> View {
         if let Some(choices) = &self.choices {
             return self.choices_view(id, ctx, choices, &page.scratchpad);
         }
+        if let Some(picker) = &self.sets.picker {
+            return picker.view(id, self, ctx, page.scratchpad.capacity());
+        }
         if let Some(picker) = &self.saved {
             return picker.view(id, self, ctx, page.scratchpad.capacity());
+        }
+        if let Some(values) = &self.values {
+            return values.view(id, ctx, self, app);
         }
         let count = self.commands.len();
         let group = count > 1;
@@ -138,10 +150,14 @@ impl Draft {
             "Use Run in scratchpad on another shell block to add it here."
         };
         StackPanel::new().spacing(6.0).children((
-            TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
-                .text(format!("Run on {} · {}", self.target.label, if group { "Parallel SSH channels" } else { "Separate SSH channel" }))
-                .text_wrapping(TextWrapping::Wrap)
-                .tooltip_with(title_tools::below(self.target.fingerprint.clone())),
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+                TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
+                    .text(format!("Run on {} · {}", self.target.label, if group { "Parallel SSH channels" } else { "Separate SSH channel" }))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tooltip_with(title_tools::below(self.target.fingerprint.clone())),
+                self.check_sets_button(id, ctx),
+            )),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
                 .text(format!("Review every command. Fresh shell, no input, up to 180 seconds. Oversized streams keep the start and latest 2 KiB within the limit. {hint}")),
             page.input_limit_control(id, ctx, true),
@@ -151,6 +167,7 @@ impl Draft {
                 if count < capacity {
                     self.add_control(page, id, ctx)
                 } else { View::empty() },
+                self.fill_button(id, ctx),
                 Button::new().is_enabled(problem.is_none())
                     .on_click(ctx.callback(move |_| event(id, Edit::Run(run.clone(), commands.clone()))))
                     .content(if group { format!("Run {count} together") } else { "Run on SSH".into() }),
@@ -173,7 +190,9 @@ impl State {
         let draft = self.draft.as_ref()?;
         (Arc::ptr_eq(ticket, &draft.ticket)
             && draft.saved.is_none()
+            && draft.sets.picker.is_none()
             && draft.choices.is_none()
+            && draft.values.is_none()
             && (1..=self.capacity()).contains(&commands.len())
             && choices::same_commands(commands, &draft.commands)
             && draft.problem().is_none()
@@ -226,11 +245,30 @@ impl PageState {
         }
         let capacity = self.scratchpad.capacity();
         if let Some(draft) = self.scratchpad.draft.as_mut() {
+            if draft.values.is_some() {
+                return draft.edit_values(edit);
+            }
+            if draft.saved.is_none()
+                && let Edit::CheckSets(owner, action) = edit
+            {
+                return draft.edit_sets(
+                    owner,
+                    action,
+                    capacity,
+                    w11term::saved_check_sets::Library::path,
+                );
+            }
+            if draft.sets.picker.is_some() {
+                return;
+            }
             if let Edit::Saved(owner, action) = edit {
                 return draft.saved_action(owner, action, capacity);
             }
             if draft.saved.is_some() {
                 return;
+            }
+            if let Edit::FillChecks(ticket, commands) = edit {
+                return draft.start_values(ticket, &commands);
             }
         }
         if let Edit::Alternative(ticket, index, current) = edit {

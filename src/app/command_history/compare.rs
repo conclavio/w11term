@@ -4,7 +4,13 @@ use std::io::{self, Write};
 const REFERENCE: &str = "Use output as reference";
 const COMPARE: &str = "Compare with reference";
 const CLEAR: &str = "Clear reference";
-const IDENTICAL: &str = "No output changes.";
+fn no_output_changes(ignore_timestamps: bool) -> &'static str {
+    if ignore_timestamps {
+        "No output changes after ignoring timestamps."
+    } else {
+        "No output changes."
+    }
+}
 const SAVED: &str = "Saved comparison…";
 const TEXT_FILE: &str = "Local text file…";
 
@@ -23,7 +29,9 @@ pub enum Request {
         selected: OutputCapture,
     },
     Back(Arc<()>),
+    IgnoreTimestamps(Arc<()>, bool),
     Review(Arc<()>),
+    Collect(Arc<()>, clipboard_paste::Origin, [ScratchpadCapture; 2]),
     Save(Arc<()>),
     SaveArchive(Arc<()>),
 }
@@ -100,7 +108,8 @@ pub(super) struct Panel {
     selected: OutputCapture,
     before: String,
     after: String,
-    result: Option<Result<text_diff::Difference, &'static str>>,
+    problem: Option<&'static str>,
+    result: Option<Result<text_diff::OutputComparison, &'static str>>,
 }
 
 impl TerminalApp {
@@ -118,7 +127,7 @@ impl TerminalApp {
             return None;
         }
         Some((
-            panel.result.as_ref()?.as_ref().ok()?,
+            &panel.result.as_ref()?.as_ref().ok()?.shown,
             [panel.reference, panel.selected],
         ))
     }
@@ -245,8 +254,45 @@ impl TerminalApp {
                     history.comparison = None;
                 }
             }
+            Request::IgnoreTimestamps(request, ignore) => {
+                if let Some(panel) = self
+                    .current_history_comparison(page, &request)
+                    .and_then(|history| history.comparison.as_mut())
+                    && let Some(Ok(result)) = &mut panel.result
+                    && result.set_ignore_timestamps(ignore)
+                {
+                    // A queued export or resized analysis must keep its original mode.
+                    panel.request = Arc::new(());
+                }
+            }
             Request::Review(request) => {
                 self.review_command_comparison(page, request, ctx);
+            }
+            Request::Collect(request, origin, captures) => {
+                let Some((_, pair)) = self.history_difference(page, &request) else {
+                    return;
+                };
+                if origin.pane != pane
+                    || self.history_scratchpad_origin(pane, origin.connection) != Some(origin)
+                    || !pair.iter().zip(&captures).all(|(link, capture)| {
+                        link.pane == pane
+                            && link.link.generation == origin.connection
+                            && capture
+                                .entry
+                                .upgrade()
+                                .is_some_and(|entry| entry.id == link.link.id)
+                    })
+                {
+                    return;
+                }
+                let problem = self
+                    .collect_from_command_history(page, origin, &captures, ctx)
+                    .err();
+                if let Some(history) = self.current_history_comparison(page, &request)
+                    && let Some(panel) = &mut history.comparison
+                {
+                    panel.problem = problem;
+                }
             }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {
@@ -278,6 +324,7 @@ impl TerminalApp {
             selected: capture,
             before: self.capture_heading(reference, &before),
             after: self.capture_heading(capture, &after),
+            problem: None,
             result: None,
         };
         let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
@@ -300,7 +347,7 @@ impl TerminalApp {
                 if cancel.is_cancelled() {
                     return ready(Err("Output comparison cancelled."));
                 }
-                ready(Ok(text_diff::Difference::build(
+                ready(Ok(text_diff::OutputComparison::new(
                     before.output.as_ref().unwrap(),
                     after.output.as_ref().unwrap(),
                 )))
@@ -324,7 +371,7 @@ impl TerminalApp {
         &mut self,
         page: TabId,
         request: &Arc<()>,
-        result: Result<text_diff::Difference, &'static str>,
+        result: Result<text_diff::OutputComparison, &'static str>,
     ) {
         if let Some(panel) = self
             .current_history_comparison(page, request)
@@ -347,11 +394,17 @@ impl TerminalApp {
         let Some(Page::CommandHistory(history)) = self.tabs.get(page).map(|tab| &tab.page) else {
             return;
         };
-        let Some(panel) = history.comparison.as_ref().filter(|panel| {
-            Arc::ptr_eq(&panel.request, request) && matches!(panel.result, Some(Ok(_)))
-        }) else {
+        let Some(panel) = history
+            .comparison
+            .as_ref()
+            .filter(|panel| Arc::ptr_eq(&panel.request, request))
+        else {
             return;
         };
+        let Some(Ok(comparison)) = &panel.result else {
+            return;
+        };
+        let ignore_timestamps = comparison.shown.ignore_timestamps;
         let (reference, selected) = (panel.reference, panel.selected);
         let Some(before) = self.capture_output(reference) else {
             return;
@@ -388,11 +441,12 @@ impl TerminalApp {
                 let mut file = io::BufWriter::new(file);
                 writeln!(file, "Reference · {before_heading}\r")?;
                 writeln!(file, "Selected · {after_heading}\r")?;
-                text_diff::write_changes(
+                text_diff::write_command_changes(
                     &mut file,
                     before.output.as_ref().unwrap(),
                     after.output.as_ref().unwrap(),
-                    IDENTICAL,
+                    ignore_timestamps,
+                    no_output_changes(ignore_timestamps),
                 )?;
                 file.flush()
             },
@@ -499,6 +553,32 @@ impl TerminalApp {
         let pair = self
             .capture_output(panel.reference)
             .zip(self.capture_output(panel.selected));
+        let collect = if let Some((before, after)) = &pair
+            && panel.reference.pane == pane
+            && panel.selected.pane == pane
+            && panel.reference.link.generation == panel.selected.link.generation
+            && before.id != after.id
+            && can_analyze(before)
+            && can_analyze(after)
+            && let Some(origin) =
+                self.history_scratchpad_origin(pane, panel.selected.link.generation)
+        {
+            let captures = [before, after].map(|entry| self.scratchpad_capture(origin, entry));
+            let token = panel.request.clone();
+            title_tools::button("Compare in SSH scratchpad")
+                .is_enabled(matches!(panel.result, Some(Ok(_))))
+                .on_click(ctx.callback(move |_| {
+                    Message::History(Action::InPane(pane, HistoryAction::Compare(
+                        Request::Collect(token.clone(), origin, captures.clone()),
+                    )))
+                }))
+                .content(FontIcon::new().glyph("\u{e896}"))
+                .tooltip_with(title_tools::below(
+                    "Compare both outputs in the SSH scratchpad. Reuse local edits without running either command."
+                ))
+        } else {
+            View::empty()
+        };
         let retained = pair.is_some();
         let fits = pair.is_some_and(|(before, after)| {
             [before, after].iter().all(|capture| {
@@ -591,6 +671,7 @@ impl TerminalApp {
                                 } else {
                                     "Save both complete outputs to reopen later (.w11diff)"
                                 })),
+                            collect,
                             title_tools::button(review_label)
                                 .is_enabled(can_review)
                                 .on_click(ctx.callback(move |_| {
@@ -604,10 +685,45 @@ impl TerminalApp {
                                 .content(FontIcon::new().glyph("\u{e897}"))
                                 .tooltip_with(title_tools::below(review_label)),
                         )),
+                    if let Some(Ok(comparison)) = &panel.result
+                        && let Some(ignore) = comparison.timestamp_option()
+                    {
+                        let token = panel.request.clone();
+                        CheckBox::new()
+                            .automation_name("Ignore timestamps")
+                            .is_checked(ignore)
+                            .on_is_checked_changed(ctx.callback(move |checked| {
+                                Message::History(Action::InPane(
+                                    pane,
+                                    HistoryAction::Compare(Request::IgnoreTimestamps(
+                                        token.clone(),
+                                        checked,
+                                    )),
+                                ))
+                            }))
+                            .content("Ignore timestamps")
+                    } else {
+                        View::empty()
+                    },
+                    if let Some(reason) = panel.problem {
+                        TextBlock::new()
+                            .text(reason)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    } else {
+                        View::empty()
+                    },
                 )),
                 ScrollViewer::new()
                     .grid_row(1)
-                    .content(text_diff::output_view(panel.result.as_ref(), IDENTICAL)),
+                    .content(text_diff::command_output_view(
+                        panel.result.as_ref(),
+                        no_output_changes(
+                            panel.result.as_ref().is_some_and(|r| {
+                                r.as_ref().is_ok_and(|c| c.shown.ignore_timestamps)
+                            }),
+                        ),
+                    )),
             ))
     }
 }

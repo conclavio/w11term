@@ -214,6 +214,12 @@ pub(super) fn view(editor: &Editor, commands: &Commands, ctx: &ViewContext<Termi
                     .on_text_changed(ctx.callback(|text| Message::SavedCommands(Edit::Text(text)))),
             ),
             KeyedView::new(
+                "arguments",
+                TextBlock::new()
+                    .text("Use {{name}} or {{[-s|--short]}} for optional fields. Choose Fill… in the palette to set values, or select the command to use the exact text.")
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+            KeyedView::new(
                 "actions",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)

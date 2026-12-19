@@ -113,6 +113,21 @@ impl ServiceUnit {
         !self.0.ends_with("@.service")
     }
 
+    /// Two independent, editable checks for the system service shown in Health.
+    /// Never copy descriptions, status text or a unit's configured commands.
+    pub fn scratchpad_checks(&self) -> Option<[String; 2]> {
+        if !self.has_journal() {
+            return None;
+        }
+        let unit = triage::quote(self.name());
+        Some([
+            format!(
+                "systemctl --system --no-pager show -p Id,ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp -- {unit}"
+            ),
+            format!("journalctl --system --no-pager -n 60 -o short-iso-precise --unit={unit}"),
+        ])
+    }
+
     fn change_command(&self, action: ControlAction) -> Result<String> {
         ensure!(self.has_journal(), "Select a specific service instance");
         Ok(format!(
@@ -581,6 +596,40 @@ fn parse_installed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratchpad_checks_keep_one_literal_service_and_bound_the_journal() -> Result<()> {
+        for name in [r"worker@host\x2dgroup.service", "-worker.service"] {
+            let [state, journal] = ServiceUnit::parse_instance(name)?
+                .scratchpad_checks()
+                .unwrap();
+            assert!(state.starts_with("systemctl --system --no-pager show -p Id,"));
+            assert!(state.ends_with(&format!(" -- '{name}'")));
+            assert_eq!(
+                journal,
+                format!(
+                    "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='{name}'"
+                )
+            );
+            for check in [state, journal] {
+                crate::ssh::ReviewedCheck::validate(&check)?;
+            }
+        }
+        assert!(
+            ServiceUnit::parse("worker@.service")?
+                .scratchpad_checks()
+                .is_none()
+        );
+        for name in [
+            "bad*.service",
+            "bad'name.service",
+            "bad;id.service",
+            "bad\nid.service",
+        ] {
+            assert!(ServiceUnit::parse_instance(name).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn process_lookup_accepts_one_literal_service_instance() -> Result<()> {

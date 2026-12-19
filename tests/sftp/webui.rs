@@ -217,8 +217,11 @@ fn multi_page_chat() -> Value {
 }
 
 fn next_request(listener: &TcpListener, expected: &str) -> TcpStream {
-    // Each request follows a separate set of native review steps.
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    next_request_within(listener, expected, Duration::from_secs(90))
+}
+
+fn next_request_within(listener: &TcpListener, expected: &str, wait: Duration) -> TcpStream {
+    let deadline = std::time::Instant::now() + wait;
     let client = loop {
         match listener.accept() {
             Ok((client, _)) => break client,
@@ -334,7 +337,16 @@ fn serve_history(listener: TcpListener, root: &Path) {
     .iter()
     .enumerate()
     {
-        let mut client = next_request(&listener, expected);
+        // These requests follow long stretches of intentionally offline browsing
+        // and review. Keep listening so an early send still fails the test.
+        let mut client = if matches!(index, 3 | 7 | 10) {
+            next_request_within(&listener, expected, Duration::from_secs(240))
+        } else {
+            next_request(&listener, expected)
+        };
+        if index == 3 {
+            assert!(root.join("selection-approved").is_file());
+        }
         let (method, headers, body) = receive(&mut client);
         for local in ["only-local-branch-filter", "QuEuE[1]", "DISCARDED-BRANCH"] {
             assert!(!String::from_utf8_lossy(&body).contains(local));

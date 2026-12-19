@@ -67,7 +67,12 @@ impl Window {
         self.series(|slot| slot.packet_problem_peaks.get(id).copied())
     }
 
-    pub(super) fn packet_charts(&self, id: &network::InterfaceId, name: &str) -> View {
+    pub(super) fn packet_charts(
+        &self,
+        id: &network::InterfaceId,
+        name: &str,
+        link: Option<ChartLink<'_>>,
+    ) -> View {
         let series = self.packet_series(id);
         let Some(peak) = peaks(&series) else {
             return caption("No comparable packet counters in this window.").into();
@@ -99,12 +104,13 @@ impl Window {
             if read(peak) == 0 {
                 return;
             }
-            if let Some(plot) = chart(
+            if let Some(plot) = plot_chart(
                 &format!("{name} {title}"),
                 series.map(|p| p.map(read)),
                 scale,
                 12.0,
                 |value| value.to_string(),
+                link.clone(),
             ) {
                 rows.push(KeyedView::new(
                     title,

@@ -25,6 +25,8 @@ For scripts, `w11term-cli save-text --pane ID --viewport shown.txt` saves the sa
 
 To compare terminal output without shell integration, bring the first block of text into view and run **Use visible pane text as reference** from the command palette. In another pane or later in the same pane, run **Compare visible pane text with reference**. Both captures use the text visible at the time you run each command, including any scrolled-back rows. Hidden text marked with SGR 8 is omitted. Each side can contain up to 256 KiB of UTF-8 text.
 
+To leave unrelated lines out of a comparison, open [Find in scrollback](search.md) and choose **Compare matching lines** from the arrow beside Copy. You can also compare those lines with an existing reference from a selection, pane or file.
+
 The reference stays in this window until you replace it, run **Clear pane text reference**, or close the window. Viewing the diff leaves the clipboard and both shells untouched. You can search changed lines, save a text report, or save both complete snapshots in a `.w11diff` and reopen it with **Open saved file comparison…**. Treat saved comparisons as sensitive when your terminal displays private data.
 
 To check against a known-good transcript, run **Use local file as pane text reference…** and choose a UTF-8 file up to 256 KiB. The reference keeps a snapshot with the filename and original line endings. Editing the file later, canceling the picker, or choosing an invalid file leaves that snapshot in place.
@@ -39,7 +41,9 @@ For CI without a running GUI, use `w11term-cli compare-text-files expected.txt a
 
 Use `--wait 30` to give the target pane up to 30 seconds to match the original reference. The check wakes on committed frames and keeps the original login. A mismatch at timeout exits 2 and can still supply a comparison for the viewer. [Waiting for a match](../control/text.md#wait-for-a-pane-to-match)
 
-Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.
+Pane comparisons start with exact text. **Ignore timestamps** skips a leading date and time with an explicit zone, optional brackets and one following space or tab. For example, `[2026-11-01T01:30:00-07:00] ready` matches `ready`. **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, additional spaces and byte order marks still count.
+
+The viewer offers each option when it can change the result, including when you need both. Changed rows and text reports keep the original timestamps. Reports follow your comparison choices. Reopenable comparisons keep the original text and reopen in exact mode.
 
 To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.
 

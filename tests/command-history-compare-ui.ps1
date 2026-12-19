@@ -21,6 +21,27 @@ function Click([string]$Name) {
     })
 }
 
+function Save-ScratchpadText([string]$Name, [string]$FileName, [string]$Suggestion = $FileName) {
+    Click "$Name$ellipsis"
+    $dialog = Wait-Until "owned dialog for $Name" { Find-OwnedDialog $Name }
+    $null = Wait-Until "timestamped suggestion for $Suggestion" {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $FileName, $Suggestion)
+    }
+    $null = Wait-Until "save $FileName" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $path = Join-Path $State $FileName
+    $null = Wait-Until "publish $FileName" { [IO.File]::Exists($path) }
+    [IO.File]::ReadAllText($path)
+}
+
+function Read-ScratchpadText([string]$AutomationId = 'scratchpad-differences') {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $AutomationId)
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($item) { return $item.Current.Name }
+    return ''
+}
+
 function Search-Control {
     Wait-Until 'command history search field' { Find-Element 'Search command history' $edit }
 }
@@ -90,6 +111,151 @@ try {
             (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior") -and
                 (Find-Element "Added line 2${dot}new result") -and !(Find-Element "Removed line 1${dot}unrelated")
         }
+        $collectPair = 'Compare in SSH scratchpad'
+        Click $collectPair
+        $baseline = if ($prior -eq 'flaky') { 3 } else { 4 }
+        $null = Wait-CheckBox "Collect shell command $baseline" On
+        $null = Wait-CheckBox 'Collect shell command 2' Off
+        $null = Wait-CheckBox 'Include command lines' Off
+        if ($prior -eq 'flaky') {
+            $null = Wait-CheckBox 'Collect shell command 1' On
+        } else {
+            Wait-ForHistoryText 'the already collected retry stays local' {
+                $retry = Find-Element 'Collect shell command 1' ([System.Windows.Automation.ControlType]::CheckBox)
+                $retry -and !$retry.Current.IsEnabled
+            }
+        }
+        Click 'Add and compare'
+        $expectedSide = if ($prior -eq 'flaky') { 1 } else { 3 }
+        Wait-ForHistoryText 'only the chosen history pair appears in reference order' {
+            $diff = Read-ScratchpadText
+            $diff.Contains("- result $expectedSide$dot+ result 2") -and $diff.Contains($prior) -and
+                $diff.Contains('new result') -and $diff -notmatch 'unrelated|check result' -and
+                !($prior -eq 'healthy' -and $diff.Contains('flaky')) -and
+                !(Find-Element 'Edit scratchpad result 4' $button)
+        }
+        if ($prior -eq 'healthy') {
+            $field = Find-Element 'Filter scratchpad comparison' $edit
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('new result')
+            Wait-ForHistoryText 'pending comparison filter prevents a stale save' {
+                $save = Find-Element "Save scratchpad differences$ellipsis" $button
+                $save -and !$save.Current.IsEnabled -and !(Read-ScratchpadText)
+            }
+            Click 'Apply comparison filter'
+            Wait-ForHistoryText 'only the requested retry line remains in the preview' {
+                $preview = Read-ScratchpadText
+                $preview.Contains('new result') -and !$preview.Contains('healthy')
+            }
+            $preview = Read-ScratchpadText
+            $saved = Save-ScratchpadText 'Save scratchpad differences' 'scratchpad-differences.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved differences disagree with the preview: $saved"
+            }
+        }
+        Click 'Close scratchpad comparison'
+        if ($prior -eq 'healthy') {
+            (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            Click 'Edit scratchpad result 3'
+            $result = Wait-Until 'editable baseline' { Find-Element 'Scratchpad result 3' $edit }
+            $stamped = "1: [2026-11-01T01:42:00-07:00] unchanged`r2: 2026-11-01T10:42:00Z previous sample"
+            $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($stamped)
+            Wait-ForHistoryText 'the edited source has a numbered timestamp' {
+                $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('previous sample')
+            }
+            Click 'Compare selected results'
+            Wait-ForHistoryText 'exact comparison keeps both timestamps' {
+                $text = Read-ScratchpadText
+                $text.Contains('01:42:00-07:00') -and $text.Contains('10:42:00Z')
+            }
+            (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+            Wait-ForHistoryText 'skip only the clock on the matching row' {
+                $text = Read-ScratchpadText
+                $text.Contains('Leading timestamps ignored for comparison.') -and !$text.Contains('unchanged') -and
+                    $text.Contains('10:42:00Z previous sample') -and $text.Contains('new result')
+            }
+            $field = Find-Element 'Filter scratchpad comparison' $edit
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unchanged')
+            Click 'Apply comparison filter'
+            Wait-ForHistoryText 'the time alone is insufficient for an attachment' {
+                (Read-ScratchpadText).Contains('Matching lines agree when timestamps are ignored.') -and
+                    !(Find-Element 'Attach differences' $button)
+            }
+            Click 'Swap scratchpad comparison sides'
+            Wait-ForHistoryText 'the comparison keeps both the mode and filter on swap' {
+                $text = Read-ScratchpadText
+                $text.Contains("- result 3${dot}+ result 2") -and $text.Contains('Matching lines agree when timestamps are ignored.')
+            }
+            $preview = Read-ScratchpadText
+            $saved = Save-ScratchpadText 'Save scratchpad differences' 'compare-messages.txt' 'scratchpad-differences.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw 'Saved message comparison differs from the reviewed text'
+            }
+            (Wait-CheckBox 'Ignore timestamps' On).Toggle()
+            Wait-ForHistoryText 'restoring exact timestamps restores the change' {
+                (Read-ScratchpadText).Contains('01:42:00-07:00') -and (Find-Element 'Attach differences' $button)
+            }
+            Click 'Close scratchpad comparison'
+            $result = Wait-Until 'editable baseline after the comparison' { Find-Element 'Scratchpad result 3' $edit }
+            $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('revised baseline')
+            Wait-ForHistoryText 'revised text is visible before saving' {
+                $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'revised baseline'
+            }
+            $saved = Save-ScratchpadText 'Save selected scratchpad results' 'scratchpad-results.txt'
+            if ($saved -notmatch 'new result[\s\S]*revised baseline' -or $saved -match 'flaky|healthy|unrelated|check result') {
+                throw "Unexpected scratchpad text: $saved"
+            }
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            $null = Wait-CheckBox 'Include scratchpad result 3' On
+            Click 'Find in scratchpad result 3'
+            $localQuery = Wait-Until 'find in the edited baseline' { Find-Element 'Find in scratchpad output' $edit }
+            $localQuery.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('baseline')
+            Wait-ForHistoryText 'only the local edit appears in the numbered preview' {
+                $text = Read-ScratchpadText 'scratchpad-match-preview'
+                $text.Contains('1: revised baseline') -and !$text.Contains('new result')
+            }
+            $preview = Read-ScratchpadText 'scratchpad-match-preview'
+            $saved = Save-ScratchpadText 'Save scratchpad excerpt' 'single-reading.txt' 'scratchpad-excerpt.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved single excerpt differs from the displayed lines: $saved"
+            }
+            Click 'Close scratchpad search'
+            Click 'Edit scratchpad result 3'
+            Click 'Find across scratchpad results'
+            $query = Wait-Until 'search the local edits' { Find-Element 'Find in scratchpad output' $edit }
+            $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent-value')
+            Wait-ForHistoryText 'Save is disabled when no excerpt is visible' {
+                $save = Find-Element "Save scratchpad excerpt$ellipsis" $button
+                $save -and !$save.Current.IsEnabled -and !(Find-Element "Save selected scratchpad results$ellipsis" $button)
+            }
+            $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('l')
+            $null = Select-NativeComboItem 'Scratchpad excerpt' 'Matching lines in checked results' -Close
+            Wait-ForHistoryText 'the excerpt leaves out the unchecked failure' {
+                $preview = Read-ScratchpadText 'scratchpad-match-preview'
+                $preview.Contains('revised baseline') -and $preview.Contains('new result') -and
+                    !$preview.Contains('flaky') -and !$preview.Contains('unchanged')
+            }
+            $preview = Read-ScratchpadText 'scratchpad-match-preview'
+            $saved = Save-ScratchpadText 'Save scratchpad excerpt' 'scratchpad-excerpt.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved excerpt differs from the displayed matches: $saved"
+            }
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            Click 'Close scratchpad search'
+        }
+        Click 'Go back in active view'
+        Wait-ForHistoryText 'the original comparison is still open' {
+            (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior")
+        }
+        if ($prior -eq 'healthy') {
+            Click $collectPair
+            Wait-ForHistoryText 'both local copies reopen directly' {
+                (Read-ScratchpadText).Contains("- result 3$dot+ result 2") -and
+                    !(Find-Element 'Add and compare' $button) -and !(Find-Element 'Edit scratchpad result 4' $button)
+            }
+            Click 'Close scratchpad comparison'
+            Click 'Go back in active view'
+        }
         Click 'Return to pane'
         Wait-Focus $after
     }
@@ -98,6 +264,7 @@ try {
         (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
             (Find-Element "Removed line 2${dot}old result") -and (Find-Element "Added line 2${dot}new result")
     }
+    if (Find-Element $collectPair $button) { throw "Cross-host comparison offered an SSH scratchpad import" }
     Click 'Return to pane'
     Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)

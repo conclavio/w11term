@@ -5068,6 +5068,57 @@ pub fn subscribe_event(
             revision,
         })
         .map_err(native_error),
+        (Handle::ScrollViewer(value), EventId::ScrollViewerScrollUp) => {
+            let object = value.cast::<DependencyObject>().map_err(native_error)?;
+            let property = bindings::ScrollViewer::VerticalOffsetProperty().map_err(native_error)?;
+            let range = bindings::ScrollViewer::ScrollableHeightProperty().map_err(native_error)?;
+            let offset = property.clone();
+            let read = |source: &DependencyObject, key: &DependencyProperty| {
+                source
+                    .GetValue(key)?
+                    .cast::<windows_reference::IReference<f64>>()?
+                    .Value()
+            };
+            let last = std::cell::Cell::new(read(&object, &offset).ok());
+            let callback = DependencyPropertyChangedCallback::new(move |source, _| {
+                let Some(source) = source.as_ref() else { return };
+                let current = read(source, &offset).ok();
+                let (Some(before), Some(after)) = (last.replace(current), current) else {
+                    return;
+                };
+                if after >= before {
+                    return;
+                }
+                // WinUI can clamp VerticalOffset before publishing the new
+                // ScrollableHeight. Check both after that layout pass.
+                let Ok(source) = source.downgrade() else { return };
+                let offset = offset.clone();
+                let range = range.clone();
+                let target = sink.clone();
+                let handler = DispatcherQueueHandler::new(move || {
+                    if let Some(source) = source.upgrade()
+                        && let Ok(at) = read(&source, &offset)
+                        && let Ok(limit) = read(&source, &range)
+                        && at < before
+                        && limit - at > 1.0
+                    {
+                        target.enqueue(node, event, revision, EventPayload::Unit);
+                    }
+                });
+                let _ = sink.dispatcher.TryEnqueueWithPriority(
+                    DispatcherQueuePriority::Normal,
+                    &handler,
+                );
+            });
+            let token = object
+                .RegisterPropertyChangedCallback(&property, &callback)
+                .map_err(native_error)?;
+            Ok(NativeSubscription::Property {
+                object,
+                property,
+                token,
+            })
+        }
         (Handle::TextBox(value), EventId::TextBoxTextChanged) => {
             let object = value.cast::<DependencyObject>().map_err(native_error)?;
             let property = bindings::TextBox::TextProperty().map_err(native_error)?;

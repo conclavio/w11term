@@ -315,7 +315,7 @@ impl Inspection {
         Some(details)
     }
 
-    pub fn timer_service(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
+    pub fn service_unit(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
         if !Arc::ptr_eq(&self.visit, visit) {
             return None;
         }
@@ -905,18 +905,43 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
-                if self.container_shell_target(&self.visit).is_some() {
-                    let visit = self.visit.clone();
-                    fields.push(KeyedView::new(
-                        "inspect-container-shell",
+                if self.showing_details()
+                    && let Some((id, _)) = self.current_container()
+                {
+                    let shell = if self.container_shell_target(&self.visit).is_some() {
+                        let visit = self.visit.clone();
                         Button::new()
                             .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Left)
                             .is_enabled(pending.is_none() && app.container_shell_source().is_some())
                             .on_click(ctx.callback(move |_| {
                                 message(Action::OpenContainerShell(visit.clone()))
                             }))
-                            .content("Open container shell"),
+                            .content("Open container shell")
+                    } else {
+                        View::empty()
+                    };
+                    let visit = self.visit.clone();
+                    let id = id.clone();
+                    let checks = process_tools::checks_button(
+                        app,
+                        ctx,
+                        "Review container checks in SSH scratchpad",
+                        "Review Docker state and one resource sample",
+                        pending.is_none(),
+                        move |origin| {
+                            message(Action::ReviewChecks(
+                                visit.clone(),
+                                origin,
+                                CheckSubject::Container(id.clone()),
+                            ))
+                        },
+                    );
+                    fields.push(KeyedView::new(
+                        "inspect-container-tools",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
+                            .children((shell, checks)),
                     ));
                 }
                 if self.can_open_container_health_checks() {
@@ -1083,12 +1108,32 @@ impl Inspection {
                         .content("Recent service runs");
                     let logs =
                         service_events::menu(current, &self.visit, pending.is_none(), ctx.sender());
+                    let visit = self.visit.clone();
+                    let unit = current.unit.clone();
+                    let checks = if unit.has_journal() {
+                        process_tools::checks_button(
+                            app,
+                            ctx,
+                            "Review service checks in SSH scratchpad",
+                            "Review systemd state and the last 60 journal entries",
+                            pending.is_none(),
+                            move |origin| {
+                                message(Action::ReviewChecks(
+                                    visit.clone(),
+                                    origin,
+                                    CheckSubject::Service(unit.clone()),
+                                ))
+                            },
+                        )
+                    } else {
+                        View::empty()
+                    };
                     fields.push(KeyedView::new(
                         "service-runs",
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(4.0)
-                            .children((runs, logs)),
+                            .children((runs, logs, checks)),
                     ));
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

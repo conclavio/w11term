@@ -89,6 +89,8 @@ Choose **Prepare retry** to load the exact command and select original recipient
 
 Choose **Command library → Saved commands…** or **Find saved command…** in the command palette to browse the library while the group is active. Search saved names with abbreviations and operators. For example, `^fleet flthlth !uptime` finds **Fleet health**. Press **F1** for examples. Choosing a command fills the draft for review, and **Restore draft** restores the previous text.
 
+For [saved commands with placeholders](commands.md#saved-commands), choose **Fill…**, review the expanded line and select **Load into group draft**. You can still edit or restore the draft before sending anything to the hosts.
+
 Choose **Command library → Save as command…** to add the draft to the shared library. Enter a name and choose **Save to commands**. The form shows the exact text it will save, and sending remains a separate action.
 
 Choose **Copy results** from **Run actions** to copy the viewed submission as plain text, including every recipient’s delivery, execution and interrupt status. The report uses full output retained in each pane and labels any preview that stands in for expired output. Large reports shorten output to fit the clipboard while retaining every host’s status.
@@ -115,13 +117,17 @@ Text and JSON reports include the known per-host times when you open the Save di
 
 Choose **Compare results…** from **Run actions** to group the viewed submission by exact captured output and verified exit code. Smaller groups appear first. Each distinct result shows its hosts, an output preview, and where its output first differs from the largest group. If sizes tie, the earliest group in the submission is the reference. Running commands, unverified exits, and results with only a truncated preview are listed separately. Use **Refresh comparison** to include results that arrived after opening the view.
 
-Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history.
+For timestamped logs, select **Ignore timestamps** to group hosts by message and exit code. Hosts with identical messages and different exits stay separate. A merged group identifies the pane used for its preview. If you picked a reference host, the preview and differences use that host’s own output. **Refresh comparison** keeps the setting when timestamps are present. Clear the checkbox to restore exact groups from the same captures.
+
+Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history. The detail view starts with the group’s timestamp setting. Changing it here only affects the detail view and **Save full differences…**. Going back preserves your groups.
 
 Use **Compare with earlier run…** on a completed host result to compare the same pane and SSH address across two retained runs. Pick the earlier run and choose **Compare output**. Both sides need complete output and a reported exit code. The view shows the two run IDs, command labels, and exit codes. Choose **Save full run differences…** to export the complete line changes.
 
 Choose **Compare runs…** from **Run actions** to see those changes across the entire group. The overview separates changes in output and exit status, hosts in one run only, and unavailable comparisons. Search by host label or SSH address and filter by classification. Choose **All hosts** to include identical results. Choose **Compare runs** again to refresh the captures. Open **View differences** on a comparable host for the detailed diff and return to the same filters when finished.
 
-Use **Copy comparison** or **Save comparison as JSON…** to share the run labels, counts and every host classification, including hosts hidden by filters. The JSON report uses `schema_version` 1 and includes `earlier` and `current` runs, `counts` and `hosts`. Each host entry identifies its pane, profile label, SSH address and classification. Exit codes are available when both runs provided comparable captures. An unavailable comparison includes a detail message.
+If the outputs differ and include a timestamp with a time zone, choose **Ignore timestamps** to compare messages. A leading timestamp such as `[2026-11-01T01:30:00-07:00]` and one following space or tab are skipped. Embedded times, extra spaces and exit codes still count. The overview updates the counts and filters on the captured results. **View differences** inherits this choice. You can switch back to exact text there without changing the overview. Changed lines retain their original timestamps in both the viewer and the saved report.
+
+Use **Copy comparison** or **Save comparison as JSON…** to share the run labels, counts and every host classification, including hosts hidden by filters. The JSON report uses `schema_version` 1 and includes `earlier` and `current` runs, `ignore_timestamps`, `counts` and `hosts`. Each host entry identifies its pane, profile label, SSH address and classification. Exit codes are available when both runs provided comparable captures. An unavailable comparison includes a detail message.
 
 Choose **Use as reference** on a result group when a particular host is the expected baseline. Refresh keeps that choice while the host still belongs to a comparable group. **Use largest group** restores automatic selection.
 

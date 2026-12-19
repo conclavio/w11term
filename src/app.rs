@@ -103,6 +103,7 @@ use file_drawer::{FileAction, FileDrawer};
 mod accessibility_smoke;
 mod command_palette;
 mod command_reference;
+mod command_template;
 mod diagnostics;
 mod directory_split;
 mod disconnect_ssh;
@@ -1491,7 +1492,7 @@ fn tab_menu_message(label: String) -> Message {
         "Workspace startup…" => {
             Message::Workspace(workspace_view::WorkspaceAction::ConfigureStartup)
         }
-        "Open files here" => Message::Files(FileAction::OpenHere),
+        directory_split::OPEN_FILES_HERE => Message::Files(FileAction::OpenHere),
         "Copy last command output" => Message::CopyLastCommand,
         command if let Some(setup) = shell_setup::Setup::from_label(command) => {
             Message::CopyShellSetup(setup)
@@ -1887,6 +1888,7 @@ pub struct TerminalApp {
     windows_release: windows_release::Panel,
     explorer_settings: explorer_settings::Panel,
     saved_commands: w11term::saved_commands::Commands,
+    palette_check_sets: Vec<Arc<w11term::saved_check_sets::CheckSet>>,
     command_reference: command_reference::Panel,
     diagnostics_open: bool,
     diagnostics_recent: diagnostics::Recent,
@@ -2003,6 +2005,8 @@ pub enum Message {
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
+    SavedCommandValues(Arc<()>, command_template::Action),
+    ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
     PickerFuzzy(Arc<()>, bool),
@@ -3300,7 +3304,12 @@ impl TerminalApp {
         let mut should_paste = false;
         let mut open = None;
         match kind {
-            MouseEventKind::Press if button == MouseButton::Middle => {}
+            MouseEventKind::Press if button == MouseButton::Middle => {
+                if !local_drag && modifiers.is_empty() {
+                    tab.clicked_link =
+                        pointer_links::Click::command(tab.session.pane_id, &frame, &hit);
+                }
+            }
             MouseEventKind::Press if button == MouseButton::Right => {
                 if !preferences.copy_on_select
                     && tab.selection.borrow().as_ref().is_some_and(|s| s.active)
@@ -3379,10 +3388,13 @@ impl TerminalApp {
             }
             MouseEventKind::Release => {
                 tab.scroll_direction = 0;
-                open = tab
-                    .clicked_link
-                    .take()
-                    .filter(|press| link.as_ref() == Some(press));
+                let pressed = tab.clicked_link.take();
+                let released = if matches!(pressed, Some(pointer_links::Click::Command { .. })) {
+                    pointer_links::Click::command(tab.session.pane_id, &frame, &hit)
+                } else {
+                    link
+                };
+                open = pressed.filter(|press| released.as_ref() == Some(press));
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
                     selection.dragging = false;
@@ -6403,7 +6415,10 @@ impl TerminalApp {
         ];
         if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Ssh(_)))
         {
-            items.push(MenuItem::item("files-here", "Open files here"));
+            items.push(MenuItem::item(
+                "files-here",
+                directory_split::OPEN_FILES_HERE,
+            ));
         } else if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Local(_)))
         {
             items.push(command_menu_item(
@@ -6891,6 +6906,7 @@ impl Component for TerminalApp {
             windows_release: Default::default(),
             explorer_settings: Default::default(),
             saved_commands: Default::default(),
+            palette_check_sets: Vec::new(),
             command_reference: Default::default(),
             diagnostics_open: false,
             diagnostics_recent: diagnostics::Recent::default(),
@@ -7080,6 +7096,8 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::SavedCommandValues(..)
+                | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
                 | Message::PickerFuzzy(..)
@@ -7412,6 +7430,12 @@ impl Component for TerminalApp {
                 self.set_palette_available(Some(&launch), enabled, context);
             }
             Message::PickerQuery(query) => self.filter_picker(query, context),
+            Message::SavedCommandValues(ticket, action) => {
+                self.edit_saved_command_values(&ticket, action, context)
+            }
+            Message::ReviewSavedCommandValues(ticket, text) => {
+                self.review_saved_values(&ticket, text, context)
+            }
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
             Message::PickerFuzzy(launch, enabled) => {
@@ -8927,6 +8951,12 @@ impl Component for TerminalApp {
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
+                Shortcut::PickerFillSavedCommand => {
+                    self.accept_picker(pane_picker::CommandAction::FillSavedCommand, context)
+                }
+                Shortcut::PickerReviewSavedCommand => {
+                    self.accept_picker(pane_picker::CommandAction::ReviewSavedCommand, context)
+                }
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),
                 Shortcut::PickerSaveBookmarkName => self.save_bookmark_name(context),

@@ -61,6 +61,63 @@ try {
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
     Set-Field 'Filter command arguments' '#2'
     Wait-FilteredArguments
+    Click 'Review process checks in SSH scratchpad'
+    $null = Wait-Until 'two reviewed checks for the inspected PID and start tick' {
+        $status = Read-AnalysisField 'Scratchpad command'
+        $io = Read-AnalysisField 'Scratchpad command 2'
+        foreach ($command in @($status, $io)) {
+            if (!$command.Contains('cd /proc/124') -or !$command.Contains('[ "${20}" = "15" ]') -or
+                $command.Contains('worker') -or $command.Contains('--label')) { return $false }
+        }
+        $status.Contains('VmRSS') -and $io.Contains('sleep 1') -and (Find-Element 'Run 2 together' $button)
+    }
+    $peerRoot = [IO.File]::ReadAllText((Join-Path $State 'process-check-peer'))
+    [IO.File]::WriteAllText((Join-Path $peerRoot 'approve-process-checks'), '')
+    Click 'Run 2 together'
+    $summaries = 'Include local summaries only'
+    Click $summaries
+    $null = Wait-Until 'the reviewed summaries give the readings without local identifiers or raw output' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Result 1' + $dot + 'Local summary' + $dot + 'Process RSS 4.0 MiB') -and
+            $text.Contains('Peak RSS 12.0 MiB') -and $text.Contains('Threads 3') -and
+            $text.Contains('Result 2' + $dot + 'Local summary' + $dot + 'Process I/O change') -and
+            $text.Contains('Storage reads 4.0 KiB') -and $text.Contains('Read calls 3') -and
+            $text -notmatch '124|PID|/proc|75311|read_bytes|private|VmRSS|cat io' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Edit scratchpad result 1'
+    Set-Field 'Scratchpad result 1' '[edited]'
+    $null = Wait-Until 'editing drops the original summary' {
+        !(Find-Element $summaries $button) -and (Find-Element 'Include scratchpad results' $button)
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
+    # Return to this scratchpad both ways. Neither visit submits a command.
+    Run-Palette ('Open SSH scratchpad' + [char]0x2026)
+    $null = Wait-Until 'the scratchpad still owns the edited results and the Back action' {
+        (Find-Element 'Include scratchpad results' $button) -and
+            !(Find-Element 'Filter command arguments' $edit) -and
+            (Find-Element 'Go back in active view' $button).Current.IsEnabled
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
+    $scratch = Wait-Until 'the existing scratchpad tab' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $scratch.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'selecting the scratchpad tab covers the same inspector' {
+        (Find-Element 'Include scratchpad results' $button) -and
+            !(Find-Element 'Filter command arguments' $edit)
+    }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     Click 'Next arguments'

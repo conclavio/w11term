@@ -126,8 +126,8 @@ from the JSON result.
 Both commands compare exactly by default. Use `--ignore-line-endings`
 to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
 still count. When reviewing the archive in Windows, choose **Ignore line
-endings** to repeat that comparison. The viewer shows this option when it
-changes the visible differences.
+endings** or **Ignore timestamps** to repeat a comparison. The viewer offers
+both options if the lines match only when you enable both.
 
 For timestamped logs, add `--ignore-timestamps` to either command. This skips a
 valid leading timestamp with a time zone, optional surrounding brackets and one

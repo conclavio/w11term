@@ -1548,6 +1548,28 @@ try {
     Click $saved
     Click ("This saved command changed. Open the palette again.  " + [char]0xb7 + '  Dismiss')
     if ((Command-Editor).Current.Value -cne 'draft before library') { throw 'A stale saved command replaced the draft' }
+    Save-FixtureCommand 'show {{service}}'
+    Invoke-NativeMenuAction 'Command library' $libraryButton
+    Click $saved
+    Wait-CommandDraft 'show {{service}}'
+    Click 'Restore draft'
+    Wait-CommandDraft 'draft before library'
+    Invoke-NativeMenuAction 'Command library' $libraryButton
+    Click 'Fill placeholders for Fleet health'
+    (Command-Editor 'Value for service').SetValue('fleet-check')
+    $null = Wait-Until 'filled preview in SSH group' { Find-Element 'show fleet-check' }
+    Click 'Load into group draft'
+    Wait-CommandDraft 'show fleet-check'
+    Click 'Restore draft'
+    Wait-CommandDraft 'draft before library'
+    Invoke-NativeMenuAction 'Command library' $libraryButton
+    Click 'Fill placeholders for Fleet health'
+    (Command-Editor 'Value for service').SetValue('stale')
+    $null = Wait-Until 'preview before the library changes' { Find-Element 'show stale' }
+    Save-FixtureCommand 'show  fleet-health'
+    Click 'Load into group draft'
+    Click ("This saved command changed. Open the palette again.  " + [char]0xb7 + '  Dismiss')
+    if ((Command-Editor).Current.Value -cne 'draft before library') { throw 'A stale preview replaced the draft' }
     Invoke-NativeMenuAction 'Command library' $libraryButton
     Click $saved
     Wait-CommandDraft 'show  fleet-health'

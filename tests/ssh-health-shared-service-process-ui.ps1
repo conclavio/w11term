@@ -60,7 +60,100 @@ try {
     Wait-WorkerList
     Click 'Inspect service worker@demo.service'
     $null = Wait-Until 'the worker alias resolves to its canonical unit' { Find-Element $canonical }
+    $before = @(Read-LiveLogTrace $services).Count
+    $checks = 'Review service checks in SSH scratchpad'
+    Click $checks
+    $null = Wait-Until 'the canonical service has two editable checks before model setup' {
+        $stateCheck = Read-AnalysisField 'Scratchpad command'
+        $logCheck = Read-AnalysisField 'Scratchpad command 2'
+        $stateCheck.StartsWith('systemctl --system --no-pager show -p Id,') -and
+            $stateCheck.EndsWith(" -- 'worker@canonical.service'") -and
+            $logCheck -ceq "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='worker@canonical.service'" -and
+            (Find-Element 'Run 2 together' $button) -and !(Find-Element 'OpenRouter request preview' $edit)
+    }
+    # A reusable check set can take the resolved service name for this review.
+    Set-Field 'Scratchpad command' 'systemctl status -- {{unit}}'
+    Set-Field 'Scratchpad command 2' 'journalctl -u {{unit}}'
+    Click 'Fill check placeholders'
+    Click 'Use inspected unit'
+    $null = Wait-Until 'the preview uses the quoted canonical unit in both commands' {
+        (Find-Element "systemctl status -- 'worker@canonical.service'`njournalctl -u 'worker@canonical.service'") -and
+            !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Apply to checks'
+    $null = Wait-Until 'applying the preview returns to the two editable commands' {
+        (Read-AnalysisField 'Scratchpad command') -ceq "systemctl status -- 'worker@canonical.service'" -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq "journalctl -u 'worker@canonical.service'" -and
+            (Find-Element 'Run 2 together' $button)
+    }
+    Set-Field 'Scratchpad command 2' 'my unsent draft'
+    $null = Wait-Until 'the second command is editable' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq 'my unsent draft'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the service check review has closed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back restores the service inspection' {
+        (Find-Element $canonical) -and (Find-Element $checks $button).Current.IsEnabled
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $before) {
+        throw 'Opening or canceling a service check repeated the service lookup'
+    }
+    Click $checks
+    $null = Wait-Until 'the original service checks can be reopened after cancel' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='worker@canonical.service'" -and (Find-Element 'Run 2 together' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'approve-service-checks'), '')
+    Click 'Run 2 together'
+    Click 'Include local summaries only'
+    $null = Wait-Until 'the review has service readings without identifying metadata or raw journal entries' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Result 1' + $dot + 'Local summary' + $dot + 'Service active (running)') -and
+            $text.Contains('Automatic restarts 4') -and
+            $text.Contains('Result 2' + $dot + 'Local summary' + $dot + 'Service journal') -and
+            $text.Contains('Entries 3') -and $text.Contains('Peak entries in 1 s 2') -and
+            $text.Contains('Failure messages 1') -and $text.Contains('Restart scheduling messages 1') -and
+            $text -notmatch 'canonical|worker|private|43215|2026-|timeout|PID|systemctl|journalctl' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back from service readings restores the same service' {
+        (Find-Element $canonical) -and (Find-Element 'Inspect main process' $button)
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $before) {
+        throw 'Reviewing service results repeated the inventory lookup'
+    }
     Click 'Inspect main process'
+    Wait-WorkerDetails
+    Click 'Review process checks in SSH scratchpad'
+    $null = Wait-Until 'service process uses the inspected PID and start time' {
+        $io = Read-AnalysisField 'Scratchpad command 2'
+        $io.Contains('cd /proc/42') -and $io.Contains('[ "${20}" = "7" ]') -and
+            !$io.Contains('worker@') -and !$io.Contains('service-worker')
+    }
+    Set-Field 'Scratchpad command' 'ps -p {{pid}}'
+    Set-Field 'Scratchpad command 2' 'cat /proc/{{pid}}/io'
+    Click 'Fill check placeholders'
+    Click 'Use inspected PID'
+    $null = Wait-Until 'a service main process fills the numeric PID only' {
+        (Find-Element "ps -p 42`ncat /proc/42/io") -and !(Find-Element 'Use inspected unit' $button)
+    }
+    Set-Field 'Value for pid' '786'
+    $null = Wait-Until 'the suggestion cannot replace a manual value' {
+        (Find-Element "ps -p 786`ncat /proc/786/io") -and !(Find-Element 'Use inspected PID' $button).Current.IsEnabled
+    }
+    Click 'Cancel placeholder values'
+    $null = Wait-Until 'cancel preserves the templates' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'ps -p {{pid}}' -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq 'cat /proc/{{pid}}/io'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the process check review was dismissed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
     Wait-WorkerDetails
     Click 'Inspect process memory'
     $null = Wait-Until 'the initial memory reading' { Find-Element '4.0 MiB' }
@@ -103,6 +196,28 @@ try {
     Click 'Back to service details'
     $null = Wait-Until 'the original service details' {
         (Find-Element $canonical) -and (Find-Element 'Inspect main process' $button)
+    }
+    Click $checks
+    Set-Field 'Scratchpad command 2' 'keep my second draft'
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back preserves service details and protects the unsent command' {
+        $review = Find-Element $checks $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $canonical)
+    }
+    Run-Palette ('Open SSH scratchpad' + [char]0x2026)
+    $null = Wait-Until 'the same service draft reopens with its edit intact' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq 'keep my second draft' -and
+            !(Find-Element $canonical)
+    }
+    $null = Control @('focus-pane','--pane',"$first")
+    Wait-Focus $first
+    $null = Wait-Until 'returning to the terminal restores the service and protects the same draft' {
+        $review = Find-Element $checks $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $canonical)
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $checked) {
+        throw 'Revisiting the draft repeated the service lookup'
     }
     Click 'Back to services'
     Wait-WorkerList

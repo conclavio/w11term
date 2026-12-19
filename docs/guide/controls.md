@@ -29,6 +29,7 @@
 | Ctrl+mouse wheel | Zoom the font |
 | Ctrl+click a URL | Open an HTTP(S) or mail link. Links underline on hover. |
 | Ctrl+click an SSH path | Select the entry in Files or preview a diagnostic at its source line |
+| Middle-click a command’s output | Inspect that command in [Command history](history.md#navigate-command-output) |
 | Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
 | Ctrl+Shift+Home / Ctrl+Shift+End | Oldest retained history / return to the live screen |
 | Ctrl+Shift+Up / Ctrl+Shift+Down | Previous / next OSC 133 prompt |

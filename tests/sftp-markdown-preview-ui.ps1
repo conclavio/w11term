@@ -49,6 +49,31 @@ try {
     Expect-Text 'sftp-preview-text' $original
 
     [IO.File]::WriteAllText($disk, "# Server file changed`n", [Text.UTF8Encoding]::new($false))
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $scrollPattern = [System.Windows.Automation.ScrollPattern]::Pattern
+    $lastLine = $original.Split([char]10).Length
+    foreach ($query in @('Review health', (':' + $lastLine + ':4'))) {
+        (Find-Element 'Find in preview').GetCurrentPattern($value).SetValue($query)
+        $null = Wait-Until 'target source paragraph selected' {
+            (Find-Element 'Review health.').Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+        Click 'Markdown Preview'
+        $null = Wait-Until 'preview reveals the last paragraph on first parse and cached render' {
+            foreach ($viewer in (Find-ById 'sftp-rendered-markdown')) {
+                $scroll = $null
+                if ($viewer.TryGetCurrentPattern($scrollPattern, [ref]$scroll) -and
+                    $scroll.Current.VerticalScrollPercent -gt 95) { return $true }
+            }
+        }
+        Click 'Markdown Source'
+        $null = Wait-Until 'original source selection and query restored' {
+            $find = Find-Element 'Find in preview'
+            $find -and $find.GetCurrentPattern($value).Current.Value -ceq $query -and
+                (Find-Element 'Review health.').Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+    }
+    (Find-Element 'Find in preview').GetCurrentPattern($value).SetValue('')
+    Expect-Text 'sftp-preview-text' $original
     Click 'Markdown Preview'
     Expect-Text 'sftp-markdown-heading' 'Operations guide'
     Expect-Text 'sftp-markdown-paragraph' 'Verify the build'
@@ -66,8 +91,47 @@ try {
     if (Find-Element 'unsafe' ([System.Windows.Automation.ControlType]::Hyperlink)) {
         throw 'The preview activated an unsafe URL scheme'
     }
+    $scroll = Wait-Until 'scrollable Markdown preview' {
+        foreach ($viewer in (Find-ById 'sftp-rendered-markdown')) {
+            $pattern = $null
+            if ($viewer.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                $pattern.Current.VerticallyScrollable -and $pattern.Current.VerticalScrollPercent -le 1) {
+                return $pattern
+            }
+        }
+    }
+    Select-NativeComboItem 'Jump to heading' ('2 ' + [char]0xb7 + ' Restart service') -Close
+    $null = Wait-Until 'jump to the last rendered heading' {
+        $scroll.Current.VerticalScrollPercent -gt 85
+    }
+    Select-NativeComboItem 'Jump to heading' 'Top of file' -Close
+    $null = Wait-Until 'return to the top of the same preview' {
+        $scroll.Current.VerticalScrollPercent -le 1
+    }
     Click 'Markdown Source'
     Expect-Text 'sftp-preview-text' $original
+    if (Find-Element 'Jump to heading' ([System.Windows.Automation.ControlType]::ComboBox)) {
+        throw 'The heading picker remained available in Source'
+    }
+    $heading = '## Restart **service**'
+    $line = 1 + [array]::IndexOf($original.Split([char]10), $heading)
+    if ($line -le 1) { throw 'Missing test heading' }
+    foreach ($attempt in 1..2) {
+        Click 'Markdown Preview'
+        Select-NativeComboItem 'Jump to heading' ('2 ' + [char]0xb7 + ' Restart service') -Close
+        Invoke-Button (Wait-Until "link to source line $line" {
+            Find-Element "Show heading in Source at line $line"
+        })
+        $null = Wait-Until 'the selected heading sets the original line in Source' {
+            $find = Find-Element 'Find in preview'
+            $find -and $find.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq ":$line" -and
+                (Find-Element $heading).Current.AutomationId -eq 'sftp-preview-match-line'
+        }
+        # Revisit the same line with its old query still present in full-file mode.
+        if ($attempt -eq 1) { Click 'Markdown Source' }
+        else { (Find-Element 'Find in preview').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('') }
+        Expect-Text 'sftp-preview-text' $original
+    }
     Click 'Markdown Preview'
     Expect-Text 'sftp-markdown-heading' 'Operations guide'
     Click 'Edit'

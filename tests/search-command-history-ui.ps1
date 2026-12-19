@@ -160,6 +160,27 @@ try {
     $null = Wait-Until 'previous restores the first page' { Find-Element 'Output page 1 of 2' }
     Click 'Last output page'
     $null = Wait-Until 'last jumps to the end again' { Find-Element 'Output page 2 of 2' }
+    Click 'Collect output in SSH scratchpad'
+    Click 'Add to scratchpad'
+    Click 'Edit scratchpad result 1'
+    Click 'View original output for scratchpad result 1'
+    $null = Wait-Until 'the local preview starts on its own first page' {
+        (Find-Element 'Output page 1 of 2') -and (Find-Element 'Next output page' $button).Current.IsEnabled
+    }
+    Click 'Next output page'
+    $null = Wait-Until 'the original retains its final Unicode line' {
+        (Find-Element 'Output page 2 of 2') -and
+            ((Get-NativeTextLabels) | Where-Object { $_.Contains("$word appears only in this output") })
+    }
+    Click 'First output page'
+    $null = Wait-Until 'the preview can return to the first page' { Find-Element 'Output page 1 of 2' }
+    Click 'Hide original output for scratchpad result 1'
+    Click 'Remove scratchpad result 1'
+    $null = Wait-Until 'the temporary result is gone' { !(Find-Element 'Edit scratchpad result 1' $button) }
+    Click 'Go back in active view'
+    $null = Wait-Until 'the history selection still has its original page' {
+        (Find-Element 'Output page 2 of 2') -and (Find-Element "Selected, $recent" $button)
+    }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and

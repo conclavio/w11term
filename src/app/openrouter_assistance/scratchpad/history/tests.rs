@@ -22,6 +22,184 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn inspecting_the_original_neither_restores_secrets_nor_extends_shell_history() {
+    let original = command(7, "first reading");
+    let mut row = results::Entry::capture(&original, false, 4096).unwrap();
+    row.text = "reviewed".into();
+    let mut history = Captures::from([original.clone()]);
+    assert_eq!(row.shell_id(), Some(7));
+    assert!(Arc::ptr_eq(
+        &row.retained_shell(&history).unwrap(),
+        &original
+    ));
+    assert_eq!(row.full_text(), "reviewed");
+    history.clear();
+    assert!(row.retained_shell(&history).is_none());
+    history.push_back(command(7, "replacement"));
+    assert!(row.retained_shell(&history).is_none());
+    let weak = Arc::downgrade(&original);
+    drop(original);
+    assert!(weak.upgrade().is_none());
+    assert!(row.retained_shell(&history).is_none());
+    assert_eq!(row.full_text(), "reviewed");
+}
+
+#[test]
+fn scratchpad_save_uses_only_the_checked_edits_at_the_reviewed_revision() {
+    let mut pad = State::default();
+    assert!(pad.save_snapshot(&pad.revision).is_none());
+    for id in 1..=3 {
+        let entry = results::Entry::capture(&command(id, "sensitive"), true, 4096).unwrap();
+        pad.results.entries.push(entry);
+    }
+    pad.results.entries[0].text = "edited\rone".into();
+    pad.results.entries[1].included = false;
+    pad.results.entries[2].text = "edited three".into();
+    let expected = pad.results.combined(4096).unwrap();
+    let version = pad.revision.clone();
+    let snapshot = pad.save_snapshot(&version).unwrap();
+    pad.results.entries[0].text = "after click".into();
+    pad.invalidate_results();
+    assert!(pad.save_snapshot(&version).is_none());
+    let mut output = Vec::new();
+    snapshot.write_to(&mut output).unwrap();
+    assert_eq!(expected, "edited\none\n\nedited three");
+    assert_eq!(output, expected.as_bytes());
+    pad.results.entries[0].text.clear();
+    assert!(pad.save_snapshot(&pad.revision).is_none());
+}
+
+#[test]
+fn history_shortcut_pins_only_the_exact_capture_and_keeps_shell_order() {
+    let pad = State::default();
+    let history = Captures::from([
+        command(1, "first"),
+        command(2, "chosen"),
+        command(3, "latest"),
+    ]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    // The command text and exit status are identical for all three entries.
+    assert!(!picker.preselect(&pad.results, &Arc::downgrade(&command(2, "replacement"))));
+    assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[1])));
+    assert_eq!(picker.display_rows(), [1, 0, 2]);
+    assert_eq!(picker.selected, [1]);
+    assert!(!picker.include_lines);
+    picker.filter("absent".into(), false);
+    assert!(picker.display_rows().is_empty());
+    picker.filter(String::new(), false);
+    assert_eq!(picker.display_rows(), [1, 0, 2]);
+    picker.select(&pad.results, 0, true);
+    let items = picker.collect(&pad, origin(), &history, 4096).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].text.contains("chosen"));
+    assert!(items[1].text.contains("latest"));
+    assert!(items.iter().all(|row| !row.text.contains("private")));
+    let replaced = Captures::from([command(2, "replacement"), history[2].clone()]);
+    assert!(picker.collect(&pad, origin(), &replaced, 4096).is_err());
+}
+
+#[test]
+fn preselection_cannot_duplicate_an_import_or_select_missing_output() {
+    let mut pad = State::default();
+    let mut history = Captures::from([command(1, "first"), command(2, "")]);
+    Arc::get_mut(&mut history[1]).unwrap().output = Err("evicted");
+    pad.results
+        .entries
+        .push(results::Entry::capture(&history[0], false, 4096).unwrap());
+    let mut picker = Picker::new(origin(), &pad, &history);
+    assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[0])));
+    assert!(!picker.preselect(&pad.results, &Arc::downgrade(&history[1])));
+    assert!(picker.selected.is_empty());
+    assert_eq!(picker.pinned, [1]);
+}
+
+#[test]
+fn pinned_pair_compares_only_exact_edits_in_reference_order() {
+    let history = Captures::from([
+        command(1, "first command"),
+        command(2, "unrelated"),
+        command(3, "sensitive reading"),
+    ]);
+    let mut pad = State::default();
+    for i in [1, 2] {
+        pad.results
+            .entries
+            .push(results::Entry::capture(&history[i], false, 4096).unwrap());
+    }
+    let ticket = pad.results.capture_ticket(3).unwrap().clone();
+    pad.results.edit(&ticket, "reviewed baseline".into());
+    pad.results.entries[1].included = false;
+
+    // The newer command is the reference. Reuse its local copy and import
+    // just the other side, even though all command lines are identical.
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for i in [2, 0] {
+        assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[i])));
+    }
+    assert_eq!(picker.display_rows(), [0, 2, 1]);
+    assert_eq!(picker.selected, [2]);
+    let ids = picker.comparison_ids(&pad.results).unwrap();
+    assert_eq!(ids, [3, 1]);
+    assert!(pad.results.capture_pair(ids).is_none());
+    let new = picker.collect(&pad, origin(), &history, 4096).unwrap();
+    assert_eq!(new.len(), 1);
+    pad.results.entries.extend(new);
+    pad.compare_shell_pair(ids);
+    let (diff, _) = pad.comparison.take().unwrap().into_attachment();
+    assert!(diff.contains("- result 2 · + result 3"));
+    assert!(diff.contains("reviewed baseline") && diff.contains("first command"));
+    for unwanted in ["sensitive", "private", "unrelated"] {
+        assert!(!diff.contains(unwanted));
+    }
+    assert!(pad.results.entries[0].included);
+    assert!(!pad.results.entries[1].included);
+    assert!(pad.results.capture_pair([3, 3]).is_none());
+}
+
+#[test]
+fn only_the_requested_pair_enters_comparison_even_across_filters() {
+    let pad = State::default();
+    let history = Captures::from([command(1, "old"), command(2, "new"), command(3, "other")]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for row in history.iter().take(2) {
+        assert!(picker.preselect(&pad.results, &Arc::downgrade(row)));
+    }
+    assert_eq!(picker.display_rows(), [2, 1, 0]);
+    picker.filter("absent".into(), false);
+    assert!(picker.display_rows().is_empty());
+    assert_eq!(picker.comparison_ids(&pad.results), Some([1, 2]));
+    picker.filter(String::new(), false);
+    picker.select(&pad.results, 0, true);
+    assert!(picker.comparison_ids(&pad.results).is_none());
+    picker.select(&pad.results, 0, false);
+    picker.select(&pad.results, 2, false);
+    assert!(picker.comparison_ids(&pad.results).is_none());
+    picker.select(&pad.results, 2, true);
+    assert_eq!(picker.comparison_ids(&pad.results), Some([1, 2]));
+    let shrunk = Captures::from([history[1].clone(), history[2].clone()]);
+    assert!(picker.collect(&pad, origin(), &shrunk, 4096).is_err());
+}
+
+#[test]
+fn revisiting_a_capture_follows_edits_but_never_a_replacement() {
+    let mut pad = State::default();
+    let capture = command(17, "sensitive");
+    let import = || results::Entry::capture(&capture, false, 4096).unwrap();
+    assert!(same_result(None, pad.results.capture_ticket(17)));
+    pad.results.entries.push(import());
+    let first = pad.results.capture_ticket(17).unwrap().clone();
+    pad.results.rename(&first, "Original baseline");
+    pad.results.edit(&first, "redacted".into());
+    assert!(same_result(Some(&first), pad.results.capture_ticket(17)));
+    assert!(!same_result(None, pad.results.capture_ticket(17)));
+    assert!(pad.results.capture_ticket(18).is_none());
+    pad.results.entries.clear();
+    assert!(!same_result(Some(&first), pad.results.capture_ticket(17)));
+    pad.results.entries.push(import());
+    assert!(!same_result(Some(&first), pad.results.capture_ticket(17)));
+}
+
+#[test]
 fn imports_show_original_shell_timing_separately_from_the_output() {
     let mut shell = command(42, "reading");
     let timing = &mut Arc::get_mut(&mut shell).unwrap().timing;

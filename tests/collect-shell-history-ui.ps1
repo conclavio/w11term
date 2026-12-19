@@ -5,6 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$env:W11TERM_UI_SMOKE = '1'
+$env:W11TERM_WORD_SELECTION_SMOKE = $State
 $providerKey = 'sk-or-v1-w11term-fixture'
 $preview = 'OpenRouter request preview'
 $send = 'Send reviewed request'
@@ -15,6 +17,16 @@ try {
     $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Focus $pane
     Wait-Text $pane 'shell-history-ready'
+    # Point at the older of two visible commands, then go back to the same pane.
+    $request = Join-Path $State 'middle-click'
+    [IO.File]::WriteAllText("$request.tmp", 'baseline reading 412')
+    [IO.File]::Move("$request.tmp", $request)
+    $null = Wait-Until 'middle-click selects the older visible command directly' {
+        !(Test-Path -LiteralPath $request) -and
+            (Find-Element ("Selected, check-before --private-alpha " + [char]0xb7 + " exit 7") $button)
+    }
+    Click 'Return to pane'
+    Wait-Focus $pane
     Run-Palette 'Explain visible pane with OpenRouter' -Enter
     $null = Wait-Until 'the pane preview includes the unedited reading' {
         (Read-AnalysisField $preview).Contains('baseline reading 412')
@@ -108,4 +120,77 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
     Click $send
     $null = Wait-Until 'the provider received just the reviewed question' { Find-Element 'Readings compared' }
+
+    # Find one older reading from the full history UI, without retyping a search
+    # or treating any OSC-reported command as an executable draft.
+    $null = Control @('focus-pane','--pane',"$pane")
+    Wait-Focus $pane
+    Run-Palette 'Command history' -Enter
+    $dot = ' ' + [char]0xb7 + ' '
+    $original = "check-before --private-alpha${dot}exit 7"
+    $collect = 'Collect output in SSH scratchpad'
+    Click $original
+    $null = Wait-Until 'the older failed command is selected' { Find-Element "Selected, $original" $button }
+    Click $collect
+    $null = Wait-CheckBox 'Collect shell command 2' On
+    $null = Wait-CheckBox 'Collect shell command 1' Off
+    $null = Wait-CheckBox 'Include command lines' Off
+    $null = Wait-Until 'the selected older capture appears first for local review' {
+        $first = Find-Element 'Collect shell command 2'
+        $second = Find-Element 'Collect shell command 1'
+        $first -and $second -and $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
+            !(Find-Element 'Scratchpad command' $edit) -and !(Find-Element $send $button)
+    }
+    Click 'Cancel'
+    Click 'Go back in active view'
+    $null = Wait-Until 'cancel returns to the original selection' { Find-Element "Selected, $original" $button }
+    Click $collect
+    $null = Wait-CheckBox 'Collect shell command 2' On
+    Click 'Add to scratchpad'
+    Click 'Edit scratchpad result 1'
+    $row = Read-AnalysisField 'Scratchpad result 1'
+    if (!$row.Contains('baseline reading 412') -or !$row.Contains('exit 7') -or
+        $row -match 'retry reading|check-before|private-|checked' -or
+        (Find-Element 'Edit scratchpad result 2' $button) -or (Find-Element 'Review scratchpad check 1 again' $button) -or
+        (Find-Element 'Scratchpad results' $edit) -or (Find-Element $send $button)) {
+        throw 'The history shortcut must import only the original selected output and status'
+    }
+    $scrubbed = $row.Replace('baseline reading 412', 'masked measurement')
+    Set-Field 'Scratchpad result 1' $scrubbed
+    Set-Field 'Local name for scratchpad result 1' 'Reviewed baseline'
+    (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'Edit scratchpad result 1'
+    $null = Wait-Until 'the edited copy is collapsed' { !(Find-Element 'Scratchpad result 1' $edit) }
+    Click 'Go back in active view'
+    $null = Wait-Until 'the command stays selected after collection' { Find-Element "Selected, $original" $button }
+    $revisit = 'View collected output in SSH scratchpad'
+    Click $revisit
+    $null = Wait-Until 'history reveals the same local copy without importing again' {
+        (Find-Element 'Scratchpad result 1' $edit -Visible) -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            (Read-AnalysisField 'Local name for scratchpad result 1') -ceq 'Reviewed baseline' -and
+            !(Find-Element 'Add to scratchpad' $button) -and !(Find-Element 'Edit scratchpad result 2' $button)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'View original output for scratchpad result 1'
+    $null = Wait-Until 'the retained capture is displayed separately from the scrubbed result' {
+        (Find-Element 'baseline reading 412') -and
+            (Find-Element "Original output${dot}Pane $pane${dot}exit 7${dot}Read only") -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            !(Find-Element 'Review scratchpad check 1 again' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back closes only the original and preserves the name and edit' {
+        !(Find-Element 'baseline reading 412') -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            (Read-AnalysisField 'Local name for scratchpad result 1') -ceq 'Reviewed baseline'
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'Remove scratchpad result 1'
+    $null = Wait-Until 'the result was removed' { !(Find-Element 'Edit scratchpad result 1' $button) }
+    Click 'Go back in active view'
+    $null = Wait-Until 'removal restores the collection action' {
+        (Find-Element $collect $button) -and !(Find-Element $revisit $button)
+    }
 } finally { Close-FixtureApp $app }

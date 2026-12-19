@@ -48,7 +48,14 @@ async fn native_triage_scratchpad_collects_ssh_health() {
     exercise(Scenario::Health).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a local SSH scratchpad and shares only an explicitly included check"]
+async fn native_open_ssh_scratchpad_without_a_terminal_capture() {
+    exercise(Scenario::Standalone).await;
+}
+
 enum Scenario {
+    Standalone,
     Counters,
     Snapshots,
     Health,
@@ -66,6 +73,7 @@ async fn exercise(scenario: Scenario) {
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
+    let standalone = matches!(scenario, Scenario::Standalone);
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -118,7 +126,7 @@ async fn exercise(scenario: Scenario) {
                     "memory-activity\tpswpin\t100\nmemory-activity\tpswpout\t{1}\nmemory-activity\tpgmajfault\t{3}\n",
                     "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
                     "memory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n",
-                    "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
+                    "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total={5}\n",
                     "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
                     "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
                     "block-io\t8\t0\tprivate-disk\t9\t{1}\t{2}\t{4}\t0\nblock-io-end\t{0}\tcomplete\n",
@@ -129,7 +137,8 @@ async fn exercise(scenario: Scenario) {
                 busy,
                 idle,
                 faults,
-                busy * 20
+                busy * 20,
+                busy * 1234 + 6000
             )
         };
         fs::write(peer.join("health-sample"), sample("100.5", 100, 400, 20)).unwrap();
@@ -139,6 +148,9 @@ async fn exercise(scenario: Scenario) {
     }
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
+    }
+    if standalone {
+        fs::write(peer.join("scratchpad-standalone"), []).unwrap();
     }
     if initial {
         fs::write(peer.join("scratchpad-initial"), []).unwrap();
@@ -188,8 +200,12 @@ async fn exercise(scenario: Scenario) {
             fs::read(peer.join("scratchpad-exec")).unwrap(),
             b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat\n"
         );
-    } else if initial {
-        assert_eq!(channels.load(Ordering::Relaxed), 3);
+    } else if initial || standalone {
+        // Standalone opens only the interactive shell and one approved check.
+        assert_eq!(
+            channels.load(Ordering::Relaxed),
+            if standalone { 2 } else { 3 }
+        );
         assert_eq!(
             fs::read(peer.join("scratchpad-exec")).unwrap(),
             b"uptime -p\n"
@@ -232,6 +248,137 @@ async fn exercise(scenario: Scenario) {
 }
 
 impl crate::Peer {
+    pub(crate) fn inspected_scratchpad_exec(
+        &mut self,
+        c: ChannelId,
+        command: &[u8],
+        s: &mut server::Session,
+    ) -> anyhow::Result<()> {
+        let [state, journal] =
+            w11term::ssh::health::ServiceUnit::parse_instance("worker@canonical.service")?
+                .scratchpad_checks()
+                .unwrap();
+        let [status, io] = w11term::ssh::health::process_scratchpad_checks(
+            std::num::NonZeroU32::new(124).unwrap(),
+            15,
+        );
+        let (name, output) = if command.starts_with(b"/bin/sh -c '# Block device ") {
+            anyhow::ensure!(self.root.join("approve-block-checks").is_file());
+            let [queue, counters] =
+                w11term::ssh::health::NamedBlockDevice::new("nvme0n1p1", (259, 1), 15)
+                    .unwrap()
+                    .scratchpad_checks();
+            if command == queue.as_bytes() {
+                (
+                    "checked-queue",
+                    "size=2097152\nro=0\nlogical_block_size=512\nphysical_block_size=4096\nrotational=0\nread_ahead_kb=128\n",
+                )
+            } else {
+                anyhow::ensure!(command == counters.as_bytes());
+                (
+                    "checked-storage",
+                    concat!(
+                        "uptime=100.25\nreads=20\nread_sectors=100\nread_ms=90\nwrites=5\nwrite_sectors=200\nwrite_ms=50\nin_flight=7\nbusy_ms=8000\nweighted_ms=10000\n",
+                        "uptime=101.50\nreads=22\nread_sectors=110\nread_ms=95\nwrites=9\nwrite_sectors=220\nwrite_ms=62\nin_flight=2\nbusy_ms=8750\nweighted_ms=13125\n",
+                    ),
+                )
+            }
+        } else if command.starts_with(b"/bin/sh -c '# Interface ") {
+            anyhow::ensure!(self.root.join("approve-interface-checks").is_file());
+            let [link, traffic] = w11term::ssh::health::NamedInterface::new(
+                "eth0.25",
+                std::num::NonZeroU32::new(7).unwrap(),
+            )
+            .unwrap()
+            .scratchpad_checks();
+            if command == link.as_bytes() {
+                (
+                    "checked-link",
+                    "operstate=up\ncarrier=1\nmtu=1450\nspeed=1000\nduplex=full\ntx_queue_len=1000\n",
+                )
+            } else {
+                anyhow::ensure!(command == traffic.as_bytes());
+                (
+                    "checked-traffic",
+                    concat!(
+                        "uptime=39212.45\nrx_bytes=8192\nrx_packets=8\nrx_errors=0\nrx_dropped=11\n",
+                        "tx_bytes=1000\ntx_packets=2\ntx_errors=1\ntx_dropped=0\n",
+                        "uptime=39213.45\nrx_bytes=12288\nrx_packets=12\nrx_errors=0\nrx_dropped=13\n",
+                        "tx_bytes=2024\ntx_packets=3\ntx_errors=1\ntx_dropped=0\n",
+                    ),
+                )
+            }
+        } else if command == state.as_bytes() || command == journal.as_bytes() {
+            anyhow::ensure!(self.root.join("approve-service-checks").is_file());
+            if command == state.as_bytes() {
+                (
+                    "checked-state",
+                    concat!(
+                        "Result=success\nMainPID=43215\nNRestarts=4\nExecMainCode=0\nExecMainStatus=0\n",
+                        "Id=worker@canonical.service\nActiveState=active\nSubState=running\n",
+                        "ActiveEnterTimestamp=Tue 2026-01-13 12:34:56 UTC\nInactiveEnterTimestamp=\n",
+                    ),
+                )
+            } else {
+                (
+                    "checked-journal",
+                    concat!(
+                        "2026-01-13T12:34:55.100000+0000 private systemd[1]: worker@canonical.service: Failed with result 'timeout'.\n",
+                        "2026-01-13T12:34:55.200000+0000 private systemd[1]: worker@canonical.service: Scheduled restart job, restart counter is at 4.\n",
+                        "2026-01-13T12:34:56.100000+0000 private worker[43215]: Started on private network.\n",
+                    ),
+                )
+            }
+        } else if command.starts_with(b"/bin/sh -c '# Docker container ") {
+            anyhow::ensure!(self.root.join("approve-container-checks").is_file());
+            let id = w11term::ssh::health::ContainerId::parse(fs::read_to_string(
+                self.root.join("docker-id"),
+            )?)?;
+            let [state, usage] = id.scratchpad_checks();
+            if command == state.as_bytes() {
+                (
+                    "checked-container-state",
+                    "State: running\nHealth: healthy\nRestarts: 3\nOOM killed: false\nExit code: 0\n",
+                )
+            } else {
+                anyhow::ensure!(command == usage.as_bytes());
+                (
+                    "checked-container-usage",
+                    concat!(
+                        "CPU: 218.75%\nMemory: 8MiB / 64MiB\nMemory percent: 12.50%\n",
+                        "Network I/O: 1.02kB / 0B\nBlock I/O: 4.1MB / 512B\nTasks: 7\n",
+                    ),
+                )
+            }
+        } else {
+            anyhow::ensure!(self.root.join("approve-process-checks").is_file());
+            if command == status.as_bytes() {
+                (
+                    "checked-status",
+                    "State:\tS (private)\nVmHWM:\t12288 kB\nVmRSS:\t4096 kB\nVmSwap: 0 kB\nThreads:\t3\nvoluntary_ctxt_switches: 123456\n",
+                )
+            } else {
+                anyhow::ensure!(command == io.as_bytes());
+                (
+                    "checked-io",
+                    concat!(
+                        "Before\nrchar: 75311\nwchar: 100\nsyscr: 120\nsyscw: 200\n",
+                        "read_bytes: 9000\nwrite_bytes: 3000\ncancelled_write_bytes: 0\n",
+                        "After one second\nrchar: 75312\nwchar: 100\nsyscr: 123\nsyscw: 200\n",
+                        "read_bytes: 13096\nwrite_bytes: 3000\ncancelled_write_bytes: 1024\n",
+                    ),
+                )
+            }
+        };
+        fs::File::create_new(self.root.join(name))?;
+        s.channel_success(c)?;
+        s.data(c, output.as_bytes().to_vec())?;
+        s.exit_status_request(c, 0)?;
+        s.eof(c)?;
+        s.close(c)?;
+        Ok(())
+    }
+
     pub(crate) fn parallel_scratchpad_exec(
         &mut self,
         c: ChannelId,
@@ -307,7 +454,7 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         .take(match scenario {
             Scenario::Snapshots => 0,
             Scenario::Single | Scenario::Health | Scenario::Counters => 2,
-            Scenario::Initial | Scenario::Parallel | Scenario::Recheck => 1,
+            Scenario::Initial | Scenario::Standalone | Scenario::Parallel | Scenario::Recheck => 1,
         })
         .enumerate()
     {
@@ -345,12 +492,21 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
-        if matches!(scenario, Scenario::Initial) {
+        if matches!(scenario, Scenario::Initial | Scenario::Standalone) {
             assert_eq!(messages.len(), 4);
-            assert_eq!(
-                messages[1],
-                json!({"role":"user","content":"Reviewed report excerpt"})
-            );
+            let original = if matches!(scenario, Scenario::Standalone) {
+                assert!(
+                    messages[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("SSH scratchpad")
+                );
+                assert!(!payload.contains("palette-ssh") && !payload.contains("127.0.0.1"));
+                "SSH scratchpad"
+            } else {
+                "Reviewed report excerpt"
+            };
+            assert_eq!(messages[1], json!({"role":"user","content": original}));
             assert_eq!(messages[2]["role"], "user");
             let evidence = messages[2]["content"].as_str().unwrap();
             assert!(evidence.contains("Results of SSH checks"));
@@ -413,6 +569,9 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 assert!(evidence.contains("[masked load]") && evidence.contains("RAM available"));
                 assert!(evidence.contains("CPU busy 50%"));
                 assert!(evidence.contains("Busiest CPU [masked] at 100%"));
+                assert!(evidence.contains("CPU some stalls 123.400 ms"));
+                assert!(evidence.contains("Memory full stalls 0.000 ms"));
+                assert!(!evidence.contains("total=") && !evidence.contains("252800"));
                 assert!(evidence.contains("Busy 40%") && evidence.contains("Write 10240 B/s"));
                 assert!(evidence.contains("RX 20 B/s") && evidence.contains("RX drops 1"));
                 assert!(!payload.contains("private-disk") && !payload.contains("private-link"));

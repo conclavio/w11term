@@ -44,6 +44,10 @@ impl PageState {
                 "Review pane update",
                 "What changed in this pane? Explain what the visible rows tell us and what might be missing.",
             ),
+            Attachment::Scrollback { .. } => (
+                "Review matching lines",
+                "How do these matching lines affect the diagnosis? Explain which details matter and where missing context limits the conclusion.",
+            ),
             Attachment::Selection { .. } => (
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
@@ -63,6 +67,10 @@ impl PageState {
             Attachment::CpuChange { .. } => (
                 "Compare CPU changes",
                 "How does this change relate to the earlier evidence? Compare self and inclusive shares where available, and avoid double counting overlapping samples.",
+            ),
+            Attachment::TimelineEvent { .. } => (
+                "Review timeline event",
+                "How does this event change the sequence of events and the likely explanations? Cite the relevant entries and note any gaps or uncertainty.",
             ),
             Attachment::LogChange { .. } => (
                 "Compare log changes",
@@ -685,6 +693,12 @@ mod tests {
                     selection: "untrusted".into(),
                 },
                 "Review selected text",
+            ),
+            (
+                Attachment::Scrollback {
+                    scrollback: "untrusted".into(),
+                },
+                "Review matching lines",
             ),
             (
                 Attachment::LogEntry {

@@ -2,13 +2,30 @@
 //! The capture worker and scratchpad both preserve the raw lines used here.
 use super::reviewed::ReviewedCheck;
 
+mod block;
+mod container;
 mod cpu;
 mod disk;
+mod inspected;
+mod interface;
 mod memory;
 mod network;
 mod pressure;
 pub mod process;
-pub use pressure::PressureSnapshot;
+mod service;
+pub use block::summarize_block_check;
+pub use container::summarize_container_check;
+pub use inspected::summarize_process_check;
+pub use interface::summarize_interface_check;
+pub use pressure::{PressureChecks, PressureSnapshot, summarize_pressure_interval};
+pub use service::summarize_service_check;
+
+/// The local label can name the inspected service, process, device or container.
+/// Summary-only attachments carry only the observation.
+pub struct HealthCheckSummary {
+    pub label: String,
+    pub summary: String,
+}
 
 /// Keep the local observation distinct from the measurement that can be
 /// attached to a follow-up without identifying the process or device.
@@ -64,6 +81,16 @@ fn counter(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
+fn centiseconds(value: &str) -> Option<u64> {
+    let (seconds, fraction) = value.split_once('.')?;
+    if fraction.len() != 2 {
+        return None;
+    }
+    counter(seconds)?
+        .checked_mul(100)?
+        .checked_add(counter(fraction)?)
+}
+
 fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {
     (check.exit_status == Some(0)
         && !check.partial
@@ -71,6 +98,44 @@ fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {
         && !check.stderr_truncated
         && check.stderr.is_empty())
     .then_some(check.stdout.as_str())
+}
+
+// The interface and disk scripts emit fixed-order, newline-terminated
+// key=value records. Both also use the kernel uptime for elapsed time.
+struct Fields<'a>(std::str::Split<'a, char>);
+
+impl<'a> Fields<'a> {
+    fn new(check: &'a ReviewedCheck) -> Option<Self> {
+        let stdout = clean_stdout(check)?.strip_suffix('\n')?;
+        (stdout.len() <= 1024 && stdout.is_ascii()).then(|| Self(stdout.split('\n')))
+    }
+
+    fn next(&mut self, key: &str) -> Option<&'a str> {
+        let (field, value) = self.0.next()?.split_once('=')?;
+        (field == key).then_some(value)
+    }
+
+    fn sample<const N: usize>(
+        &mut self,
+        fields: [&str; N],
+    ) -> Option<(std::time::Duration, [u64; N])> {
+        let uptime = centiseconds(self.next("uptime")?)?;
+        let mut values = [0; N];
+        for (value, key) in values.iter_mut().zip(fields) {
+            *value = counter(self.next(key)?)?;
+        }
+        Some((
+            std::time::Duration::from_millis(uptime.checked_mul(10)?),
+            values,
+        ))
+    }
+
+    fn finish(mut self, name: &str, title: &str, summary: String) -> Option<HealthCheckSummary> {
+        self.0.next().is_none().then(|| HealthCheckSummary {
+            label: format!("{name} · {title}"),
+            summary,
+        })
+    }
 }
 
 /// A command block can contain several distinct pressure files. Only
@@ -127,7 +192,7 @@ pub(super) fn observation(source: &str, stdout: &str) -> Option<Observation> {
 mod tests {
     use super::*;
 
-    fn complete(stdout: &str) -> ReviewedCheck {
+    pub(super) fn complete(stdout: &str) -> ReviewedCheck {
         ReviewedCheck {
             collected_unix_ms: 0,
             elapsed_ms: 2000,
