@@ -4577,12 +4577,27 @@ async fn native_window_placement_can_stay_fixed_across_profile_switches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses mixed split panes in a background tab and preserves zoom and the original shells"]
 async fn native_tab_sidebar_selects_zoomed_background_split_panes() {
-    check_mixed_tab_layout(
-        "tab-sidebar-panes-ui.ps1",
-        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/",
-        1,
-    )
-    .await;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let folder = remote.path().join("srv/Build Logs");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("folder-witness.txt"), b"ready").unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(state.path().join("data")).unwrap();
+    drive_mixed_gui("tab-sidebar-panes-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "SSH logins");
+    assert_eq!(channels.load(Ordering::Relaxed), 2, "shell and SFTP");
+    assert_eq!(
+        fs::read(trace).unwrap(),
+        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/"
+    );
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

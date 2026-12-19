@@ -1492,7 +1492,7 @@ fn tab_menu_message(label: String) -> Message {
         "Workspace startup…" => {
             Message::Workspace(workspace_view::WorkspaceAction::ConfigureStartup)
         }
-        "Open files here" => Message::Files(FileAction::OpenHere),
+        directory_split::OPEN_FILES_HERE => Message::Files(FileAction::OpenHere),
         "Copy last command output" => Message::CopyLastCommand,
         command if let Some(setup) = shell_setup::Setup::from_label(command) => {
             Message::CopyShellSetup(setup)
@@ -6415,7 +6415,10 @@ impl TerminalApp {
         ];
         if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Ssh(_)))
         {
-            items.push(MenuItem::item("files-here", "Open files here"));
+            items.push(MenuItem::item(
+                "files-here",
+                directory_split::OPEN_FILES_HERE,
+            ));
         } else if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Local(_)))
         {
             items.push(command_menu_item(
