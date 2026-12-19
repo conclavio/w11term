@@ -59,11 +59,77 @@ fn preselection_cannot_duplicate_an_import_or_select_missing_output() {
         .entries
         .push(results::Entry::capture(&history[0], false, 4096).unwrap());
     let mut picker = Picker::new(origin(), &pad, &history);
-    for row in &history {
-        assert!(!picker.preselect(&pad.results, &Arc::downgrade(row)));
-    }
+    assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[0])));
+    assert!(!picker.preselect(&pad.results, &Arc::downgrade(&history[1])));
     assert!(picker.selected.is_empty());
-    assert!(picker.pinned.is_none());
+    assert_eq!(picker.pinned, [1]);
+}
+
+#[test]
+fn pinned_pair_compares_only_exact_edits_in_reference_order() {
+    let history = Captures::from([
+        command(1, "first command"),
+        command(2, "unrelated"),
+        command(3, "sensitive reading"),
+    ]);
+    let mut pad = State::default();
+    for i in [1, 2] {
+        pad.results
+            .entries
+            .push(results::Entry::capture(&history[i], false, 4096).unwrap());
+    }
+    let ticket = pad.results.capture_ticket(3).unwrap().clone();
+    pad.results.edit(&ticket, "reviewed baseline".into());
+    pad.results.entries[1].included = false;
+
+    // The newer command is the reference. Reuse its local copy and import
+    // just the other side, even though all command lines are identical.
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for i in [2, 0] {
+        assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[i])));
+    }
+    assert_eq!(picker.display_rows(), [0, 2, 1]);
+    assert_eq!(picker.selected, [2]);
+    let ids = picker.comparison_ids(&pad.results).unwrap();
+    assert_eq!(ids, [3, 1]);
+    assert!(pad.results.capture_pair(ids).is_none());
+    let new = picker.collect(&pad, origin(), &history, 4096).unwrap();
+    assert_eq!(new.len(), 1);
+    pad.results.entries.extend(new);
+    pad.compare_shell_pair(ids);
+    let (diff, _) = pad.comparison.take().unwrap().into_attachment();
+    assert!(diff.contains("- result 2 · + result 3"));
+    assert!(diff.contains("reviewed baseline") && diff.contains("first command"));
+    for unwanted in ["sensitive", "private", "unrelated"] {
+        assert!(!diff.contains(unwanted));
+    }
+    assert!(pad.results.entries[0].included);
+    assert!(!pad.results.entries[1].included);
+    assert!(pad.results.capture_pair([3, 3]).is_none());
+}
+
+#[test]
+fn only_the_requested_pair_enters_comparison_even_across_filters() {
+    let pad = State::default();
+    let history = Captures::from([command(1, "old"), command(2, "new"), command(3, "other")]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for row in history.iter().take(2) {
+        assert!(picker.preselect(&pad.results, &Arc::downgrade(row)));
+    }
+    assert_eq!(picker.display_rows(), [2, 1, 0]);
+    picker.filter("absent".into(), false);
+    assert!(picker.display_rows().is_empty());
+    assert_eq!(picker.comparison_ids(&pad.results), Some([1, 2]));
+    picker.filter(String::new(), false);
+    picker.select(&pad.results, 0, true);
+    assert!(picker.comparison_ids(&pad.results).is_none());
+    picker.select(&pad.results, 0, false);
+    picker.select(&pad.results, 2, false);
+    assert!(picker.comparison_ids(&pad.results).is_none());
+    picker.select(&pad.results, 2, true);
+    assert_eq!(picker.comparison_ids(&pad.results), Some([1, 2]));
+    let shrunk = Captures::from([history[1].clone(), history[2].clone()]);
+    assert!(picker.collect(&pad, origin(), &shrunk, 4096).is_err());
 }
 
 #[test]

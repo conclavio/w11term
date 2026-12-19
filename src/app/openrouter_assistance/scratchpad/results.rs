@@ -422,6 +422,19 @@ impl Results {
         self.capture_ticket(id).is_some()
     }
 
+    pub(super) fn capture_pair(&self, [before, after]: [u64; 2]) -> Option<[(usize, &Entry); 2]> {
+        if before == after {
+            return None;
+        }
+        let lookup = |id| {
+            self.entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.source == Origin::Shell(id))
+        };
+        Some([lookup(before)?, lookup(after)?])
+    }
+
     pub(super) fn capture_ticket(&self, id: u64) -> Option<&Arc<()>> {
         self.entries
             .iter()

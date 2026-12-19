@@ -24,6 +24,7 @@ pub enum Request {
     },
     Back(Arc<()>),
     Review(Arc<()>),
+    Collect(Arc<()>, clipboard_paste::Origin, [ScratchpadCapture; 2]),
     Save(Arc<()>),
     SaveArchive(Arc<()>),
 }
@@ -100,6 +101,7 @@ pub(super) struct Panel {
     selected: OutputCapture,
     before: String,
     after: String,
+    problem: Option<&'static str>,
     result: Option<Result<text_diff::Difference, &'static str>>,
 }
 
@@ -248,6 +250,32 @@ impl TerminalApp {
             Request::Review(request) => {
                 self.review_command_comparison(page, request, ctx);
             }
+            Request::Collect(request, origin, captures) => {
+                let Some((_, pair)) = self.history_difference(page, &request) else {
+                    return;
+                };
+                if origin.pane != pane
+                    || self.history_scratchpad_origin(pane, origin.connection) != Some(origin)
+                    || !pair.iter().zip(&captures).all(|(link, capture)| {
+                        link.pane == pane
+                            && link.link.generation == origin.connection
+                            && capture
+                                .entry
+                                .upgrade()
+                                .is_some_and(|entry| entry.id == link.link.id)
+                    })
+                {
+                    return;
+                }
+                let problem = self
+                    .collect_from_command_history(page, origin, &captures, ctx)
+                    .err();
+                if let Some(history) = self.current_history_comparison(page, &request)
+                    && let Some(panel) = &mut history.comparison
+                {
+                    panel.problem = problem;
+                }
+            }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {
                 self.save_history_comparison(page, &request, true, ctx)
@@ -278,6 +306,7 @@ impl TerminalApp {
             selected: capture,
             before: self.capture_heading(reference, &before),
             after: self.capture_heading(capture, &after),
+            problem: None,
             result: None,
         };
         let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
@@ -499,6 +528,32 @@ impl TerminalApp {
         let pair = self
             .capture_output(panel.reference)
             .zip(self.capture_output(panel.selected));
+        let collect = if let Some((before, after)) = &pair
+            && panel.reference.pane == pane
+            && panel.selected.pane == pane
+            && panel.reference.link.generation == panel.selected.link.generation
+            && before.id != after.id
+            && can_analyze(before)
+            && can_analyze(after)
+            && let Some(origin) =
+                self.history_scratchpad_origin(pane, panel.selected.link.generation)
+        {
+            let captures = [before, after].map(|entry| self.scratchpad_capture(origin, entry));
+            let token = panel.request.clone();
+            title_tools::button("Compare in SSH scratchpad")
+                .is_enabled(matches!(panel.result, Some(Ok(_))))
+                .on_click(ctx.callback(move |_| {
+                    Message::History(Action::InPane(pane, HistoryAction::Compare(
+                        Request::Collect(token.clone(), origin, captures.clone()),
+                    )))
+                }))
+                .content(FontIcon::new().glyph("\u{e896}"))
+                .tooltip_with(title_tools::below(
+                    "Compare both outputs in the SSH scratchpad. Reuse local edits without running either command."
+                ))
+        } else {
+            View::empty()
+        };
         let retained = pair.is_some();
         let fits = pair.is_some_and(|(before, after)| {
             [before, after].iter().all(|capture| {
@@ -591,6 +646,7 @@ impl TerminalApp {
                                 } else {
                                     "Save both complete outputs to reopen later (.w11diff)"
                                 })),
+                            collect,
                             title_tools::button(review_label)
                                 .is_enabled(can_review)
                                 .on_click(ctx.callback(move |_| {
@@ -604,6 +660,14 @@ impl TerminalApp {
                                 .content(FontIcon::new().glyph("\u{e897}"))
                                 .tooltip_with(title_tools::below(review_label)),
                         )),
+                    if let Some(reason) = panel.problem {
+                        TextBlock::new()
+                            .text(reason)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    } else {
+                        View::empty()
+                    },
                 )),
                 ScrollViewer::new()
                     .grid_row(1)

@@ -21,6 +21,15 @@ function Click([string]$Name) {
     })
 }
 
+function Read-HistoryComparison {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'scratchpad-differences')
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($item) { return $item.Current.Name }
+    return ''
+}
+
 function Search-Control {
     Wait-Until 'command history search field' { Find-Element 'Search command history' $edit }
 }
@@ -90,6 +99,43 @@ try {
             (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior") -and
                 (Find-Element "Added line 2${dot}new result") -and !(Find-Element "Removed line 1${dot}unrelated")
         }
+        $collectPair = 'Compare in SSH scratchpad'
+        Click $collectPair
+        $baseline = if ($prior -eq 'flaky') { 3 } else { 4 }
+        $null = Wait-CheckBox "Collect shell command $baseline" On
+        $null = Wait-CheckBox 'Collect shell command 2' Off
+        $null = Wait-CheckBox 'Include command lines' Off
+        if ($prior -eq 'flaky') {
+            $null = Wait-CheckBox 'Collect shell command 1' On
+        } else {
+            Wait-ForHistoryText 'the already collected retry stays local' {
+                $retry = Find-Element 'Collect shell command 1' ([System.Windows.Automation.ControlType]::CheckBox)
+                $retry -and !$retry.Current.IsEnabled
+            }
+        }
+        Click 'Add and compare'
+        $expectedSide = if ($prior -eq 'flaky') { 1 } else { 3 }
+        Wait-ForHistoryText 'only the chosen history pair appears in reference order' {
+            $diff = Read-HistoryComparison
+            $diff.Contains("- result $expectedSide$dot+ result 2") -and $diff.Contains($prior) -and
+                $diff.Contains('new result') -and $diff -notmatch 'unrelated|check result' -and
+                !($prior -eq 'healthy' -and $diff.Contains('flaky')) -and
+                !(Find-Element 'Edit scratchpad result 4' $button)
+        }
+        Click 'Close scratchpad comparison'
+        Click 'Go back in active view'
+        Wait-ForHistoryText 'the original comparison is still open' {
+            (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior")
+        }
+        if ($prior -eq 'healthy') {
+            Click $collectPair
+            Wait-ForHistoryText 'both local copies reopen directly' {
+                (Read-HistoryComparison).Contains("- result 3$dot+ result 2") -and
+                    !(Find-Element 'Add and compare' $button) -and !(Find-Element 'Edit scratchpad result 4' $button)
+            }
+            Click 'Close scratchpad comparison'
+            Click 'Go back in active view'
+        }
         Click 'Return to pane'
         Wait-Focus $after
     }
@@ -98,6 +144,7 @@ try {
         (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
             (Find-Element "Removed line 2${dot}old result") -and (Find-Element "Added line 2${dot}new result")
     }
+    if (Find-Element $collectPair $button) { throw "Cross-host comparison offered an SSH scratchpad import" }
     Click 'Return to pane'
     Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)

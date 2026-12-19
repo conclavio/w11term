@@ -33,7 +33,7 @@ pub(super) struct Picker {
     failed_only: bool,
     visible_ticket: Arc<()>,
     selected: Vec<usize>,
-    pinned: Option<usize>,
+    pinned: Vec<usize>,
     include_lines: bool,
 }
 
@@ -53,7 +53,7 @@ impl Picker {
             failed_only: false,
             visible_ticket: Arc::new(()),
             selected: Vec::new(),
-            pinned: None,
+            pinned: Vec::new(),
             include_lines: false,
         }
     }
@@ -62,22 +62,46 @@ impl Picker {
         let Some(index) = self.rows.iter().position(|row| row.ptr_eq(capture)) else {
             return false;
         };
-        self.select(results, index, true);
-        if self.selected.contains(&index) {
-            self.pinned = Some(index);
-            return true;
+        if self.pinned.contains(&index) || self.pinned.len() == 2 {
+            return false;
         }
-        false
+        self.select(results, index, true);
+        if !self.selected.contains(&index)
+            && !capture
+                .upgrade()
+                .is_some_and(|entry| results.contains_capture(entry.id))
+        {
+            return false;
+        }
+        self.pinned.push(index);
+        true
+    }
+
+    // Changing the selection turns this back into a normal import. A result
+    // already in the pad stays disabled and contributes only its edited text.
+    fn comparison_ids(&self, results: &results::Results) -> Option<[u64; 2]> {
+        let &[before, after] = self.pinned.as_slice() else {
+            return None;
+        };
+        if self.selected.iter().any(|i| !self.pinned.contains(i)) {
+            return None;
+        }
+        let id = |index: usize| {
+            let entry = self.rows[index].upgrade()?;
+            (self.selected.contains(&index) || results.contains_capture(entry.id))
+                .then_some(entry.id)
+        };
+        Some([id(before)?, id(after)?])
     }
 
     fn display_rows(&self) -> Vec<usize> {
         let mut rows = self.matches();
         // Move only the visual row. Keep selection and collection in the
         // original index space, even for identically named commands.
-        if let Some(index) = self.pinned
-            && let Some(i) = rows.iter().position(|&row| row == index)
-        {
-            rows[..=i].rotate_right(1);
+        for index in self.pinned.iter().rev() {
+            if let Some(i) = rows.iter().position(|row| row == index) {
+                rows[..=i].rotate_right(1);
+            }
         }
         rows
     }
@@ -230,6 +254,11 @@ impl Picker {
             } else {
                 "No longer in history".to_owned()
             };
+            let label = match self.pinned.as_slice() {
+                [before, _] if *before == index => format!("Reference · {label}"),
+                [_, after] if *after == index => format!("Selected · {label}"),
+                _ => label,
+            };
             KeyedView::new(
                 index,
                 CheckBox::new()
@@ -263,10 +292,10 @@ impl Picker {
         StackPanel::new().spacing(5.0).children((
             TextBlock::new().font_weight(FontWeight::SEMI_BOLD).text(title),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
-                .text(if self.pinned.is_some() {
-                    "Selected history entry first. Review output and exit status. Nothing runs or sends."
-                } else {
-                    "Newest first. Copies output and exit status into editable local results. Nothing runs or sends."
+                .text(match self.pinned.len() {
+                    2 => "Keep the pair to compare local edits, or change the selection to collect other results. Nothing runs or sends.",
+                    1 => "Selected history entry first. Review output and exit status. Nothing runs or sends.",
+                    _ => "Newest first. Copies output and exit status into editable local results. Nothing runs or sends."
                 }),
             Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
                 TextBox::new().automation_name("Search shell commands")
@@ -290,7 +319,7 @@ impl Picker {
                 Button::new().on_click(ctx.callback(move |_| event(id, Edit::History(Action::Cancel(cancel.clone()))))).content("Cancel"),
                 Button::new().is_enabled(count > 0)
                     .on_click(ctx.callback(move |_| event(id, Edit::History(Action::Add(add.clone(), selected.clone(), lines)))))
-                    .content("Add to scratchpad"),
+                    .content(if self.comparison_ids(results).is_some() { "Add and compare" } else { "Add to scratchpad" }),
             )),
         ))
     }
@@ -301,6 +330,18 @@ fn same_result(expected: Option<&Arc<()>>, actual: Option<&Arc<()>>) -> bool {
         (Some(before), Some(now)) => Arc::ptr_eq(before, now),
         (None, None) => true,
         _ => false,
+    }
+}
+
+impl State {
+    fn compare_shell_pair(&mut self, ids: [u64; 2]) {
+        // Use the explicit reference order even if the baseline ran later.
+        // Reading the edits directly leaves all inclusion checkboxes intact.
+        if let Some(pair) = self.results.capture_pair(ids) {
+            self.comparison = Some(comparison::Preview::build(vec![pair]));
+        } else {
+            self.fail(STALE.into());
+        }
     }
 }
 
@@ -324,8 +365,7 @@ impl TerminalApp {
         &mut self,
         history: TabId,
         origin: clipboard_paste::Origin,
-        capture: &Weak<CompletedCommand>,
-        expected: Option<&Arc<()>>,
+        captures: &[command_history::ScratchpadCapture],
         ctx: &ComponentContext<Self>,
     ) -> Result<(), &'static str> {
         let source = (origin.pane, origin.connection);
@@ -342,10 +382,27 @@ impl TerminalApp {
         }
         // A queued View cannot import a fresh copy after removal, and a
         // queued Collect cannot open an entry the user hasn't seen.
-        let command = capture.upgrade().ok_or(STALE)?.id;
-        let actual = self.collected_shell_result(source, command);
-        if !same_result(expected, actual.as_ref()) {
-            return Err("The scratchpad changed. Choose the command again.");
+        let mut missing = 0;
+        let mut ids = Vec::with_capacity(captures.len());
+        for capture in captures {
+            let entry = capture.entry.upgrade().ok_or(STALE)?;
+            if ids.contains(&entry.id)
+                || !command_history::can_analyze(&entry)
+                || !frame
+                    .command_history
+                    .iter()
+                    .rev()
+                    .take(MAX_ROWS)
+                    .any(|row| Arc::ptr_eq(row, &entry))
+            {
+                return Err(STALE);
+            }
+            ids.push(entry.id);
+            let actual = self.collected_shell_result(source, entry.id);
+            if !same_result(capture.existing.as_ref(), actual.as_ref()) {
+                return Err("The scratchpad changed. Choose the command again.");
+            }
+            missing += usize::from(actual.is_none());
         }
         let current = self.scratchpad_tab(source);
         if let Some(id) = current {
@@ -353,27 +410,24 @@ impl TerminalApp {
             if let Some(problem) = page.scratchpad_review_problem(source) {
                 return Err(problem);
             }
-            if actual.is_none() && page.scratchpad.results.is_full() {
-                return Err("Make room for a result in the SSH scratchpad.");
+            if page.scratchpad.results.entries.len() + missing > results::MAX_CHECKS {
+                return Err("Make room for the selected output in the SSH scratchpad.");
             }
-        }
-        if !frame
-            .command_history
-            .iter()
-            .rev()
-            .take(MAX_ROWS)
-            .any(|entry| {
-                capture.ptr_eq(&Arc::downgrade(entry)) && command_history::can_analyze(entry)
-            })
-        {
-            return Err(STALE);
         }
         let id = self.focus_scratchpad(source, current, ctx).ok_or(STALE)?;
         let page = self.openrouter_page(id).ok_or(STALE)?;
         page.source_tab = Some(history);
         let pad = &mut page.scratchpad;
         pad.dismiss();
-        if let Some(ticket) = actual {
+        if missing == 0
+            && let [before, after] = ids.as_slice()
+        {
+            pad.compare_shell_pair([*before, *after]);
+            return Ok(());
+        }
+        if let [single] = captures
+            && let Some(ticket) = single.existing.clone()
+        {
             pad.notice = Some(Notice {
                 message: "Showing the existing local result. Your edits are preserved.".into(),
                 ticket: ticket.clone(),
@@ -385,7 +439,10 @@ impl TerminalApp {
             return Ok(());
         }
         let mut picker = Picker::new(origin, pad, &frame.command_history);
-        if picker.preselect(&pad.results, capture) {
+        if captures
+            .iter()
+            .all(|capture| picker.preselect(&pad.results, &capture.entry))
+        {
             pad.history = Some(picker);
         } else {
             pad.fail(STALE.into());
@@ -476,11 +533,16 @@ impl TerminalApp {
                     Ok(prepared) => prepared,
                     Err(message) => return pad.fail(message.into()),
                 };
+                let comparison = picker.comparison_ids(&pad.results);
                 let ticket = prepared[0].ticket.clone();
                 let count = prepared.len();
                 pad.results.entries.extend(prepared);
                 pad.origin = source;
                 pad.invalidate_results();
+                if let Some(ids) = comparison {
+                    pad.compare_shell_pair(ids);
+                    return;
+                }
                 pad.notice = Some(Notice {
                     message: format!(
                         "Added {count} {} from shell history. Check for sensitive text before including.",
