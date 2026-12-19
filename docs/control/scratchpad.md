@@ -43,6 +43,16 @@ Choose **View and edit** to give a reading a local name such as **Before restart
 
 ## Collect overlapping samples
 
+### Reuse a set of checks
+
+Open **New SSH scratchpad check** or start a review from a suggestion. Add up to three distinct commands in the order you want to see them. Choose **Check sets… → Save current checks…**, review the commands and give the set a name. Remove secrets first. The local file `saved-check-sets.json` stores up to 64 named sets in plain text. It contains the name and commands only. Save templates before filling them to reuse their placeholders later.
+
+On any SSH review, open **Check sets…** and search by name or command. Select a set to preview every check. **Load for review** replaces your unsent checks with that set, keeping the current SSH destination. To undo a load before editing the checks, choose **Check sets… → Restore previous checks**. If the set changed in another window, review its latest version before loading. A set needs enough free scratchpad slots for every result.
+
+**Remove set…** asks for confirmation and leaves the open review intact. Saving, loading and removing sets never starts a check or sends anything to a model.
+
+### Fill and review checks
+
 Use **Fill…** to set a common value across one to three single-line checks. For example, load `systemctl status {{unit}}` and `journalctl -u {{unit}}` and enter the service name once. Each line must fit within 4,096 UTF-8 bytes. Values go in verbatim, so check shell quoting in the preview. **Apply to checks** returns to the editable drafts. Use **Undo replacement** on a changed line to recover its template. Only the separate Run button starts collection.
 
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.

@@ -23,6 +23,7 @@ mod reading;
 mod results;
 mod review;
 mod saved;
+mod sets;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -81,6 +82,7 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     saved: Option<saved::Picker>,
+    sets: sets::State,
     values: Option<values::Values>,
     choices: Option<choices::Offers>,
     commands: Vec<Arc<str>>,
@@ -130,6 +132,7 @@ pub enum Edit {
     },
     Command(Arc<()>, usize, String),
     Saved(Arc<()>, saved::Action),
+    CheckSets(Arc<()>, sets::Action),
     FillChecks(Arc<()>, Vec<Arc<str>>),
     CheckValue(Arc<()>, command_template::Action),
     SaveCommand(Arc<()>, Arc<()>),
@@ -560,6 +563,7 @@ impl TerminalApp {
                     let mut draft = Draft {
                         target,
                         saved: None,
+                        sets: Default::default(),
                         values: None,
                         choices,
                         ticket: Arc::new(()),

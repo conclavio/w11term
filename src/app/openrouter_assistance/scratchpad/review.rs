@@ -3,7 +3,7 @@
 use super::*;
 
 impl Draft {
-    fn problem(&self) -> Option<String> {
+    pub(super) fn problem(&self) -> Option<String> {
         for (i, command) in self.commands.iter().enumerate() {
             if command.trim().is_empty() {
                 return Some(format!(
@@ -45,6 +45,9 @@ impl Draft {
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
         if let Some(choices) = &self.choices {
             return self.choices_view(id, ctx, choices, &page.scratchpad);
+        }
+        if let Some(picker) = &self.sets.picker {
+            return picker.view(id, self, ctx, page.scratchpad.capacity());
         }
         if let Some(picker) = &self.saved {
             return picker.view(id, self, ctx, page.scratchpad.capacity());
@@ -141,10 +144,14 @@ impl Draft {
             "Use Run in scratchpad on another shell block to add it here."
         };
         StackPanel::new().spacing(6.0).children((
-            TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
-                .text(format!("Run on {} · {}", self.target.label, if group { "Parallel SSH channels" } else { "Separate SSH channel" }))
-                .text_wrapping(TextWrapping::Wrap)
-                .tooltip_with(title_tools::below(self.target.fingerprint.clone())),
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+                TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
+                    .text(format!("Run on {} · {}", self.target.label, if group { "Parallel SSH channels" } else { "Separate SSH channel" }))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tooltip_with(title_tools::below(self.target.fingerprint.clone())),
+                self.check_sets_button(id, ctx),
+            )),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
                 .text(format!("Review every command. Fresh shell, no input, up to 180 seconds. Oversized streams keep the start and latest 2 KiB within the limit. {hint}")),
             page.input_limit_control(id, ctx, true),
@@ -177,6 +184,7 @@ impl State {
         let draft = self.draft.as_ref()?;
         (Arc::ptr_eq(ticket, &draft.ticket)
             && draft.saved.is_none()
+            && draft.sets.picker.is_none()
             && draft.choices.is_none()
             && draft.values.is_none()
             && (1..=self.capacity()).contains(&commands.len())
@@ -233,6 +241,19 @@ impl PageState {
         if let Some(draft) = self.scratchpad.draft.as_mut() {
             if draft.values.is_some() {
                 return draft.edit_values(edit);
+            }
+            if draft.saved.is_none()
+                && let Edit::CheckSets(owner, action) = edit
+            {
+                return draft.edit_sets(
+                    owner,
+                    action,
+                    capacity,
+                    w11term::saved_check_sets::Library::path,
+                );
+            }
+            if draft.sets.picker.is_some() {
+                return;
             }
             if let Edit::Saved(owner, action) = edit {
                 return draft.saved_action(owner, action, capacity);

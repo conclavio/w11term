@@ -52,6 +52,67 @@ function Wait-ParallelReview([string[]]$Commands, [bool]$Enabled) {
     }
 }
 
+function Test-CheckSets([string[]]$Templates) {
+    $sets = 'Check sets' + [char]0x2026
+    $file = Join-Path $env:W11TERM_DATA_DIR 'saved-check-sets.json'
+    $preview = 'Preview check set Service pair'
+    Click $sets
+    Click ('Save current checks' + [char]0x2026)
+    $null = Wait-Until 'saving shows both checks without Run' {
+        (Find-Element $Templates[0]) -and (Find-Element $Templates[1]) -and !(Find-Element 'Run 2 together' $button)
+    }
+    Set-Field 'Check set name' 'Service pair'
+    Click 'Save set'
+    $null = Wait-Until 'saved set is listed' { Find-Element $preview $button }
+    $saved = [IO.File]::ReadAllText($file)
+    $entry = (ConvertFrom-Json -InputObject $saved)[0]
+    if ($entry.name -cne 'Service pair' -or ($entry.commands -join '|') -cne ($Templates -join '|') -or
+        ($entry.PSObject.Properties.Name -join ',') -cne 'name,commands') { throw 'Unexpected check set data' }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    Set-Field 'Scratchpad command' 'first unsent draft'
+    Set-Field 'Scratchpad command 2' 'second unsent draft'
+    $draft = @('first unsent draft', 'second unsent draft')
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Set-Field 'Search check sets' 'missing-witness'
+    $null = Wait-Until 'set search reports no matches' { Find-Element 'No matching check sets.' }
+    Set-Field 'Search check sets' 'srvcpair journalctl'
+    Click $preview
+    $null = Wait-Until 'the selected set is previewed before loading' {
+        (Find-Element $Templates[1]) -and (Find-Element 'Load for review' $button) -and !(Find-Element 'Run 2 together' $button)
+    }
+    [IO.File]::WriteAllText($file, $saved.Replace('systemctl status', 'systemctl show'))
+    Click 'Load for review'
+    $null = Wait-Until 'stale set requires a fresh preview' {
+        Find-Element 'That check set changed. Review the current version before loading.'
+    }
+    [IO.File]::WriteAllText($file, $saved)
+    Click 'Back to check review'
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Click $preview
+    Click 'Load for review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click 'Restore previous checks'
+    Wait-ParallelReview $draft $true
+    Click $sets
+    Click $preview
+    Click 'Load for review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click $preview
+    Click ('Remove set' + [char]0x2026)
+    $null = Wait-Until 'removal needs confirmation' { Find-Element 'Confirm removal' $button }
+    if ([IO.File]::ReadAllText($file) -cne $saved) { throw 'Removed a set before approval' }
+    Click 'Confirm removal'
+    $null = Wait-Until 'the set is gone' { Find-Element 'Check set removed.' }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    if ([IO.File]::ReadAllText($trace)) { throw 'Browsing saved sets submitted a check' }
+}
+
 function Test-SavedScratchpadCommand {
     if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'data')) { throw 'Expected isolated saved commands' }
     $library = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
@@ -135,6 +196,7 @@ function Test-SavedScratchpadCommand {
     Set-Field 'Scratchpad command' $templates[0]
     Set-Field 'Scratchpad command 2' $templates[1]
     Wait-ParallelReview $templates $true
+    Test-CheckSets $templates
     Click 'Fill check placeholders'
     Set-Field 'Value for unit' 'worker'
     $null = Wait-Until 'one value updates both lines and Run stays hidden' {

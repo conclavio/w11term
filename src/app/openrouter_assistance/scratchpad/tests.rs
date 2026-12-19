@@ -1246,6 +1246,7 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
     let mut state = State {
         draft: Some(Draft {
             saved: None,
+            sets: Default::default(),
             values: None,
             choices: None,
             ticket: ticket.clone(),
@@ -1301,6 +1302,7 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
     let first = Arc::<str>::from("vmstat 1 3");
     page.scratchpad.draft = Some(Draft {
         saved: None,
+        sets: Default::default(),
         values: None,
         choices: None,
         ticket: start.clone(),
@@ -1934,6 +1936,7 @@ fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
         },
         ticket: ticket.clone(),
         saved: None,
+        sets: Default::default(),
         values: None,
         choices: Some(offered),
         commands: Vec::new(),
@@ -2021,6 +2024,7 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
         ticket: ticket.clone(),
         choices: Some(offered),
         saved: None,
+        sets: Default::default(),
         values: None,
         commands: Vec::new(),
         previous: Default::default(),
@@ -2071,6 +2075,7 @@ fn shared_check_values_require_a_new_review_and_preserve_undo_for_each_line() {
     let before = Arc::new(());
     page.scratchpad.draft = Some(Draft {
         saved: None,
+        sets: Default::default(),
         values: None,
         choices: None,
         ticket: before.clone(),

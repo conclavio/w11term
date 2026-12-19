@@ -29,6 +29,7 @@ pub mod profiles;
 pub mod prompts;
 pub mod quick_connect_history;
 pub mod recorder;
+pub mod saved_check_sets;
 pub mod saved_commands;
 pub mod saved_output_rules;
 pub mod saved_reference_pages;
