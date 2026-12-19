@@ -38,6 +38,7 @@ try {
     }
     $jump = 'Go to timeline time reference'
     $measure = 'Measure from this timeline event'
+    $pair = 'Review timeline pair with OpenRouter' + [char]0x2026
     $clear = 'Clear timeline time reference'
     Click $measure
     $null = Wait-Until 'elapsed time around the second event across both sources' {
@@ -84,6 +85,9 @@ try {
     }
     Click 'Inspect timeline entry 13'
     $attach = 'Attach timeline event 13'
+    $null = Wait-Until 'a hidden reference cannot be included in a pair' {
+        (Find-Element $attach $button) -and !(Find-Element $pair $button)
+    }
     Click $attach
     $extra = Wait-Until 'only the new event with the original clock and draft question' {
         $text = Read-AnalysisField $preview
@@ -155,6 +159,36 @@ try {
         (Find-Element 'Inspect timeline entry 13' $button) -and !(Find-Element 'Inspect timeline entry 2' $button) -and
             !(Find-Element $jump $button) -and !(Find-Element '+11 s') -and
             (Read-AnalysisField 'Filter timeline entries') -ceq 'outside-page'
+    }
+    Click 'Inspect timeline entry 13'
+    Click $measure
+    $null = Wait-Until 'the later event is the new time reference' { Find-Element '0 s' }
+    Set-Field 'Filter timeline entries' ''
+    Click 'Inspect timeline entry 2'
+    Click $pair
+    $two = Wait-Until 'the reference and selected event use the later event as zero' {
+        $text = Read-AnalysisField $preview
+        if ($text.Contains('[event:13] Source 1') -and $text.Contains('[event:2] Source 2') -and
+            $text.Contains('-11000 ms') -and $text.Contains('private-value')) { $text }
+    }
+    if ($two.Contains('private-host') -or $two.Contains('before-delay') -or $two.Contains('sample') -or
+        $two.IndexOf('[event:13]') -gt $two.IndexOf('[event:2]') -or (Find-Element 'Send reviewed request' $button)) {
+        throw 'The pair includes extra material, lost reference order or skipped approval'
+    }
+    if (Find-Element 'OpenRouter model ID' $edit) { Set-Field 'OpenRouter model ID' 'fixture/model' }
+    Set-Field $preview ($two.Replace('private-value', '[redacted]').Replace('outside-page', 'later-reviewed'))
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the pair requires separate approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-pair'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only the two approved endpoints are linked' {
+        Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect timeline event 13'
+    $null = Wait-Until 'the pair citation goes back to the original reference' {
+        $local = Find-Element 'Timeline source context' -Visible
+        $local -and (Read-NativeDocumentText $local).Contains('outside-page') -and !(Find-Element $measure $button)
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

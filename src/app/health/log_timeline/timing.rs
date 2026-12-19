@@ -75,11 +75,10 @@ impl Reference {
         entry_instant(hit).map_or_else(|| "—".into(), |t| log_elapsed(t - self.at))
     }
 
-    fn can_jump(&self, browser: &Browser) -> bool {
+    pub(super) fn index(&self, browser: &Browser) -> Option<usize> {
         // A search can reload a different batch. Never retarget by row index alone.
-        browser
-            .position(&Arc::downgrade(&browser.report), self.number)
-            .is_some_and(|(_, index)| Self::from_entry(&browser.report, index) == Some(*self))
+        let (_, index) = browser.position(&Arc::downgrade(&browser.report), self.number)?;
+        (Self::from_entry(&browser.report, index) == Some(*self)).then_some(index)
     }
 
     fn selector(self, browser: &Browser, ctx: &ViewContext<TerminalApp>) -> View {
@@ -110,7 +109,7 @@ impl Reference {
     }
 
     pub(super) fn controls(self, browser: &Browser, ctx: &ViewContext<TerminalApp>) -> View {
-        let jump = self.can_jump(browser);
+        let jump = self.index(browser).is_some();
         let hint = if jump {
             "Show the reference event"
         } else {
@@ -225,7 +224,8 @@ impl Browser {
             Change::Clear => self.reference = None,
             Change::Go => {
                 let reference = self.reference?;
-                return reference.can_jump(self).then_some(reference.number);
+                reference.index(self)?;
+                return Some(reference.number);
             }
             _ => {}
         }
@@ -328,6 +328,40 @@ mod tests {
         b.filter.advance(&b.report);
         assert_eq!(b.filter.matches().unwrap(), [0]);
         assert_eq!(b.filter.export_selection(&b.report).unwrap().0, "early");
+    }
+
+    #[test]
+    fn pair_draft_keeps_reference_order_and_rejects_stale_or_hidden_events() {
+        let mut b = timeline();
+        assert!(b.review_pair().is_none());
+        b.apply_timing(action(&b, Change::Measure(1)));
+        assert!(b.review_pair().is_none());
+        b.selected = Some(2);
+        assert!(b.review_pair().is_none());
+        b.selected = Some(0);
+        let pair = b.review_pair().unwrap();
+        let text = pair.draft(&b).unwrap();
+        assert_eq!(
+            text.lines()
+                .filter(|s| s.starts_with("[event:"))
+                .collect::<Vec<_>>(),
+            [
+                "[event:102] Source 2 · Line 5 · +0 ms | later",
+                "[event:101] Source 1 · Line 3 · -625 ms · selected | early",
+            ]
+        );
+        assert!(!text.contains("unknown") && !text.contains("2026-"));
+        b.apply_timing(action(&b, Change::Clear));
+        assert!(pair.draft(&b).is_none());
+        b.selected = Some(1);
+        b.apply_timing(action(&b, Change::Measure(1)));
+        b.selected = Some(0);
+        b.filter.set_query("early".into());
+        let scan = b.filter.advance(&b.report).1.unwrap();
+        assert!(pair.draft(&b).is_none());
+        scan.compute(&b.report);
+        b.filter.advance(&b.report);
+        assert!(b.review_pair().is_none() && pair.draft(&b).is_none());
     }
 
     #[test]

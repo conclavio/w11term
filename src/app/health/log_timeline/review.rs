@@ -1,4 +1,4 @@
-//! Share only the timeline rows in the current page. Source files, nearby
+//! Share only the timeline rows in the current page or a chosen pair. Source files, nearby
 //! context, filter text, bookmark labels and SSH metadata stay local.
 use super::*;
 use std::fmt::Write as _;
@@ -13,6 +13,7 @@ pub struct Page {
     report: Weak<Report>,
     rows: Vec<usize>,
     selected: Option<usize>,
+    reference: Option<usize>,
 }
 
 impl Page {
@@ -22,6 +23,31 @@ impl Page {
             && browser.can_review()
             && self.selected == browser.selected
             && self.rows.iter().copied().eq(browser.page_entries())
+    }
+
+    pub(super) fn draft(&self, browser: &Browser) -> Option<String> {
+        if !self.current(browser) {
+            return None;
+        }
+        let Some(reference) = self.reference else {
+            return Some(browser.review_evidence());
+        };
+        // An off-page reference must still be a visible match in this report.
+        if browser.reference?.index(browser)? != reference {
+            return None;
+        }
+        let selected = browser.selected?;
+        if selected == reference || !self.rows.contains(&selected) {
+            return None;
+        }
+        let base = entry_instant(&browser.report.timeline[reference])?;
+        entry_instant(&browser.report.timeline[selected])?;
+        let mut text = String::from(
+            "SSH log timeline · Two selected events\nFirst row is the time reference. The selected event can be earlier. Offsets are milliseconds relative to the reference. Other entries and surrounding context are omitted. Source numbers identify snapshots.\n\n",
+        );
+        browser.write_event(&mut text, reference, Some(base));
+        browser.write_event(&mut text, selected, Some(base));
+        Some(text)
     }
 }
 
@@ -39,7 +65,34 @@ impl Browser {
             report: Arc::downgrade(&self.report),
             rows: self.page_entries().collect(),
             selected: self.selected,
+            reference: None,
         }
+    }
+
+    pub(super) fn review_pair(&self) -> Option<Page> {
+        let reference = self.reference?.index(self)?;
+        let selected = self.selected?;
+        if selected == reference || !self.page_entries().any(|i| i == selected) {
+            return None;
+        }
+        entry_instant(&self.report.timeline[selected])?;
+        Some(Page {
+            reference: Some(reference),
+            ..self.review_page()
+        })
+    }
+
+    pub(super) fn pair_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(pair) = self.review_pair() else {
+            return View::empty();
+        };
+        title_tools::button("Review timeline pair with OpenRouter…")
+            .grid_column(2)
+            .is_enabled(idle)
+            .on_click(ctx.callback(move |_| message(Action::Review(pair.clone()))))
+            .content(FontIcon::new().glyph("\u{e8f2}").tooltip_with(title_tools::below(
+                "Review the reference and this event with OpenRouter · Check both original messages for secrets",
+            )))
     }
 
     pub(super) fn review_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -129,7 +182,7 @@ impl Browser {
             entry_instant(self.report.timeline.get(i)?)
         });
         let mut text = String::from(
-            "Additional SSH log timeline event · Time relative to the original page\n",
+            "Additional SSH log timeline event · Time relative to the original review\n",
         );
         self.write_event(&mut text, index, base);
         Some(text)

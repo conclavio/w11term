@@ -488,14 +488,14 @@ impl Browser {
                 rows.push(KeyedView::new(
                     "entry-details",
                     self.jump_target(index, app, ctx)
-                        .children((self.selected_view(index, ctx),)),
+                        .children((self.selected_view(index, app.can_start_analysis(), ctx),)),
                 ));
             }
         }
         StackPanel::new().spacing(6.0).keyed_children(rows)
     }
 
-    fn selected_view(&self, index: usize, ctx: &ViewContext<TerminalApp>) -> View {
+    fn selected_view(&self, index: usize, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let hit = &self.report.timeline[index];
         let source = &self.report.files[hit.file_index];
         let visit = self.visit.clone();
@@ -540,7 +540,7 @@ impl Browser {
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(text),
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(6.0)
                 .children((
                     Button::new()
@@ -552,6 +552,7 @@ impl Browser {
                         )
                         .content("Open original log line"),
                     self.measure_button(index, ctx),
+                    self.pair_button(idle, ctx),
                 )),
             related::button(self, index, ctx),
         ))
@@ -689,8 +690,10 @@ impl TerminalApp {
                     browser.refresh_filter(ctx);
                 }
             }
-            Action::Review(page) if self.health.open && page.current(browser) => {
-                let evidence = browser.review_evidence();
+            Action::Review(page)
+                if self.health.open
+                    && let Some(evidence) = page.draft(browser) =>
+            {
                 let report = browser.report.clone();
                 self.review_log_timeline(&report, evidence, ctx);
             }

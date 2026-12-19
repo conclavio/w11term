@@ -114,16 +114,13 @@ fn native_timeline_citations_reveal_only_approved_events() {
         for (i, reply) in [
             "Check [event:1], [event:2], [event:2], [event:13] and [event:99].",
             "Compare [event:2] and [event:13].",
+            "Pair only [event:2] [event:13] [event:12].",
         ]
         .into_iter()
         .enumerate()
         {
             let (mut client, _) = listener.accept().unwrap();
-            let approval = if i == 0 {
-                "approved"
-            } else {
-                "approved-follow-up"
-            };
+            let approval = ["approved", "approved-follow-up", "approved-pair"][i];
             assert!(root.join(approval).is_file());
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -136,8 +133,15 @@ fn native_timeline_citations_reveal_only_approved_events() {
             assert!(turns[0]["content"].as_str().unwrap().contains("clock skew"));
             let text = turns[1]["content"].as_str().unwrap();
             assert!(text.contains("[event:2]") && text.contains("[redacted]"));
-            for omitted in ["outside-page", "[event:1]", "[event:13]"] {
-                assert!(!text.contains(omitted));
+            assert!(!text.contains("outside-page") && !text.contains("[event:1]"));
+            if i == 2 {
+                assert!(text.contains("[event:13] Source 1") && text.contains("-11000 ms"));
+                assert!(text.contains("later-reviewed") && !text.contains("[event:12]"));
+                assert_eq!(text.lines().filter(|s| s.starts_with("[event:")).count(), 2);
+                assert!(!request.to_string().contains("keep this draft"));
+                assert!(!request.to_string().contains("before-delay"));
+            } else {
+                assert!(!text.contains("[event:13]"));
             }
             if i == 1 {
                 let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
