@@ -12,22 +12,13 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $preview = 'OpenRouter request preview'
 $question = 'Question or context (optional)'
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','120','--rows','30') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
-function Set-ReviewPosition([double]$Percent, [string]$Marker) {
-    $document = Wait-Until 'SSH document after leaving analysis' {
-        Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
-    }
-    $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, $Percent)
-    $null = Wait-Until "visible text '$Marker'" {
-        $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains($Marker)
-    }
-}
 try {
     $window = Wait-AnalysisWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Focus $pane
     Wait-Text $pane 'ssh-live-tail'
-    Set-ReviewPosition 0 'private-outside-command'
+    Set-NativeTerminalScroll 'palette-ssh' 0 'private-outside-command'
     Run-Palette 'Explain visible pane with OpenRouter' -Enter
     $null = Wait-Until 'the viewport includes the surrounding text' {
         $body = Read-AnalysisField $preview
@@ -81,7 +72,7 @@ try {
     $null = Wait-Until 'existing approval before attaching more output' { Find-Element 'Send reviewed request' $button }
     Click "Go to source pane $pane"
     Wait-Focus $pane
-    Set-ReviewPosition 70 'retry row'
+    Set-NativeTerminalScroll 'palette-ssh' 70 'retry row'
     Run-Palette 'Attach command in view to OpenRouter follow-up' -Enter
     $null = Wait-Until 'the scrolled retry preserves the question and revokes prior approval' {
         $body = Read-AnalysisField $preview
@@ -103,7 +94,7 @@ try {
     $null = Wait-Until 'received a reply in the original conversation' { Find-Element 'Retry received' }
     Click "Go to source pane $pane"
     Wait-Focus $pane
-    Set-ReviewPosition 0 'private-outside-command'
+    Set-NativeTerminalScroll 'palette-ssh' 0 'private-outside-command'
     Press-Key 0x7c # F13 opens a fresh draft for the visible command.
     $null = Wait-Until 'shortcut previews only the scrolled capture, without previous edits or approval' {
         $body = Read-AnalysisField $preview

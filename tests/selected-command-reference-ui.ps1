@@ -32,24 +32,15 @@ try {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Text $remote 'selection-reference-ready'
-    function Scroll-ManualPane([double]$Percent, [string]$Marker) {
-        $document = Wait-Until 'SSH command document' {
-            Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
-        }
-        $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, $Percent)
-        $null = Wait-Until "visible output contains '$Marker'" {
-            $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains($Marker)
-        }
-    }
     Wait-Focus $remote
-    Scroll-ManualPane 0 'earlier manual output'
+    Set-NativeTerminalScroll 'palette-ssh' 0 'earlier manual output'
     Press-Key 0x7c # F13 resolves the earlier reported command without selecting its text.
     $null = Wait-Until 'older Git subcommand opens offline without its private arguments' {
         (Find-Element 'Linux Git review manual') -and (Reference-Query) -ceq 'git-log'
     }
     Invoke-Button (Find-Element 'Close command reference' $button)
     $null = Wait-Until 'earlier manual closes' { !(Find-Element 'Search command reference' $edit) }
-    Scroll-ManualPane 100 'selection-reference-ready'
+    Set-NativeTerminalScroll 'palette-ssh' 100 'selection-reference-ready'
     $action = 'Look up manual for command in view'
     $field = Open-Palette $action
     $field.GetCurrentPattern($value).SetValue($action)
