@@ -1052,6 +1052,7 @@ pub enum Action {
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
+    ReviewServiceChecks(Arc<()>, clipboard_paste::Origin, ServiceUnit),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -3974,6 +3975,22 @@ impl TerminalApp {
         } = action
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
+        }
+        if let Action::ReviewServiceChecks(visit, origin, unit) = &action {
+            let current = self
+                .health
+                .inventory
+                .as_ref()
+                .filter(|browser| !browser.pending() && browser.action_review.is_none())
+                .and_then(|browser| browser.inspection.as_ref())
+                .and_then(|inspection| inspection.service_unit(visit));
+            if self.inspection_checks_origin() == Some(*origin)
+                && current.as_ref() == Some(unit)
+                && let Some(checks) = unit.scratchpad_checks()
+            {
+                self.review_health_checks(*origin, checks, ctx);
+            }
+            return;
         }
         if let Action::OpenServiceTimers(visit) = &action {
             return self.open_service_timers(visit);

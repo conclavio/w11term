@@ -361,42 +361,119 @@ impl TerminalApp {
                         && page.review.is_none())
             })
     }
+    pub(in crate::app) fn live_scratchpad_return(
+        &self,
+        id: TabId,
+        pane: u64,
+        generation: u64,
+    ) -> bool {
+        let source = (pane, generation);
+        matches!(self.tabs.get(id).map(|t| &t.page),
+            Some(Page::OpenRouter(page)) if page.is_scratchpad_for(source))
+            && self.suggestion_source(Some(source)).is_some()
+    }
+
+    pub(in crate::app) fn health_checks_problem(
+        &self,
+        origin: clipboard_paste::Origin,
+    ) -> Option<&'static str> {
+        let source = (origin.pane, origin.connection);
+        if self.paste_origin() != Some(origin)
+            || self.check_pane(source).is_err()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+        {
+            return Some("Choose the original writable SSH pane when it is ready.");
+        }
+        if !self.can_start_analysis() || !self.can_open_ssh_scratchpad(origin) {
+            return Some("Finish the current analysis or command review first.");
+        }
+        self.tabs.entries().iter().find_map(|entry| {
+            let Page::OpenRouter(page) = &entry.value.page else {
+                return None;
+            };
+            page.health_checks_problem(source)
+        })
+    }
+
+    pub(in crate::app) fn review_health_checks(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        checks: [String; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health_checks_problem(origin).is_some()
+            || checks
+                .iter()
+                .any(|check| ReviewedCheck::validate(check).is_err())
+        {
+            return;
+        }
+        let commands = checks.into_iter().map(Arc::from).collect();
+        if let Some(id) = self.start_scratchpad(origin, Some(commands), ctx) {
+            self.preserve_health_for_capture(health::Capture::Scratchpad(id));
+        }
+    }
 
     pub(in crate::app) fn open_ssh_scratchpad(
         &mut self,
         origin: clipboard_paste::Origin,
         ctx: &ComponentContext<Self>,
     ) {
+        self.start_scratchpad(origin, None, ctx);
+    }
+
+    fn start_scratchpad(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        checks: Option<Vec<Arc<str>>>,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<TabId> {
         if self.paste_origin() != Some(origin) || !self.can_open_ssh_scratchpad(origin) {
-            return;
+            return None;
         }
         let source = (origin.pane, origin.connection);
         let current = self.tabs.entries().iter().find_map(|entry| {
             matches!(&entry.value.page, Page::OpenRouter(page) if page.is_scratchpad_for(source))
                 .then_some(entry.id)
         });
+        // The palette can return to an unfinished edit. Only a new review
+        // needs an idle page and a freshly verified destination.
+        let draft = if current.is_some() && checks.is_none() {
+            None
+        } else {
+            let (target, _) = match self.check_destination(source, None) {
+                Ok(destination) => destination,
+                Err(reason) => {
+                    self.window_error = Some(reason);
+                    return None;
+                }
+            };
+            Some(Draft::new(
+                target,
+                checks.unwrap_or_else(|| vec![Arc::from("")]),
+            ))
+        };
         if let Some(id) = current {
-            // Return to the same review, including an unfinished edit or running check.
             self.tabs.select(id);
             self.sync_selection(ctx);
             self.activate(ctx);
-            return;
+        } else {
+            self.show_openrouter(Task::Scratchpad, Evidence::Scratchpad(source), ctx);
         }
-        let (target, _) = match self.check_destination(source, None) {
-            Ok(destination) => destination,
-            Err(reason) => {
-                self.window_error = Some(reason);
-                return;
+        let id = self.tabs.active_id()?;
+        let page = self
+            .openrouter_page(id)
+            .filter(|p| p.is_scratchpad_for(source))?;
+        if let Some(draft) = draft {
+            if current.is_none() {
+                page.set_settings_visible(false);
             }
-        };
-        self.show_openrouter(Task::Scratchpad, Evidence::Scratchpad(source), ctx);
-        if let Some(id) = self.tabs.active_id()
-            && let Some(page) = self.openrouter_page(id)
-            && page.is_scratchpad_for(source)
-        {
-            page.set_settings_visible(false);
-            page.scratchpad.draft = Some(Draft::new(target, vec![Arc::from("")]));
+            page.scratchpad.activity = None;
+            page.scratchpad.notice = None;
+            page.scratchpad.draft = Some(draft);
         }
+        Some(id)
     }
 
     fn check_pane(&self, source: Source) -> Result<(TabId, TabId, &LiveTab), String> {
@@ -691,6 +768,26 @@ impl PageState {
             return None;
         }
         report.recheck_command(index)
+    }
+
+    fn health_checks_problem(&self, source: Source) -> Option<&'static str> {
+        if !self.is_scratchpad_for(source) {
+            return None;
+        }
+        let pad = &self.scratchpad;
+        if !self.conversation_visible()
+            || self.direct.editing()
+            || self.needs_provider
+            || !self.key.is_empty()
+            || self.review.is_some()
+            || pad.finder.is_some()
+            || pad.removal.is_some()
+            || pad.comparison.is_some()
+            || pad.origin.is_some_and(|origin| origin != source)
+        {
+            return Some("Finish the current scratchpad review first.");
+        }
+        (pad.capacity() < 2).then_some("Make room for two results in the SSH scratchpad.")
     }
 
     fn is_scratchpad_for(&self, source: Source) -> bool {

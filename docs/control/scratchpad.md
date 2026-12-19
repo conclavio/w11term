@@ -13,6 +13,10 @@ To start without capturing any terminal text, open the command palette in a writ
 
 Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
 
+From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
+
+Use the toolbar **Back** arrow to return to the same service details. An unfinished command review stays in the scratchpad. Reopen it from the palette to finish or cancel it before starting another pair. The scratchpad needs two free result slots.
+
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
 
 For the first question, **Include scratchpad results** adds an editable copy beside the original evidence. Use **Edit terminal text** or **Edit triage report** to trim the original and **Edit excerpt** to return to the copy. **Remove scratchpad results** leaves the question and original evidence intact. The final request includes both inputs when the copy is attached.

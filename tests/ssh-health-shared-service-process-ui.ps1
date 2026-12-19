@@ -60,6 +60,31 @@ try {
     Wait-WorkerList
     Click 'Inspect service worker@demo.service'
     $null = Wait-Until 'the worker alias resolves to its canonical unit' { Find-Element $canonical }
+    $before = @(Read-LiveLogTrace $services).Count
+    $checks = 'Review service checks in SSH scratchpad'
+    Click $checks
+    $null = Wait-Until 'the canonical service has two editable checks before model setup' {
+        $stateCheck = Read-AnalysisField 'Scratchpad command'
+        $logCheck = Read-AnalysisField 'Scratchpad command 2'
+        $stateCheck.StartsWith('systemctl --system --no-pager show -p Id,') -and
+            $stateCheck.EndsWith(" -- 'worker@canonical.service'") -and
+            $logCheck -ceq "journalctl --system --no-pager -n 60 -o short-iso-precise --unit='worker@canonical.service'" -and
+            (Find-Element 'Run 2 together' $button) -and !(Find-Element 'OpenRouter request preview' $edit)
+    }
+    Set-Field 'Scratchpad command 2' 'my unsent draft'
+    $null = Wait-Until 'the second command is editable' {
+        (Read-AnalysisField 'Scratchpad command 2') -ceq 'my unsent draft'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the service check review has closed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back restores the service inspection' {
+        (Find-Element $canonical) -and (Find-Element $checks $button).Current.IsEnabled
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $before) {
+        throw 'Opening or canceling a service check repeated the service lookup'
+    }
     Click 'Inspect main process'
     Wait-WorkerDetails
     Click 'Inspect process memory'
@@ -103,6 +128,14 @@ try {
     Click 'Back to service details'
     $null = Wait-Until 'the original service details' {
         (Find-Element $canonical) -and (Find-Element 'Inspect main process' $button)
+    }
+    Click $checks
+    Set-Field 'Scratchpad command 2' 'keep my second draft'
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back preserves service details and protects the unsent command' {
+        $review = Find-Element $checks $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $canonical)
     }
     Click 'Back to services'
     Wait-WorkerList

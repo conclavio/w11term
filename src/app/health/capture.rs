@@ -8,6 +8,7 @@ pub(in crate::app) enum Capture {
     Packets,
     Trace(TabId),
     Forward(TabId),
+    Scratchpad(TabId),
     Triage,
 }
 
@@ -76,6 +77,9 @@ impl TerminalApp {
         match tool {
             Capture::Trace(tab) => self.live_trace_return(tab, source.pane, source.generation),
             Capture::Forward(tab) => self.live_forward_return(tab, source.pane, source.generation),
+            Capture::Scratchpad(tab) => {
+                self.live_scratchpad_return(tab, source.pane, source.generation)
+            }
             _ => false,
         }
     }
@@ -90,7 +94,7 @@ impl TerminalApp {
             Capture::Cpu => self.flame_graph.open,
             Capture::Packets => self.packet_capture.open,
             Capture::Triage => self.triage.open,
-            Capture::Trace(tab) | Capture::Forward(tab) => {
+            Capture::Trace(tab) | Capture::Forward(tab) | Capture::Scratchpad(tab) => {
                 return (!self.health.open
                     && !self.command_reference.open
                     && !self.diagnostics_open
@@ -120,7 +124,7 @@ impl TerminalApp {
             Capture::Triage => self.triage.health_return_source(),
             Capture::Cpu => self.flame_graph.health_review_source(),
             Capture::Packets => self.packet_capture.health_review_source(),
-            Capture::Trace(_) | Capture::Forward(_) => {
+            Capture::Trace(_) | Capture::Forward(_) | Capture::Scratchpad(_) => {
                 if !self.health.open && self.live_health_tab(tool) {
                     return;
                 }
@@ -154,7 +158,10 @@ impl TerminalApp {
         let Some(tool) = self.active_health_capture() else {
             return;
         };
-        if matches!(tool, Capture::Trace(_) | Capture::Forward(_)) {
+        if matches!(
+            tool,
+            Capture::Trace(_) | Capture::Forward(_) | Capture::Scratchpad(_)
+        ) {
             let Some(tab) = self
                 .health
                 .connection

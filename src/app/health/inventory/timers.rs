@@ -572,7 +572,7 @@ impl TerminalApp {
             .as_ref()
             .filter(|browser| !browser.pending())
             .and_then(|browser| browser.inspection.as_ref())
-            .and_then(|inspection| inspection.timer_service(visit))
+            .and_then(|inspection| inspection.service_unit(visit))
         else {
             return;
         };

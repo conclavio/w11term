@@ -158,6 +158,25 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn inspection_checks_origin(&self) -> Option<clipboard_paste::Origin> {
+        let panel = &self.health;
+        let origin = self.paste_origin()?;
+        (panel.open
+            && panel.saved.is_none()
+            && panel.log_inspection.is_none()
+            && panel.handles.is_none()
+            && panel.process_inspection.is_none()
+            && panel.trace_draft.is_none()
+            && panel.command_logs.is_none()
+            && !panel.inventory_control.busy()
+            && panel.connection
+                == Some(Connection {
+                    pane: origin.pane,
+                    generation: origin.connection,
+                }))
+        .then_some(origin)
+    }
+
     pub(super) fn inspected_process(
         &self,
         owner: &Arc<()>,
@@ -327,6 +346,25 @@ pub(super) fn heading(
                 .vertical_alignment(VerticalAlignment::Center),
             actions,
         ))
+}
+
+pub(super) fn checks_button(
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
+    label: &'static str,
+    hint: &'static str,
+    ready: bool,
+    action: impl Fn(clipboard_paste::Origin) -> Message + 'static,
+) -> View {
+    let Some(origin) = app.inspection_checks_origin() else {
+        return View::empty();
+    };
+    let problem = app.health_checks_problem(origin);
+    title_tools::button(label)
+        .is_enabled(ready && problem.is_none())
+        .on_click(ctx.callback(move |_| action(origin)))
+        .content(FontIcon::new().glyph("\u{e70f}"))
+        .tooltip_with(title_tools::below(problem.unwrap_or(hint)))
 }
 
 pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<()>) -> View {
