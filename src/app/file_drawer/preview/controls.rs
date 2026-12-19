@@ -7,6 +7,7 @@ impl Comparison {
         generation: u64,
         serial: u64,
         picking: bool,
+        review: View,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let id = self.id;
@@ -37,6 +38,7 @@ impl Comparison {
                     !picking,
                     FileAction::DismissComparison(pane, generation, serial),
                 ),
+                review,
             ));
         let export = if self.compared_text().is_some() {
             let save = |label, kind| {
@@ -118,6 +120,39 @@ impl EntryPreview {
                     choose("Cancel", ReviewChoice::Cancel),
                 ));
         }
+        let analyze = |label| {
+            action(
+                label,
+                "Analyze…",
+                true,
+                FileAction::ReviewPreview(
+                    pane,
+                    generation,
+                    serial,
+                    self.view.revision.clone(),
+                    ReviewChoice::Ask,
+                ),
+            )
+        };
+        if let Some(comparison) = &self.comparison {
+            let review = if !self.saving_snapshot
+                && comparison
+                    .reviewable()
+                    .is_some_and(|s| s.can_analyze(&comparison.review))
+            {
+                analyze("Analyze displayed differences…")
+            } else {
+                View::empty()
+            };
+            return comparison.actions(
+                pane,
+                generation,
+                serial,
+                files.picking.is_some(),
+                review,
+                context,
+            );
+        }
         let edit = if files.editor.is_none() {
             action(
                 "Edit",
@@ -144,18 +179,7 @@ impl EntryPreview {
             } else {
                 "Review full text in analysis…"
             };
-            action(
-                label,
-                "Analyze…",
-                true,
-                FileAction::ReviewPreview(
-                    pane,
-                    generation,
-                    serial,
-                    self.view.revision.clone(),
-                    ReviewChoice::Ask,
-                ),
-            )
+            analyze(label)
         } else {
             View::empty()
         };

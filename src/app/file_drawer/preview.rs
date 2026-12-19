@@ -361,6 +361,26 @@ impl Comparison {
         }
     }
 
+    fn snapshots<'a>(&self, comparison: &'a ComparedText) -> comparison_view::Snapshots<'a> {
+        comparison_view::Snapshots {
+            before: &comparison.before,
+            after: &comparison.after,
+            difference: comparison.difference.selected(&self.review),
+            labels: match &self.files {
+                ComparisonFiles::Local { .. } => ("− Remote", "+ Local"),
+                ComparisonFiles::Remote { .. } => ("− Reference", "+ Current"),
+            },
+            wrap: false,
+        }
+    }
+
+    fn reviewable(&self) -> Option<comparison_view::Snapshots<'_>> {
+        if self.saving || self.refreshing {
+            return None;
+        }
+        Some(self.snapshots(self.compared_text()?))
+    }
+
     fn text_view(
         &self,
         pane: u64,
@@ -375,17 +395,9 @@ impl Comparison {
                 .text_wrapping(TextWrapping::Wrap)
         };
         let (before, after) = self.files.labels();
-        let (before_line, after_line, identical) = match &self.files {
-            ComparisonFiles::Local { .. } => (
-                "− Remote",
-                "+ Local",
-                "The local file matches the remote preview.",
-            ),
-            ComparisonFiles::Remote { .. } => (
-                "− Reference",
-                "+ Current",
-                "The current preview matches the reference.",
-            ),
+        let identical = match &self.files {
+            ComparisonFiles::Local { .. } => "The local file matches the remote preview.",
+            ComparisonFiles::Remote { .. } => "The current preview matches the reference.",
         };
         let content = match &self.result {
             None => summary("Comparing text…").into(),
@@ -399,22 +411,15 @@ impl Comparison {
                         pane, generation, serial, id, action,
                     ))
                 };
-                let difference = comparison.difference.selected(&self.review);
-                let changes = if difference.is_empty() {
+                let snapshots = self.snapshots(comparison);
+                let changes = if snapshots.difference.is_empty() {
                     summary(crate::app::text_diff::match_message(
                         self.review.options,
                         identical,
                     ))
                     .into()
                 } else {
-                    comparison_view::Snapshots {
-                        before: &comparison.before,
-                        after: &comparison.after,
-                        difference,
-                        labels: (before_line, after_line),
-                        wrap: false,
-                    }
-                    .changes(&self.review, inspect, context)
+                    snapshots.changes(&self.review, inspect, context)
                 };
                 let mode = comparison.difference.toggle(
                     &self.review,
@@ -577,12 +582,21 @@ impl EntryPreview {
     }
 
     fn analysis_text(&self) -> Option<Cow<'_, str>> {
-        if !self.searchable() || self.saving_snapshot {
+        if !self.kind.is_text() || self.saving_snapshot {
             return None;
         }
         let Contents::Ready(text) = &self.content else {
             return None;
         };
+        if let Some(comparison) = &self.comparison {
+            return comparison
+                .reviewable()?
+                .analysis_text(&comparison.review)
+                .map(Cow::Owned);
+        }
+        if !self.searchable() {
+            return None;
+        }
         // An invalid jump or a failed search must never expand to the entire file.
         let visible = if let Some(hits) = self.current_matches()
             && !self.full_text
@@ -848,10 +862,10 @@ impl EntryPreview {
                             .content("Compare with local file…"),
                     ));
                 }
-                if let Some(comparison) = text_compare {
+                if text_compare.is_some() {
                     fields.push(KeyedView::new(
                         "comparison-actions",
-                        comparison.actions(pane, generation, serial, picking, context),
+                        self.document_actions(pane, files, named_profile, context),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -3282,6 +3296,52 @@ mod tests {
         assert!(files.begin_comparison_refresh(serial, 21).is_none());
         files.dismiss_comparison(serial);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
+    }
+
+    #[test]
+    fn comparison_analysis_never_falls_back_to_raw_contents_or_a_retired_page() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"secret raw file"})));
+        let preview = files.preview.as_mut().unwrap();
+        preview.comparison = Some(Comparison {
+            id: 42,
+            files: ComparisonFiles::Remote {
+                reference: "/secret-before".into(),
+                current: "/secret-after".into(),
+            },
+            result: None,
+            cancel: TransferCancel::default(),
+            saving: false,
+            refreshing: false,
+            review: Default::default(),
+        });
+        assert!(preview.analysis_text().is_none());
+        let result = ComparedText::new("secret old\n".into(), "visible\n".into());
+        files.finish_comparison(serial, 42, Ok(ComparisonOutput::Text(result)));
+        let retired = files.preview.as_ref().unwrap().view.revision.clone();
+        files.review_comparison(
+            serial,
+            42,
+            comparison_view::Action::Filter("visible".into()),
+        );
+        assert!(
+            files
+                .take_text_review(serial, &retired, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let preview = files.preview.as_mut().unwrap();
+        let text = preview.analysis_text().unwrap();
+        assert!(text.contains("+ Current line 1") && text.contains("visible"));
+        assert!(!text.contains("secret"));
+        preview.comparison.as_mut().unwrap().refreshing = true;
+        assert!(preview.analysis_text().is_none());
+        let comparison = preview.comparison.as_mut().unwrap();
+        comparison.refreshing = false;
+        comparison.saving = true;
+        assert!(preview.analysis_text().is_none());
     }
 
     #[test]

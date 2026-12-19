@@ -28,6 +28,8 @@ With the filter focused, **Enter** opens the first change on the current page an
 
 **Show context** starts at the first change on the current page. Step through changes across page boundaries to see the full selected line, its original number, and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
 
+In a text-preview comparison, choose **Analyze…** to review just the current page of changes or the context on screen. The editable copy keeps the side labels, line numbers and any ellipses. It leaves out the file names, paths, connection details and search query. [Analysis](analysis.md) lets you edit the copy before adding it to a new question or an eligible conversation. Sending requires a separate review.
+
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 
 For timestamped logs, **Ignore timestamps** compares the message after a leading date and time with an explicit zone. Brackets and one following space or tab are optional. Dates inside a message and times without a zone remain significant. Use **Ignore line endings** for Windows and Linux files. Each option appears when it can change the visible differences, including in combination with the other. The filter stays in place. Text reports follow the selected options and keep the original timestamps and endings on changed lines.
