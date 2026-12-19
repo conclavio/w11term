@@ -102,6 +102,8 @@ impl Preview {
             !self.visible().is_empty() && reader.is_none(),
             ctx,
         );
+        let continuation = page.full_reply_search();
+        let continue_search = continuation.is_some();
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
             status
@@ -144,9 +146,18 @@ impl Preview {
                             .grid_column(1)
                             .is_enabled(!self.text.is_empty())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::ScrollPreview(id, ticket.clone(), paused))
+                                if let Some(selected) = &continuation {
+                                    message(Action::Find(
+                                        id,
+                                        find::Action::FullReply(selected.clone()),
+                                    ))
+                                } else {
+                                    message(Action::ScrollPreview(id, ticket.clone(), paused))
+                                }
                             }))
-                            .content(if self.completion.is_some() {
+                            .content(if continue_search {
+                                "Find in full reply"
+                            } else if self.completion.is_some() {
                                 "Show formatted reply"
                             } else if paused {
                                 "Resume scrolling"

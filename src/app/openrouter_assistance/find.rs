@@ -19,9 +19,18 @@ pub(super) struct Panel {
     body: std::cell::OnceCell<reader::Body>,
 }
 
+// Stepping between matches keeps the query revision. Bind the handoff
+// to the occurrence the reader selected as well.
+#[derive(Clone)]
+pub struct Selection {
+    revision: Arc<()>,
+    at: usize,
+}
+
 pub enum Action {
     Open(u64, usize),
     OpenStream(Arc<()>),
+    FullReply(Selection),
     Text(Arc<()>, String),
     Scope(Arc<()>, Scope),
     Step(Arc<()>, bool),
@@ -38,6 +47,7 @@ pub enum Scope {
     #[default]
     All,
     Replies,
+    Latest,
     Original,
     Questions,
     Attachments,
@@ -48,13 +58,17 @@ impl Scope {
         match self {
             Self::All => "All content",
             Self::Replies => "Replies",
+            Self::Latest => "Latest reply",
             Self::Original => "Original input",
             Self::Questions => "Questions",
             Self::Attachments => "Attachments",
         }
     }
 
-    fn includes(self, part: Part) -> bool {
+    fn includes(self, part: Part, turns: usize) -> bool {
+        if self == Self::Latest {
+            return turns > 1 && matches!(part, Part::Reply(n) if n == turns);
+        }
         matches!(
             (self, part),
             (Self::All, _)
@@ -204,6 +218,7 @@ impl PageState {
         [
             Scope::All,
             Scope::Replies,
+            Scope::Latest,
             Scope::Original,
             Scope::Questions,
             Scope::Attachments,
@@ -213,7 +228,7 @@ impl PageState {
             *scope == Scope::All
                 || self
                     .fields()
-                    .any(|(part, text)| scope.includes(part) && !text.is_empty())
+                    .any(|(part, text)| scope.includes(part, self.turns.len()) && !text.is_empty())
         })
         .collect()
     }
@@ -221,7 +236,7 @@ impl PageState {
     fn searchable(&self, scope: Scope) -> impl Iterator<Item = (Part, Cow<'_, str>)> {
         self.fields().map(move |(part, text)| {
             // Keep every field's index stable for the reader and quoted drafts.
-            if !scope.includes(part) {
+            if !scope.includes(part, self.turns.len()) {
                 return (part, Cow::Borrowed(""));
             }
             // WinUI edits contain CR, while completed messages normally use LF.
@@ -245,7 +260,64 @@ impl PageState {
         ))
     }
 
+    pub(super) fn full_reply_search(&self) -> Option<Selection> {
+        let (_, preview) = self.paused_reply.as_ref()?;
+        let search = &preview.find.as_ref()?.search;
+        // A second opinion is displayed separately from the current conversation.
+        (self.opinion.is_none()
+            && !self.turns.is_empty()
+            && search.active()
+            && search.error.is_none())
+        .then(|| Selection {
+            revision: search.revision.clone(),
+            at: search.at,
+        })
+    }
+
+    fn search_full_reply(&mut self, selected: &Selection) {
+        if !self.full_reply_search().is_some_and(|active| {
+            Arc::ptr_eq(&active.revision, &selected.revision) && active.at == selected.at
+        }) {
+            return;
+        }
+        let Some((_, preview)) = &self.paused_reply else {
+            return;
+        };
+        let Some(from) = &preview.find else { return };
+        let mut panel = Box::new(Panel {
+            scope: if self.turns.len() == 1 {
+                Scope::Replies
+            } else {
+                Scope::Latest
+            },
+            ..Default::default()
+        });
+        // Build a fresh reader and index from the committed message. Offsets
+        // in the normalized prefix identify the exact occurrence, even when
+        // more copies of the same phrase arrived while reading.
+        panel.refresh(self, from.search.phrase.clone());
+        if let Some(selected) = from.search.current()
+            && let Some(hit) = panel.search.hits.get(from.search.at)
+            && selected.span() == hit.span()
+            && let Some((_, text)) = self.searchable(panel.scope).nth(hit.index())
+            && from
+                .snapshot
+                .as_ref()
+                .is_some_and(|prefix| text.starts_with(prefix))
+        {
+            panel.search.at = from.search.at;
+        }
+        self.paused_reply = None;
+        self.sequence += 1;
+        self.review = None;
+        self.find = Some(panel);
+    }
+
     pub(super) fn find_action(&mut self, action: Action) {
+        if let Action::FullReply(selected) = action {
+            self.search_full_reply(&selected);
+            return;
+        }
         if let Action::OpenStream(ticket) = action {
             let Some((current, preview)) = self.stream_preview() else {
                 return;
@@ -619,6 +691,74 @@ mod tests {
         page.scroll_preview(&ticket, true);
         assert!(page.conversation_visible());
         assert!(page.turns[1].reply.text.contains("late 雪"));
+    }
+
+    fn paused_search(prefix: &str, phrase: &str, full: &str) -> PageState {
+        let mut page = conversation();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = streaming::Preview::default();
+        preview.append(prefix);
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.find_action(Action::OpenStream(ticket.clone()));
+        let owner = page.find_slot().as_ref().unwrap().ticket.clone();
+        page.find_action(Action::Text(owner, phrase.into()));
+        assert!(page.full_reply_search().is_none());
+        let reply = Reply {
+            text: full.into(),
+            model: None,
+            usage: None,
+            truncated: false,
+        };
+        page.finish(ticket, Ok(Outcome::Reply(reply)));
+        page
+    }
+
+    #[test]
+    fn full_reply_keeps_the_selected_occurrence_and_only_searches_the_completed_turn() {
+        let mut page = paused_search("雪\r\n[IO] [io]", "[io]", "雪\n[IO] [io]\n[io]");
+        let opened = page.search_target(3).unwrap();
+        let stale = page.full_reply_search().unwrap();
+        page.search_key(opened, AnalysisKey::Previous);
+        page.find_action(Action::FullReply(stale));
+        assert!(page.paused_reply.is_some());
+        let selected = page.full_reply_search().unwrap();
+        page.find_action(Action::FullReply(selected.clone()));
+        assert!(page.paused_reply.is_none());
+        page.search_key(opened, AnalysisKey::Close);
+        page.find_action(Action::Step(selected.revision, true));
+        let panel = page.find.as_ref().unwrap();
+        assert!(panel.scope == Scope::Latest && panel.snapshot.is_none());
+        assert_eq!(panel.search.phrase, "[io]");
+        assert_eq!(panel.search.hits.len(), 3);
+        assert_eq!(panel.search.at, 0);
+        let hit = panel.search.current().unwrap();
+        assert_eq!(hit.index(), 6);
+        assert_eq!(hit.span().start, "雪\n".len());
+        assert!(
+            page.matched_quote(hit)
+                .unwrap()
+                .contains("Reply 2 · Line 2")
+        );
+        let owner = panel.ticket.clone();
+        page.find_action(Action::Scope(owner, Scope::Replies));
+        assert_eq!(page.find.as_ref().unwrap().search.hits.len(), 5);
+    }
+
+    #[test]
+    fn full_reply_finds_buffered_text_and_does_not_reuse_offsets_after_a_rewrite() {
+        let mut page = paused_search("start", "needle", "start needle");
+        let selected = page.full_reply_search().unwrap();
+        page.find_action(Action::FullReply(selected));
+        assert_eq!(page.find.as_ref().unwrap().search.hits.len(), 1);
+        let mut page = paused_search("old text", "text", "new text text");
+        let selected = page.full_reply_search().unwrap();
+        page.find_action(Action::FullReply(selected));
+        assert_eq!(page.find.as_ref().unwrap().search.at, 1);
+        assert!(
+            paused_search("answer", "   ", "answer")
+                .full_reply_search()
+                .is_none()
+        );
     }
 
     #[test]

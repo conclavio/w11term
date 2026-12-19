@@ -451,7 +451,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'the completed reply waits for the reader' {
-        (Find-Element 'Show formatted reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+        (Find-Element 'Find in full reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
     }
     if ((Read-AnalysisField 'Find in analysis') -cne '##') { throw 'Completion closed streaming Find' }
     Click 'Close analysis search'
@@ -464,7 +464,30 @@ try {
         (Find-Element 'Copy response' $button)) {
         throw 'Finishing the reply changed the paused text, position or controls'
     }
-    Click 'Show formatted reply'
+    $null = Wait-Until 'without a search the normal formatted reply button returns' {
+        Find-Element 'Show formatted reply' $button -Visible
+    }
+    Click 'Find in streaming reply'
+    Set-Field 'Find in analysis' '##'
+    $null = Wait-Until 'both headings are in the paused answer' {
+        (Find-Element 'Next analysis match' $button).Current.IsEnabled
+    }
+    Click 'Previous analysis match'
+    $null = Wait-Until 'first streaming heading selected' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2 * Paused reply * Line 1'
+    }
+    Click 'Find in full reply'
+    Wait-ReaderHeading 'New answer'
+    $null = Wait-Until 'the original occurrence is selected in formatted Markdown' {
+        (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            (Get-NativeTextLabels) -like 'Match 1 of 2 * Reply 1 * Line 1' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    Set-Field 'Find in analysis' 'Complete text'
+    $null = Wait-Until 'the remainder of this answer is now searchable' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 1 *'
+    }
+    Click 'Close analysis search'
     $null = Wait-Until 'preview becomes Markdown with final usage' {
         $separator = [char]0xb7
         if (!(Find-Element "Tokens 60 input $separator 18 output $separator 78 total") -or !(Find-Element 'Copy response' $button)) { return $false }
@@ -530,6 +553,13 @@ try {
         }
     }
     Set-Field 'Ask a follow-up' 'next check'
+    Click 'Find in analysis'
+    Select-NativeComboItem 'Search analysis in' 'Latest reply' -Close
+    Set-Field 'Find in analysis' 'answer'
+    $null = Wait-Until 'the latest reply excludes matching older answers' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 13 * Line 1'
+    }
+    Click 'Close analysis search'
     $jump = 'Jump in analysis'
     Invoke-NativeMenuAction $jump 'Top of analysis'
     $null = Wait-Until 'return to top before jumping to an earlier answer' {
