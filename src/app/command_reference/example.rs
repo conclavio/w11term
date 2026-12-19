@@ -104,6 +104,7 @@ impl Draft {
                 field,
                 option_field,
                 "Apply values",
+                View::empty(),
                 |action| message(Action::Fill(action)),
                 ctx,
             );

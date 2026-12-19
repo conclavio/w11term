@@ -429,6 +429,7 @@ pub enum Shortcut {
     PickerAccept,
     PickerAcceptMatch,
     PickerFillSavedCommand,
+    PickerReviewSavedCommand,
     PickerNameBookmark,
     PickerRefreshBookmarks,
     PickerSaveBookmarkName,
@@ -2323,6 +2324,11 @@ impl State {
                         if modifiers().is_empty() =>
                     {
                         Shortcut::PickerFillSavedCommand
+                    }
+                    (PickerStage::Palette | PickerStage::SavedCommands, 0x72)
+                        if modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerReviewSavedCommand
                     }
                     (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerNameBookmark
@@ -4314,25 +4320,30 @@ mod tests {
     }
 
     #[test]
-    fn fill_saved_command_is_local_to_the_palettes_and_does_not_repeat_into_the_form() {
+    fn saved_command_actions_stay_in_the_palette_and_do_not_repeat_into_a_form() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
-        for stage in [PickerStage::Palette, PickerStage::SavedCommands] {
-            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
-            let seen = actions.clone();
-            let mut state = State {
-                picker: Some(stage),
-                ..State::new(move |s| seen.borrow_mut().push(s))
-            };
-            let f2 = |msg, repeat| find_key(msg, 0x71, 0x3c, repeat);
-            assert!(state.handle(&f2(WM_KEYDOWN, false)));
-            state.picker = Some(PickerStage::SavedCommandValues);
-            assert!(state.handle(&f2(WM_KEYDOWN, true)));
-            assert!(state.handle(&f2(WM_KEYUP, false)));
-            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
-            state.picker = Some(PickerStage::SearchSyntax);
-            assert!(!state.handle(&f2(WM_KEYDOWN, false)));
-            assert_eq!(*actions.borrow(), [Shortcut::PickerFillSavedCommand]);
+        for (vk, scan, expected) in [
+            (0x71, 0x3c, Shortcut::PickerFillSavedCommand),
+            (0x72, 0x3d, Shortcut::PickerReviewSavedCommand),
+        ] {
+            for stage in [PickerStage::Palette, PickerStage::SavedCommands] {
+                let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+                let seen = actions.clone();
+                let mut state = State {
+                    picker: Some(stage),
+                    ..State::new(move |s| seen.borrow_mut().push(s))
+                };
+                let key = |msg, repeat| find_key(msg, vk, scan, repeat);
+                assert!(state.handle(&key(WM_KEYDOWN, false)));
+                state.picker = Some(PickerStage::SavedCommandValues);
+                assert!(state.handle(&key(WM_KEYDOWN, true)));
+                assert!(state.handle(&key(WM_KEYUP, false)));
+                assert!(!state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
+                state.picker = Some(PickerStage::SearchSyntax);
+                assert!(!state.handle(&key(WM_KEYDOWN, false)));
+                assert_eq!(*actions.borrow(), [expected]);
+            }
         }
     }
 

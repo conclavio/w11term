@@ -1131,7 +1131,13 @@ impl TerminalApp {
     }
 
     pub(super) fn can_start_analysis(&self) -> bool {
-        self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
+        self.picker.is_none() && self.can_prepare_analysis()
+    }
+
+    // Palette offers are computed with the picker still open. Activation
+    // checks can_start_analysis again after the picker closes.
+    fn can_prepare_analysis(&self) -> bool {
+        self.can_open_window_dialog() && self.switcher.is_none()
             && !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
                     if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)

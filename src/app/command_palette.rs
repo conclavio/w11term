@@ -3019,7 +3019,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"^status\ check$ matches the full name. 'check' matches a whole word.",
                 "text: --since searches command lines and shows matching text. text: alone previews all.",
                 "!backup excludes a term. status | logs accepts either term.",
-                "F2 fills placeholders. Enter inserts the original text into the shell or group draft.",
+                "Enter inserts the original. F2 fills placeholders. F3 opens a review on direct SSH.",
             ],
         ),
         _ => (
@@ -3907,27 +3907,45 @@ pub(super) fn view(
             )),
             _ => None,
         };
-        let result = if let Some((_, entry)) = row.saved_command()
-            && command_template::Form::parse(&entry.text).is_some()
-        {
+        let result = if let Some((target, entry)) = row.saved_command() {
+            let fill = if command_template::Form::parse(&entry.text).is_some() {
+                let id = row.id.clone();
+                Button::new()
+                    .grid_column(1)
+                    .height(32.0)
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(row.enabled)
+                    .automation_name(format!("Fill placeholders for {}", entry.name))
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(
+                            id.clone(),
+                            pane_picker::CommandAction::FillSavedCommand,
+                        )
+                    }))
+                    .content("Fill…")
+                    .tooltip_with(title_tools::below(
+                        "Fill placeholders and review the command · F2",
+                    ))
+            } else {
+                View::empty()
+            };
             let id = row.id.clone();
-            let fill = Button::new()
-                .grid_column(1)
-                .height(32.0)
-                .style(ButtonStyle::Subtle)
-                .is_enabled(row.enabled)
-                .automation_name(format!("Fill placeholders for {}", entry.name))
-                .on_click(ctx.callback(move |_| {
-                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FillSavedCommand)
-                }))
-                .content("Fill…")
-                .tooltip_with(title_tools::below(
-                    "Fill placeholders and review the command · F2",
-                ));
+            let review = app.saved_check_button(
+                target,
+                entry,
+                "Review in SSH scratchpad · F3",
+                Some(move || {
+                    Message::PaletteChoose(
+                        id.clone(),
+                        pane_picker::CommandAction::ReviewSavedCommand,
+                    )
+                }),
+                ctx,
+            );
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
-                .children((button, fill))
+                .children((button, fill, review))
         } else if let Some((name, panes)) = profile_target {
             let open = if let Some(count) = panes {
                 let id = row.id.clone();

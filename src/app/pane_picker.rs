@@ -38,6 +38,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     FillSavedCommand,
+    ReviewSavedCommand,
     CopySftpPath,
     CopyAlert,
     ToggleAlertRead,
@@ -473,7 +474,7 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
-            CommandAction::FillSavedCommand => matches!(
+            CommandAction::FillSavedCommand | CommandAction::ReviewSavedCommand => matches!(
                 self,
                 Self::Commands(Search::Window | Search::SavedCommands(_))
             ),
@@ -2459,6 +2460,12 @@ impl TerminalApp {
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
             if action == CommandAction::FillSavedCommand {
                 return self.start_saved_command_values(row, ctx);
+            }
+            if action == CommandAction::ReviewSavedCommand {
+                if let Some((target, entry)) = row.saved_command() {
+                    self.review_palette_command(target, entry, entry.text.clone(), ctx);
+                }
+                return;
             }
             if matches!(
                 action,

@@ -2005,6 +2005,7 @@ pub enum Message {
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
     SavedCommandValues(Arc<()>, command_template::Action),
+    ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
     PickerFuzzy(Arc<()>, bool),
@@ -7091,6 +7092,7 @@ impl Component for TerminalApp {
                 )
                 | Message::PickerQuery(..)
                 | Message::SavedCommandValues(..)
+                | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
                 | Message::PickerFuzzy(..)
@@ -7425,6 +7427,9 @@ impl Component for TerminalApp {
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::SavedCommandValues(ticket, action) => {
                 self.edit_saved_command_values(&ticket, action, context)
+            }
+            Message::ReviewSavedCommandValues(ticket, text) => {
+                self.review_saved_values(&ticket, text, context)
             }
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
@@ -8943,6 +8948,9 @@ impl Component for TerminalApp {
                 Shortcut::HintKey(key) => self.hint_key(key, context),
                 Shortcut::PickerFillSavedCommand => {
                     self.accept_picker(pane_picker::CommandAction::FillSavedCommand, context)
+                }
+                Shortcut::PickerReviewSavedCommand => {
+                    self.accept_picker(pane_picker::CommandAction::ReviewSavedCommand, context)
                 }
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),

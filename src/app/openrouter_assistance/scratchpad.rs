@@ -390,6 +390,17 @@ impl TerminalApp {
         &self,
         origin: clipboard_paste::Origin,
     ) -> Option<&'static str> {
+        if self.picker.is_some() {
+            return Some("Close the palette before starting a Health review.");
+        }
+        self.new_checks_problem(origin, 2)
+    }
+
+    pub(in crate::app) fn new_checks_problem(
+        &self,
+        origin: clipboard_paste::Origin,
+        count: usize,
+    ) -> Option<&'static str> {
         let source = (origin.pane, origin.connection);
         if self.paste_origin() != Some(origin)
             || self.check_pane(source).is_err()
@@ -398,15 +409,41 @@ impl TerminalApp {
         {
             return Some("Choose the original writable SSH pane when it is ready.");
         }
-        if !self.can_start_analysis() || !self.can_open_ssh_scratchpad(origin) {
+        if !self.can_prepare_analysis() || !self.can_open_ssh_scratchpad(origin) {
             return Some("Finish the current analysis or command review first.");
         }
         self.tabs.entries().iter().find_map(|entry| {
             let Page::OpenRouter(page) = &entry.value.page else {
                 return None;
             };
-            page.health_checks_problem(source)
+            page.new_checks_problem(source, count)
         })
+    }
+
+    pub(in crate::app) fn review_saved_check(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        command: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.can_start_analysis() || self.saved_command_origin() != Some(origin) {
+            self.window_error = Some("Return to the original SSH pane and try again.".into());
+            return;
+        }
+        if let Some(reason) = self.new_checks_problem(origin, 1) {
+            self.window_error = Some(reason.into());
+            return;
+        }
+        if let Err(reason) = ReviewedCheck::validate(&command) {
+            self.window_error = Some(reason.to_string());
+            return;
+        }
+        if let Some(source) = self.tab_for_pane(origin.pane)
+            && let Some(id) = self.start_scratchpad(origin, Some(vec![Arc::from(command)]), ctx)
+            && let Some(page) = self.openrouter_page(id)
+        {
+            page.source_tab = Some(source);
+        }
     }
 
     pub(in crate::app) fn review_health_checks(
@@ -824,13 +861,16 @@ impl PageState {
         report.recheck_command(index)
     }
 
-    fn health_checks_problem(&self, source: Source) -> Option<&'static str> {
+    fn new_checks_problem(&self, source: Source, count: usize) -> Option<&'static str> {
         if !self.is_scratchpad_for(source) {
             return None;
         }
         self.scratchpad_review_problem(source).or_else(|| {
-            (self.scratchpad.capacity() < 2)
-                .then_some("Make room for two results in the SSH scratchpad.")
+            (self.scratchpad.capacity() < count).then_some(match count {
+                1 => "Make room for a result in the SSH scratchpad.",
+                2 => "Make room for two results in the SSH scratchpad.",
+                _ => "Make room for three results in the SSH scratchpad.",
+            })
         })
     }
 

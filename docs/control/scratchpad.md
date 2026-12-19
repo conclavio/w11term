@@ -127,6 +127,8 @@ Search by command or exit status, including abbreviations. **Failed only** shows
 
 **Include command lines** is off each time the picker opens. Turn it on to include recorded arguments when available. The working directory metadata stays out of the copy. Check the output itself for sensitive values. A command already in the scratchpad cannot be imported twice. Removing its result makes the command available again while it remains in history. Imported text never becomes a runnable check.
 
+From the command palette or **Find saved command…** in a direct SSH pane, highlight a saved command and press **F3** to start a scratchpad review. The play icon beside a filled template opens the same review with your values. Finish or cancel an existing check draft first. The review needs one free result slot.
+
 Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
 
 From an empty check with room for several results, tick up to three distinct saved commands. Search keeps your selections, even when it hides a row. Choose **Review** to fill the blank and add any remaining checks in selection order. If any selected name or command changed on disk, the whole selection resets and the draft stays intact.

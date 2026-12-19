@@ -70,21 +70,30 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
 #[test]
 fn inspected_checks_need_two_free_places_and_never_replace_an_open_review() {
     let mut page = draft(Task::Scratchpad);
-    assert!(page.health_checks_problem(SOURCE).is_none());
+    assert!(page.new_checks_problem(SOURCE, 2).is_none());
+    assert!(page.new_checks_problem(SOURCE, 1).is_none());
     let (ticket, _) = page.begin("Sending", false);
-    assert!(page.health_checks_problem(SOURCE).is_some());
+    assert!(page.new_checks_problem(SOURCE, 2).is_some());
+    assert!(page.new_checks_problem(SOURCE, 1).is_some());
     page.finish(ticket, Err("Stopped".into()));
     for _ in 0..results::MAX_CHECKS - 2 {
         result(&mut page, "earlier check");
     }
-    assert!(page.health_checks_problem(SOURCE).is_none());
+    assert!(page.new_checks_problem(SOURCE, 2).is_none());
     result(&mut page, "one slot left");
     assert!(
-        page.health_checks_problem(SOURCE)
+        page.new_checks_problem(SOURCE, 2)
             .unwrap()
             .contains("two results")
     );
     assert!(page.attachment.is_none() && page.scratchpad.capacity() == 1);
+    assert!(page.new_checks_problem(SOURCE, 1).is_none());
+    result(&mut page, "final check");
+    assert!(
+        page.new_checks_problem(SOURCE, 1)
+            .unwrap()
+            .contains("a result")
+    );
 }
 
 #[test]

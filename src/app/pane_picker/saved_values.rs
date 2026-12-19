@@ -39,6 +39,16 @@ impl Editor {
                 &self.text,
                 &self.option,
                 label,
+                app.saved_check_button(
+                    self.target,
+                    &self.entry,
+                    "Review filled command in SSH scratchpad",
+                    self.form.preview().map(|text| {
+                        let review = ticket.clone();
+                        move || Message::ReviewSavedCommandValues(review.clone(), text.clone())
+                    }),
+                    ctx,
+                ),
                 move |action| Message::SavedCommandValues(ticket.clone(), action),
                 ctx,
             ),
@@ -53,6 +63,78 @@ impl Editor {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn saved_check_button(
+        &self,
+        target: SavedCommandTarget,
+        entry: &Entry,
+        hint: &'static str,
+        action: Option<impl Fn() -> Message + 'static>,
+        ctx: &ViewContext<Self>,
+    ) -> View {
+        let SavedCommandTarget::Pane(Some(origin)) = target else {
+            return View::empty();
+        };
+        if self
+            .suggestion_source(Some((origin.pane, origin.connection)))
+            .is_none()
+        {
+            return View::empty();
+        }
+        let reason = self.new_checks_problem(origin, 1);
+        title_tools::button(&format!("Review {} in SSH scratchpad", entry.name))
+            .grid_column(2)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(action.is_some() && reason.is_none())
+            .on_click(ctx.callback(move |_| action.as_ref().map_or(Message::ControlIdle, |f| f())))
+            .content(FontIcon::new().glyph("\u{e768}"))
+            .tooltip_with(title_tools::below(reason.unwrap_or(hint)))
+    }
+
+    pub(super) fn review_palette_command(
+        &mut self,
+        target: SavedCommandTarget,
+        entry: &Entry,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let SavedCommandTarget::Pane(Some(origin)) = target else {
+            return;
+        };
+        if !self.saved_command_target_ready(target)
+            || self
+                .suggestion_source(Some((origin.pane, origin.connection)))
+                .is_none()
+            || self.new_checks_problem(origin, 1).is_some()
+        {
+            return;
+        }
+        self.close_picker(ctx);
+        if self.confirm_saved_command(entry) {
+            self.review_saved_check(origin, text, ctx);
+        }
+    }
+
+    pub(in crate::app) fn review_saved_values(
+        &mut self,
+        ticket: &Arc<()>,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(editor) = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.saved_values.as_ref())
+            .filter(|editor| {
+                Arc::ptr_eq(ticket, &editor.ticket) && editor.form.preview().as_ref() == Some(&text)
+            })
+        else {
+            return;
+        };
+        let (target, entry) = (editor.target, editor.entry.clone());
+        self.review_palette_command(target, &entry, text, ctx);
+    }
+
     pub(super) fn start_saved_command_values(&mut self, row: &Row, ctx: &ComponentContext<Self>) {
         let Some((target, entry)) = row.saved_command() else {
             return;

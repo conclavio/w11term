@@ -187,6 +187,7 @@ impl Values {
                 &self.text,
                 &self.option,
                 "Apply to checks",
+                View::empty(),
                 move |action| event(id, Edit::CheckValue(ticket.clone(), action)),
                 ctx,
             )),

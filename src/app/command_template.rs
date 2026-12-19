@@ -236,6 +236,7 @@ impl Form {
         text_field: &ElementRef<TextBox>,
         option_field: &ElementRef<ComboBox>,
         apply_label: &'static str,
+        secondary: View,
         message: impl Fn(Action) -> Message + Clone + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -354,6 +355,7 @@ impl Form {
                                 .map_or(Message::ControlIdle, |text| apply(Action::ApplyFill(text)))
                         }))
                         .content(apply_label),
+                    secondary,
                     Button::new()
                         .automation_name("Cancel placeholder values")
                         .on_click(ctx.callback(move |_| message(Action::CancelFill)))
