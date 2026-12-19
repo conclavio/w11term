@@ -73,7 +73,25 @@ try {
             $usageCheck.Contains('stats --no-stream --no-trunc') -and $usageCheck.EndsWith(" w11term-docker-check $container") -and
             (Find-Element 'Run 2 together' $button) -and !(Find-Element 'Fill check placeholders' $button)
     }
+    $originalUsage = Read-AnalysisField 'Scratchpad command 2'
     Set-Field 'Scratchpad command' 'docker container port {{container}}'
+    Click 'Fill check placeholders'
+    Click 'Use inspected container ID'
+    $null = Wait-Until 'the mixed preview distinguishes the untouched Docker script' {
+        (Find-Element "docker container port $container") -and
+            (Find-Element "Check 2${dot}Multiline script unchanged") -and
+            !(Find-Element 'Value for .ID' $edit) -and !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Apply to checks'
+    $null = Wait-Until 'only the first check changed' {
+        (Read-AnalysisField 'Scratchpad command') -ceq "docker container port $container" -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq $originalUsage
+    }
+    Click 'Undo replacement'
+    $null = Wait-Until 'undo restores the single-line template without changing the script' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'docker container port {{container}}' -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq $originalUsage
+    }
     Set-Field 'Scratchpad command 2' 'docker container top {{container}}'
     Click 'Fill check placeholders'
     Click 'Use inspected container ID'

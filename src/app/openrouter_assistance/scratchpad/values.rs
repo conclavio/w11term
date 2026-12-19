@@ -17,7 +17,11 @@ pub(super) struct Values {
 
 impl Draft {
     fn template(&self) -> Option<Form> {
-        Form::parse_lines(self.commands.iter().map(AsRef::as_ref))
+        // Multiline scripts may contain their own template language, e.g.
+        // Docker's {{.ID}}. Keep those checks intact and out of the field list.
+        Form::parse_group(self.commands.iter().map(AsRef::as_ref), |source| {
+            source.contains('\n') && ReviewedCheck::validate(source).is_ok()
+        })
     }
 
     pub(super) fn fill_button(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
@@ -208,6 +212,72 @@ mod tests {
         let mut draft = Draft::new(target, lines.clone());
         draft.start_values(draft.ticket.clone(), &lines);
         draft
+    }
+
+    #[test]
+    fn filling_one_check_preserves_the_multiline_docker_script_and_its_braces() {
+        let id = w11term::ssh::health::ContainerId::parse("b".repeat(64)).unwrap();
+        let [state, usage] = id.scratchpad_checks();
+        let template = "docker container port {{container}}";
+        assert!(form_for(&[&state, &usage]).values.is_none());
+        let mut draft = form_for(&[&state, template, &usage]);
+        let ticket = draft.ticket.clone();
+        draft.use_inspected_value(&ticket, &CheckSubject::Container(id.clone()));
+        let form = &draft.values.as_ref().unwrap().form;
+        assert_eq!(form.suggested_text_field(".ID"), None);
+        assert_eq!(form.suggested_text_field(".State.Status"), None);
+        let filled = format!("docker container port {}", id.full());
+        let preview = format!("{state}\n{filled}\n{usage}");
+        assert_eq!(form.preview().unwrap(), preview);
+        // A stale preview cannot replace the mixed draft.
+        draft.edit_values(Edit::CheckValue(
+            draft.ticket.clone(),
+            Action::ApplyFill(filled.clone()),
+        ));
+        assert!(draft.values.is_some());
+        draft.edit_values(Edit::CheckValue(
+            draft.ticket.clone(),
+            Action::ApplyFill(preview),
+        ));
+        assert!(draft.values.is_none());
+        assert_eq!(draft.commands[0].as_ref(), state);
+        assert_eq!(draft.commands[1].as_ref(), filled);
+        assert_eq!(draft.commands[2].as_ref(), usage);
+        assert_eq!(draft.previous[1].as_deref(), Some(template));
+        assert!(draft.previous[0].is_none() && draft.previous[2].is_none());
+    }
+
+    #[test]
+    fn only_reviewable_scripts_can_accompany_a_template() {
+        let template = "ps -p {{pid}}";
+        for invalid in [
+            "one\r\ntwo",
+            "one\n\u{202e}two",
+            "one\n\0two",
+            &"x\n".repeat(33),
+            &"x\n".repeat(2049),
+        ] {
+            assert!(form_for(&[template, invalid]).values.is_none());
+        }
+        let script = "echo {{pid}}\necho second\n";
+        let mut draft = form_for(&[template, script]);
+        let ticket = draft.ticket.clone();
+        draft.edit_values(Edit::CheckValue(
+            ticket.clone(),
+            Action::FillText(0, "123\nextra".into()),
+        ));
+        assert!(draft.values.as_ref().unwrap().form.preview().is_none());
+        draft.edit_values(Edit::CheckValue(
+            ticket.clone(),
+            Action::FillText(0, "123".into()),
+        ));
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            format!("ps -p 123\n{script}")
+        );
+        draft.edit_values(Edit::CheckValue(ticket, Action::CancelFill));
+        assert_eq!(draft.commands[0].as_ref(), template);
+        assert_eq!(draft.commands[1].as_ref(), script);
     }
 
     #[test]

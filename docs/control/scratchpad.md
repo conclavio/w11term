@@ -89,6 +89,8 @@ When you come from a process or service in **SSH Health**, use **Fill… → Use
 
 For a Docker container, use **Fill… → Use inspected container ID** with a template such as `docker container port {{container}}`. The preview uses the full 64-character ID, even when two rows have identical short IDs. Check the target again before running a custom command.
 
+You can replace one built-in check with a single-line template and keep the other script. **Fill…** labels each check in run order. Multiline scripts stay unchanged, including Docker format expressions such as `{{.ID}}`. Review each check before running the group.
+
 The button fills only the matching placeholder while it still has its initial value. Check the preview and choose **Apply to checks**. The saved template stays unchanged. A custom command using just a PID can still reach a replacement process if the original exits. Only the built-in process checks verify the start time.
 
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.

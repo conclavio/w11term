@@ -106,13 +106,26 @@ impl Form {
     }
 
     pub(super) fn parse_lines<'a>(sources: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        Self::parse_group(sources, |_| false)
+    }
+
+    pub(super) fn parse_group<'a>(
+        sources: impl IntoIterator<Item = &'a str>,
+        keep_literal: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
         let mut fields = Vec::new();
         let mut lines = Vec::new();
         for source in sources {
-            if !valid_command_text(source) {
+            if valid_command_text(source) {
+                lines.push(Self::line(source, &mut fields));
+            } else if keep_literal(source) {
+                lines.push(Line {
+                    source: source.into(),
+                    spans: Vec::new(),
+                });
+            } else {
                 return None;
             }
-            lines.push(Self::line(source, &mut fields));
         }
         (!fields.is_empty()).then_some(Self { lines, fields })
     }
@@ -277,48 +290,76 @@ impl Form {
                 )
             })
             .collect();
-        let preview = self.preview();
+        let rendered = self.previews();
+        let preview = rendered.as_ref().map(|checks| checks.join("\n"));
         let apply = message.clone();
-        rows.extend([
-            KeyedView::new(
-                "preview-label",
-                TextBlock::new().text(if self.lines.len() == 1 {
-                    "Command preview"
+        if let Some(checks) = rendered
+            && checks.iter().any(|check| check.contains('\n'))
+        {
+            // Keep the check boundaries visible without adding labels to
+            // selectable command text or to the values used for Apply.
+            for (index, check) in checks.into_iter().enumerate() {
+                let number = index + 1;
+                let label = if check.contains('\n') {
+                    format!("Check {number} · Multiline script unchanged")
                 } else {
-                    "Check previews in run order"
-                }),
-            ),
-            KeyedView::new(
-                "preview",
-                TextBlock::new()
-                    .automation_id("reference-command-preview")
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .text(preview.as_deref().unwrap_or(
-                        "Each command must fit on one line of up to 4,096 UTF-8 bytes.",
+                    format!("Check {number}")
+                };
+                rows.push(KeyedView::new(
+                    format!("check-preview-{number}"),
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new()
+                            .text(label)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                        TextBlock::new()
+                            .text(check)
+                            .is_text_selection_enabled(true)
+                            .text_wrapping(TextWrapping::Wrap),
                     )),
-            ),
-            KeyedView::new(
-                "apply",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(preview.is_some())
-                            .on_click(ctx.callback(move |_| {
-                                preview.clone().map_or(Message::ControlIdle, |text| {
-                                    apply(Action::ApplyFill(text))
-                                })
-                            }))
-                            .content(apply_label),
-                        Button::new()
-                            .automation_name("Cancel placeholder values")
-                            .on_click(ctx.callback(move |_| message(Action::CancelFill)))
-                            .content("Cancel"),
-                    )),
-            ),
-        ]);
+                ));
+            }
+        } else {
+            rows.extend([
+                KeyedView::new(
+                    "preview-label",
+                    TextBlock::new().text(if self.lines.len() == 1 {
+                        "Command preview"
+                    } else {
+                        "Check previews in run order"
+                    }),
+                ),
+                KeyedView::new(
+                    "preview",
+                    TextBlock::new()
+                        .automation_id("reference-command-preview")
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text(preview.as_deref().unwrap_or(
+                            "Each filled command must fit on one line of up to 4,096 UTF-8 bytes.",
+                        )),
+                ),
+            ]);
+        }
+        rows.push(KeyedView::new(
+            "apply",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .is_enabled(preview.is_some())
+                        .on_click(ctx.callback(move |_| {
+                            preview
+                                .clone()
+                                .map_or(Message::ControlIdle, |text| apply(Action::ApplyFill(text)))
+                        }))
+                        .content(apply_label),
+                    Button::new()
+                        .automation_name("Cancel placeholder values")
+                        .on_click(ctx.callback(move |_| message(Action::CancelFill)))
+                        .content("Cancel"),
+                )),
+        ));
         StackPanel::new().spacing(8.0).keyed_children(rows)
     }
 }
