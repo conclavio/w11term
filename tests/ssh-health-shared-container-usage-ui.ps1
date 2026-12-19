@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-docker.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'docker-trace'
@@ -60,6 +62,36 @@ try {
     Wait-Focus $first
     Wait-ContainerUsage 'Resume live usage'
     if (@(Get-UsageRequests).Count -ne $count) { throw 'Switching panes restarted a paused poll' }
+
+    $checks = 'Review container checks in SSH scratchpad'
+    $container = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    Click-Docker $checks
+    $null = Wait-Until 'the two command drafts are scoped to the full container ID' {
+        $stateCheck = Read-AnalysisField 'Scratchpad command'
+        $usageCheck = Read-AnalysisField 'Scratchpad command 2'
+        $stateCheck.Contains('docker container inspect') -and $stateCheck.EndsWith(" w11term-docker-check $container") -and
+            $usageCheck.Contains('stats --no-stream --no-trunc') -and $usageCheck.EndsWith(" w11term-docker-check $container") -and
+            (Find-Element 'Run 2 together' $button) -and !(Find-Element 'Fill check placeholders' $button)
+    }
+    Set-Field 'Scratchpad command' 'docker container port {{container}}'
+    Set-Field 'Scratchpad command 2' 'docker container top {{container}}'
+    Click 'Fill check placeholders'
+    Click 'Use inspected container ID'
+    $null = Wait-Until 'both previews use the entire ID instead of the ambiguous prefix' {
+        (Find-Element "docker container port $container`ndocker container top $container") -and
+            !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Apply to checks'
+    $null = Wait-Until 'the filled commands remain editable' {
+        (Read-AnalysisField 'Scratchpad command') -ceq "docker container port $container" -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq "docker container top $container"
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the container drafts are dismissed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
+    if (@(Get-UsageRequests).Count -ne $count) { throw 'The scratchpad restarted a paused monitor' }
 
     Click-Docker 'Back to containers'
     $null = Wait-Until 'a fresh list with the original filter' {

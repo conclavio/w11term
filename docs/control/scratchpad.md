@@ -19,6 +19,10 @@ Choose **Summaries only** to include the service state, result, automatic restar
 
 The unit name stays on the local result row. The summary copy leaves out commands, hostnames, PIDs, timestamps and journal text. A changed command, unknown state, incomplete result or backwards journal clock can prevent a summary. Deselect that result or review an excerpt instead.
 
+From **SSH Health → Containers**, inspect a Docker container and choose **Review container checks in SSH scratchpad**. Review its state, health, restart count, out-of-memory flag and exit code alongside a single CPU, memory, I/O and task sample. These are independent readings. A stopped container can report zero counters. The resource check does not start a monitor.
+
+Both checks use the full container ID and withhold output if Docker returns a different ID. If the container was replaced, refresh the list and inspect the replacement. The checks leave out logs, arguments, environment variables and mount paths. The full command text includes the ID.
+
 To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.
@@ -27,7 +31,7 @@ For the original, unedited checks, **Summaries only** includes RSS, peak RSS, th
 
 The PID stays in the local result label. The summary copy omits the PID, start time, commands and original lines. A changed command, failed or incomplete check, or decreasing counter leaves the raw result available for review without an automatic summary. Editing a result removes its automatic summary.
 
-Use the toolbar **Back** arrow or select the original SSH pane to return to the same process or service details. Reopen the scratchpad from its tab or the palette to continue reviewing results. The inspection stays with the original pane and connection.
+Use the toolbar **Back** arrow or select the original SSH pane to return to the same process, service or container details. Reopen the scratchpad from its tab or the palette to continue reviewing results. The inspection stays with the original pane and connection.
 
 An unfinished command review stays in the scratchpad. Finish or cancel it before starting another pair. The scratchpad needs two free result slots.
 
@@ -80,6 +84,8 @@ Choose the pencil in a set preview to edit its name and checks. Move a check up,
 Use **Fill…** to set a common value across one to three single-line checks. For example, load `systemctl status {{unit}}` and `journalctl -u {{unit}}` and enter the service name once. Each line must fit within 4,096 UTF-8 bytes. Values go in verbatim, so check shell quoting in the preview. **Apply to checks** returns to the editable drafts. Use **Undo replacement** on a changed line to recover its template. Only the separate Run button starts collection.
 
 When you come from a process or service in **SSH Health**, use **Fill… → Use inspected PID** or **Use inspected unit**. This works with saved sets too. Put `{{pid}}` in a check such as `ps -p {{pid}}`, or use `systemctl status -- {{unit}}`. Leave the placeholder unquoted. The service value includes shell quotes around the canonical unit name. A service’s **Inspect main process** page offers its numeric PID.
+
+For a Docker container, use **Fill… → Use inspected container ID** with a template such as `docker container port {{container}}`. The preview uses the full 64-character ID, even when two rows have identical short IDs. Check the target again before running a custom command.
 
 The button fills only the matching placeholder while it still has its initial value. Check the preview and choose **Apply to checks**. The saved template stays unchanged. A custom command using just a PID can still reach a replacement process if the original exits. Only the built-in process checks verify the start time.
 

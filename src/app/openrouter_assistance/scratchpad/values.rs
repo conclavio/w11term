@@ -103,6 +103,11 @@ impl Values {
     fn suggestion(&self, subject: &health::CheckSubject) -> Option<Suggestion> {
         let (name, value, label) = match subject {
             health::CheckSubject::Process(pid, _) => ("pid", pid.to_string(), "Use inspected PID"),
+            health::CheckSubject::Container(id) => (
+                "container",
+                id.full().to_owned(),
+                "Use inspected container ID",
+            ),
             // ServiceUnit excludes single quotes. Preserve literal systemd escapes.
             health::CheckSubject::Service(unit) if !unit.name().starts_with('-') => {
                 ("unit", format!("'{}'", unit.name()), "Use inspected unit")

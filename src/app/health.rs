@@ -60,6 +60,7 @@ struct Connection {
 pub enum CheckSubject {
     Process(std::num::NonZeroU32, u64),
     Service(w11term::ssh::health::ServiceUnit),
+    Container(w11term::ssh::health::ContainerId),
 }
 
 enum Resource {
