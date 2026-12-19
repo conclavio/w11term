@@ -242,12 +242,25 @@ impl PageState {
             return;
         }
         let find_all = pad.revision.clone();
+        let save = pad.revision.clone();
+        let (save_label, save_tip) = if pad.comparison.is_some() {
+            (
+                "Save scratchpad differences…",
+                "Save the current comparison as text, including only the pairs and lines shown",
+            )
+        } else {
+            (
+                "Save selected scratchpad results…",
+                "Save the full text of checked edits locally. Check for secrets before sharing.",
+            )
+        };
         let (selection, cleanup) = pad.result_menus(id, ctx);
         let mut parts = vec![KeyedView::new(
             "header",
             Grid::new()
                 .columns([
                     GridLength::STAR,
+                    GridLength::Auto,
                     GridLength::Auto,
                     GridLength::Auto,
                     GridLength::Auto,
@@ -292,8 +305,14 @@ impl PageState {
                     } else {
                         View::empty()
                     },
-                    title_tools::button("Clean up scratchpad")
+                    title_tools::button(save_label)
                         .grid_column(4)
+                        .is_enabled(idle && app.export.pending.is_none() && pad.can_save_text())
+                        .on_click(ctx.callback(move |_| event(id, Edit::SaveText(save.clone()))))
+                        .content(FontIcon::new().glyph("\u{e74e}"))
+                        .tooltip_with(title_tools::below(save_tip)),
+                    title_tools::button("Clean up scratchpad")
+                        .grid_column(5)
                         .is_enabled(idle)
                         .content(FontIcon::new().glyph("\u{e74d}").tooltip_with(title_tools::below(
                             "Remove selected or unselected results, or clear the scratchpad"

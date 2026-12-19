@@ -5,7 +5,7 @@ use w11term::ssh::health::ActivityCounters;
 
 pub(super) const MAX_CHECKS: usize = 12;
 const COMMAND: &str = "Command · ";
-const SEPARATOR: &str = "\n\n";
+pub(super) const SEPARATOR: &str = "\n\n";
 const OMITTED: &str = "\n[Middle of this result omitted]\n";
 
 #[derive(Default)]
@@ -349,7 +349,7 @@ fn stream(text: &mut String, name: &str, data: &str, truncated: bool) {
     }
 }
 
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     display_safe(text).replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -815,6 +815,16 @@ impl Results {
             }
         }
         (!text.is_empty()).then_some(text)
+    }
+
+    pub(super) fn selected_edits(&self) -> Option<Vec<&str>> {
+        Some(
+            self.selected(|_| true)
+                .ok()?
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect(),
+        )
     }
 
     pub(super) fn combined(&self, limit: usize) -> Result<String, String> {

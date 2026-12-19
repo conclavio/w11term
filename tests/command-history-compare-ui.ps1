@@ -21,6 +21,16 @@ function Click([string]$Name) {
     })
 }
 
+function Save-ScratchpadText([string]$Name, [string]$FileName) {
+    Click "$Name$ellipsis"
+    $dialog = Wait-Until "owned dialog for $Name" { Find-OwnedDialog $Name }
+    Set-ExportFixtureName $dialog $FileName
+    $null = Wait-Until "save $FileName" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $path = Join-Path $State $FileName
+    $null = Wait-Until "publish $FileName" { [IO.File]::Exists($path) }
+    [IO.File]::ReadAllText($path)
+}
+
 function Read-HistoryComparison {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $id = [System.Windows.Automation.PropertyCondition]::new(
@@ -122,7 +132,42 @@ try {
                 !($prior -eq 'healthy' -and $diff.Contains('flaky')) -and
                 !(Find-Element 'Edit scratchpad result 4' $button)
         }
+        if ($prior -eq 'healthy') {
+            $field = Find-Element 'Filter scratchpad comparison' $edit
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('new result')
+            Wait-ForHistoryText 'pending comparison filter prevents a stale save' {
+                $save = Find-Element "Save scratchpad differences$ellipsis" $button
+                $save -and !$save.Current.IsEnabled -and !(Read-HistoryComparison)
+            }
+            Click 'Apply comparison filter'
+            Wait-ForHistoryText 'only the requested retry line remains in the preview' {
+                $preview = Read-HistoryComparison
+                $preview.Contains('new result') -and !$preview.Contains('healthy')
+            }
+            $preview = Read-HistoryComparison
+            $saved = Save-ScratchpadText 'Save scratchpad differences' 'scratchpad-differences.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw "Saved differences disagree with the preview: $saved"
+            }
+        }
         Click 'Close scratchpad comparison'
+        if ($prior -eq 'healthy') {
+            (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            Click 'Edit scratchpad result 3'
+            $result = Wait-Until 'editable baseline' { Find-Element 'Scratchpad result 3' $edit }
+            $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('revised baseline')
+            Wait-ForHistoryText 'revised text is visible before saving' {
+                $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'revised baseline'
+            }
+            $saved = Save-ScratchpadText 'Save selected scratchpad results' 'scratchpad-results.txt'
+            if ($saved -notmatch 'new result[\s\S]*revised baseline' -or $saved -match 'flaky|healthy|unrelated|check result') {
+                throw "Unexpected scratchpad text: $saved"
+            }
+            $null = Wait-CheckBox 'Include scratchpad result 1' Off
+            $null = Wait-CheckBox 'Include scratchpad result 3' On
+            Click 'Edit scratchpad result 3'
+        }
         Click 'Go back in active view'
         Wait-ForHistoryText 'the original comparison is still open' {
             (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior")

@@ -22,6 +22,31 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn scratchpad_save_uses_only_the_checked_edits_at_the_reviewed_revision() {
+    let mut pad = State::default();
+    assert!(pad.save_snapshot(&pad.revision).is_none());
+    for id in 1..=3 {
+        let entry = results::Entry::capture(&command(id, "sensitive"), true, 4096).unwrap();
+        pad.results.entries.push(entry);
+    }
+    pad.results.entries[0].text = "edited\rone".into();
+    pad.results.entries[1].included = false;
+    pad.results.entries[2].text = "edited three".into();
+    let expected = pad.results.combined(4096).unwrap();
+    let version = pad.revision.clone();
+    let snapshot = pad.save_snapshot(&version).unwrap();
+    pad.results.entries[0].text = "after click".into();
+    pad.invalidate_results();
+    assert!(pad.save_snapshot(&version).is_none());
+    let mut output = Vec::new();
+    snapshot.write_to(&mut output).unwrap();
+    assert_eq!(expected, "edited\none\n\nedited three");
+    assert_eq!(output, expected.as_bytes());
+    pad.results.entries[0].text.clear();
+    assert!(pad.save_snapshot(&pad.revision).is_none());
+}
+
+#[test]
 fn history_shortcut_pins_only_the_exact_capture_and_keeps_shell_order() {
     let pad = State::default();
     let history = Captures::from([

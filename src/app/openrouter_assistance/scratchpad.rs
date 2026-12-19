@@ -22,6 +22,7 @@ mod progress;
 mod reading;
 mod results;
 mod review;
+mod save;
 mod saved;
 mod sets;
 #[cfg(test)]
@@ -174,6 +175,7 @@ pub enum Edit {
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     AppendResult(Arc<()>, u64, [u8; 32]),
     AppendSelected(Arc<()>, [u8; 32]),
+    SaveText(Arc<()>),
     Compare(Arc<()>),
     ComparisonQuery(Arc<()>, String),
     FilterComparison(Arc<()>, bool),
@@ -635,6 +637,18 @@ impl TerminalApp {
             return;
         }
         if !page.conversation_visible() {
+            return;
+        }
+        if let Edit::SaveText(version) = edit {
+            if self.export.pending.is_none()
+                && let Some(snapshot) = page.scratchpad.save_snapshot(&version)
+            {
+                self.begin_text_export(
+                    snapshot.subject(),
+                    move |file| snapshot.write_to(file),
+                    ctx,
+                );
+            }
             return;
         }
         if let Edit::KeepOriginals(request) = edit {

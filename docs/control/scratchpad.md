@@ -59,6 +59,10 @@ From a live SSH pane or its Linux performance report, open an analysis and ask f
 
 Scratchpad results stay in memory with the analysis. Editing or clearing the scratchpad leaves an already attached copy unchanged. Review the attachment and your question before sending. Only the submitted copy becomes part of the completed conversation and can appear in saved analyses or Open WebUI exports.
 
+To keep a local text file, check the readings you need and choose **Save selected scratchpad results…**. This saves the full edited text in list order, even if it exceeds the model input limit. It omits unchecked readings, local names and the original versions of edited text. Any commands or sensitive values still in the editors will be in the file.
+
+During a comparison the same button becomes **Save scratchpad differences…**. Apply or clear a pending filter first. The file contains exactly the displayed comparison, with the current pair selection, direction and line numbers. Both saves suggest timestamped names. They leave your selection and any staged attachment unchanged.
+
 While a check runs, switch to another tab in the same window and open **Diagnostics overview → Activity → SSH scratchpad** to return to the analysis. The row identifies the original SSH pane and shows elapsed time or progress for a group. After collection, it shows the result count and exit status while the scratchpad notice is available. Commands, captured output and remote error messages stay out of the overview. Returning to the analysis leaves the results local.
 
 With multiple results, use **Select scratchpad results** beside the count. **Select failed results** checks only commands with a recorded nonzero exit. **Select finished results** checks all completed readings, including those without an exit status. Both skip empty and partial results. Check a partial result individually if you want it. **Clear selection** unchecks every row while keeping the readings. Changing the selection leaves an existing draft attachment intact.

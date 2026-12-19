@@ -232,6 +232,17 @@ impl Preview {
         Ok((text, true))
     }
 
+    pub(super) fn export_text(&self) -> Option<&str> {
+        (!self.pending()
+            && self.error.is_none()
+            && !self.text.is_empty()
+            && self
+                .sections
+                .iter()
+                .all(|section| !section.selected || section.difference.is_ok()))
+        .then_some(self.text.as_str())
+    }
+
     pub(super) fn fits(&self, limit: usize) -> bool {
         !self.pending() && self.error.is_none() && self.changed && self.text.len() <= limit
     }
@@ -433,6 +444,7 @@ mod tests {
         let input = view.input.clone();
         assert!(view.set_filter(&input, "net.rx".into()));
         assert!(view.pending() && !view.fits(usize::MAX));
+        assert!(view.export_text().is_none());
         view.apply_filter(&items, false);
         assert!(view.fits(usize::MAX));
         assert!(!view.set_filter(&input, "private".into()));
@@ -441,6 +453,7 @@ mod tests {
         assert!(view.text.contains("Capture truncated") && !view.text.contains("private"));
         let reversed = view.swapped(&items).unwrap();
         assert_eq!(reversed.applied, "net.rx");
+        assert_eq!(reversed.export_text(), Some(reversed.text.as_str()));
         assert!(reversed.text.contains("+ 2: net.rx=5"));
         assert!(reversed.text.contains("- 3: NET.RX=9"));
         let input = view.input.clone();
@@ -453,6 +466,7 @@ mod tests {
         view.set_filter(&input, "z".repeat(1025));
         view.apply_filter(&items, false);
         assert!(view.error.is_some() && !view.fits(usize::MAX));
+        assert!(view.export_text().is_none());
         view.apply_filter(&items, true);
         assert_eq!(view.text, initial);
         assert!(view.fits(usize::MAX));
