@@ -12,6 +12,7 @@ mod highlight;
 mod pins;
 mod profile_details;
 mod recent;
+mod saved_text;
 pub(super) mod tab_position;
 pub(super) mod title_bar;
 pub(super) use pins::PinnedActions;
@@ -2166,7 +2167,7 @@ impl TerminalApp {
     }
 
     pub(super) fn saved_library_rows(&self, target: SavedCommandTarget, query: &str) -> Vec<Row> {
-        filter_commands(self.saved_command_rows(target).collect(), query)
+        saved_text::filter(self.saved_command_rows(target).collect(), query)
     }
 
     pub(super) fn group_recent_command_rows(
@@ -3003,9 +3004,9 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::SavedCommands(_) => (
             "Saved command search syntax",
             [
-                "stschk matches Status check by letters in order.",
-                "'check' matches a whole word. ^status matches the start of a saved name.",
-                r"^status\ check$ matches the full name.",
+                "stschk matches Status check by letters in order. ^status matches the start of a name.",
+                r"^status\ check$ matches the full name. 'check' matches a whole word.",
+                "text: --since searches command lines and shows matching text. text: alone previews all.",
                 "!backup excludes a term. status | logs accepts either term.",
                 "Enter inserts the command in the shell or loads it into the group draft for review.",
             ],
@@ -3635,7 +3636,12 @@ pub(super) fn view(
     } else {
         search
     };
+    let command_text = match mode {
+        Search::SavedCommands(_) => saved_text::pattern(query),
+        _ => None,
+    };
     let pattern = match mode {
+        Search::SavedCommands(_) if command_text.is_some() => None,
         Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
@@ -3780,7 +3786,28 @@ pub(super) fn view(
             .on_click(ctx.callback(move |_| {
                 Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
             }));
-        let button = if let CommandId::UsePaneLayout(choice) = &row.id {
+        let button = if let Some(pattern) = &command_text
+            && let Some((_, entry)) = row.saved_command()
+        {
+            let (preview, spans) = saved_text::excerpt(&entry.text, pattern);
+            button
+                .automation_name(format!("{caption}    {preview}"))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Star(2.0), GridLength::Star(3.0)])
+                        .column_spacing(8.0)
+                        .children((
+                            highlight::caption(
+                                &entry.name,
+                                vec![],
+                                0,
+                                TextTrimming::CharacterEllipsis,
+                            ),
+                            highlight::caption(&preview, spans, 1, TextTrimming::CharacterEllipsis),
+                        )),
+                )
+                .tooltip_with(title_tools::below(approval_multiline_text(&entry.text)))
+        } else if let CommandId::UsePaneLayout(choice) = &row.id {
             button.content(
                 Grid::new()
                     .columns([

@@ -35,6 +35,18 @@ function Insert-Command([switch]$Library) {
         Run-Palette $findSaved
         $editor = 'Search saved commands'
         $search = Wait-PickerEditor $editor 'the saved command action'
+        $search.GetCurrentPattern($value).SetValue('40+7')
+        $null = Wait-Until 'ordinary name searches keep command bodies private' {
+            Find-Element 'No matching saved commands'
+        }
+        $search.GetCurrentPattern($value).SetValue('text:40+7')
+        $preview = $insert + "    'saved-' + (40+7)"
+        $null = Wait-Until 'explicit text search reveals the matching line' { Find-Element $preview $buttons }
+        $search.GetCurrentPattern($value).SetValue('text:filled-')
+        Click 'Fill placeholders for Repeated value'
+        Click 'Cancel placeholder values'
+        $search = Wait-PickerEditor $editor 'canceling Fill after a command text match'
+        if ($search.GetCurrentPattern($value).Current.Value -cne 'text:filled-') { throw 'Lost the command text search' }
         $query = 'stschk !backup'
     } else {
         $editor = 'Search commands'
@@ -54,6 +66,8 @@ function Insert-Command([switch]$Library) {
         }
         Press-Key 0x70
         $null = Wait-Until 'syntax help closes' { !(Find-Element 'Saved command search syntax') }
+        $search.GetCurrentPattern($value).SetValue('text:40+7')
+        $null = Wait-Until 'the original text match is selectable' { Find-Element $preview $buttons }
     }
     Press-Key 13
     $null = Wait-Until 'command search closes' { !(Find-Element $editor $edits) }

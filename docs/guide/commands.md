@@ -33,6 +33,8 @@ To make a reusable template, save a line such as `journalctl {{[-u|--unit]}} {{s
 
 Selecting the command itself always uses the original text, so literal braces in commands such as `docker ps --format '{{.Names}}'` still work. To mix literal braces and placeholders in a filled command, write `\{\{.Names\}\}` for the literal part. Filling a command leaves the saved copy unchanged.
 
+If you remember the command but forgot its name, open **Find saved command…** and enter `text: --since` or `text: ^journalctl !debug`. This searches the command lines and shows an excerpt near the first match. Use `text:` alone to browse previews. Clear the prefix to return to name search. The general palette always searches names. Take care when sharing your screen because a command may include private data.
+
 ## Look up a command
 
 Open **More → Command reference** to browse short manuals beside the terminal. Search for a command like `rg`, a subcommand like `git checkout`, or a task like `comparative benchmark`. Task search includes descriptions and example labels from the selected platform and common pages, including private manuals. **Look up selected command** finds the closest exact manual for a highlighted invocation such as `git checkout -- main.rs`. Selections without an exact command match use ordinary reference search. The platform defaults to Windows for local shells and Linux for WSL and SSH. The platform dropdown also applies to highlighted lookups. Each result identifies its platform and links to the command's documentation where available. w11term adds offline Linux pages for `diskwatch`, `mdd` (mddog), and `netwatch` when the catalog has no match.
