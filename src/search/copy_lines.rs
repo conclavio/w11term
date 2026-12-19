@@ -6,6 +6,8 @@ pub enum LineRequest {
     CopyCurrent,
     CopyAll,
     SaveAll,
+    PinAll,
+    CompareAll,
     ReviewCurrent,
     ReviewAll,
 }
@@ -118,6 +120,10 @@ impl Search {
                 crate::terminal::TEXT_EXPORT_LIMIT,
                 "Matching lines exceed the 32 MiB file limit",
             ),
+            LineRequest::PinAll | LineRequest::CompareAll => (
+                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
+                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
+            ),
             LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
                 crate::openrouter::HARD_INPUT,
                 "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
@@ -182,7 +188,7 @@ mod tests {
         );
     }
     #[test]
-    fn analysis_uses_only_visible_logical_matches_from_the_offered_scan() {
+    fn analysis_and_comparison_use_only_visible_logical_matches_from_the_offered_scan() {
         let mut term = screen(
             12,
             4,
@@ -198,14 +204,25 @@ mod tests {
                 .unwrap(),
             "warn        雪"
         );
-        assert_eq!(
-            search
-                .matching_lines(&term, target, LineRequest::ReviewAll, || false)
-                .unwrap(),
-            "WARN one WARN\r\nwarn        雪"
-        );
+        for request in [
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
+            assert_eq!(
+                search
+                    .matching_lines(&term, target, request, || false)
+                    .unwrap(),
+                "WARN one WARN\r\nwarn        雪"
+            );
+        }
         term.advance_bytes("more");
-        for request in [LineRequest::ReviewCurrent, LineRequest::ReviewAll] {
+        for request in [
+            LineRequest::ReviewCurrent,
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
             assert_eq!(
                 search.matching_lines(&term, target, request, || false),
                 Err(STALE)
@@ -254,6 +271,8 @@ mod tests {
                     LineRequest::CopyAll,
                     LineRequest::SaveAll,
                     LineRequest::ReviewAll,
+                    LineRequest::PinAll,
+                    LineRequest::CompareAll,
                 ] {
                     assert_eq!(
                         search
@@ -280,7 +299,12 @@ mod tests {
         search.jump_to_edge(false, &term, 0);
         assert!(search.truncated && !search.incomplete);
         let target = search.line_target(&term).unwrap();
-        for request in [LineRequest::SaveAll, LineRequest::ReviewAll] {
+        for request in [
+            LineRequest::SaveAll,
+            LineRequest::ReviewAll,
+            LineRequest::PinAll,
+            LineRequest::CompareAll,
+        ] {
             assert_eq!(
                 search.matching_lines(&term, target, request, || false),
                 Err(PARTIAL)
@@ -308,6 +332,14 @@ mod tests {
         let mut search = Search::default();
         search.configure("hit".into(), true, &term, 0);
         let target = search.line_target(&term).unwrap();
+        for request in [LineRequest::PinAll, LineRequest::CompareAll] {
+            assert!(
+                search
+                    .matching_lines(&term, target, request, || false)
+                    .unwrap_err()
+                    .contains("256 KiB")
+            );
+        }
         for request in [LineRequest::CopyAll, LineRequest::ReviewAll] {
             assert!(
                 search

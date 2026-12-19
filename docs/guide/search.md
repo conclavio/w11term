@@ -112,6 +112,8 @@ In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C
 
 Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
 
+To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.
+
 Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
 
 In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
