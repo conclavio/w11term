@@ -85,7 +85,7 @@ pub(super) fn publish(
         targets: summary.into_targets(),
     };
     check_cancel(cancel)?;
-    publish_new_directory(stage.path(), output_directory)
+    publish_new_directory(stage.path(), output_directory, || cancel.is_cancelled())
         .with_context(|| format!("Publishing Linux triage in {}", output_directory.display()))?;
     // Publication consumed the staging path. Do not delete anything created there later.
     let _ = stage.keep();

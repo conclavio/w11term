@@ -28,22 +28,11 @@ use windows::{
         Storage::FileSystem::*,
         System::IO::IO_STATUS_BLOCK,
     },
-    core::{HSTRING, PCWSTR, PWSTR},
+    core::{PCWSTR, PWSTR},
 };
 
-/// Publish a staged directory on the same volume without replacing a destination.
-pub(crate) fn publish_new_directory(
-    source: &Path,
-    destination: &Path,
-) -> windows::core::Result<()> {
-    unsafe {
-        MoveFileExW(
-            &HSTRING::from(source.as_os_str()),
-            &HSTRING::from(destination.as_os_str()),
-            MOVE_FILE_FLAGS(0),
-        )
-    }
-}
+mod publication;
+pub(crate) use publication::publish_new_directory;
 
 /// Rename the open object (DELETE access) within a pinned destination directory.
 /// Only the leaf is resolved, without converting the parent back to a path.

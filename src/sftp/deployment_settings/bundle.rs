@@ -558,7 +558,7 @@ fn unpack_verified(
         settings.earlier_evidence.clone(),
     )?;
     active(cancel)?;
-    publish_new_directory(directory, destination).with_context(|| {
+    publish_new_directory(directory, destination, || cancel.is_cancelled()).with_context(|| {
         format!(
             "Publishing deployment settings in {}",
             destination.display()

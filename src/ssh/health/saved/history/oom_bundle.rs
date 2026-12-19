@@ -272,7 +272,7 @@ pub fn unpack(bundle: &Path, destination: &Path) -> Result<Unpacked> {
     history_file.write_all(&history_bytes)?;
     history_file.sync_all()?;
     drop(history_file);
-    publish_new_directory(stage.path(), destination)
+    publish_new_directory(stage.path(), destination, || false)
         .context("Publishing the verified OOM evidence folder")?;
     let _ = stage.keep();
     Ok(Unpacked {
