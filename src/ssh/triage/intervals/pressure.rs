@@ -3,6 +3,9 @@
 use super::counter;
 use std::fmt::Write;
 
+mod check;
+pub use check::{PressureChecks, summarize_pressure_interval};
+
 pub struct PressureSnapshot {
     pub resources: String,
     pub summary: String,
@@ -38,7 +41,7 @@ pub(super) fn summarize(command: &str, stdout: &str) -> Option<PressureSnapshot>
                 continue;
             }
             let (index, row) = rows.next()?;
-            let [short, medium, long] = percentages(row, scope)?;
+            let ([short, medium, long], _) = reading(row, scope)?;
             if !placeholder {
                 write!(
                     summary,
@@ -57,7 +60,7 @@ pub(super) fn summarize(command: &str, stdout: &str) -> Option<PressureSnapshot>
     })
 }
 
-fn percentages(row: &str, scope: &str) -> Option<[f64; 3]> {
+fn reading(row: &str, scope: &str) -> Option<([f64; 3], u64)> {
     if row.contains('\r') {
         return None;
     }
@@ -88,9 +91,8 @@ fn percentages(row: &str, scope: &str) -> Option<[f64; 3]> {
             return None;
         }
     }
-    total?;
     let [short, medium, long] = averages;
-    Some([short?, medium?, long?])
+    Some(([short?, medium?, long?], total?))
 }
 
 #[cfg(test)]

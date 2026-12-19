@@ -17,7 +17,7 @@ pub use block::summarize_block_check;
 pub use container::summarize_container_check;
 pub use inspected::summarize_process_check;
 pub use interface::summarize_interface_check;
-pub use pressure::PressureSnapshot;
+pub use pressure::{PressureChecks, PressureSnapshot, summarize_pressure_interval};
 pub use service::summarize_service_check;
 
 /// The local label can name the inspected service, process, device or container.

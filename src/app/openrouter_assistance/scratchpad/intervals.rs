@@ -12,6 +12,7 @@ pub(super) fn summarize(command: &str, check: &super::ReviewedCheck) -> Option<O
         .or_else(|| triage_intervals::summarize_container_check(command, check))
         .or_else(|| triage_intervals::summarize_interface_check(command, check))
         .or_else(|| triage_intervals::summarize_block_check(command, check))
+        .or_else(|| triage_intervals::summarize_pressure_interval(command, check))
     {
         return Some(Observation {
             text: format!("Local summary · {}", health.summary),

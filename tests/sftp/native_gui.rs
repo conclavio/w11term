@@ -2104,6 +2104,66 @@ async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews rolling pressure and timed stalls and stages summaries without sending shell input"]
+async fn native_ssh_health_reviews_pressure_intervals() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("scratchpad-exec", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "pressure\tcpu\tsome avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                "pressure\tcpu\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                "pressure\tmemory\tsome avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                "pressure\tmemory\tfull avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                "pressure\tio\tsome avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                "pressure\tio\tfull avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                "end\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-pressure-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let sent = fs::read_to_string(root.join("scratchpad-exec")).unwrap();
+    use w11term::ssh::{
+        health::{PressureStalls, ResourceStalls},
+        triage_intervals::PressureChecks,
+    };
+    let resource = || ResourceStalls {
+        some: Some([0.; 3]),
+        full: Some([0.; 3]),
+    };
+    let stalls = PressureStalls {
+        cpu_some: Some([0.; 3]),
+        memory: resource(),
+        io: resource(),
+    };
+    let [a, b] = PressureChecks::available(&stalls).unwrap().commands();
+    assert!(sent == format!("{a}\n{b}\n") || sent == format!("{b}\n{a}\n"));
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews CPU and memory checks from live histories and stages summaries without sending shell input"]
 async fn native_ssh_health_reviews_cpu_and_memory_checks() {
     let accepted = Arc::new(AtomicUsize::new(0));

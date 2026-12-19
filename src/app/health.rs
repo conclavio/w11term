@@ -78,6 +78,7 @@ enum Resource {
 pub enum OverviewChecks {
     Cpu,
     Memory,
+    Pressure(w11term::ssh::triage_intervals::PressureChecks),
 }
 
 impl OverviewChecks {
@@ -86,6 +87,7 @@ impl OverviewChecks {
         match self {
             Self::Cpu => [LOADAVG, CPU],
             Self::Memory => [MEMINFO, MEMORY],
+            Self::Pressure(checks) => return checks.commands(),
         }
         .map(str::to_owned)
     }
@@ -99,6 +101,10 @@ impl OverviewChecks {
             Self::Memory => (
                 "Review memory checks in SSH scratchpad",
                 "Review memory, paging, swap and major faults.",
+            ),
+            Self::Pressure(_) => (
+                "Review pressure checks in SSH scratchpad",
+                "Review rolling pressure averages and measure stall time over two seconds.",
             ),
         };
         process_tools::checks_button(app, ctx, label, hint, true, move |origin| {
@@ -1598,6 +1604,18 @@ impl TerminalApp {
                 let resource = match checks {
                     OverviewChecks::Cpu => Resource::Cpu,
                     OverviewChecks::Memory => Resource::Memory,
+                    OverviewChecks::Pressure(requested) => {
+                        // A later Health sample may have changed the available files.
+                        let current = self.health.reading.as_ref().and_then(|reading| {
+                            w11term::ssh::triage_intervals::PressureChecks::available(
+                                &reading.snapshot.pressure,
+                            )
+                        });
+                        if current != Some(requested) {
+                            return;
+                        }
+                        Resource::Pressure
+                    }
                 };
                 let source = flame_graph::Connection {
                     pane: origin.pane,
@@ -2469,7 +2487,7 @@ fn health_resources(
             Resource::Pressure,
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
-            &|| pressure::view(&snapshot.pressure, &reading.history),
+            &|| pressure::view(&snapshot.pressure, &reading.history, app, ctx),
         ),
         expand(
             Resource::Network,

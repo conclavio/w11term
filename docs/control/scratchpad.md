@@ -163,6 +163,10 @@ The alternatives collect different measurements. For example, `/proc/stat` suppl
 
 **Local snapshot** appears above recognized readings. Run `cat /proc/meminfo` to see available memory, total memory and swap usage when reported. The summary requires `MemAvailable`. Run `cat /proc/loadavg` for the 1-, 5- and 15-minute load averages. This file cannot tell you uptime or the number of logged-in users.
 
+From **SSH Health → Pressure stalls**, choose **Review pressure checks in SSH scratchpad**. The two commands read fresh kernel averages and measure stalls during a short interval. Choose **Run 2 together** to start them. The interval check reads the [Linux pressure counters](https://docs.kernel.org/accounting/psi.html) twice with a two-second wait. It shows the increase in milliseconds beside the actual elapsed time. **Full** is part of **some**. Adding the two would count time twice. The review includes each resource for which Health reported all required readings.
+
+**Summaries only** keeps the averages and measured stall times with line references. Commands, uptime and raw cumulative counters stay local. Missing rows, a counter reset or an edited interval command leave the raw result available for inspection.
+
 To check [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), review any of these commands separately or paste several into one **New SSH scratchpad check**. Use one command per line and list each file once.
 
 ```sh

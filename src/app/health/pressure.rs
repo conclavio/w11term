@@ -38,15 +38,24 @@ pub(super) fn summary(pressure: &PressureStalls) -> String {
     )
 }
 
-pub(super) fn view(pressure: &PressureStalls, history: &resource_history::Window) -> View {
-    let current = table(pressure);
+pub(super) fn view(
+    pressure: &PressureStalls,
+    history: &resource_history::Window,
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let review = w11term::ssh::triage_intervals::PressureChecks::available(pressure)
+        .map_or_else(View::empty, |checks| {
+            OverviewChecks::Pressure(checks).button(app, ctx)
+        });
+    let current = table(pressure, review);
     match history.pressure_overview() {
         Some(history) => StackPanel::new().spacing(8.0).children((current, history)),
         None => current,
     }
 }
 
-fn table(pressure: &PressureStalls) -> View {
+fn table(pressure: &PressureStalls, review: View) -> View {
     let legend = "Some · at least one task stalled\nFull · all non-idle tasks stalled";
     if !pressure.available() {
         return caption("This Linux host did not report pressure stall data.").into();
@@ -81,7 +90,13 @@ fn table(pressure: &PressureStalls) -> View {
         }
     }
     StackPanel::new().spacing(5.0).children((
-        caption(legend),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                caption(legend),
+                Grid::new().grid_column(1).children((review,)),
+            )),
         Grid::new()
             .columns([
                 GridLength::Star(1.35),
