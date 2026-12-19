@@ -264,6 +264,7 @@ pub(super) fn view(
         .map_or_else(View::empty, |peak| {
             let name = diagnostics::safe_text(&String::from_utf8_lossy(&peak.link.name));
             let detail = format!("{name} · {} {}", peak.metric, peak.count);
+            let jump = resource_history::Peak::packets(&reading.history, peak.clone());
             let when = peak
                 .sampled
                 .with_timezone(&chrono::Local)
@@ -279,7 +280,7 @@ pub(super) fn view(
                 .is_enabled(can_export && panel.baseline_picker.is_none())
                 .automation_name(format!("Inspect network peak · {detail}"))
                 .on_click(sender.callback(move |_| {
-                    Message::Health(Action::InspectRecent(source, Some(peak.clone())))
+                    Message::Health(Action::InspectRecent(source, Some(jump.clone())))
                 }))
                 .content(
                     Grid::new()

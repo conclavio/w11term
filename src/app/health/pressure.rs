@@ -43,13 +43,14 @@ pub(super) fn view(
     history: &resource_history::Window,
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
+    links: Option<resource_history::Links<'_>>,
 ) -> View {
     let review = w11term::ssh::triage_intervals::PressureChecks::available(pressure)
         .map_or_else(View::empty, |checks| {
             OverviewChecks::Pressure(checks).button(app, ctx)
         });
     let current = table(pressure, review);
-    match history.pressure_overview() {
+    match history.pressure_overview(links) {
         Some(history) => StackPanel::new().spacing(8.0).children((current, history)),
         None => current,
     }

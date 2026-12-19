@@ -26,6 +26,9 @@ pub struct NetworkPeak {
 
 mod export;
 mod import;
+mod live;
+pub(super) use live::Links;
+pub use live::Peak;
 mod packet_problems;
 mod process_peaks;
 pub(in crate::app::health) mod saved_view;
@@ -470,27 +473,45 @@ impl Window {
         })
     }
 
-    fn activity_caption(review: View) -> View {
+    fn activity_caption(review: View, linked: bool) -> View {
+        let label = if linked {
+            "2 min · Dots mark gaps · Select a chart to inspect its peak"
+        } else {
+            "Last 2 minutes · Dots mark missing intervals"
+        };
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(4.0)
             .children((
-                caption("Last 2 minutes · Dots mark missing intervals")
+                caption(label)
+                    .text_wrapping(TextWrapping::Wrap)
                     .vertical_alignment(VerticalAlignment::Center),
                 Grid::new().grid_column(1).children((review,)),
             ))
     }
 
-    pub(super) fn cpu_overview(&self, review: View) -> View {
+    pub(super) fn cpu_overview(&self, review: View, links: Option<Links<'_>>) -> View {
         StackPanel::new().spacing(3.0).children((
             TextBlock::new().text("Recent CPU usage"),
-            Self::activity_caption(review),
-            chart_row("Total CPU", self.cpu_chart("Total CPU", None, 12.0)),
+            Self::activity_caption(review, links.is_some()),
+            chart_row("Total CPU", self.cpu_chart("Total CPU", None, 12.0, links)),
         ))
     }
 
-    fn cpu_chart(&self, name: &str, core: Option<u32>, font_size: f64) -> View {
-        percent_chart(name, self.cpu_series(core), font_size).unwrap_or_else(|| {
+    fn cpu_chart(
+        &self,
+        name: &str,
+        core: Option<u32>,
+        font_size: f64,
+        links: Option<Links<'_>>,
+    ) -> View {
+        percent_chart(
+            name,
+            self.cpu_series(core),
+            font_size,
+            links.map(|link| (link, live::Target::Cpu(core))),
+        )
+        .unwrap_or_else(|| {
             if core.is_none() {
                 caption("Waiting for CPU history…").into()
             } else {
@@ -499,9 +520,15 @@ impl Window {
         })
     }
 
-    pub(super) fn memory_overview(&self, review: View) -> View {
+    pub(super) fn memory_overview(&self, review: View, links: Option<Links<'_>>) -> View {
         let row = |name, points| {
-            percent_chart(name, points, 12.0).map_or_else(View::empty, |plot| chart_row(name, plot))
+            percent_chart(
+                name,
+                points,
+                12.0,
+                links.map(|link| (link, live::Target::Memory)),
+            )
+            .map_or_else(View::empty, |plot| chart_row(name, plot))
         };
         let activity = memory_activity::Metric::ALL
             .into_iter()
@@ -509,12 +536,19 @@ impl Window {
                 let points = self.series(|slot| slot.memory_activity.get(metric));
                 let scale = points.iter().flatten().copied().max()?.max(1);
                 let name = metric.label();
-                let plot = chart(name, points, scale, 12.0, |value| metric.format(value))?;
+                let plot = plot_chart(
+                    name,
+                    points,
+                    scale,
+                    12.0,
+                    |value| metric.format(value),
+                    links.map(|link| (link, live::Target::Memory)),
+                )?;
                 Some(KeyedView::new(name, chart_row(name, plot)))
             });
         StackPanel::new().spacing(3.0).keyed_children(
             [
-                KeyedView::new("caption", Self::activity_caption(review)),
+                KeyedView::new("caption", Self::activity_caption(review, links.is_some())),
                 KeyedView::new("ram", row("RAM used", self.series(|slot| slot.memory.ram))),
                 KeyedView::new(
                     "swap",
@@ -530,20 +564,22 @@ impl Window {
         self.series(|slot| slot.pressure[metric])
     }
 
-    pub(super) fn pressure_overview(&self) -> Option<View> {
+    pub(super) fn pressure_overview(&self, links: Option<Links<'_>>) -> Option<View> {
         let series: [_; pressure::METRICS.len()] =
             std::array::from_fn(|metric| self.pressure_series(metric));
         let scale = u64::from(series.iter().flatten().copied().flatten().max()?).max(100);
         let rows = pressure::METRICS
             .into_iter()
             .zip(series)
-            .filter_map(|(name, points)| {
-                let plot = chart(
+            .enumerate()
+            .filter_map(|(metric, (name, points))| {
+                let plot = plot_chart(
                     name,
                     points.map(|point| point.map(u64::from)),
                     scale,
                     12.0,
                     pressure_percent,
+                    links.map(|link| (link, live::Target::Pressure(metric))),
                 )?;
                 Some(KeyedView::new(name, chart_row(name, plot)))
             });
@@ -591,6 +627,7 @@ impl Window {
             &format!("{name} busy"),
             series.map(|point| point.map(|usage| usage.busy_percent)),
             12.0,
+            None,
         )
         .map_or_else(View::empty, |plot| chart_row("Busy", plot));
         let [read_wait, write_wait, queue] = block_timing_charts(name, series);
@@ -692,13 +729,19 @@ fn chart_grid() -> Grid {
         .column_spacing(6.0)
 }
 
-fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
-    chart(
+fn percent_chart(
+    name: &str,
+    points: [Option<u8>; SLOTS],
+    font_size: f64,
+    link: Option<(Links<'_>, live::Target)>,
+) -> Option<View> {
+    plot_chart(
         name,
         points.map(|point| point.map(u64::from)),
         100,
         font_size,
         |usage| format!("{usage}%"),
+        link,
     )
 }
 
@@ -709,8 +752,20 @@ pub(super) fn chart(
     font_size: f64,
     format_value: impl Fn(u64) -> String,
 ) -> Option<View> {
+    plot_chart(name, points, scale, font_size, format_value, None)
+}
+
+fn plot_chart(
+    name: &str,
+    points: impl AsRef<[Option<u64>]>,
+    scale: u64,
+    font_size: f64,
+    format_value: impl Fn(u64) -> String,
+    link: Option<(Links<'_>, live::Target)>,
+) -> Option<View> {
     let points = points.as_ref();
-    let peak = format_value(points.iter().copied().flatten().max()?);
+    let (interval, peak) = live::highest(points)?;
+    let peak = format_value(peak);
     let label = format!("{name} history · Peak {peak}");
     let height = (font_size * 1.8).round();
     let bars = points.iter().enumerate().map(|(i, value)| {
@@ -737,28 +792,40 @@ pub(super) fn chart(
         .iter()
         .map(|point| point.map_or_else(|| "–".into(), &format_value))
         .collect();
-    Some(
-        Border::new()
-            .automation_name(&label)
-            .height(height)
-            .background(Color::rgb(32, 35, 39))
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(
-                Grid::new()
-                    .columns((0..points.len()).map(|_| GridLength::STAR))
-                    .column_spacing(1.0)
-                    .keyed_children(bars),
-            )
-            .tooltip_with(title_tools::below(format!(
-                "{label}\nOldest to newest\n{}",
-                samples.join("  ")
-            ))),
-    )
+    let action = if link.is_some() {
+        "\nInspect this peak in history · Pauses live sampling"
+    } else {
+        ""
+    };
+    let plot = Border::new()
+        .automation_name(if link.is_none() { label.as_str() } else { "" })
+        .height(height)
+        .background(Color::rgb(32, 35, 39))
+        .vertical_alignment(VerticalAlignment::Center)
+        .content(
+            Grid::new()
+                .columns((0..points.len()).map(|_| GridLength::STAR))
+                .column_spacing(1.0)
+                .keyed_children(bars),
+        )
+        .tooltip_with(title_tools::below(format!(
+            "{label}{action}\nOldest to newest\n{}",
+            samples.join("  ")
+        )));
+    Some(match link {
+        Some((link, target)) => link.button(target, interval, &label, plot, height),
+        None => plot,
+    })
 }
 
 // A virtual repeater sizes each realized child to its intrinsic width. Keep
 // the charts on the same stretch grid as the total and bound large hosts by page.
-pub(super) fn core_rows(reading: &Reading, page: usize, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn core_rows(
+    reading: &Reading,
+    page: usize,
+    ctx: &ViewContext<TerminalApp>,
+    links: Option<Links<'_>>,
+) -> View {
     const COUNT: usize = 16;
     let data = &reading.core_usage;
     let pages = data.len().div_ceil(COUNT);
@@ -792,7 +859,7 @@ pub(super) fn core_rows(reading: &Reading, page: usize, ctx: &ViewContext<Termin
                 detail(&name, &percent(value)),
                 Border::new()
                     .grid_column(1)
-                    .content(reading.history.cpu_chart(&name, Some(id), 12.0)),
+                    .content(reading.history.cpu_chart(&name, Some(id), 12.0, links)),
             )),
         ));
     }

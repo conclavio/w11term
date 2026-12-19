@@ -305,15 +305,15 @@ impl Loaded {
         let window = self.doc.window.clone();
         match section {
             0 => StackPanel::new().spacing(4.0).children((
-                self.doc.window.cpu_overview(View::empty()),
+                self.doc.window.cpu_overview(View::empty(), None),
                 chart_rows(self.cores.clone(), move |id| {
                     let name = format!("CPU {id}");
-                    chart_row(&name, window.cpu_chart(&name, Some(*id), 11.0))
+                    chart_row(&name, window.cpu_chart(&name, Some(*id), 11.0, None))
                 }),
             )),
-            1 => window.memory_overview(View::empty()),
+            1 => window.memory_overview(View::empty(), None),
             2 => window
-                .pressure_overview()
+                .pressure_overview(None)
                 .unwrap_or_else(|| caption("No pressure readings were saved.").into()),
             3 if self.links.is_empty() => {
                 caption("No comparable network readings were saved.").into()
@@ -501,7 +501,7 @@ pub(in crate::app::health) enum State {
 }
 
 pub(in crate::app::health) struct Pending {
-    network_peak: Option<Arc<NetworkPeak>>,
+    peak: Option<Peak>,
     visit: Arc<()>,
     kind: SourceKind,
     cancel: TransferCancel,
@@ -682,7 +682,7 @@ impl TerminalApp {
     pub(in crate::app::health) fn open_recorded_health_history(
         &mut self,
         report: Arc<RecordedHistory>,
-        peak: Option<Arc<NetworkPeak>>,
+        peak: Option<Peak>,
         ctx: &ComponentContext<Self>,
     ) {
         self.load_health_history(Source::Recording(report), peak, ctx);
@@ -702,14 +702,14 @@ impl TerminalApp {
     fn load_health_history(
         &mut self,
         source: Source,
-        network_peak: Option<Arc<NetworkPeak>>,
+        peak: Option<Peak>,
         ctx: &ComponentContext<Self>,
     ) {
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::History(State::Loading(Pending {
-            network_peak,
+            peak,
             visit: ticket.clone(),
             kind: source.kind(),
             cancel: cancel.clone(),
@@ -747,7 +747,7 @@ impl TerminalApp {
             return;
         }
         let kind = pending.kind;
-        let network_peak = pending.network_peak.clone();
+        let peak = pending.peak.clone();
         let state = match result {
             Ok(Some(mut loaded)) => {
                 match &loaded.source {
@@ -771,11 +771,20 @@ impl TerminalApp {
                             - (journal.file.seconds_before_latest_interval / POLL.as_secs())
                                 as usize
                     });
-                if let Some(peak) = network_peak
-                    && let Ok(index) = loaded.links.binary_search(&peak.link)
-                {
-                    loaded.choose_source(ChartSource::Network(index));
+                if let Some(peak) = peak {
                     selected = peak.interval;
+                    match peak.target {
+                        live::Target::Cpu(core) => loaded.choose_source(ChartSource::Core(core)),
+                        live::Target::Memory => {}
+                        live::Target::Pressure(metric) => loaded.choose_source(
+                            ChartSource::Stalls(Some(timeline::Stalls::from_metric(metric))),
+                        ),
+                        live::Target::Packets(packet) => {
+                            if let Ok(index) = loaded.links.binary_search(&packet.link) {
+                                loaded.choose_source(ChartSource::Network(index));
+                            }
+                        }
+                    }
                 }
                 State::Ready {
                     visit: ticket,

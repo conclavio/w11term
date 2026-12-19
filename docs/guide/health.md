@@ -60,6 +60,8 @@ Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s le
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and follows the verified SSH connection.
 
+Select a live chart in **CPU**, **Memory** or **Pressure stalls** to inspect its peak. With the keyboard, tab to the chart and press **Enter**. History pauses at the latest five-second interval with that value and selects the matching core or pressure resource. Open **Processes at interval peaks** to check which tasks ranked highest during the same interval when rankings were collected. **Return to SSH Health** restores the expanded charts.
+
 Choose **Review CPU checks in SSH scratchpad** beside the chart caption for load averages and a fresh two-second sample across logical CPUs. [Review both commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before collecting. Back returns to the same charts.
 
 ## Check memory and swap

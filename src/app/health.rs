@@ -176,10 +176,7 @@ pub enum Action {
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
-    InspectRecent(
-        flame_graph::Connection,
-        Option<Arc<resource_history::NetworkPeak>>,
-    ),
+    InspectRecent(flame_graph::Connection, Option<resource_history::Peak>),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -2364,6 +2361,7 @@ fn health_resources(
 ) -> [KeyedView; 8] {
     let health = &app.health;
     let snapshot = &reading.snapshot;
+    let links = resource_history::Links::for_overview(health, &reading.history, can_export, ctx);
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
         let expanded = health.expanded[index];
@@ -2411,8 +2409,8 @@ fn health_resources(
             StackPanel::new().children((
                 reading
                     .history
-                    .cpu_overview(OverviewChecks::Cpu.button(app, ctx)),
-                resource_history::core_rows(reading, health.core_page, ctx),
+                    .cpu_overview(OverviewChecks::Cpu.button(app, ctx), links),
+                resource_history::core_rows(reading, health.core_page, ctx, links),
                 process_ranking(health, reading, true, ctx),
             ))
         }),
@@ -2442,7 +2440,7 @@ fn health_resources(
                 StackPanel::new().children((
                     reading
                         .history
-                        .memory_overview(OverviewChecks::Memory.button(app, ctx)),
+                        .memory_overview(OverviewChecks::Memory.button(app, ctx), links),
                     detail("Used (from available)", &bytes(memory.used())),
                     detail("Free", &bytes(memory.free)),
                     detail("Cache and reclaimable memory", &bytes(memory.cache)),
@@ -2487,7 +2485,7 @@ fn health_resources(
             Resource::Pressure,
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
-            &|| pressure::view(&snapshot.pressure, &reading.history, app, ctx),
+            &|| pressure::view(&snapshot.pressure, &reading.history, app, ctx, links),
         ),
         expand(
             Resource::Network,

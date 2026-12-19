@@ -242,7 +242,7 @@ impl TerminalApp {
     pub(super) fn inspect_recent_health(
         &mut self,
         source: flame_graph::Connection,
-        peak: Option<Arc<resource_history::NetworkPeak>>,
+        peak: Option<resource_history::Peak>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.health.section() != Some(Section::Overview)
@@ -251,16 +251,9 @@ impl TerminalApp {
         {
             return;
         }
-        // A refresh may have shifted the marked column or replaced the link
-        // between drawing the shortcut and receiving the click.
+        // A refresh can shift the marked column before a click arrives.
         if let Some(expected) = &peak
-            && (!self.health.resource_is_open(Resource::Network, source)
-                || self
-                    .health
-                    .reading
-                    .as_ref()
-                    .and_then(|reading| reading.network_peak.as_ref())
-                    .is_none_or(|actual| !Arc::ptr_eq(actual, expected)))
+            && !expected.current(&self.health, source)
         {
             return;
         }
