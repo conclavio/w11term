@@ -158,6 +158,45 @@ try {
             $null = Wait-CheckBox 'Include scratchpad result 1' Off
             Click 'Edit scratchpad result 3'
             $result = Wait-Until 'editable baseline' { Find-Element 'Scratchpad result 3' $edit }
+            $stamped = "1: [2026-11-01T01:42:00-07:00] unchanged`r2: 2026-11-01T10:42:00Z previous sample"
+            $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($stamped)
+            Wait-ForHistoryText 'the edited source has a numbered timestamp' {
+                $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('previous sample')
+            }
+            Click 'Compare selected results'
+            Wait-ForHistoryText 'exact comparison keeps both timestamps' {
+                $text = Read-ScratchpadText
+                $text.Contains('01:42:00-07:00') -and $text.Contains('10:42:00Z')
+            }
+            (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+            Wait-ForHistoryText 'skip only the clock on the matching row' {
+                $text = Read-ScratchpadText
+                $text.Contains('Leading timestamps ignored for comparison.') -and !$text.Contains('unchanged') -and
+                    $text.Contains('10:42:00Z previous sample') -and $text.Contains('new result')
+            }
+            $field = Find-Element 'Filter scratchpad comparison' $edit
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unchanged')
+            Click 'Apply comparison filter'
+            Wait-ForHistoryText 'the time alone is insufficient for an attachment' {
+                (Read-ScratchpadText).Contains('Matching lines agree when timestamps are ignored.') -and
+                    !(Find-Element 'Attach differences' $button)
+            }
+            Click 'Swap scratchpad comparison sides'
+            Wait-ForHistoryText 'the comparison keeps both the mode and filter on swap' {
+                $text = Read-ScratchpadText
+                $text.Contains("- result 3${dot}+ result 2") -and $text.Contains('Matching lines agree when timestamps are ignored.')
+            }
+            $preview = Read-ScratchpadText
+            $saved = Save-ScratchpadText 'Save scratchpad differences' 'compare-messages.txt' 'scratchpad-differences.txt'
+            if (($saved -replace '\r\n?', "`n") -cne ($preview -replace '\r\n?', "`n")) {
+                throw 'Saved message comparison differs from the reviewed text'
+            }
+            (Wait-CheckBox 'Ignore timestamps' On).Toggle()
+            Wait-ForHistoryText 'restoring exact timestamps restores the change' {
+                (Read-ScratchpadText).Contains('01:42:00-07:00') -and (Find-Element 'Attach differences' $button)
+            }
+            Click 'Close scratchpad comparison'
+            $result = Wait-Until 'editable baseline after the comparison' { Find-Element 'Scratchpad result 3' $edit }
             $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('revised baseline')
             Wait-ForHistoryText 'revised text is visible before saving' {
                 $result.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'revised baseline'

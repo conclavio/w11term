@@ -1,6 +1,6 @@
 //! Compare selected edits locally. The exact preview is the only
 //! material that can become an attachment. Never recover a command or stream.
-use super::super::difference::{self, append_changes};
+use super::super::difference::{self, ReviewMode, append_changes};
 use super::*;
 use std::fmt::Write;
 
@@ -12,6 +12,7 @@ pub(super) struct Preview {
     draft: String,
     applied: String,
     error: Option<&'static str>,
+    timestamps: Option<bool>,
 }
 
 struct Section {
@@ -68,16 +69,39 @@ impl results::Results {
         Some(pairs)
     }
 }
+fn message_mode(pair: &Pair<'_>) -> ReviewMode {
+    if pair.iter().all(|(_, entry)| entry.shell_id().is_some()) {
+        ReviewMode::NumberedMessages
+    } else {
+        ReviewMode::Messages
+    }
+}
 
 impl Preview {
     pub(super) fn build(pairs: Vec<Pair<'_>>) -> Self {
-        Self::from_pairs(pairs.into_iter().map(|pair| (pair, true)), "", None)
+        let timestamps = pairs
+            .iter()
+            .any(|pair| {
+                let mode = message_mode(pair);
+                pair.iter().any(|(_, entry)| {
+                    entry.text.len() <= 3 * w11term::openrouter::HARD_INPUT
+                        && mode.has_timestamp(&entry.text)
+                })
+            })
+            .then_some(false);
+        Self::from_pairs(
+            pairs.into_iter().map(|pair| (pair, true)),
+            "",
+            None,
+            timestamps,
+        )
     }
 
     fn from_pairs<'a>(
         pairs: impl Iterator<Item = (Pair<'a>, bool)>,
         query: &str,
         pattern: Option<&regex::Regex>,
+        timestamps: Option<bool>,
     ) -> Self {
         let mut preview = Self {
             sections: pairs
@@ -85,9 +109,10 @@ impl Preview {
                     numbers: pair.map(|(i, _)| i + 1),
                     tickets: pair.map(|(_, entry)| entry.ticket.clone()),
                     selected,
-                    difference: Self::changes(pair, pattern),
+                    difference: Self::changes(pair, pattern, timestamps == Some(true)),
                 })
                 .collect(),
+            timestamps,
             text: String::new(),
             changed: false,
             input: Arc::new(()),
@@ -114,14 +139,30 @@ impl Preview {
 
     pub(super) fn apply_filter(&mut self, results: &results::Results, clear: bool) {
         let query = if clear { "" } else { &self.draft };
-        match self.rebuild(results, false, query) {
+        match self.rebuild(results, false, query, self.timestamps) {
             Ok(preview) => *self = preview,
             Err(reason) => self.error = Some(reason),
         }
     }
 
+    pub(super) fn set_ignore_timestamps(
+        &mut self,
+        results: &results::Results,
+        ignore: bool,
+    ) -> bool {
+        if self.timestamps != Some(!ignore) || self.pending() || self.error.is_some() {
+            return false;
+        }
+        match self.rebuild(results, false, &self.applied, Some(ignore)) {
+            Ok(preview) => *self = preview,
+            Err(reason) => self.error = Some(reason),
+        }
+        true
+    }
+
     pub(super) fn swapped(&self, results: &results::Results) -> Option<Self> {
-        self.rebuild(results, true, &self.applied).ok()
+        self.rebuild(results, true, &self.applied, self.timestamps)
+            .ok()
     }
 
     fn rebuild(
@@ -129,6 +170,7 @@ impl Preview {
         results: &results::Results,
         swap: bool,
         query: &str,
+        timestamps: Option<bool>,
     ) -> Result<Self, &'static str> {
         let pattern = difference::pattern(query)?;
         // A baseline imported later can come after the current reading.
@@ -148,7 +190,12 @@ impl Preview {
             let [left, right] = pair;
             pairs.push(([left?, right?], section.selected));
         }
-        Ok(Self::from_pairs(pairs.into_iter(), query, pattern.as_ref()))
+        Ok(Self::from_pairs(
+            pairs.into_iter(),
+            query,
+            pattern.as_ref(),
+            timestamps,
+        ))
     }
 
     // Toggling a section must not recompute a large diff or touch the source
@@ -204,6 +251,7 @@ impl Preview {
     fn changes(
         entries: Pair<'_>,
         pattern: Option<&regex::Regex>,
+        ignore_timestamps: bool,
     ) -> Result<(String, bool), &'static str> {
         let [(a, before), (b, after)] = entries;
         let mut text = format!(
@@ -211,7 +259,12 @@ impl Preview {
             a + 1,
             b + 1
         );
-        let diff = difference::compare(&before.text, &after.text, pattern, &mut text)?;
+        let mode = if ignore_timestamps {
+            message_mode(&entries)
+        } else {
+            ReviewMode::Exact
+        };
+        let diff = difference::compare(&before.text, &after.text, pattern, mode, &mut text)?;
         for (i, entry) in entries {
             if entry.partial() {
                 let _ = write!(text, "\nResult {} · {}", i + 1, progress::PARTIAL);
@@ -221,7 +274,11 @@ impl Preview {
             }
         }
         if diff.changes.is_empty() {
-            text.push_str(if pattern.is_some() {
+            text.push_str(if ignore_timestamps && pattern.is_some() {
+                "\nMatching lines agree when timestamps are ignored."
+            } else if ignore_timestamps {
+                "\nThe edited results match when timestamps are ignored."
+            } else if pattern.is_some() {
                 "\nNo differences among matching lines."
             } else {
                 "\nThe two edited results are identical."
@@ -284,6 +341,7 @@ impl Preview {
         let input = self.input.clone();
         let apply = attach.clone();
         let clear = attach.clone();
+        let timestamps = attach.clone();
         StackPanel::new().spacing(6.0).children((
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
@@ -316,6 +374,18 @@ impl Preview {
                         .content(FontIcon::new().glyph("\u{e894}"))
                         .tooltip_with(title_tools::below("Clear the filter and compare all lines")),
                 )),
+            if let Some(ignore) = self.timestamps {
+                CheckBox::new()
+                    .automation_name("Ignore timestamps")
+                    .is_checked(ignore)
+                    .is_enabled(idle && !self.pending() && self.error.is_none())
+                    .on_is_checked_changed(ctx.callback(move |value| {
+                        event(id, Edit::IgnoreTimestamps(timestamps.clone(), value))
+                    }))
+                    .content("Ignore timestamps")
+            } else {
+                View::empty()
+            },
             Grid::new()
                 .columns([
                     GridLength::STAR,
@@ -405,7 +475,7 @@ mod tests {
     fn invisible_edits_are_distinct_from_literal_escape_sequences() {
         let left = normalized("name\u{200b}").unwrap();
         let right = normalized(r"name\u{200b}").unwrap();
-        let changes = Difference::build(&left, &right).changes;
+        let changes = Difference::review_output(&left, &right, ReviewMode::Exact).changes;
         assert_eq!(changes.len(), 2);
         assert!(changes[0].text.starts_with(r"name\u{200b}"));
         assert!(changes[1].text.starts_with(r"name\\u{200b}"));

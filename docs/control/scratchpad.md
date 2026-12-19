@@ -216,6 +216,10 @@ After repeating a group, select both readings of each check and choose **Compare
 
 To isolate a counter or device, enter text in **Compare lines containing…** and choose **Apply comparison filter**. The comparison keeps whole lines containing that literal text on either side, ignoring case. Filtering runs before the limit on displayed changes, so a late difference can appear even if earlier messages filled the original preview. Row numbers still refer to each edited reading. Swapping sides preserves the filter and pair choices. **Clear comparison filter** restores the full comparison. Only the displayed comparison is attached. The filter field itself stays local.
 
+For timestamped logs, select **Ignore timestamps**. This skips a leading time with an explicit zone, such as `[2026-11-01T01:42:00-07:00]`, and one following space or tab. When both readings came from shell history, w11term also recognizes the time after the numbered row label. Row labels, embedded times and exit statuses still count. The filter searches the original edited lines first. Swapping sides and changing filters keep the setting.
+
+Changed lines retain their timestamps. The preview, saved differences and attachment identify when timestamps were ignored. If only the times changed, you can save the comparison locally and there are no differences to attach.
+
 Under **Select scratchpad results**, choose **Select latest per check** for a current snapshot. This checks the newest completed reading of each distinct command, including commands you ran only once. If the last attempt was partial, the previous completed reading stays eligible. Review the selected results before attaching them.
 
 To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.

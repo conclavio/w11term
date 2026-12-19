@@ -184,6 +184,7 @@ pub enum Edit {
     Compare(Arc<()>),
     ComparisonQuery(Arc<()>, String),
     FilterComparison(Arc<()>, bool),
+    IgnoreTimestamps(Arc<()>, bool),
     SwapSides(Arc<()>),
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
@@ -1220,6 +1221,14 @@ impl PageState {
             Edit::FilterComparison(version, clear) if Arc::ptr_eq(&version, &pad.revision) => {
                 if let Some(preview) = &mut pad.comparison {
                     preview.apply_filter(&pad.results, clear);
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
+            Edit::IgnoreTimestamps(version, ignore) if Arc::ptr_eq(&version, &pad.revision) => {
+                if let Some(preview) = &mut pad.comparison
+                    && preview.set_ignore_timestamps(&pad.results, ignore)
+                {
                     pad.revision = Arc::new(());
                 }
                 return;

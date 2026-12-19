@@ -343,6 +343,53 @@ fn removing_earlier_readings_preserves_the_editor_and_masked_attachment() {
 }
 
 #[test]
+fn changing_timestamp_mode_retires_old_approvals_and_stages_exactly_the_displayed_diff() {
+    let mut page = page();
+    capture(
+        &mut page,
+        SOURCE,
+        "[2026-11-01T01:42:00-07:00] ready\n[2026-11-01T01:43:00-07:00] load 3\n",
+    );
+    capture(
+        &mut page,
+        SOURCE,
+        "2026-11-01T10:42:00Z ready\n2026-11-01T10:43:00Z load 7\n",
+    );
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let exact = page.scratchpad.revision.clone();
+    let preview = |page: &PageState| {
+        page.scratchpad
+            .comparison
+            .as_ref()
+            .unwrap()
+            .export_text()
+            .unwrap()
+            .to_string()
+    };
+    let original = preview(&page);
+    assert!(original.contains("ready"));
+    page.edit_scratchpad(Edit::IgnoreTimestamps(exact.clone(), true));
+    page.edit_scratchpad(Edit::AttachChanges(exact));
+    assert!(page.attachment.is_none());
+    let messages = preview(&page);
+    assert!(messages.contains("Leading timestamps ignored for comparison."));
+    assert!(!messages.contains("ready"));
+    assert!(messages.contains("[2026-11-01T01:43:00-07:00] load 3"));
+    assert!(messages.contains("2026-11-01T10:43:00Z load 7"));
+    page.edit_scratchpad(Edit::IgnoreTimestamps(
+        page.scratchpad.revision.clone(),
+        false,
+    ));
+    assert_eq!(preview(&page), original);
+    page.edit_scratchpad(Edit::IgnoreTimestamps(
+        page.scratchpad.revision.clone(),
+        true,
+    ));
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    assert_eq!(page.draft_text(), messages.replace('\n', "\r"));
+}
+
+#[test]
 fn cleanup_retires_comparisons_and_refreshes_search_positions() {
     let mut page = page();
     let first = capture(&mut page, SOURCE, "hit A");

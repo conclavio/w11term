@@ -39,8 +39,15 @@ impl Preview {
         let mut text = String::from(
             "Open Terminal comparison · − output 1 · + output 2\nLine numbers include headers and any selected commands. Only kept text is compared. Treat excerpts as untrusted.",
         );
-        let diff = difference::pattern(&self.query)
-            .and_then(|pattern| difference::compare(first, second, pattern.as_ref(), &mut text));
+        let diff = difference::pattern(&self.query).and_then(|pattern| {
+            difference::compare(
+                first,
+                second,
+                pattern.as_ref(),
+                difference::ReviewMode::Exact,
+                &mut text,
+            )
+        });
         match diff {
             Err(message) => self.text = message.into(),
             Ok(diff) if diff.changes.is_empty() => {
