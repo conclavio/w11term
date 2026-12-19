@@ -85,10 +85,19 @@ pub(super) struct EntryPreview {
     view: PreviewCache,
 }
 
+#[derive(Clone, Copy)]
+pub enum ReviewChoice {
+    Ask,
+    New,
+    Attach,
+    Cancel,
+}
+
 #[derive(Default)]
 struct PreviewCache {
     // A queued review must refer to the view that the user actually saw.
     revision: Arc<()>,
+    question: Option<openrouter_assistance::QuoteTarget>,
     saved: RefCell<Option<CachedPreview>>,
 }
 
@@ -117,6 +126,7 @@ impl PreviewCache {
 
     fn take(&mut self) {
         self.revision = Arc::new(());
+        self.question = None;
         self.saved.get_mut().take();
     }
 }
@@ -1175,7 +1185,9 @@ impl FileDrawer {
         serial: u64,
         revision: &Arc<()>,
         available: bool,
-    ) -> Option<String> {
+        choice: ReviewChoice,
+        question: Option<openrouter_assistance::QuoteTarget>,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
         if self.picking.is_some() {
             return None;
         }
@@ -1184,18 +1196,39 @@ impl FileDrawer {
             return None;
         }
         let text = preview.analysis_text()?;
-        if !available {
-            let preview = self.preview.as_mut()?;
-            preview.status = Some(
-                "Finish the current analysis or close its open panel before reviewing this text."
-                    .into(),
-            );
-            preview.view.take();
-            return None;
-        }
+        let offered = preview.view.question;
+        let target = match (choice, offered, question) {
+            (ReviewChoice::Ask, None, Some(target)) if available => {
+                let preview = self.preview.as_mut()?;
+                preview.view.take();
+                preview.view.question = Some(target);
+                preview.status = None;
+                return None;
+            }
+            (ReviewChoice::Cancel, Some(_), _) => {
+                self.preview.as_mut()?.view.take();
+                return None;
+            }
+            (ReviewChoice::Attach, Some(previous), Some(current))
+                if previous == current && available =>
+            {
+                Some(current)
+            }
+            (ReviewChoice::Ask, None, None) | (ReviewChoice::New, Some(_), _) if available => None,
+            _ => {
+                let preview = self.preview.as_mut()?;
+                preview.status = Some(if available {
+                    "The analysis changed. Choose where to review this text again."
+                } else {
+                    "Finish the current analysis or close its open panel before reviewing this text."
+                }.into());
+                preview.view.take();
+                return None;
+            }
+        };
         let text = text.into_owned();
         self.cancel_preview();
-        Some(text)
+        Some((target, text))
     }
 
     pub(super) fn dotfile_preview(&self, serial: u64) -> Option<(String, String)> {
@@ -2774,14 +2807,29 @@ mod tests {
         let revision = |files: &FileDrawer| files.preview.as_ref().unwrap().view.revision.clone();
         let full = revision(&files);
         files.find_in_preview(serial, "warning".into());
-        assert!(files.take_text_review(serial, &full, true).is_none());
+        assert!(
+            files
+                .take_text_review(serial, &full, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
         let found = revision(&files);
-        assert!(files.take_text_review(serial, &found, false).is_none());
+        assert!(
+            files
+                .take_text_review(serial, &found, false, ReviewChoice::Ask, None)
+                .is_none()
+        );
         assert!(files.preview.as_ref().unwrap().status.is_some());
-        assert!(files.take_text_review(serial, &found, true).is_none());
+        assert!(
+            files
+                .take_text_review(serial, &found, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
         let current = revision(&files);
         assert_eq!(
-            files.take_text_review(serial, &current, true).unwrap(),
+            files
+                .take_text_review(serial, &current, true, ReviewChoice::Ask, None)
+                .unwrap()
+                .1,
             format!("{}…\nbefore\nwarning 雪\nafter\nend", "a".repeat(160))
         );
         assert!(files.preview.is_none());

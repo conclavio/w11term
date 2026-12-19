@@ -9,7 +9,7 @@ use crate::app::command_template as template;
 
 pub(super) enum Destination {
     Terminal(Option<Origin>),
-    Analysis(openrouter_assistance::ManualTarget),
+    Analysis(openrouter_assistance::QuoteTarget),
     Review(openrouter_assistance::ExampleReview),
 }
 
@@ -26,7 +26,7 @@ pub enum Action {
     Edit(Key, usize, Option<Origin>),
     Text(String),
     Explain(Arc<str>),
-    Attach(openrouter_assistance::ManualTarget, Arc<str>),
+    Attach(openrouter_assistance::QuoteTarget, Arc<str>),
     UseInReview(openrouter_assistance::ExampleReview, Arc<str>),
     Insert(Origin),
     Cancel(Arc<str>),

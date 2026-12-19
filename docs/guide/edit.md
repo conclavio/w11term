@@ -15,6 +15,8 @@ Select a regular file and choose **Preview text…** to read it over the pane’
 
 Choose **Analyze…** to open an editable copy of the preview. With a match or a line jump selected, **Analyze…** copies only the visible excerpt and up to two lines on each side, including any ellipses. Switch formatted Markdown to **Source** first. The copy uses the existing preview and adds no file name, path or SSH details. In [Analysis](analysis.md), edit or search the copy, then choose **Use as evidence**. Sending requires a separate review.
 
+If Analysis can take another attachment, choose **New analysis…** or **Add to first question…** (**Add to follow-up…** after a reply). You can add a file to a conversation linked to this SSH session or to one with no pane link. Choosing **Cancel** leaves the preview open. **Remove diagnostic text** takes the attachment back out of the draft.
+
 **Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `:42:8` to keep column 8 for copying and editing. Double the first colon to search literally, as in `::443` or `::42:8`. Clear the field to return to the original diagnostic, folder search match or full file.
 
 Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. When the location includes a column, the preview highlights the line, displays the column and copies both coordinates, as in `/srv/app/src/main.rs:42:8`. **Edit → Open in VS Code** passes the position to the [editor](https://code.visualstudio.com/docs/configure/command-line) for the original text.

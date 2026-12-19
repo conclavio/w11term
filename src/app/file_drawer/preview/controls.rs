@@ -94,6 +94,30 @@ impl EntryPreview {
                 .on_click(context.callback(move |_| Message::Files(event.clone())))
                 .content(label)
         };
+        if let Some(target) = self.view.question {
+            let choose = |label, choice| {
+                action(
+                    label,
+                    label,
+                    true,
+                    FileAction::ReviewPreview(
+                        pane,
+                        generation,
+                        serial,
+                        self.view.revision.clone(),
+                        choice,
+                    ),
+                )
+            };
+            return StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    choose("New analysis…", ReviewChoice::New),
+                    choose(target.file_action(), ReviewChoice::Attach),
+                    choose("Cancel", ReviewChoice::Cancel),
+                ));
+        }
         let edit = if files.editor.is_none() {
             action(
                 "Edit",
@@ -124,7 +148,13 @@ impl EntryPreview {
                 label,
                 "Analyze…",
                 true,
-                FileAction::ReviewPreview(pane, generation, serial, self.view.revision.clone()),
+                FileAction::ReviewPreview(
+                    pane,
+                    generation,
+                    serial,
+                    self.view.revision.clone(),
+                    ReviewChoice::Ask,
+                ),
             )
         } else {
             View::empty()

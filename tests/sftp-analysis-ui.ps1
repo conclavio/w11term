@@ -53,6 +53,40 @@ try {
         (Find-Element 'Send reviewed request' $button)) {
         throw "Only the edited copy may reach the draft, got '$draft'"
     }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    if (!(Find-Element 'Close files' $button)) { Run-Palette 'Open files here' }
+    Click 'second-reading.txt'
+    Invoke-SftpEntryAction $preview
+    Click $full
+    $attach = 'Add to first question' + [char]0x2026
+    $new = 'New analysis' + [char]0x2026
+    $null = Wait-Until 'choose a new analysis or keep the first question' {
+        (Find-Element $new $button -Visible) -and (Find-Element $attach $button -Visible)
+    }
+    Click 'Cancel'
+    Click $full
+    $null = Wait-Until 'choose again' { Find-Element $attach $button }
+    Set-Field 'Find in preview' ':2'
+    $null = Wait-Until 'a new Find retires the previous destination' {
+        (Find-Element $excerpt $button) -and !(Find-Element $attach $button)
+    }
+    Click $excerpt
+    Click $attach
+    if ((Read-AnalysisField $copy) -cne "before`rsecond sample`rafter`rend") {
+        throw 'The wrong excerpt was opened for the first question'
+    }
+    Set-Field $copy 'edited reading'
+    Click 'Use as evidence'
+    $null = Wait-Until 'only the edited reading is staged for the first question' {
+        $attached = Read-AnalysisField 'OpenRouter request preview'
+        (Find-Element 'Remove diagnostic text' $button) -and $attached.EndsWith('edited reading') -and
+            $attached -notmatch 'sample|private|before|after|second-reading' -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove diagnostic text'
+    $null = Wait-Until 'the original evidence survives adding and removing the second file' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq $draft
+    }
     $stillConnected = (Control @('list')).sessions | Where-Object id -eq $remote
     if ($stillConnected.connection_generation -ne $generation) { throw 'Analysis changed the SSH connection' }
 } finally {

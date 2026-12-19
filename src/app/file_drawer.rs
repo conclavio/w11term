@@ -288,7 +288,7 @@ pub enum FileAction {
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
-    ReviewPreview(u64, u64, u64, Arc<()>),
+    ReviewPreview(u64, u64, u64, Arc<()>, preview::ReviewChoice),
     Permissions(u64, u64, u64, preview::PermissionsAction),
     StartTextEditor(u64, u64, u64),
     RecentCopies(u64, u64, recent_copies::Action),
@@ -4411,6 +4411,12 @@ impl TerminalApp {
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
         let text_available = matches!(&action, ReviewPreview(..)) && self.analysis_available();
+        let file_question = match &action {
+            ReviewPreview(_, generation, ..) if text_available => {
+                self.file_question((pane, *generation))
+            }
+            _ => None,
+        };
         let selected_document = match &action {
             OpenFilePath(_, generation, view @ (DocumentView::File | DocumentView::Log))
                 if visible =>
@@ -5068,13 +5074,21 @@ impl TerminalApp {
                         }
                     }
                 }
-                ReviewPreview(_, generation, serial, revision) => {
+                ReviewPreview(_, generation, serial, revision, choice) => {
                     if may_open_dialog
                         && !covered
                         && generation == files.generation
                         && session.ssh_connection_at(generation).is_some()
                     {
-                        text_review = files.take_text_review(serial, &revision, text_available);
+                        text_review = files
+                            .take_text_review(
+                                serial,
+                                &revision,
+                                text_available,
+                                choice,
+                                file_question,
+                            )
+                            .map(|(target, text)| (generation, target, text));
                     }
                 }
                 UseDotfilePreview(_, generation, serial) => {
@@ -6377,8 +6391,8 @@ impl TerminalApp {
                 context,
             );
         }
-        if let Some(text) = text_review {
-            self.review_detached_text(w11term::openrouter::Task::LocalText, text, context);
+        if let Some((generation, target, text)) = text_review {
+            self.review_sftp_text((pane, generation), target, text, context);
         }
         if let Some((generation, endpoint, capture)) = log_review {
             self.review_sftp_log((pane, generation), endpoint, capture, context);

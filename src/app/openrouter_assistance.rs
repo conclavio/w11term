@@ -86,11 +86,21 @@ pub struct ConversationTarget {
     turns: usize,
     limit: openrouter::InputLimit,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ManualTarget {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuoteTarget {
     id: TabId,
     sequence: u64,
     turns: usize,
+}
+
+impl QuoteTarget {
+    pub(super) fn file_action(self) -> &'static str {
+        if self.turns == 0 {
+            "Add to first question…"
+        } else {
+            "Add to follow-up…"
+        }
+    }
 }
 
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
@@ -1102,22 +1112,45 @@ impl TerminalApp {
             .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
     }
 
-    pub(super) fn manual_example_target(&self) -> Option<ManualTarget> {
+    pub(super) fn manual_example_target(&self) -> Option<QuoteTarget> {
         let id = self.tabs.active_id()?;
         let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
             return None;
         };
-        if !page.conversation_visible() || page.quote_target().is_none() || page.prepare_result {
-            return None;
-        }
-        Some(ManualTarget {
-            id,
-            sequence: page.sequence,
-            turns: page.turns.len(),
+        page.quote_id(id)
+    }
+
+    pub(super) fn file_question(&self, origin: (u64, u64)) -> Option<QuoteTarget> {
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.file_question(tab.id, origin)
         })
     }
 
-    pub(super) fn attach_manual_example(&mut self, target: ManualTarget, text: String) {
+    pub(super) fn review_sftp_text(
+        &mut self,
+        origin: (u64, u64),
+        target: Option<QuoteTarget>,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(target) = target else {
+            self.review_detached_text(Task::LocalText, text, ctx);
+            return;
+        };
+        if self.can_start_analysis()
+            && self.file_question(origin) == Some(target)
+            && let Some(page) = self.openrouter_page(target.id)
+        {
+            let text = page.prepare_text(&text);
+            page.preview_diagnostic_text(text);
+            self.show_follow_up(target.id, ctx);
+        }
+    }
+
+    pub(super) fn attach_manual_example(&mut self, target: QuoteTarget, text: String) {
         if self.manual_example_target() != Some(target)
             || !self.can_open_window_dialog()
             || self.picker.is_some()
@@ -2355,6 +2388,26 @@ impl PageState {
 
     fn bound_to(&self, pane: u64, generation: u64) -> bool {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
+    }
+
+    fn quote_id(&self, id: TabId) -> Option<QuoteTarget> {
+        if !self.conversation_visible() || self.quote_target().is_none() || self.prepare_result {
+            return None;
+        }
+        Some(QuoteTarget {
+            id,
+            sequence: self.sequence,
+            turns: self.turns.len(),
+        })
+    }
+
+    fn file_question(&self, id: TabId, origin: (u64, u64)) -> Option<QuoteTarget> {
+        // A detached analysis can take a file from any pane. A live one
+        // must still belong to this connection, even after a reconnect.
+        if !self.can_open_diagnostic_text() || self.terminal().is_some_and(|pane| pane != origin) {
+            return None;
+        }
+        self.quote_id(id)
     }
 
     fn quote_target(&self) -> Option<&'static str> {

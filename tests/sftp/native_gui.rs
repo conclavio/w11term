@@ -7893,6 +7893,11 @@ async fn native_sftp_reviews_only_visible_context_without_rereading_the_file() {
     let file = folder.join("private-log.txt");
     let text = "hidden-start\nfirst\nsecond\nwarning 雪\nthird\nfourth\nhidden-end";
     fs::write(&file, text).unwrap();
+    fs::write(
+        folder.join("second-reading.txt"),
+        "before\nsecond sample\nafter\nend\nprivate",
+    )
+    .unwrap();
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -7902,6 +7907,12 @@ async fn native_sftp_reviews_only_visible_context_without_rereading_the_file() {
     assert_eq!(
         transfers
             .matches("OPEN /shell directory/private-log.txt")
+            .count(),
+        1
+    );
+    assert_eq!(
+        transfers
+            .matches("OPEN /shell directory/second-reading.txt")
             .count(),
         1
     );

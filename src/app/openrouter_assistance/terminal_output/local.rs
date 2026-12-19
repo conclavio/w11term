@@ -86,6 +86,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sftp_text_targets_the_same_session_and_question_and_requires_an_empty_slot() {
+        let mut page = PageState::default();
+        page.loaded = true;
+        page.task = Some(Task::LocalText);
+        page.evidence = "original".into();
+        page.question = "What changed?".into();
+        let origin = (5, 7);
+        let first = page.file_question(10, origin).unwrap();
+        assert_eq!(first.file_action(), "Add to first question…");
+        page.pane = Some(origin);
+        assert_eq!(page.file_question(10, origin), Some(first));
+        assert!(page.file_question(10, (5, 8)).is_none());
+        assert!(page.file_question(10, (6, 7)).is_none());
+        page.pane = None;
+        page.linked = Some(origin);
+        assert!(page.file_question(10, (5, 8)).is_none());
+        page.sequence += 1;
+        assert_ne!(page.file_question(10, origin), Some(first));
+        page.turns.push(Turn {
+            output: None,
+            question: "original".into(),
+            attachment: None,
+            reply: Reply {
+                text: "check the log".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        let next = page.file_question(10, origin).unwrap();
+        assert_eq!(next.file_action(), "Add to follow-up…");
+        page.preview_diagnostic_text("second".into());
+        assert!(page.file_question(10, origin).is_none());
+        page.stage_terminal_output("edited".into());
+        assert!(matches!(
+            page.attachment,
+            Some(Attachment::LocalText { .. })
+        ));
+        assert!(page.file_question(10, origin).is_none());
+        assert_eq!(page.evidence, "original");
+        assert_eq!(page.question, "What changed?");
+        assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.terminal(), Some(origin));
+    }
+
+    #[test]
     fn captured_files_wait_for_settings_and_only_open_an_editable_copy() {
         let mut page = PageState::default();
         page.task = Some(Task::LocalText);
