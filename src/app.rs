@@ -4091,7 +4091,7 @@ impl TerminalApp {
         self.title_editor = None;
         self.disconnect_review = None;
         self.close_review = None;
-        self.cancel_inactive_entry_dialog();
+        self.sync_file_dialogs();
         self.close_copy_mode();
         self.close_hints();
         self.sync_inspector();

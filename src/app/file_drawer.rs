@@ -389,6 +389,7 @@ pub(super) struct FileDrawer {
     preview: Option<preview::EntryPreview>,
     text_reference: Option<preview::TextReference>,
     folder_report: Option<folder_report::Panel>,
+    analysis_return: Option<Box<folder_report::Panel>>,
     folder_reference: Option<Arc<FolderInventory>>,
     editor: Option<editor::Editor>,
     recent_copies: Option<recent_copies::Panel>,
@@ -2772,7 +2773,7 @@ impl FileDrawer {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.awaiting_native_result() || self.pending.is_some()
+        self.awaiting_native_result() || self.pending.is_some() || self.analysis_return.is_some()
     }
 
     pub(super) fn can_reveal_path(&self) -> bool {
@@ -4167,7 +4168,8 @@ impl TerminalApp {
         Ok(())
     }
 
-    pub(super) fn cancel_inactive_entry_dialog(&mut self) {
+    pub(super) fn sync_file_dialogs(&mut self) {
+        self.resume_analysis_report();
         let inactive = self
             .tabs
             .entries()
@@ -4191,6 +4193,21 @@ impl TerminalApp {
         {
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
+        }
+    }
+
+    fn resume_analysis_report(&mut self) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let available = self.can_open_window_dialog();
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        {
+            tab.files
+                .resume_folder_report(tab.session.frames.load().connection_generation, available);
         }
     }
 
@@ -4412,13 +4429,17 @@ impl TerminalApp {
             .is_some_and(|drawer| drawer != super::ActiveDrawer::Files);
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
-        let text_available = matches!(&action, ReviewPreview(..)) && self.analysis_available();
-        let file_question = match &action {
-            ReviewPreview(_, generation, ..) if text_available => {
-                self.file_question(Some((pane, *generation)))
+        let review_generation = match &action {
+            ReviewPreview(_, generation, ..)
+            | FolderReport(_, generation, _, folder_report::Action::Analyze(..)) => {
+                Some(*generation)
             }
             _ => None,
         };
+        let text_available = review_generation.is_some() && self.analysis_available();
+        let file_question = review_generation
+            .filter(|_| text_available)
+            .and_then(|generation| self.file_question(Some((pane, generation))));
         let selected_document = match &action {
             OpenFilePath(_, generation, view @ (DocumentView::File | DocumentView::Log))
                 if visible =>
@@ -5189,6 +5210,27 @@ impl TerminalApp {
                         files.folder_reference_digest_action(
                             pane, session, serial, action, context,
                         )?;
+                    }
+                }
+                FolderReport(
+                    _,
+                    generation,
+                    serial,
+                    folder_report::Action::Analyze(revision, choice),
+                ) => {
+                    if may_open_dialog
+                        && !covered
+                        && session.ssh_connection_at(generation).is_some()
+                    {
+                        text_review = files
+                            .review_folder_report(
+                                serial,
+                                &revision,
+                                choice,
+                                file_question,
+                                text_available,
+                            )
+                            .map(|(target, text)| (generation, target, text));
                     }
                 }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
@@ -6395,6 +6437,10 @@ impl TerminalApp {
         }
         if let Some((generation, target, text)) = text_review {
             self.review_file_text(Some((pane, generation)), target, text, context);
+            if self.tabs.active_id() == Some(id) {
+                self.resume_analysis_report();
+                self.connection_ui(id);
+            }
         }
         if let Some((generation, endpoint, capture)) = log_review {
             self.review_sftp_log((pane, generation), endpoint, capture, context);

@@ -65,3 +65,75 @@ pub(super) fn choices(
             choose("Cancel", ReviewChoice::Cancel),
         ))
 }
+
+// Bind the destination chooser to the page or context that opened it.
+// Retiring the revision also rejects clicks queued by a replaced view.
+#[derive(Default)]
+pub(super) struct Offer {
+    revision: Arc<()>,
+    question: Option<QuoteTarget>,
+    notice: Option<&'static str>,
+}
+
+impl Offer {
+    #[cfg(test)]
+    pub(super) fn revision(&self) -> Arc<()> {
+        self.revision.clone()
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn choose(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<QuoteTarget>,
+        available: bool,
+        text: impl FnOnce() -> Option<String>,
+    ) -> Option<(Option<QuoteTarget>, String)> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let decision = choice.resolve(self.question, current, available);
+        self.reset();
+        match decision {
+            Decision::Review(target) => Some((target, text()?)),
+            Decision::Stay { offer, notice } => {
+                self.question = offer;
+                self.notice = notice;
+                None
+            }
+        }
+    }
+
+    pub(super) fn actions(
+        &self,
+        label: &'static str,
+        message: impl Fn(Arc<()>, ReviewChoice) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        let choose = |label: &'static str, choice| {
+            let revision = self.revision.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .padding(8.0)
+                .on_click(context.callback(move |_| message(revision.clone(), choice)))
+                .content(label)
+        };
+        if let Some(target) = self.question {
+            choices(target, choose)
+        } else {
+            StackPanel::new().spacing(4.0).children((
+                choose(label, ReviewChoice::Ask),
+                self.notice.map_or_else(View::empty, |notice| {
+                    TextBlock::new()
+                        .text(notice)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                }),
+            ))
+        }
+    }
+}

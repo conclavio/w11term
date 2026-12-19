@@ -25,6 +25,7 @@ pub enum Action {
     Verify(verify::Action),
     ArchiveDigests(digests::Action),
     Text(text::Action),
+    Analyze(Arc<()>, ReviewChoice),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -647,6 +648,48 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn review_folder_report(
+        &mut self,
+        serial: u64,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        let panel = self.folder_report.as_mut()?;
+        if !self.open
+            || panel.serial != serial
+            || self.pending.is_some()
+            || self.picking.is_some()
+            || !panel.verification.open
+        {
+            return None;
+        }
+        let result = panel
+            .verification
+            .text
+            .as_mut()?
+            .choose_analysis(revision, choice, current, available)?;
+        // Closing the old ContentDialog can post a late Close. Give the
+        // resumed dialog a new serial before the tab switch.
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        panel.serial = self.dialog_serial;
+        self.analysis_return = self.folder_report.take().map(Box::new);
+        Some(result)
+    }
+
+    pub(super) fn resume_folder_report(&mut self, generation: u64, available: bool) {
+        if let Some(panel) = self.analysis_return.take()
+            && available
+            && self.open
+            && generation == self.generation
+            && !self.busy()
+        {
+            self.folder_report = Some(*panel);
+            self.cached.get_mut().take();
+        }
+    }
+
     pub(super) fn close_folder_report(&mut self, serial: u64) {
         if self
             .folder_report
@@ -658,6 +701,7 @@ impl FileDrawer {
     }
 
     pub(super) fn cancel_folder_report(&mut self) {
+        self.analysis_return = None;
         if self.folder_report.take().is_some() {
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),

@@ -3,12 +3,15 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_SFTP_PICKER_SMOKE_DIR = Join-Path $State 'picker'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
 $text = [System.Windows.Automation.ControlType]::Text
 $dot = [char]0xb7
 $name = 'Windows reference ' + [char]0x96ea
@@ -16,13 +19,6 @@ $source = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR $name
 $pickerTitle = 'Choose a Windows folder for comparison'
 $choose = 'Set Windows folder as reference' + [char]0x2026
 $compare = 'Compare folder with reference' + [char]0x2026
-
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-}
 
 function Read-TextById([string]$Id) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -102,11 +98,38 @@ try {
             $contents.Contains('local edit') -and $contents.Contains('current!')
         }
     }
+    Set-Field 'Filter changed lines' 'current!'
+    $null = Wait-Until 'only one side still displayed' {
+        $item = Find-Element 'Text differences'
+        if ($item) {
+            $diff = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $diff.Contains('current!') -and !$diff.Contains('local edit')
+        }
+    }
+    # If review reopens either file, the local input is now binary and the SSH trace will show a second OPEN.
+    [IO.File]::WriteAllBytes((Join-Path $source 'nested/config.txt'), [byte[]]@(65, 0, 66))
+    Click ('Analyze' + [char]0x2026)
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('current!') -or !$copy.Contains('Added line 1') -or
+        $copy -match 'local edit|config.txt|Windows reference|shell directory|127\.0\.0\.1') {
+        throw "Review included something outside the filtered comparison: $copy"
+    }
+    Set-Field 'Diagnostic text preview' 'edited change'
+    Click 'Use as evidence'
+    $draft = Read-AnalysisField 'OpenRouter request preview'
+    if (!$draft.EndsWith('edited change') -or $draft.Contains('current!') -or (Find-Element 'Send reviewed request' $button)) {
+        throw "Unexpected folder review draft: $draft"
+    }
+    $null = Control @('focus-pane','--pane',"$($pane.id)")
+    Wait-Focus $pane.id
+    $null = Wait-Until 'the original comparison retains its filter' {
+        $filter = Find-Element 'Filter changed lines' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq 'current!'
+    }
     Click 'Back to comparison'
     $null = Wait-Until 'return to the captured Windows folder comparison' {
         Find-Element "Windows reference folder  $captured" $text
     }
-    [IO.File]::WriteAllBytes((Join-Path $source 'nested/config.txt'), [byte[]]@(65, 0, 66))
     Click 'Compare contents of nested/config.txt'
     Click 'Compare text'
     $null = Wait-Until 'a binary Windows reference gives a text error before reading the SSH file' {

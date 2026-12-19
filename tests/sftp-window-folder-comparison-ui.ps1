@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -16,13 +17,6 @@ $afterLabel = "$($after.user)@$($after.host):$($after.port)"
 $sourceFile = [IO.File]::ReadAllText((Join-Path $State 'source-file'))
 $currentFolder = [IO.File]::ReadAllText((Join-Path $State 'current-folder'))
 $compare = 'Compare with window folder reference' + [char]0x2026
-
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-}
 
 function Window-FolderAction([string]$Name) {
     Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Window folder reference')
@@ -117,6 +111,17 @@ try {
         $diff = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
         $diff.Contains('current from second host') -and !$diff.Contains('live reference after capture') -and
             !(Find-Element 'Next change' $button).Current.IsEnabled
+    }
+    Click ('Analyze' + [char]0x2026)
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('current from second host') -or !$copy.Contains('Added line 1 with context') -or
+        $copy -match 'live reference|config.txt|shell directory|127\.0\.0\.1') {
+        throw "Unexpected context in folder comparison review: $copy"
+    }
+    $null = Control @('focus-pane','--pane',"$target")
+    Wait-Focus $target
+    $null = Wait-Until 'the selected change survived the trip to Analysis' {
+        Find-Element "2 of 2 $dot Added line 1"
     }
     Click 'Back to comparison'
     Click 'Compare contents of config.txt'

@@ -116,7 +116,13 @@ impl Review {
         })
     }
 
-    fn analysis_text(&self, state: &comparison_view::State) -> Option<String> {
+    pub(super) fn can_analyze(&self, state: &comparison_view::State) -> bool {
+        let snapshots = self.snapshots(state);
+        snapshots.can_analyze(state)
+            || (snapshots.difference.is_empty() && self.exit_change().is_some())
+    }
+
+    pub(super) fn analysis_text(&self, state: &comparison_view::State) -> Option<String> {
         let snapshots = self.snapshots(state);
         let title = if self.archive.command_exit_codes().is_some() || self.saved_run.is_some() {
             "Command output comparison"
@@ -289,7 +295,6 @@ impl Review {
         } else {
             mode
         };
-        let snapshots = self.snapshots(&panel.state);
         let choose = |label: &'static str, choice| {
             let revision = panel.revision.clone();
             Button::new()
@@ -304,9 +309,7 @@ impl Review {
         let actions = if let Some(target) = panel.question {
             analysis::choices(target, choose)
         } else {
-            let analyze = if snapshots.can_analyze(&panel.state)
-                || (snapshots.difference.is_empty() && self.exit_change().is_some())
-            {
+            let analyze = if self.can_analyze(&panel.state) {
                 choose("Analyze…", ReviewChoice::Ask)
             } else {
                 View::empty()
