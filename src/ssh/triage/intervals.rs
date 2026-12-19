@@ -4,10 +4,12 @@ use super::reviewed::ReviewedCheck;
 
 mod cpu;
 mod disk;
+mod inspected;
 mod memory;
 mod network;
 mod pressure;
 pub mod process;
+pub use inspected::{ProcessCheckSummary, summarize_process_check};
 pub use pressure::PressureSnapshot;
 
 /// Keep the local observation distinct from the measurement that can be
@@ -127,7 +129,7 @@ pub(super) fn observation(source: &str, stdout: &str) -> Option<Observation> {
 mod tests {
     use super::*;
 
-    fn complete(stdout: &str) -> ReviewedCheck {
+    pub(super) fn complete(stdout: &str) -> ReviewedCheck {
         ReviewedCheck {
             collected_unix_ms: 0,
             elapsed_ms: 2000,

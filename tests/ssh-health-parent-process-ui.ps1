@@ -71,8 +71,26 @@ try {
         }
         $status.Contains('VmRSS') -and $io.Contains('sleep 1') -and (Find-Element 'Run 2 together' $button)
     }
-    Click 'Cancel'
-    $null = Wait-Until 'the check review was dismissed' { !(Find-Element 'Scratchpad command' $edit) }
+    $peerRoot = [IO.File]::ReadAllText((Join-Path $State 'process-check-peer'))
+    [IO.File]::WriteAllText((Join-Path $peerRoot 'approve-process-checks'), '')
+    Click 'Run 2 together'
+    $summaries = 'Include local summaries only'
+    Click $summaries
+    $null = Wait-Until 'the reviewed summaries give the readings without local identifiers or raw output' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Result 1' + $dot + 'Local summary' + $dot + 'Process RSS 4.0 MiB') -and
+            $text.Contains('Peak RSS 12.0 MiB') -and $text.Contains('Threads 3') -and
+            $text.Contains('Result 2' + $dot + 'Local summary' + $dot + 'Process I/O change') -and
+            $text.Contains('Storage reads 4.0 KiB') -and $text.Contains('Read calls 3') -and
+            $text -notmatch '124|PID|/proc|75311|read_bytes|private|VmRSS|cat io' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
+    Click 'Edit scratchpad result 1'
+    Set-Field 'Scratchpad result 1' '[edited]'
+    $null = Wait-Until 'editing drops the original summary' {
+        !(Find-Element $summaries $button) -and (Find-Element 'Include scratchpad results' $button)
+    }
     Click 'Go back in active view'
     Wait-Focus $first
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'

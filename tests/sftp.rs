@@ -3931,6 +3931,10 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# PID ") {
+            return self.inspected_scratchpad_exec(c, command, s);
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("scratchpad-exec").is_file() {
             if self.root.join("scratchpad-recheck").is_file() {
                 anyhow::ensure!(self.root.join("approve-recheck").is_file());

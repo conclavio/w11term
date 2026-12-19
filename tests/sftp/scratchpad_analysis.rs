@@ -247,6 +247,43 @@ async fn exercise(scenario: Scenario) {
 }
 
 impl crate::Peer {
+    pub(crate) fn inspected_scratchpad_exec(
+        &mut self,
+        c: ChannelId,
+        command: &[u8],
+        s: &mut server::Session,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.root.join("approve-process-checks").is_file());
+        let [status, io] = w11term::ssh::health::process_scratchpad_checks(
+            std::num::NonZeroU32::new(124).unwrap(),
+            15,
+        );
+        let (name, output) = if command == status.as_bytes() {
+            (
+                "checked-status",
+                "State:\tS (private)\nVmHWM:\t12288 kB\nVmRSS:\t4096 kB\nVmSwap: 0 kB\nThreads:\t3\nvoluntary_ctxt_switches: 123456\n",
+            )
+        } else {
+            anyhow::ensure!(command == io.as_bytes());
+            (
+                "checked-io",
+                concat!(
+                    "Before\nrchar: 75311\nwchar: 100\nsyscr: 120\nsyscw: 200\n",
+                    "read_bytes: 9000\nwrite_bytes: 3000\ncancelled_write_bytes: 0\n",
+                    "After one second\nrchar: 75312\nwchar: 100\nsyscr: 123\nsyscw: 200\n",
+                    "read_bytes: 13096\nwrite_bytes: 3000\ncancelled_write_bytes: 1024\n",
+                ),
+            )
+        };
+        fs::File::create_new(self.root.join(name))?;
+        s.channel_success(c)?;
+        s.data(c, output.as_bytes().to_vec())?;
+        s.exit_status_request(c, 0)?;
+        s.eof(c)?;
+        s.close(c)?;
+        Ok(())
+    }
+
     pub(crate) fn parallel_scratchpad_exec(
         &mut self,
         c: ChannelId,

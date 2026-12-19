@@ -938,7 +938,14 @@ async fn native_ssh_health_inspects_parent_processes() {
     .unwrap();
     fs::write(root.join("process-details-mode"), "parents").unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("process-check-peer"),
+        root.to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("ssh-health-parent-process-ui.ps1", &ssh, state.path());
+    assert!(root.join("checked-status").is_file());
+    assert!(root.join("checked-io").is_file());
     let reads = fs::read_to_string(root.join("health-trace")).unwrap();
     // Each explicit inspection asks for the pinned PID and start ticks.
     // Neither switching shared shells nor Back should fetch details again.

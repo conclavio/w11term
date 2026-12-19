@@ -19,6 +19,10 @@ To check a specific process, inspect its PID in **Processes** or choose **Inspec
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.
 
+For the original, unedited checks, **Summaries only** includes RSS, peak RSS, thread count and swap usage when available, plus the changes in storage and system call counters. These are differences between the two samples. The requested one-second pause does not measure the exact elapsed time. Cancelled writeback is shown separately when it increases.
+
+The PID stays in the local result label. The summary copy omits the PID, start time, commands and original lines. A changed command, failed or incomplete check, or decreasing counter leaves the raw result available for review without an automatic summary. Editing a result removes its automatic summary.
+
 Use the toolbar **Back** arrow to return to the same service or process details. An unfinished command review stays in the scratchpad. Reopen it from the palette to finish or cancel it before starting another pair. The scratchpad needs two free result slots.
 
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
