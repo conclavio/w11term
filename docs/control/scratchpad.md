@@ -25,6 +25,10 @@ Both checks use the full container ID and withhold output if Docker returns a di
 
 Choose **Summaries only** to leave the container ID, commands and raw lines out of the attachment. The state summary includes an exit code for an exited, dead or restarting container. The usage summary shows CPU, memory, tasks and cumulative network and block I/O totals. CPU can exceed 100% across cores. An all-zero reading with no memory limit appears as unavailable. If a check is incomplete or the command changes, review its raw output instead.
 
+From **SSH Health → Network**, choose **Show history** for a named interface and then **Review interface checks in SSH scratchpad**. The first check reads the link state, carrier, MTU, speed, duplex and transmit queue length from Linux sysfs. Virtual devices can report unavailable settings. The second reads cumulative RX and TX counters twice with a one-second wait. Compare the two readings for changes during that interval.
+
+Each unedited command checks the Linux interface index against the Health sample before and after reading. If the name now points to a different device, reopen its history and review fresh checks. For your own templates, **Use inspected interface** fills `{{interface}}` with the quoted name alone. It does not add an index check to custom commands.
+
 To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
 
 Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.

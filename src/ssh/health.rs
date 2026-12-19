@@ -47,7 +47,9 @@ pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
-pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
+pub use network::{
+    MAX_INTERFACES, NamedInterface, NetworkSample, PacketProblemReading, PacketProblems,
+};
 pub use oom::OomIncrease;
 mod pressure;
 mod process_details;

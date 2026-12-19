@@ -4010,7 +4010,7 @@ impl TerminalApp {
                 let checks = match subject {
                     CheckSubject::Service(unit) => unit.scratchpad_checks(),
                     CheckSubject::Container(id) => Some(id.scratchpad_checks()),
-                    CheckSubject::Process(..) => None,
+                    CheckSubject::Process(..) | CheckSubject::Interface(_) => None,
                 };
                 if let Some(checks) = checks {
                     self.review_health_checks(*origin, checks, ctx);

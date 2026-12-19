@@ -78,6 +78,9 @@ impl Panel {
         if let Some(inventory) = &self.inventory {
             return inventory.scratchpad_inspection();
         }
+        if self.processes.is_none() {
+            return self.inspected_interface().map(CheckSubject::Interface);
+        }
         let inspection = self.processes.as_ref()?.inspection()?;
         if Some(inspection.source()) != self.connection {
             return None;

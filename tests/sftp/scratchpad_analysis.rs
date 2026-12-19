@@ -261,7 +261,32 @@ impl crate::Peer {
             std::num::NonZeroU32::new(124).unwrap(),
             15,
         );
-        let (name, output) = if command == state.as_bytes() || command == journal.as_bytes() {
+        let (name, output) = if command.starts_with(b"/bin/sh -c '# Interface ") {
+            anyhow::ensure!(self.root.join("approve-interface-checks").is_file());
+            let [link, traffic] = w11term::ssh::health::NamedInterface::new(
+                "eth0.25",
+                std::num::NonZeroU32::new(7).unwrap(),
+            )
+            .unwrap()
+            .scratchpad_checks();
+            if command == link.as_bytes() {
+                (
+                    "checked-link",
+                    "operstate=up\ncarrier=1\nmtu=1450\nspeed=1000\nduplex=full\ntx_queue_len=1000\n",
+                )
+            } else {
+                anyhow::ensure!(command == traffic.as_bytes());
+                (
+                    "checked-traffic",
+                    concat!(
+                        "uptime=39212.45\nrx_bytes=8192\nrx_packets=8\nrx_errors=0\nrx_dropped=11\n",
+                        "tx_bytes=1000\ntx_packets=2\ntx_errors=1\ntx_dropped=0\n",
+                        "uptime=39213.45\nrx_bytes=12288\nrx_packets=12\nrx_errors=0\nrx_dropped=13\n",
+                        "tx_bytes=2024\ntx_packets=3\ntx_errors=1\ntx_dropped=0\n",
+                    ),
+                )
+            }
+        } else if command == state.as_bytes() || command == journal.as_bytes() {
             anyhow::ensure!(self.root.join("approve-service-checks").is_file());
             if command == state.as_bytes() {
                 (

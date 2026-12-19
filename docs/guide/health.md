@@ -82,6 +82,8 @@ Open **Network** to see average receive and transmit rates and the number of int
 
 Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
 
+With an interface history expanded, choose **Review interface checks in SSH scratchpad** to inspect the Linux link settings and take two readings of the byte, packet, error and drop counters. [Review the commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before running them. This uses the current SSH login and reads counters without capturing any packets.
+
 An error or drop can still be visible here after the current reading returns to zero. The charts show the largest increase between consecutive samples in each interval, separately for RX errors, RX drops, TX errors and TX drops. The peaks may have happened at different times. Quiet interfaces show a short summary and the number of intervals measured.
 
 When a recent error or drop is still in history, expand **Network** and select **Peak at** to inspect the largest increase across all interfaces. The shortcut shows the Windows local time, interface and count. It pauses live sampling and selects the original interface and interval, even if Linux has since reused the name. **Return to SSH Health** resumes sampling.

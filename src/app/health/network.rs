@@ -2,7 +2,7 @@ use super::*;
 use std::num::NonZeroU32;
 use w11term::{
     control::PacketCaptureOptions,
-    ssh::health::{NetworkSample, PacketProblemReading, PacketProblems},
+    ssh::health::{NamedInterface, NetworkSample, PacketProblemReading, PacketProblems},
 };
 
 pub(super) fn summary(reading: &Reading) -> String {
@@ -114,7 +114,7 @@ impl Rows {
         &self,
         source: flame_graph::Connection,
         capture_idle: bool,
-        selected_history: Option<InterfaceId>,
+        selected_history: Option<(InterfaceId, View)>,
         window: resource_history::Window,
         sender: LocalSender<Message>,
     ) -> VirtualSource {
@@ -129,7 +129,10 @@ impl Rows {
             },
             move |index| {
                 let row = &data[index];
-                let history = (selected_history.as_ref() == Some(&row.id)).then_some(&window);
+                let history = selected_history
+                    .as_ref()
+                    .filter(|(id, _)| *id == row.id)
+                    .map(|(_, button)| (&window, button.clone()));
                 row.view(source, capture_idle, history, &sender)
             },
         )
@@ -141,7 +144,7 @@ impl Row {
         &self,
         source: flame_graph::Connection,
         capture_idle: bool,
-        history: Option<&resource_history::Window>,
+        history: Option<(&resource_history::Window, View)>,
         sender: &LocalSender<Message>,
     ) -> View {
         let rates = self.rates.map_or_else(
@@ -202,6 +205,9 @@ impl Row {
                             .glyph("\u{e81c}")
                             .tooltip_with(title_tools::below(label)),
                     ),
+                history
+                    .as_ref()
+                    .map_or_else(View::empty, |(_, review)| review.clone()),
                 capture.unwrap_or_else(View::empty),
             ));
         StackPanel::new().spacing(4.0).children((
@@ -209,7 +215,7 @@ impl Row {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(5.0)
                 .children((summary, buttons)),
-            history.map_or_else(View::empty, |window| {
+            history.map_or_else(View::empty, |(window, _)| {
                 window.network_overview(&self.id, &self.name)
             }),
         ))
@@ -222,13 +228,32 @@ fn capture_target(id: &InterfaceId) -> Option<(&str, NonZeroU32)> {
     PacketCaptureOptions::supports_named_interface(name).then_some((name, index))
 }
 
+impl Panel {
+    pub(super) fn inspected_interface(&self) -> Option<NamedInterface> {
+        if self.inventory.is_some()
+            || self.processes.is_some()
+            || self.device_mounts.is_some()
+            || !self.expanded[Resource::Network as usize]
+        {
+            return None;
+        }
+        let id = self.network_history.as_ref()?;
+        if !self.reading.as_ref()?.network.as_ref()?.contains(id) {
+            return None;
+        }
+        let (name, index) = capture_target(id)?;
+        NamedInterface::new(name, index)
+    }
+}
+
 pub(super) fn view(
     reading: &Reading,
-    panel: &Panel,
-    capture_idle: bool,
+    app: &TerminalApp,
     can_export: bool,
-    sender: LocalSender<Message>,
+    ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let panel = &app.health;
+    let sender = ctx.sender();
     let Some(Connection { pane, generation }) = panel.connection else {
         return View::empty();
     };
@@ -278,8 +303,28 @@ pub(super) fn view(
             caption("Traffic rates and packet counts since the previous sample"),
             ItemsRepeater::new().virtual_source(rows.source(
                 source,
-                capture_idle,
-                panel.network_history.clone(),
+                app.packet_capture.pending.is_none(),
+                panel.network_history.clone().map(|id| {
+                    let review =
+                        panel
+                            .inspected_interface()
+                            .map_or_else(View::empty, |interface| {
+                                process_tools::checks_button(
+                                    app,
+                                    ctx,
+                                    "Review interface checks in SSH scratchpad",
+                                    "Review link settings and a one-second traffic sample.",
+                                    true,
+                                    move |origin| {
+                                        Message::Health(Action::CheckInterface(
+                                            origin,
+                                            interface.clone(),
+                                        ))
+                                    },
+                                )
+                            });
+                    (id, review)
+                }),
                 reading.history.clone(),
                 sender,
             )),

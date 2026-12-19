@@ -107,6 +107,11 @@ impl Values {
     fn suggestion(&self, subject: &health::CheckSubject) -> Option<Suggestion> {
         let (name, value, label) = match subject {
             health::CheckSubject::Process(pid, _) => ("pid", pid.to_string(), "Use inspected PID"),
+            health::CheckSubject::Interface(interface) => (
+                "interface",
+                format!("'{}'", interface.name()),
+                "Use inspected interface",
+            ),
             health::CheckSubject::Container(id) => (
                 "container",
                 id.full().to_owned(),
@@ -279,6 +284,26 @@ mod tests {
         draft.edit_values(Edit::CheckValue(ticket, Action::CancelFill));
         assert_eq!(draft.commands[0].as_ref(), template);
         assert_eq!(draft.commands[1].as_ref(), script);
+    }
+
+    #[test]
+    fn the_inspected_interface_fills_only_its_own_field() {
+        let mut draft = form_for(&[
+            "ip link show dev {{interface}}",
+            "ip -s link show {{interface}}",
+        ]);
+        let link = w11term::ssh::health::NamedInterface::new(
+            "eth0.25",
+            std::num::NonZeroU32::new(2).unwrap(),
+        )
+        .unwrap();
+        let ticket = draft.ticket.clone();
+        draft.use_inspected_value(&ticket, &CheckSubject::Interface(link));
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            "ip link show dev 'eth0.25'\nip -s link show 'eth0.25'"
+        );
+        assert_eq!(draft.commands[0].as_ref(), "ip link show dev {{interface}}");
     }
 
     #[test]

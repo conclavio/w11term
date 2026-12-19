@@ -61,6 +61,7 @@ pub enum CheckSubject {
     Process(std::num::NonZeroU32, u64),
     Service(w11term::ssh::health::ServiceUnit),
     Container(w11term::ssh::health::ContainerId),
+    Interface(w11term::ssh::health::NamedInterface),
 }
 
 enum Resource {
@@ -120,6 +121,10 @@ pub enum Action {
     ProcessStorageHistory(process_storage_history::HistoryAction),
     CaptureInterface(flame_graph::Connection, network::InterfaceId),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
+    CheckInterface(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedInterface,
+    ),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
     SavedPeakJournal(saved_logs::PeakRequest),
@@ -1540,6 +1545,13 @@ impl TerminalApp {
             }
             Action::CaptureInterface(source, id) => self.capture_health_interface(source, id),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
+            Action::CheckInterface(origin, interface) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_interface().as_ref() == Some(&interface)
+                {
+                    self.review_health_checks(origin, interface.scratchpad_checks(), ctx);
+                }
+            }
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::OpenOomJournal(request) => {
                 self.open_oom_journal(request);
@@ -2012,9 +2024,8 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, true, ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
-                    health,
+                    self,
                     reading,
-                    self.packet_capture.pending.is_none(),
                     can_export,
                     files_allowed,
                     ctx,
@@ -2261,13 +2272,13 @@ fn sampling_label(
 }
 
 fn health_resources(
-    health: &Panel,
+    app: &TerminalApp,
     reading: &Reading,
-    capture_idle: bool,
     can_export: bool,
     files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
+    let health = &app.health;
     let snapshot = &reading.snapshot;
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
@@ -2394,7 +2405,7 @@ fn health_resources(
             Resource::Network,
             "Network",
             network::summary(reading),
-            &|| network::view(reading, health, capture_idle, can_export, ctx.sender()),
+            &|| network::view(reading, app, can_export, ctx),
         ),
         KeyedView::new(
             "load",
