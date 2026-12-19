@@ -1,5 +1,14 @@
+//! Interactive placeholders shared by saved commands and offline examples.
 use super::*;
 use std::ops::Range;
+use w11term::saved_commands::valid_command_text;
+
+pub enum Action {
+    FillText(usize, String),
+    FillOption(usize, usize),
+    ApplyFill(String),
+    CancelFill,
+}
 
 const MAX_COMMAND_BYTES: usize = 4096;
 
@@ -174,6 +183,8 @@ impl Form {
         &self,
         text_field: &ElementRef<TextBox>,
         option_field: &ElementRef<ComboBox>,
+        apply_label: &'static str,
+        message: impl Fn(Action) -> Message + Clone + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let first_text = self.first_text();
@@ -182,6 +193,7 @@ impl Form {
             .iter()
             .enumerate()
             .map(|(index, field)| {
+                let message = message.clone();
                 let editor = match &field.value {
                     Value::Text(text) => {
                         let mut input = TextBox::new()
@@ -227,6 +239,7 @@ impl Form {
             })
             .collect();
         let preview = self.preview();
+        let apply = message.clone();
         rows.extend([
             KeyedView::new("preview-label", TextBlock::new().text("Command preview")),
             KeyedView::new(
@@ -249,11 +262,15 @@ impl Form {
                     .children((
                         Button::new()
                             .is_enabled(preview.is_some())
-                            .on_click(ctx.callback(|_| message(Action::ApplyFill)))
-                            .content("Apply values"),
+                            .on_click(ctx.callback(move |_| {
+                                preview.clone().map_or(Message::ControlIdle, |text| {
+                                    apply(Action::ApplyFill(text))
+                                })
+                            }))
+                            .content(apply_label),
                         Button::new()
                             .automation_name("Cancel placeholder values")
-                            .on_click(ctx.callback(|_| message(Action::CancelFill)))
+                            .on_click(ctx.callback(move |_| message(Action::CancelFill)))
                             .content("Cancel"),
                     )),
             ),

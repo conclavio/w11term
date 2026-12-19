@@ -103,6 +103,7 @@ use file_drawer::{FileAction, FileDrawer};
 mod accessibility_smoke;
 mod command_palette;
 mod command_reference;
+mod command_template;
 mod diagnostics;
 mod directory_split;
 mod disconnect_ssh;
@@ -2003,6 +2004,7 @@ pub enum Message {
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
+    SavedCommandValues(Arc<()>, command_template::Action),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
     PickerFuzzy(Arc<()>, bool),
@@ -7080,6 +7082,7 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::SavedCommandValues(..)
                 | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
                 | Message::PickerFuzzy(..)
@@ -7412,6 +7415,9 @@ impl Component for TerminalApp {
                 self.set_palette_available(Some(&launch), enabled, context);
             }
             Message::PickerQuery(query) => self.filter_picker(query, context),
+            Message::SavedCommandValues(ticket, action) => {
+                self.edit_saved_command_values(&ticket, action, context)
+            }
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
             Message::PickerFuzzy(launch, enabled) => {

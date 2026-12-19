@@ -89,6 +89,8 @@ Choose **Prepare retry** to load the exact command and select original recipient
 
 Choose **Command library → Saved commands…** or **Find saved command…** in the command palette to browse the library while the group is active. Search saved names with abbreviations and operators. For example, `^fleet flthlth !uptime` finds **Fleet health**. Press **F1** for examples. Choosing a command fills the draft for review, and **Restore draft** restores the previous text.
 
+For [saved commands with placeholders](commands.md#saved-commands), choose **Fill…**, review the expanded line and select **Load into group draft**. You can still edit or restore the draft before sending anything to the hosts.
+
 Choose **Command library → Save as command…** to add the draft to the shared library. Enter a name and choose **Save to commands**. The form shows the exact text it will save, and sending remains a separate action.
 
 Choose **Copy results** from **Run actions** to copy the viewed submission as plain text, including every recipient’s delivery, execution and interrupt status. The report uses full output retained in each pane and labels any preview that stands in for expired output. Large reports shorten output to fit the clipboard while retaining every host’s status.

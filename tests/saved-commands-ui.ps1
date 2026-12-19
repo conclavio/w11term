@@ -86,9 +86,37 @@ try {
     $null = Wait-Until 'edited command appears in list' {
         Find-Element "'saved-' + (40+7)" ([System.Windows.Automation.ControlType]::Text)
     }
+    Click 'Add command'
+    Set-Field 'Command name' 'Repeated value'
+    $template = "'filled-' + ({{n}}+{{n}})"
+    Set-Field 'Command text' $template
+    Click 'Save command'
+    $null = Wait-Until 'template appears in the library' { Find-Element 'Edit command Repeated value' $buttons }
     Click 'Back to settings'
 
     Select-Pane 'Palette PowerShell' $local
+    $search = Open-Palette 'Repeated value'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $search.GetCurrentPattern($value).SetValue('repeated')
+    Click 'Fill placeholders for Repeated value'
+    Set-Field 'Value for n' 'discarded'
+    $null = Wait-Until 'a single edit fills both occurrences' { Find-Element "'filled-' + (discarded+discarded)" }
+    Press-Key 27
+    $null = Wait-Until 'Escape restores the saved search' {
+        (Find-Element 'Search commands' $edits).GetCurrentPattern($value).Current.Value -ceq 'repeated'
+    }
+    Click 'Fill placeholders for Repeated value'
+    $null = Wait-Until 'values are fresh for the next insertion' { Find-Element "'filled-' + (n+n)" }
+    Set-Field 'Value for n' '24'
+    $null = Wait-Until 'review the exact command' { Find-Element "'filled-' + (24+24)" }
+    Click 'Insert into terminal'
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','filled-')
+    if ((Control @('get-text','--pane',"$local")).text -match 'filled-48') { throw 'Filling ran the command without Enter' }
+    Press-Key 13
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','filled-48')
+    $library = Get-Content -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json') -Raw | ConvertFrom-Json
+    if (($library | Where-Object name -eq 'Repeated value').text -cne $template) { throw 'Filling rewrote the template' }
+
     Insert-Command
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','saved-')
     if ((Control @('get-text','--pane',"$local")).text -match 'saved-47') { throw 'Palette selection executed the PowerShell command' }

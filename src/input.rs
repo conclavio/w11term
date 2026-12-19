@@ -45,6 +45,7 @@ pub enum PickerStage {
     SearchSyntax,
     Bookmarks,
     BookmarkName,
+    SavedCommandValues,
     SftpFolders,
     RecentSftpFiles,
     RecentSftpLogs,
@@ -2321,6 +2322,8 @@ impl State {
                     (PickerStage::BookmarkName, 0x1b) => Shortcut::PickerCancelBookmarkName,
                     (PickerStage::BookmarkName, _) => return false,
                     (_, 0x1b) => Shortcut::PickerCancel,
+                    // Text editing, combo selection and button activation stay native.
+                    (PickerStage::SavedCommandValues, _) => return false,
                     (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerToggleAlertRead
                     }

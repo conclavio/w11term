@@ -19,6 +19,7 @@ mod recent_addresses;
 mod running_commands;
 pub use running_commands::directory::{Action as RunningDirectoryAction, Visit as RunningVisit};
 mod running_interrupt;
+mod saved_values;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
 pub(in crate::app) use running_interrupt::Pending as PendingRunningInterrupt;
 mod saved_layouts;
@@ -36,6 +37,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     Run,
+    FillSavedCommand,
     CopySftpPath,
     CopyAlert,
     ToggleAlertRead,
@@ -471,6 +473,10 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::FillSavedCommand => matches!(
+                self,
+                Self::Commands(Search::Window | Search::SavedCommands(_))
+            ),
             CommandAction::CopyAlert
             | CommandAction::ToggleAlertRead
             | CommandAction::ViewAlertCommand => self == Self::Commands(Search::Alerts),
@@ -759,6 +765,7 @@ pub(super) struct Picker {
     pub(super) profile_details: ProfileDetails,
     pub(super) profile_action_status: Option<String>,
     bookmarks: bookmarks::State,
+    saved_values: Option<saved_values::Editor>,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
@@ -1077,6 +1084,9 @@ impl Picker {
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(editor) = &self.saved_values {
+            return editor.view(app, ctx);
+        }
         if let Some(editor) = self.bookmark_name_view(app.width, ctx) {
             return editor;
         }
@@ -2363,7 +2373,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if !picker.mode.supports_action(action)
+        if picker.saved_values.is_some()
+            || !picker.mode.supports_action(action)
             || !picker.mode.has_commands()
             || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
         {
@@ -2446,6 +2457,9 @@ impl TerminalApp {
             return;
         }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if action == CommandAction::FillSavedCommand {
+                return self.start_saved_command_values(row, ctx);
+            }
             if matches!(
                 action,
                 CommandAction::CopyAlert
@@ -2823,6 +2837,7 @@ impl TerminalApp {
             saved_manuals: None,
             saved_log_bookmarks: None,
             diagnostic_baseline: None,
+            saved_values: None,
             workspaces: workspace_search::State::default(),
             saved_layouts: saved_layouts::State::default(),
             text: text_search::Results::default(),
@@ -2844,6 +2859,11 @@ impl TerminalApp {
             self.search_window_history(Some(previous.selection), ctx);
         }
         self.sync_picker_preview(ctx);
+        self.set_picker_stage(mode);
+        self.focus_picker_input(0, ctx);
+    }
+
+    fn set_picker_stage(&self, mode: Mode) {
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Commands(Search::Bookmarks(_)) => PickerStage::Bookmarks,
@@ -2875,7 +2895,6 @@ impl TerminalApp {
             Mode::Text => PickerStage::TextSearch,
             Mode::Placement { .. } => PickerStage::Placement,
         }));
-        self.focus_picker_input(0, ctx);
     }
 
     pub(super) fn restore_alert_search(
@@ -2930,7 +2949,9 @@ impl TerminalApp {
                 sender.send(Message::PickerFocus(attempt + 1));
             }
         };
-        let queued = if picker.placement().is_some() {
+        let queued = if let Some(editor) = &picker.saved_values {
+            editor.focus(retry)
+        } else if picker.placement().is_some() {
             picker.default_side.request_focus_result(retry)
         } else {
             picker.input.request_focus_result(retry)
@@ -2945,7 +2966,8 @@ impl TerminalApp {
 
     pub(super) fn filter_picker(&mut self, query: String, ctx: &ComponentContext<Self>) {
         let Some(picker) = &self.picker else { return };
-        if picker.editing_bookmark()
+        if picker.saved_values.is_some()
+            || picker.editing_bookmark()
             || picker.placement().is_some()
             || picker.query == query
             || picker.mode == Mode::Text
@@ -3329,7 +3351,13 @@ impl TerminalApp {
         if self.picker.is_none() {
             return;
         }
-        if self.cancel_running_interrupt_review() {
+        if let Some(picker) = &mut self.picker
+            && picker.saved_values.take().is_some()
+        {
+            let mode = picker.mode;
+            self.set_picker_stage(mode);
+            self.focus_picker_input(0, ctx);
+        } else if self.cancel_running_interrupt_review() {
             self.focus_picker_input(0, ctx);
         } else if !self.close_text_context(ctx)
             && !self.return_from_match_list(ctx)

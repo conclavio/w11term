@@ -5,7 +5,7 @@ use w11term::{
     session::ClipboardPaste,
 };
 
-mod template;
+use crate::app::command_template as template;
 
 pub(super) enum Destination {
     Terminal(Option<Origin>),
@@ -36,10 +36,7 @@ pub enum Action {
     Save,
     CancelSave,
     BeginFill,
-    FillText(usize, String),
-    FillOption(usize, usize),
-    ApplyFill,
-    CancelFill,
+    Fill(template::Action),
 }
 
 pub(super) struct Draft {
@@ -103,7 +100,13 @@ impl Draft {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(form) = &self.filling {
-            return form.view(field, option_field, ctx);
+            return form.view(
+                field,
+                option_field,
+                "Apply values",
+                |action| message(Action::Fill(action)),
+                ctx,
+            );
         }
         let primary = match destination {
             Destination::Terminal(origin) => {
@@ -384,25 +387,31 @@ impl TerminalApp {
                     panel.request_focus();
                 }
             }
-            Action::FillText(index, text) => {
+            Action::Fill(template::Action::FillText(index, text)) => {
                 if let Some(form) = &mut draft.filling {
                     form.set_text(index, text);
                 }
             }
-            Action::FillOption(index, choice) => {
+            Action::Fill(template::Action::FillOption(index, choice)) => {
                 if let Some(form) = &mut draft.filling {
                     form.set_option(index, choice);
                 }
             }
-            Action::ApplyFill => {
-                if let Some(text) = draft.filling.as_ref().and_then(template::Form::preview) {
+            Action::Fill(template::Action::ApplyFill(text)) => {
+                if draft
+                    .filling
+                    .as_ref()
+                    .and_then(template::Form::preview)
+                    .as_ref()
+                    == Some(&text)
+                {
                     draft.text = text.into();
                     draft.template = draft.filling.take();
                     draft.status = None;
                     panel.request_focus();
                 }
             }
-            Action::CancelFill if draft.filling.is_some() => {
+            Action::Fill(template::Action::CancelFill) if draft.filling.is_some() => {
                 draft.filling = None;
                 panel.request_focus();
             }

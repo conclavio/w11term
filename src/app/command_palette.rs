@@ -644,9 +644,18 @@ impl Row {
     }
 
     fn saved_command_name(&self) -> Option<&str> {
+        self.saved_command().map(|(_, entry)| entry.name.as_str())
+    }
+
+    pub(super) fn saved_command(
+        &self,
+    ) -> Option<(SavedCommandTarget, &w11term::saved_commands::Entry)> {
         match &self.id {
-            CommandId::SavedCommand(_, entry) | CommandId::GroupSavedCommand(_, entry) => {
-                Some(&entry.name)
+            CommandId::SavedCommand(origin, entry) => {
+                Some((SavedCommandTarget::Pane(*origin), entry))
+            }
+            CommandId::GroupSavedCommand(group, entry) => {
+                Some((SavedCommandTarget::Group(*group), entry))
             }
             _ => None,
         }
@@ -2125,7 +2134,7 @@ impl TerminalApp {
         )
     }
 
-    fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
+    pub(super) fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
         match target {
             SavedCommandTarget::Pane(origin) => {
                 origin.is_some() && self.saved_command_origin() == origin
@@ -3860,7 +3869,28 @@ pub(super) fn view(
             )),
             _ => None,
         };
-        let result = if let Some((name, panes)) = profile_target {
+        let result = if let Some((_, entry)) = row.saved_command()
+            && command_template::Form::parse(&entry.text).is_some()
+        {
+            let id = row.id.clone();
+            let fill = Button::new()
+                .grid_column(1)
+                .height(32.0)
+                .style(ButtonStyle::Subtle)
+                .is_enabled(row.enabled)
+                .automation_name(format!("Fill placeholders for {}", entry.name))
+                .on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FillSavedCommand)
+                }))
+                .content("Fill…")
+                .tooltip_with(title_tools::below(
+                    "Fill placeholders and review the command",
+                ));
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((button, fill))
+        } else if let Some((name, panes)) = profile_target {
             let open = if let Some(count) = panes {
                 let id = row.id.clone();
                 let unit = if count == 1 { "pane" } else { "panes" };

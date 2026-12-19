@@ -935,6 +935,15 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn load_group_command_draft(&mut self, id: TabId, text: String) {
+        if self.host_group_command_target() == Some(id)
+            && let Some(page) = self.host_group_mut(id)
+        {
+            page.load_draft(text);
+            let _ = page.command_editor.request_focus();
+        }
+    }
+
     pub(super) fn host_group_command_target(&self) -> Option<TabId> {
         let id = self.tabs.active_id()?;
         match &self.tabs.get(id)?.page {
@@ -1712,10 +1721,8 @@ impl TerminalApp {
             Action::LoadSavedCommand(id, entry) => {
                 if self.host_group_command_target() == Some(id)
                     && self.confirm_saved_command(&entry)
-                    && let Some(page) = self.host_group_mut(id)
                 {
-                    page.load_draft(entry.text);
-                    let _ = page.command_editor.request_focus();
+                    self.load_group_command_draft(id, entry.text);
                 }
             }
             Action::LoadRecentCommand(id, submission) => {
