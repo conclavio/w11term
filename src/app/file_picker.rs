@@ -125,6 +125,8 @@ pub(super) enum Purpose {
     ScratchpadResults,
     ScratchpadDifferences,
     ScratchpadExcerpt,
+    OpenTerminalOutputs,
+    OpenTerminalDifferences,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -1903,6 +1905,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::ScratchpadResults
             | Purpose::ScratchpadDifferences
             | Purpose::ScratchpadExcerpt
+            | Purpose::OpenTerminalOutputs
+            | Purpose::OpenTerminalDifferences
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -2010,6 +2014,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::ScratchpadDifferences => (
                         w!("Save scratchpad differences"),
                         "scratchpad-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutputs => (
+                        w!("Save selected Open Terminal outputs"),
+                        "open-terminal-outputs.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalDifferences => (
+                        w!("Save Open Terminal differences"),
+                        "open-terminal-differences.txt",
                         w!("txt"),
                     ),
                     Purpose::CommandOutputDiff(suggestion) => (

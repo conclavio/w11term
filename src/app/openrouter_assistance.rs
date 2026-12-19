@@ -2074,6 +2074,22 @@ impl TerminalApp {
                     self.show_inserted_command(id, target, ctx);
                 }
             }
+            Action::TerminalOutput(_, owner, terminal_output::Edit::SaveText(version)) => {
+                if page.pending.is_none()
+                    && let Some(panel) = &page.terminal_output
+                    && let Some((subject, text)) = panel.save_snapshot(&owner, &version)
+                {
+                    // Freeze the reviewed text before opening the asynchronous picker.
+                    self.begin_text_export(
+                        subject,
+                        move |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes())
+                        },
+                        ctx,
+                    );
+                }
+            }
             Action::TerminalOutput(_, owner, edit) => {
                 page.terminal_output_action(id, owner, edit, ctx)
             }
@@ -3970,7 +3986,13 @@ impl PageState {
             return draft.view(id, ctx, app);
         }
         if let Some(panel) = &self.terminal_output {
-            return panel.view(id, self, ctx, app.keyboard.find_tag());
+            return panel.view(
+                id,
+                self,
+                ctx,
+                app.keyboard.find_tag(),
+                app.export.pending.is_none(),
+            );
         }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);

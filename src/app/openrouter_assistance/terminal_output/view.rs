@@ -7,6 +7,7 @@ impl Panel {
         page: &PageState,
         ctx: &mut ViewContext<TerminalApp>,
         find_tag: String,
+        can_save: bool,
     ) -> View {
         let following = self.follow.is_some();
         let idle = !following && page.pending.is_none() && self.latest.is_none();
@@ -78,6 +79,21 @@ impl Panel {
         } else {
             View::empty()
         };
+        let save =
+            if reviewing {
+                let (label, available) = self.collection.save_label();
+                let ticket = self.ticket.clone();
+                let version = self.staging.clone();
+                title_tools::button(label)
+                    .is_enabled(idle && can_save && available)
+                    .on_click(ctx.callback(move |_| {
+                        event(id, ticket.clone(), Edit::SaveText(version.clone()))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e74e}"))
+                    .tooltip_with(title_tools::below(label))
+            } else {
+                View::empty()
+            };
         let mut header = vec![KeyedView::new(
             "navigation",
             Grid::new()
@@ -93,6 +109,7 @@ impl Panel {
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
+                            save,
                             find,
                             follow,
                             refresh,
