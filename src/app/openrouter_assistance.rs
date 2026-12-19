@@ -1120,7 +1120,7 @@ impl TerminalApp {
         page.quote_id(id)
     }
 
-    pub(super) fn file_question(&self, origin: (u64, u64)) -> Option<QuoteTarget> {
+    pub(super) fn file_question(&self, origin: Option<(u64, u64)>) -> Option<QuoteTarget> {
         self.tabs.entries().iter().find_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
                 return None;
@@ -1129,9 +1129,9 @@ impl TerminalApp {
         })
     }
 
-    pub(super) fn review_sftp_text(
+    pub(super) fn review_file_text(
         &mut self,
-        origin: (u64, u64),
+        origin: Option<(u64, u64)>,
         target: Option<QuoteTarget>,
         text: String,
         ctx: &ComponentContext<Self>,
@@ -2401,10 +2401,12 @@ impl PageState {
         })
     }
 
-    fn file_question(&self, id: TabId, origin: (u64, u64)) -> Option<QuoteTarget> {
-        // A detached analysis can take a file from any pane. A live one
-        // must still belong to this connection, even after a reconnect.
-        if !self.can_open_diagnostic_text() || self.terminal().is_some_and(|pane| pane != origin) {
+    fn file_question(&self, id: TabId, origin: Option<(u64, u64)>) -> Option<QuoteTarget> {
+        // Saved and multi-source comparisons have no single trusted session.
+        // Only an unlinked conversation can accept them as an attachment.
+        if !self.can_open_diagnostic_text()
+            || self.terminal().is_some_and(|pane| Some(pane) != origin)
+        {
             return None;
         }
         self.quote_id(id)

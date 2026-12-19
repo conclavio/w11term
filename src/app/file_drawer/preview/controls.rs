@@ -111,14 +111,7 @@ impl EntryPreview {
                     ),
                 )
             };
-            return StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(4.0)
-                .children((
-                    choose("New analysis…", ReviewChoice::New),
-                    choose(target.file_action(), ReviewChoice::Attach),
-                    choose("Cancel", ReviewChoice::Cancel),
-                ));
+            return analysis::choices(target, choose);
         }
         let analyze = |label| {
             action(

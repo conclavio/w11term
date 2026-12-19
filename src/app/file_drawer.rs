@@ -21,6 +21,8 @@ use w11term::sftp::{
     normalize_sha256, validate_download_name,
 };
 
+mod analysis;
+use analysis::ReviewChoice;
 mod ancestors;
 mod bookmarks;
 pub(super) mod comparison_archive;
@@ -288,7 +290,7 @@ pub enum FileAction {
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
-    ReviewPreview(u64, u64, u64, Arc<()>, preview::ReviewChoice),
+    ReviewPreview(u64, u64, u64, Arc<()>, ReviewChoice),
     Permissions(u64, u64, u64, preview::PermissionsAction),
     StartTextEditor(u64, u64, u64),
     RecentCopies(u64, u64, recent_copies::Action),
@@ -4413,7 +4415,7 @@ impl TerminalApp {
         let text_available = matches!(&action, ReviewPreview(..)) && self.analysis_available();
         let file_question = match &action {
             ReviewPreview(_, generation, ..) if text_available => {
-                self.file_question((pane, *generation))
+                self.file_question(Some((pane, *generation)))
             }
             _ => None,
         };
@@ -6392,7 +6394,7 @@ impl TerminalApp {
             );
         }
         if let Some((generation, target, text)) = text_review {
-            self.review_sftp_text((pane, generation), target, text, context);
+            self.review_file_text(Some((pane, generation)), target, text, context);
         }
         if let Some((generation, endpoint, capture)) = log_review {
             self.review_sftp_log((pane, generation), endpoint, capture, context);

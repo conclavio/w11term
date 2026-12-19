@@ -85,14 +85,6 @@ pub(super) struct EntryPreview {
     view: PreviewCache,
 }
 
-#[derive(Clone, Copy)]
-pub enum ReviewChoice {
-    Ask,
-    New,
-    Attach,
-    Cancel,
-}
-
 #[derive(Default)]
 struct PreviewCache {
     // A queued review must refer to the view that the user actually saw.
@@ -1210,33 +1202,13 @@ impl FileDrawer {
             return None;
         }
         let text = preview.analysis_text()?;
-        let offered = preview.view.question;
-        let target = match (choice, offered, question) {
-            (ReviewChoice::Ask, None, Some(target)) if available => {
+        let target = match choice.resolve(preview.view.question, question, available) {
+            analysis::Decision::Review(target) => target,
+            analysis::Decision::Stay { offer, notice } => {
                 let preview = self.preview.as_mut()?;
                 preview.view.take();
-                preview.view.question = Some(target);
-                preview.status = None;
-                return None;
-            }
-            (ReviewChoice::Cancel, Some(_), _) => {
-                self.preview.as_mut()?.view.take();
-                return None;
-            }
-            (ReviewChoice::Attach, Some(previous), Some(current))
-                if previous == current && available =>
-            {
-                Some(current)
-            }
-            (ReviewChoice::Ask, None, None) | (ReviewChoice::New, Some(_), _) if available => None,
-            _ => {
-                let preview = self.preview.as_mut()?;
-                preview.status = Some(if available {
-                    "The analysis changed. Choose where to review this text again."
-                } else {
-                    "Finish the current analysis or close its open panel before reviewing this text."
-                }.into());
-                preview.view.take();
+                preview.view.question = offer;
+                preview.status = notice.map(str::to_owned);
                 return None;
             }
         };

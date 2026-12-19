@@ -92,16 +92,19 @@ mod tests {
         page.task = Some(Task::LocalText);
         page.evidence = "original".into();
         page.question = "What changed?".into();
-        let origin = (5, 7);
+        let origin = Some((5, 7));
         let first = page.file_question(10, origin).unwrap();
         assert_eq!(first.file_action(), "Add to first question…");
-        page.pane = Some(origin);
+        assert_eq!(page.file_question(10, None), Some(first));
+        page.pane = origin;
+        assert!(page.file_question(10, None).is_none());
         assert_eq!(page.file_question(10, origin), Some(first));
-        assert!(page.file_question(10, (5, 8)).is_none());
-        assert!(page.file_question(10, (6, 7)).is_none());
+        assert!(page.file_question(10, Some((5, 8))).is_none());
+        assert!(page.file_question(10, Some((6, 7))).is_none());
         page.pane = None;
-        page.linked = Some(origin);
-        assert!(page.file_question(10, (5, 8)).is_none());
+        page.linked = origin;
+        assert!(page.file_question(10, None).is_none());
+        assert!(page.file_question(10, Some((5, 8))).is_none());
         page.sequence += 1;
         assert_ne!(page.file_question(10, origin), Some(first));
         page.turns.push(Turn {
@@ -129,7 +132,7 @@ mod tests {
         assert_eq!(page.evidence, "original");
         assert_eq!(page.question, "What changed?");
         assert_eq!(page.turns.len(), 1);
-        assert_eq!(page.terminal(), Some(origin));
+        assert_eq!(page.terminal(), origin);
     }
 
     #[test]

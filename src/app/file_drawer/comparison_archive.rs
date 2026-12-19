@@ -10,6 +10,7 @@ pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
+    Analyze(Arc<()>, ReviewChoice),
     Refresh(Arc<()>),
     Refreshed(Arc<()>, Result<Arc<Review>, String>),
     Pin(Arc<()>, Side),
@@ -81,13 +82,59 @@ impl Review {
         &self,
         state: &mut comparison_view::State,
         action: comparison_view::Action,
-    ) {
+    ) -> bool {
         state.update(
             action,
             &self.difference,
             self.archive.before().1,
             self.archive.after().1,
-        );
+        )
+    }
+
+    // The source labels may identify accounts, commands or paths. Use
+    // neutral side names for the displayed lines and the editable copy.
+    fn snapshots<'a>(&'a self, state: &comparison_view::State) -> comparison_view::Snapshots<'a> {
+        comparison_view::Snapshots {
+            before: self.archive.before().1,
+            after: self.archive.after().1,
+            labels: ("Removed", "Added"),
+            difference: self.difference.selected(state),
+            wrap: true,
+        }
+    }
+
+    fn exit_change(&self) -> Option<String> {
+        let [before, after] = self.archive.command_exit_codes()?;
+        let status =
+            |code: Option<i32>| code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+        (before != after).then(|| {
+            format!(
+                "Exit code changed from {} to {}.",
+                status(before),
+                status(after)
+            )
+        })
+    }
+
+    fn analysis_text(&self, state: &comparison_view::State) -> Option<String> {
+        let snapshots = self.snapshots(state);
+        let title = if self.archive.command_exit_codes().is_some() || self.saved_run.is_some() {
+            "Command output comparison"
+        } else if self.archive.is_pane_text() {
+            "Pane text comparison"
+        } else {
+            "File comparison"
+        };
+        if snapshots.difference.is_empty() {
+            return self
+                .exit_change()
+                .map(|status| format!("{title}\n{status}"));
+        }
+        let text = snapshots.analysis_with_heading(state, title)?;
+        Some(match self.exit_change() {
+            Some(status) => format!("{status}\n{text}"),
+            None => text,
+        })
     }
 
     pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
@@ -160,39 +207,22 @@ impl Review {
         let sources = StackPanel::new().spacing(6.0).children((
             source(self.archive.before().0, Side::Before),
             source(self.archive.after().0, Side::After),
-            match self.archive.command_exit_codes() {
-                Some([before, after]) if before != after => {
-                    let status = |code: Option<i32>| {
-                        code.map_or_else(|| "unknown".to_string(), |c| c.to_string())
-                    };
-                    label(&format!(
-                        "Exit code changed from {} to {}.",
-                        status(before),
-                        status(after)
-                    ))
-                    .into()
-                }
-                None if self.saved_run.is_some() => {
+            match self.exit_change() {
+                Some(change) => label(&change).into(),
+                None if self.saved_run.is_some() && self.archive.command_exit_codes().is_none() => {
                     label("Comparing text only. The saved file has no recorded exit codes.").into()
                 }
                 _ => View::empty(),
             },
         ));
-        let difference = self.difference.selected(state);
-        if difference.is_empty() {
+        let snapshots = self.snapshots(state);
+        if snapshots.difference.is_empty() {
             let identical = crate::app::text_diff::match_message(state.options, identical);
             return StackPanel::new()
                 .spacing(6.0)
                 .children((sources, label(identical)));
         }
-        let changes = comparison_view::Snapshots {
-            before: self.archive.before().1,
-            after: self.archive.after().1,
-            labels: ("Removed", "Added"),
-            difference,
-            wrap: true,
-        }
-        .changes(state, inspect, context);
+        let changes = snapshots.changes(state, inspect, context);
         StackPanel::new().spacing(6.0).children((sources, changes))
     }
 
@@ -259,6 +289,39 @@ impl Review {
         } else {
             mode
         };
+        let snapshots = self.snapshots(&panel.state);
+        let choose = |label: &'static str, choice| {
+            let revision = panel.revision.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .padding(8.0)
+                .is_enabled(!panel.busy)
+                .on_click(context.callback(move |_| {
+                    Message::SavedFileComparison(Action::Analyze(revision.clone(), choice))
+                }))
+                .content(label)
+        };
+        let actions = if let Some(target) = panel.question {
+            analysis::choices(target, choose)
+        } else {
+            let analyze = if snapshots.can_analyze(&panel.state)
+                || (snapshots.difference.is_empty() && self.exit_change().is_some())
+            {
+                choose("Analyze…", ReviewChoice::Ask)
+            } else {
+                View::empty()
+            };
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    export(
+                        "Save full differences…",
+                        comparison_export::Format::TextReport,
+                    ),
+                    analyze,
+                ))
+        };
         StackPanel::new().spacing(6.0).children((
             tools,
             self.contents(
@@ -274,10 +337,7 @@ impl Review {
                 },
                 context,
             ),
-            export(
-                "Save full differences…",
-                comparison_export::Format::TextReport,
-            ),
+            actions,
             if !matches!(panel.source, SourceKind::Archive(_)) {
                 export(
                     "Save reopenable comparison…",
@@ -309,6 +369,8 @@ enum SourceKind {
 pub(in crate::app) struct Panel {
     source: SourceKind,
     ticket: Arc<()>,
+    revision: Arc<()>,
+    question: Option<openrouter_assistance::QuoteTarget>,
     review: Option<Result<Arc<Review>, String>>,
     state: comparison_view::State,
     pinned: Option<Side>,
@@ -337,8 +399,41 @@ impl Panel {
         }
     }
 
+    fn reset_review_choice(&mut self) {
+        self.revision = Arc::new(());
+        self.question = None;
+    }
+
+    fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        available: bool,
+        current: Option<openrouter_assistance::QuoteTarget>,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.busy || !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let text = self
+            .review
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .analysis_text(&self.state)?;
+        match choice.resolve(self.question, current, available) {
+            analysis::Decision::Review(target) => Some((target, text)),
+            analysis::Decision::Stay { offer, notice } => {
+                self.reset_review_choice();
+                self.question = offer;
+                self.status = notice.map(str::to_owned);
+                None
+            }
+        }
+    }
+
     fn refreshed(&mut self, result: Result<Arc<Review>, String>) {
         self.busy = false;
+        self.reset_review_choice();
         match result {
             Ok(review) => {
                 self.state.refreshed(
@@ -559,6 +654,8 @@ impl TerminalApp {
         self.saved_file_comparison = Some(Panel {
             source,
             ticket: ticket.clone(),
+            revision: Arc::new(()),
+            question: None,
             review: None,
             state: comparison_view::State::default(),
             pinned: None,
@@ -624,10 +721,29 @@ impl TerminalApp {
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                     && !panel.busy
                     && let Some(Ok(review)) = &panel.review
+                    && review.inspect(&mut panel.state, action)
                 {
-                    review.inspect(&mut panel.state, action);
+                    panel.reset_review_choice();
                     self.keyboard.watch_search_field(panel.keyboard_field());
                 }
+            }
+            Action::Analyze(revision, choice) => {
+                // Check other dialogs without counting this one. The last
+                // standalone window must stay alive until the tab takes over.
+                let Some(mut panel) = self.saved_file_comparison.take() else {
+                    return;
+                };
+                let Some((target, text)) = panel.choose_analysis(
+                    &revision,
+                    choice,
+                    self.can_start_analysis(),
+                    self.file_question(None),
+                ) else {
+                    self.saved_file_comparison = Some(panel);
+                    return;
+                };
+                self.release_comparison(&panel);
+                self.review_file_text(None, target, text, context);
             }
             Action::Refresh(ticket) => {
                 let Some(panel) = self
@@ -719,6 +835,7 @@ impl TerminalApp {
                 let Some(Ok(review)) = panel.review.clone() else {
                     return;
                 };
+                panel.reset_review_choice();
                 panel.busy = true;
                 let options = panel.state.options;
                 panel.status = Some("Saving the comparison…".into());
@@ -768,13 +885,17 @@ impl TerminalApp {
         }
     }
 
+    fn release_comparison(&mut self, panel: &Panel) {
+        self.diagnostic_control.cancel(&panel.ticket);
+        self.keyboard.watch_search_field(None);
+        self.keyboard.set_modal(false);
+    }
+
     fn close_saved_file_comparison(&mut self, context: &ComponentContext<Self>) {
         let panel = self.saved_file_comparison.take();
         if let Some(panel) = &panel {
-            self.diagnostic_control.cancel(&panel.ticket);
+            self.release_comparison(panel);
         }
-        self.keyboard.watch_search_field(None);
-        self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
             if let Some(SourceKind::Search(prior)) = panel.map(|p| p.source) {
@@ -801,11 +922,92 @@ mod tests {
     }
 
     #[test]
+    fn exit_only_comparison_uses_recorded_codes_without_command_labels() {
+        let review = Review::new(
+            serde_json::from_value(serde_json::json!({
+                "format":"w11term-pane-comparison","version":1,
+                "before":{"label":"private command 1","text":""},
+                "after":{"label":"private command 2","text":""},
+                "command_exit_codes":[null, 2]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            review
+                .analysis_text(&comparison_view::State::default())
+                .as_deref(),
+            Some("Command output comparison\nExit code changed from unknown to 2.")
+        );
+        assert!(
+            capture("first\r\nold")
+                .analysis_text(&comparison_view::State::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn saved_comparison_evidence_requires_a_current_selection_and_omits_labels() {
+        let mut panel = Panel {
+            source: SourceKind::Archive(None),
+            ticket: Arc::new(()),
+            revision: Arc::new(()),
+            question: None,
+            review: Some(Ok(capture("first\r\nnew"))),
+            state: comparison_view::State::default(),
+            pinned: None,
+            busy: true,
+            status: None,
+        };
+        let old = panel.revision.clone();
+        assert!(
+            panel
+                .choose_analysis(&old, ReviewChoice::Ask, true, None)
+                .is_none()
+        );
+        let next = capture("first\r\nchanged");
+        panel.refreshed(Ok(next.clone()));
+        assert!(
+            panel
+                .choose_analysis(&old, ReviewChoice::Ask, true, None)
+                .is_none()
+        );
+        assert!(next.inspect(
+            &mut panel.state,
+            comparison_view::Action::Filter("CHANGED".into())
+        ));
+        let current = panel.revision.clone();
+        let (target, text) = panel
+            .choose_analysis(&current, ReviewChoice::Ask, true, None)
+            .unwrap();
+        assert!(target.is_none());
+        assert!(text.starts_with("Pane text comparison"));
+        assert!(text.contains("Added line 2") && text.contains("changed"));
+        for omitted in [
+            "CHANGED",
+            "old",
+            "first",
+            "Reference",
+            "Pane 2",
+            "Pane 3",
+            "Current",
+        ] {
+            assert!(!text.contains(omitted));
+        }
+        assert!(next.inspect(
+            &mut panel.state,
+            comparison_view::Action::Filter("absent".into())
+        ));
+        assert!(next.analysis_text(&panel.state).is_none());
+    }
+
+    #[test]
     fn failed_refresh_keeps_the_last_review_and_retry_reindexes_the_filter() {
         let prior = capture("first\nsecond");
         let mut panel = Panel {
             source: SourceKind::Pane(None),
             ticket: Arc::new(()),
+            revision: Arc::new(()),
+            question: None,
             review: Some(Ok(prior.clone())),
             state: comparison_view::State::default(),
             pinned: Some(Side::Before),

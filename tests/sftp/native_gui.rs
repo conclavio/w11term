@@ -383,6 +383,13 @@ fn native_explorer_menu_settings_match_the_offline_cli() {
 }
 
 #[test]
+#[ignore = "reviews a saved comparison from a standalone window without launching a shell"]
+fn native_saved_comparison_analyzes_just_the_visible_context_without_a_shell() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("saved-comparison-analysis-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "starts each saved diagnostics viewer without opening the configured startup profile"]
 fn native_saved_diagnostics_open_directly_without_terminal_panes() {
     let state = tempfile::tempdir().unwrap();

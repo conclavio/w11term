@@ -302,6 +302,14 @@ impl Snapshots<'_> {
     }
 
     pub(super) fn analysis_text(&self, state: &State) -> Option<String> {
+        self.analysis_with_heading(state, "File comparison")
+    }
+
+    pub(super) fn analysis_with_heading(
+        &self,
+        state: &State,
+        title: &'static str,
+    ) -> Option<String> {
         let diff = state.visible(self.difference).ok()?;
         let position = state.position;
         if !position.valid(diff.len()) {
@@ -311,12 +319,12 @@ impl Snapshots<'_> {
         let first = position.index() + 1;
         let mut heading = if let Some(side) = page.heading {
             format!(
-                "File comparison · {side} with context · change {first} of {}",
+                "{title} · {side} with context · change {first} of {}",
                 diff.len()
             )
         } else {
             format!(
-                "File comparison · changes {first}–{} of {}",
+                "{title} · changes {first}–{} of {}",
                 position.index() + page.count,
                 diff.len()
             )
