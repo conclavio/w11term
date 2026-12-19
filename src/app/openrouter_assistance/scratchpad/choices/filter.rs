@@ -216,6 +216,7 @@ mod tests {
             commands: Vec::new(),
             previous: Default::default(),
             saved: None,
+            values: None,
         });
         let ticket = |page: &PageState| page.scratchpad.draft.as_ref().unwrap().ticket.clone();
         page.edit_choices(Edit::ToggleChoice(initial.clone(), PAGE, true));

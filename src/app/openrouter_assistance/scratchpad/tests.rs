@@ -1246,6 +1246,7 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
     let mut state = State {
         draft: Some(Draft {
             saved: None,
+            values: None,
             choices: None,
             ticket: ticket.clone(),
             target: Destination {
@@ -1300,6 +1301,7 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
     let first = Arc::<str>::from("vmstat 1 3");
     page.scratchpad.draft = Some(Draft {
         saved: None,
+        values: None,
         choices: None,
         ticket: start.clone(),
         target: Destination {
@@ -1932,6 +1934,7 @@ fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
         },
         ticket: ticket.clone(),
         saved: None,
+        values: None,
         choices: Some(offered),
         commands: Vec::new(),
         previous: Default::default(),
@@ -2018,6 +2021,7 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
         ticket: ticket.clone(),
         choices: Some(offered),
         saved: None,
+        values: None,
         commands: Vec::new(),
         previous: Default::default(),
     });
@@ -2052,6 +2056,70 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
     assert_eq!(
         page.scratchpad.reviewed(&draft.ticket, &choices[..2]),
         Some(SOURCE)
+    );
+}
+
+#[test]
+fn shared_check_values_require_a_new_review_and_preserve_undo_for_each_line() {
+    use command_template::Action;
+    let mut page = page();
+    let commands: Vec<Arc<str>> = vec![
+        "status {{unit}}".into(),
+        "logs {{unit}}".into(),
+        "uptime".into(),
+    ];
+    let before = Arc::new(());
+    page.scratchpad.draft = Some(Draft {
+        saved: None,
+        values: None,
+        choices: None,
+        ticket: before.clone(),
+        target: Destination {
+            source: SOURCE,
+            tab: 1,
+            group: 2,
+            label: "sample".into(),
+            fingerprint: "fp".into(),
+        },
+        commands: commands.clone(),
+        previous: Default::default(),
+    });
+    let draft = |p: &PageState| p.scratchpad.draft.as_ref().unwrap().ticket.clone();
+    page.edit_check_review(Edit::FillChecks(before.clone(), vec![commands[0].clone()]));
+    assert!(Arc::ptr_eq(&before, &draft(&page)));
+    page.edit_check_review(Edit::FillChecks(before.clone(), commands.clone()));
+    let filling = draft(&page);
+    assert!(page.scratchpad.reviewed(&before, &commands).is_none());
+    assert!(page.scratchpad.reviewed(&filling, &commands).is_none());
+    page.edit_check_review(Edit::Command(before.clone(), 1, "stale".into()));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::FillText(0, "api".into()),
+    ));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::ApplyFill("stale".into()),
+    ));
+    assert!(Arc::ptr_eq(&filling, &draft(&page)));
+    page.edit_check_review(Edit::CheckValue(
+        filling.clone(),
+        Action::ApplyFill("status api\nlogs api\nuptime".into()),
+    ));
+    let updated = page.scratchpad.draft.as_ref().unwrap();
+    assert_eq!(updated.previous[0], Some(commands[0].clone()));
+    assert_eq!(updated.previous[1], Some(commands[1].clone()));
+    assert!(updated.previous[2].is_none());
+    assert!(Arc::ptr_eq(&commands[2], &updated.commands[2]));
+    assert_eq!(updated.commands[1].as_ref(), "logs api");
+    let now = updated.ticket.clone();
+    let lines = updated.commands.clone();
+    assert!(page.scratchpad.reviewed(&filling, &lines).is_none());
+    assert!(page.scratchpad.reviewed(&now, &commands).is_none());
+    assert_eq!(page.scratchpad.reviewed(&now, &lines), Some(SOURCE));
+    page.edit_check_review(Edit::Alternative(now, 0, lines[0].clone()));
+    assert_eq!(
+        page.scratchpad.draft.as_ref().unwrap().commands[0],
+        commands[0]
     );
 }
 

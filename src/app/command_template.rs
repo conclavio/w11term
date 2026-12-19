@@ -14,9 +14,14 @@ const MAX_COMMAND_BYTES: usize = 4096;
 
 #[derive(Clone)]
 pub(super) struct Form {
+    lines: Vec<Line>,
+    fields: Vec<Field>,
+}
+
+#[derive(Clone)]
+struct Line {
     source: String,
     spans: Vec<(Range<usize>, usize)>,
-    fields: Vec<Field>,
 }
 
 #[derive(Clone)]
@@ -97,10 +102,22 @@ fn content_end(source: &[u8], mut offset: usize) -> Option<usize> {
 
 impl Form {
     pub(super) fn parse(source: &str) -> Option<Self> {
-        if !valid_command_text(source) {
-            return None;
+        Self::parse_lines([source])
+    }
+
+    pub(super) fn parse_lines<'a>(sources: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut fields = Vec::new();
+        let mut lines = Vec::new();
+        for source in sources {
+            if !valid_command_text(source) {
+                return None;
+            }
+            lines.push(Self::line(source, &mut fields));
         }
-        let mut fields: Vec<Field> = Vec::new();
+        (!fields.is_empty()).then_some(Self { lines, fields })
+    }
+
+    fn line(source: &str, fields: &mut Vec<Field>) -> Line {
         let mut spans = Vec::new();
         let mut next = 0;
         while let Some(open) = source[next..].find("{{") {
@@ -125,11 +142,10 @@ impl Form {
             };
             spans.push((open..next, index));
         }
-        (!fields.is_empty()).then(|| Self {
+        Line {
             source: source.into(),
             spans,
-            fields,
-        })
+        }
     }
 
     pub(super) fn set_text(&mut self, index: usize, text: String) {
@@ -155,17 +171,29 @@ impl Form {
     }
 
     pub(super) fn preview(&self) -> Option<String> {
-        let mut result = String::with_capacity(self.source.len());
+        self.previews().map(|lines| lines.join("\n"))
+    }
+
+    pub(super) fn previews(&self) -> Option<Vec<String>> {
+        self.lines.iter().map(|line| self.render(line)).collect()
+    }
+
+    fn render(&self, line: &Line) -> Option<String> {
+        // Literal siblings in a group must survive byte for byte, including escaped braces.
+        if line.spans.is_empty() {
+            return Some(line.source.clone());
+        }
+        let mut result = String::with_capacity(line.source.len());
         let mut previous = 0;
-        for (span, field) in &self.spans {
-            result.push_str(&unescape_braces(&self.source[previous..span.start]));
+        for (span, field) in &line.spans {
+            result.push_str(&unescape_braces(&line.source[previous..span.start]));
             result.push_str(self.fields[*field].value.raw());
             if result.len() > MAX_COMMAND_BYTES {
                 return None;
             }
             previous = span.end;
         }
-        result.push_str(&unescape_braces(&self.source[previous..]));
+        result.push_str(&unescape_braces(&line.source[previous..]));
         valid_command_text(&result).then_some(result)
     }
 
@@ -241,18 +269,23 @@ impl Form {
         let preview = self.preview();
         let apply = message.clone();
         rows.extend([
-            KeyedView::new("preview-label", TextBlock::new().text("Command preview")),
+            KeyedView::new(
+                "preview-label",
+                TextBlock::new().text(if self.lines.len() == 1 {
+                    "Command preview"
+                } else {
+                    "Check previews in run order"
+                }),
+            ),
             KeyedView::new(
                 "preview",
                 TextBlock::new()
                     .automation_id("reference-command-preview")
                     .is_text_selection_enabled(true)
                     .text_wrapping(TextWrapping::Wrap)
-                    .text(
-                        preview
-                            .as_deref()
-                            .unwrap_or("Use a single command line up to 4,096 UTF-8 bytes."),
-                    ),
+                    .text(preview.as_deref().unwrap_or(
+                        "Each command must fit on one line of up to 4,096 UTF-8 bytes.",
+                    )),
             ),
             KeyedView::new(
                 "apply",
@@ -298,6 +331,27 @@ mod tests {
             form.preview().as_deref(),
             Some(r#"tool -S "{{literal}}" {{literal}} -S"#)
         );
+    }
+
+    #[test]
+    fn a_group_shares_values_but_keeps_distinct_lines_and_byte_limits() {
+        let mut form = Form::parse_lines([
+            "status {{unit}}",
+            "logs {{unit}} {{unit}}",
+            r"echo \{\{literal\}\}",
+        ])
+        .unwrap();
+        assert_eq!(form.fields.len(), 1);
+        form.set_text(0, "web".into());
+        assert_eq!(
+            form.previews().unwrap(),
+            ["status web", "logs web web", r"echo \{\{literal\}\}"]
+        );
+        form.set_text(0, "x".repeat(2048));
+        assert!(form.previews().is_none());
+        form.set_text(0, "one\ntwo".into());
+        assert!(form.previews().is_none());
+        assert!(Form::parse_lines(["status {{unit}}", "one\ntwo"]).is_none());
     }
 
     #[test]

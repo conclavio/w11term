@@ -49,6 +49,9 @@ impl Draft {
         if let Some(picker) = &self.saved {
             return picker.view(id, self, ctx, page.scratchpad.capacity());
         }
+        if let Some(values) = &self.values {
+            return values.view(id, ctx, self);
+        }
         let count = self.commands.len();
         let group = count > 1;
         let capacity = page.scratchpad.capacity();
@@ -151,6 +154,7 @@ impl Draft {
                 if count < capacity {
                     self.add_control(page, id, ctx)
                 } else { View::empty() },
+                self.fill_button(id, ctx),
                 Button::new().is_enabled(problem.is_none())
                     .on_click(ctx.callback(move |_| event(id, Edit::Run(run.clone(), commands.clone()))))
                     .content(if group { format!("Run {count} together") } else { "Run on SSH".into() }),
@@ -174,6 +178,7 @@ impl State {
         (Arc::ptr_eq(ticket, &draft.ticket)
             && draft.saved.is_none()
             && draft.choices.is_none()
+            && draft.values.is_none()
             && (1..=self.capacity()).contains(&commands.len())
             && choices::same_commands(commands, &draft.commands)
             && draft.problem().is_none()
@@ -226,11 +231,17 @@ impl PageState {
         }
         let capacity = self.scratchpad.capacity();
         if let Some(draft) = self.scratchpad.draft.as_mut() {
+            if draft.values.is_some() {
+                return draft.edit_values(edit);
+            }
             if let Edit::Saved(owner, action) = edit {
                 return draft.saved_action(owner, action, capacity);
             }
             if draft.saved.is_some() {
                 return;
+            }
+            if let Edit::FillChecks(ticket, commands) = edit {
+                return draft.start_values(ticket, &commands);
             }
         }
         if let Edit::Alternative(ticket, index, current) = edit {

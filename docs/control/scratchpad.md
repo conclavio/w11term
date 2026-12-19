@@ -43,6 +43,8 @@ Choose **View and edit** to give a reading a local name such as **Before restart
 
 ## Collect overlapping samples
 
+Use **Fill…** to set a common value across one to three single-line checks. For example, load `systemctl status {{unit}}` and `journalctl -u {{unit}}` and enter the service name once. Each line must fit within 4,096 UTF-8 bytes. Values go in verbatim, so check shell quoting in the preview. **Apply to checks** returns to the editable drafts. Use **Undo replacement** on a changed line to recover its template. Only the separate Run button starts collection.
+
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
 
 Choose **Collect SSH Health** beside **Collect shell output** to take one fresh reading on the source SSH connection. The scratchpad shows logical CPU count, load averages, available RAM, swap and Linux pressure stall averages. A single reading cannot measure CPU utilization. Missing pressure data is marked unavailable. The reading excludes process details, host identifiers and mount paths.

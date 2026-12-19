@@ -25,6 +25,7 @@ mod review;
 mod saved;
 #[cfg(test)]
 mod tests;
+mod values;
 mod view;
 
 type Source = (u64, u64);
@@ -80,6 +81,7 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     saved: Option<saved::Picker>,
+    values: Option<values::Values>,
     choices: Option<choices::Offers>,
     commands: Vec<Arc<str>>,
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
@@ -128,6 +130,8 @@ pub enum Edit {
     },
     Command(Arc<()>, usize, String),
     Saved(Arc<()>, saved::Action),
+    FillChecks(Arc<()>, Vec<Arc<str>>),
+    CheckValue(Arc<()>, command_template::Action),
     SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
     AddAlternative(Arc<()>, std::sync::Weak<TriageReport>, usize),
@@ -556,6 +560,7 @@ impl TerminalApp {
                     let mut draft = Draft {
                         target,
                         saved: None,
+                        values: None,
                         choices,
                         ticket: Arc::new(()),
                         commands,

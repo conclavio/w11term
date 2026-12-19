@@ -131,6 +131,25 @@ function Test-SavedScratchpadCommand {
     }
     Click 'Back to check review'
     Wait-ParallelReview @($first, 'manual draft') $true
+    $templates = @('systemctl status {{unit}}', 'journalctl -u {{unit}}')
+    Set-Field 'Scratchpad command' $templates[0]
+    Set-Field 'Scratchpad command 2' $templates[1]
+    Wait-ParallelReview $templates $true
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'worker'
+    $null = Wait-Until 'one value updates both lines and Run stays hidden' {
+        (Find-Element "systemctl status worker`njournalctl -u worker") -and !(Find-Element 'Run 2 together' $button)
+    }
+    Click 'Cancel placeholder values'
+    Wait-ParallelReview $templates $true
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'api'
+    $null = Wait-Until 'every preview uses the new service' { Find-Element "systemctl status api`njournalctl -u api" }
+    Click 'Apply to checks'
+    Wait-ParallelReview @('systemctl status api', 'journalctl -u api') $true
+    if (![string]::IsNullOrEmpty([IO.File]::ReadAllText($trace))) { throw 'Filling placeholders ran SSH checks' }
+    Set-Field 'Scratchpad command' $first
+    Wait-ParallelReview @($first, 'journalctl -u api') $true
     Click 'Remove check 2'
     $null = Wait-Until 'the original approved target still has only the top draft' {
         (Find-Element 'Run on SSH' $button) -and (Read-AnalysisField 'Scratchpad command') -ceq $first

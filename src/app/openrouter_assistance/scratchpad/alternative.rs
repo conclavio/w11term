@@ -507,6 +507,7 @@ mod tests {
         let original = Arc::<str>::from(report.recheck_command(index).unwrap());
         let mut draft = Draft {
             saved: None,
+            values: None,
             choices: None,
             ticket: Arc::new(()),
             commands: vec![original],
@@ -667,6 +668,7 @@ mod tests {
         let original = Arc::<str>::from("mpstat -P ALL 1 5");
         page.scratchpad.draft = Some(Draft {
             saved: None,
+            values: None,
             choices: None,
             ticket: ticket.clone(),
             commands: vec!["vmstat".into(), original.clone()],
