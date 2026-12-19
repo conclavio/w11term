@@ -16,6 +16,8 @@ Choose **Previous command output** or **Next command output** from the command p
 
 Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
 
+When several commands are visible, **middle-click** an output row to open that command in history. If commands share a row, the newest one wins. This requires retained shell integration markers. Applications that request mouse input keep their middle button.
+
 On a writable direct SSH pane, choose **Add command output in view to SSH scratchpad**. Review the preselected capture and choose **Add to scratchpad**. The recorded command line starts unchecked. If you already collected the output, this opens the edited copy directly. **Back** returns to the same pane and scroll position. Assign `collect_command_in_view` for keyboard access.
 
 **Explain command in view with OpenRouter** opens an editable preview for that same capture. Add the command line only if you want to share its arguments. Nothing goes to the model until you review and send. Assign `explain_command_in_view` in Shortcuts for direct access. After a reply, return to the pane and scroll to an earlier result. **Attach command in view to OpenRouter follow-up** adds that capture to the conversation and keeps your unsent question.

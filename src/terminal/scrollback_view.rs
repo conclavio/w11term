@@ -269,6 +269,28 @@ impl Snapshot {
         } else {
             visible.min_by_key(|&(id, start, _)| (start.max(top), std::cmp::Reverse(id)))?
         };
+        self.retained_command_link(id)
+    }
+
+    /// Pick a completion covering this specific visible row. If several
+    /// commands share a row, the latest one owns the click.
+    pub fn command_on_row(&self, row: isize) -> Option<crate::events::CommandLink> {
+        let top = self.first_stable_row;
+        if self.alternate
+            || self.prompt.is_some()
+            || !(top..top.saturating_add_unsigned(self.rows.len())).contains(&row)
+        {
+            return None;
+        }
+        let &(id, _, _) = self
+            .command_output_spans
+            .iter()
+            .rev()
+            .find(|&&(_, start, limit)| start <= row && row < limit)?;
+        self.retained_command_link(id)
+    }
+
+    fn retained_command_link(&self, id: u64) -> Option<crate::events::CommandLink> {
         let link = crate::events::CommandLink {
             generation: self.connection_generation,
             id,

@@ -5,6 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$env:W11TERM_UI_SMOKE = '1'
+$env:W11TERM_WORD_SELECTION_SMOKE = $State
 $providerKey = 'sk-or-v1-w11term-fixture'
 $preview = 'OpenRouter request preview'
 $send = 'Send reviewed request'
@@ -15,6 +17,16 @@ try {
     $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Focus $pane
     Wait-Text $pane 'shell-history-ready'
+    # Point at the older of two visible commands, then go back to the same pane.
+    $request = Join-Path $State 'middle-click'
+    [IO.File]::WriteAllText("$request.tmp", 'baseline reading 412')
+    [IO.File]::Move("$request.tmp", $request)
+    $null = Wait-Until 'middle-click selects the older visible command directly' {
+        !(Test-Path -LiteralPath $request) -and
+            (Find-Element ("Selected, check-before --private-alpha " + [char]0xb7 + " exit 7") $button)
+    }
+    Click 'Return to pane'
+    Wait-Focus $pane
     Run-Palette 'Explain visible pane with OpenRouter' -Enter
     $null = Wait-Until 'the pane preview includes the unedited reading' {
         (Read-AnalysisField $preview).Contains('baseline reading 412')

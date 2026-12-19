@@ -11,6 +11,11 @@ use w11term::{
 #[derive(PartialEq, Eq)]
 pub(super) enum Click {
     Url(String),
+    Command {
+        pane: u64,
+        row: isize,
+        link: w11term::events::CommandLink,
+    },
     Sftp {
         pane: u64,
         generation: u64,
@@ -22,9 +27,33 @@ pub(super) enum Click {
 }
 
 impl Click {
+    pub(super) fn command(
+        pane: u64,
+        frame: &Snapshot,
+        hit: &crate::renderer::CellHit,
+    ) -> Option<Self> {
+        if !hit.inside || frame.mouse_grabbed {
+            return None;
+        }
+        let row = hit.point(frame).row;
+        Some(Self::Command {
+            pane,
+            row,
+            link: frame.command_on_row(row)?,
+        })
+    }
+
     pub(super) fn open(self, app: &mut TerminalApp, context: &ComponentContext<TerminalApp>) {
         match self {
             Self::Url(uri) => TerminalApp::open_terminal_link(&uri),
+            Self::Command { pane, link, .. } => {
+                if app.can_open_window_dialog()
+                    && app.tabs.active_id() == app.tab_for_pane(pane)
+                    && !app.has_pending_history_save(pane)
+                {
+                    app.open_command_history(pane, Some(link), context);
+                }
+            }
             Self::Sftp {
                 pane,
                 generation,
@@ -126,5 +155,38 @@ pub(super) fn target(
             Target::File(click, spans)
         }
         None => Target::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn middle_click_requires_the_same_pane_connection_and_output_row() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(b"\x1b]133;C\x07one\r\ntwo\x1b]133;D;0\x07");
+        let mut frame = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        let mut hit = crate::renderer::CellHit {
+            col: 0,
+            row: 0,
+            inside: true,
+        };
+        let press = Click::command(7, &frame, &hit).unwrap();
+        hit.col = 1;
+        assert!(Click::command(7, &frame, &hit).as_ref() == Some(&press));
+        assert!(Click::command(8, &frame, &hit).as_ref() != Some(&press));
+        hit.row = 1;
+        assert!(Click::command(7, &frame, &hit).unwrap() != press);
+        hit.row = 0;
+        hit.inside = false;
+        assert!(Click::command(7, &frame, &hit).is_none());
+        hit.inside = true;
+        frame.mouse_grabbed = true;
+        assert!(Click::command(7, &frame, &hit).is_none());
+        frame.mouse_grabbed = false;
+        frame.connection_generation += 1;
+        assert!(Click::command(7, &frame, &hit).unwrap() != press);
     }
 }

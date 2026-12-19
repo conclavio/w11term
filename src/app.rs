@@ -3302,7 +3302,12 @@ impl TerminalApp {
         let mut should_paste = false;
         let mut open = None;
         match kind {
-            MouseEventKind::Press if button == MouseButton::Middle => {}
+            MouseEventKind::Press if button == MouseButton::Middle => {
+                if !local_drag && modifiers.is_empty() {
+                    tab.clicked_link =
+                        pointer_links::Click::command(tab.session.pane_id, &frame, &hit);
+                }
+            }
             MouseEventKind::Press if button == MouseButton::Right => {
                 if !preferences.copy_on_select
                     && tab.selection.borrow().as_ref().is_some_and(|s| s.active)
@@ -3381,10 +3386,13 @@ impl TerminalApp {
             }
             MouseEventKind::Release => {
                 tab.scroll_direction = 0;
-                open = tab
-                    .clicked_link
-                    .take()
-                    .filter(|press| link.as_ref() == Some(press));
+                let pressed = tab.clicked_link.take();
+                let released = if matches!(pressed, Some(pointer_links::Click::Command { .. })) {
+                    pointer_links::Click::command(tab.session.pane_id, &frame, &hit)
+                } else {
+                    link
+                };
+                open = pressed.filter(|press| released.as_ref() == Some(press));
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
                     selection.dragging = false;

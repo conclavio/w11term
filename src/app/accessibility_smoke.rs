@@ -138,7 +138,8 @@ impl TerminalApp {
     }
 
     pub(super) fn word_selection_smoke(&mut self, state: &Path, context: &ComponentContext<Self>) {
-        for (gesture, ctrl) in [("double-click", false), ("ctrl-click", true)] {
+        for gesture in ["double-click", "ctrl-click", "middle-click"] {
+            let middle = gesture == "middle-click";
             let request = state.join(gesture);
             if !request.is_file() {
                 continue;
@@ -162,17 +163,23 @@ impl TerminalApp {
             let event = |pressed| PointerEventInfo {
                 x: (PADDING + (col as f32 + 0.5) * metrics.cell_width) as f64,
                 y: (PADDING + (row as f32 + 0.5) * metrics.cell_height) as f64,
-                is_left_button_pressed: pressed,
+                is_left_button_pressed: pressed && !middle,
+                is_middle_button_pressed: pressed && middle,
                 ..Default::default()
             };
             // Use the same pane-local callback as native pointer input. No
             // system cursor movement or input to another window is involved.
-            if ctrl {
+            if gesture != "double-click" {
+                let modifiers = if middle {
+                    KeyModifiers::NONE
+                } else {
+                    KeyModifiers::CTRL
+                };
                 for (held, kind) in [
                     (true, MouseEventKind::Press),
                     (false, MouseEventKind::Release),
                 ] {
-                    self.pointer_with_modifiers(id, event(held), kind, KeyModifiers::CTRL, context);
+                    self.pointer_with_modifiers(id, event(held), kind, modifiers, context);
                 }
                 std::fs::remove_file(request).unwrap();
                 continue;

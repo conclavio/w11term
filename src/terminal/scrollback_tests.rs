@@ -431,6 +431,35 @@ fn erasing_output_invalidates_command_context_and_preserves_the_earlier_jump() {
 }
 
 #[test]
+fn command_on_row_selects_the_exact_visible_output_not_the_viewport_default() {
+    let mut term = terminal(20, 4, 32);
+    term.advance_bytes(concat!(
+        "\x1b]133;C\x07old\r\ncontinued\r\n\x1b]133;D;7\x07",
+        "gap\r\n",
+        "\x1b]133;C\x07a\x1b]133;D;0\x07\x1b]133;C\x07b\x1b]133;D;0\x07\r\n",
+        "tail"
+    ));
+    let capture = |term: &Terminal, offset| {
+        let mut frame = Snapshot::capture(term, None, 0, offset, String::new(), 0);
+        frame.connection_generation = 5;
+        frame
+    };
+    let live = capture(&term, 0);
+    assert_eq!(live.command_in_view().unwrap().id, 3);
+    assert!(live.command_on_row(0).is_none());
+    let older = live.command_on_row(1).unwrap();
+    assert_eq!((older.id, older.generation), (1, 5));
+    assert!(live.command_on_row(2).is_none());
+    assert_eq!(live.command_on_row(3).unwrap().id, 3);
+    let scrolled = capture(&term, 1);
+    assert_eq!(scrolled.command_in_view(), Some(older));
+    assert_eq!(scrolled.command_on_row(0), Some(older));
+    assert_eq!(scrolled.command_on_row(3).unwrap().id, 3);
+    term.advance_bytes(b"\x1b[?1049h");
+    assert!(capture(&term, 0).command_on_row(1).is_none());
+}
+
+#[test]
 fn command_in_view_follows_visible_output_spans_and_never_falls_back_offscreen() {
     let mut term = terminal(18, 3, 32);
     term.advance_bytes(concat!(
