@@ -21,14 +21,17 @@ impl Panel {
                 )
                 .content(label)
         };
+        let local = self.is_local();
+        let setup = self.connection.is_none() && !local;
         let collecting = !self.collection.is_empty();
         let reviewing = self.collection.reviewing;
-        let back =
-            if self.connection.is_some() && (!collecting || reviewing || self.preview.is_some()) {
-                button("Back", idle || following, |_| Edit::Back)
-            } else {
-                View::empty()
-            };
+        let back = if (local && self.finder.is_some())
+            || (self.connection.is_some() && (!collecting || reviewing || self.preview.is_some()))
+        {
+            button("Back", idle || following, |_| Edit::Back)
+        } else {
+            View::empty()
+        };
         let follow = if following || self.can_follow() {
             let (label, glyph) = if following {
                 ("Stop following", "\u{e769}")
@@ -53,7 +56,7 @@ impl Panel {
         };
         let refresh = if self.connection.is_some() && self.preview.is_none() && !reviewing {
             button("Refresh", idle, Edit::List)
-        } else if self.preview.is_some() && self.finder.is_none() {
+        } else if !local && self.preview.is_some() && self.finder.is_none() {
             let label = "Refresh command output";
             let ticket = self.ticket.clone();
             let revision = self.browser.revision;
@@ -66,7 +69,11 @@ impl Panel {
             View::empty()
         };
         let find = if self.can_search() && self.finder.is_none() {
-            let label = "Find in Open Terminal output";
+            let label = if local {
+                "Find in diagnostic text"
+            } else {
+                "Find in Open Terminal output"
+            };
             let ticket = self.ticket.clone();
             let version = self.staging.clone();
             title_tools::button(label)
@@ -97,7 +104,11 @@ impl Panel {
                     .children((
                         TextBlock::new()
                             .font_size(22.0)
-                            .text("Open Terminal output")
+                            .text(if local {
+                                "Diagnostic text"
+                            } else {
+                                "Open Terminal output"
+                            })
                             .text_wrapping(TextWrapping::Wrap),
                         StackPanel::new()
                             .grid_column(1)
@@ -121,7 +132,7 @@ impl Panel {
 
         let mut fields = Vec::new();
         self.collection_fields(id, page, ctx, idle, &mut header, &mut fields);
-        if self.connection.is_none() {
+        if setup {
             let address = self.ticket.clone();
             let session = self.ticket.clone();
             let key = self.ticket.clone();
@@ -182,13 +193,15 @@ impl Panel {
         } else if let Some(finder) = &self.finder {
             save_target = self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
         } else if let Some(preview) = &self.preview {
-            if let Some(row) = self.rows.get(preview.index) {
+            if let Some(command) = preview.command(&self.rows) {
                 let include = self.ticket.clone();
                 let text = self.ticket.clone();
                 let room = self.collection.room(page.input_limit);
-                let plan = preview.plan_bytes(&row.command, room, self.portion);
-                let selected = plan.selected(self.fitted);
-                save_target = Some(if self.fitted {
+                let plan = preview.plan_bytes(command, room, self.portion);
+                let selected = plan
+                    .selected(self.fitted)
+                    .filter(|_| !local || !preview.text.trim().is_empty());
+                save_target = (!local).then_some(if self.fitted {
                     ("Save Open Terminal excerpt…", selected.is_some())
                 } else {
                     ("Save Open Terminal output…", true)
@@ -263,7 +276,11 @@ impl Panel {
                     fields.push(KeyedView::new(
                         format!("output-{}", self.editor_revision),
                         TextBox::new()
-                            .automation_name("Open Terminal output preview")
+                            .automation_name(if local {
+                                "Diagnostic text preview"
+                            } else {
+                                "Open Terminal output preview"
+                            })
                             .height(200.0)
                             .accepts_return(true)
                             .text_wrapping(TextWrapping::Wrap)
@@ -273,38 +290,37 @@ impl Panel {
                                 ctx.callback(move |s| event(id, text.clone(), Edit::Text(s))),
                             ),
                     ));
-                    fields.push(KeyedView::new(
-                        "include",
-                        CheckBox::new()
-                            .is_checked(preview.include_command)
-                            .is_enabled(idle)
-                            .on_is_checked_changed(ctx.callback(move |checked| {
-                                event(id, include.clone(), Edit::Include(checked))
-                            }))
-                            .content("Include the command"),
-                    ));
-                    let limit = if preview.include_command {
-                        usize::MAX
-                    } else {
-                        160
-                    };
-                    fields.push(KeyedView::new(
-                        "command",
-                        ScrollViewer::new()
-                            .max_height(100.0)
-                            .content(selectable_text(
-                                &approval_text_preview(&row.command, limit),
-                                "",
-                            )),
-                    ));
+                    if !local {
+                        fields.push(KeyedView::new(
+                            "include",
+                            CheckBox::new()
+                                .is_checked(preview.include_command)
+                                .is_enabled(idle)
+                                .on_is_checked_changed(ctx.callback(move |checked| {
+                                    event(id, include.clone(), Edit::Include(checked))
+                                }))
+                                .content("Include the command"),
+                        ));
+                        let limit = if preview.include_command {
+                            usize::MAX
+                        } else {
+                            160
+                        };
+                        fields.push(KeyedView::new(
+                            "command",
+                            ScrollViewer::new()
+                                .max_height(100.0)
+                                .content(selectable_text(
+                                    &approval_text_preview(command, limit),
+                                    "",
+                                )),
+                        ));
+                    }
                 }
                 let size = selected.map_or(plan.bytes, str::len);
                 fields.push(line(
                     "size",
-                    format!(
-                        "{size} of {} bytes · Includes the header and any selected command",
-                        room
-                    ),
+                    format!("{size} of {} bytes · Includes the source header", room),
                 ));
                 if plan.oversized && !self.fitted {
                     let reason = if plan.text.is_some() {
@@ -320,7 +336,7 @@ impl Panel {
                     let ticket = self.ticket.clone();
                     let version = self.staging.clone();
                     ComboBox::new()
-                        .automation_name("Open Terminal output to keep")
+                        .automation_name(if local {"Diagnostic text to keep"} else {"Open Terminal output to keep"})
                         .items_source(PORTIONS.map(|(_, title)| title).to_vec())
                         .selected_index(PORTIONS.iter().position(|&(fit, _)| fit == self.portion))
                         .is_enabled(idle)
@@ -344,7 +360,11 @@ impl Panel {
                             } else {
                                 action("Use as evidence", selected.is_some(), Edit::Use)
                             },
-                            action("Keep and browse", selected.is_some(), Edit::KeepRun),
+                            if local {
+                                View::empty()
+                            } else {
+                                action("Keep and browse", selected.is_some(), Edit::KeepRun)
+                            },
                             if self.fitted || plan.selected(true).is_some() {
                                 action(
                                     if self.fitted {
@@ -441,7 +461,7 @@ impl Panel {
         header.insert(0, navigation(save));
         // Reset the scroll offset on a new page, keeping the filter mounted
         // and focused. The list and the editable preview have separate roots.
-        let body = if self.connection.is_none() {
+        let body = if setup {
             "setup".into()
         } else if self.collection.comparison.is_some() {
             "review-changes".into()

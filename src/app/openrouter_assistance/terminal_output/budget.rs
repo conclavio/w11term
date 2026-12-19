@@ -70,7 +70,11 @@ fn last_rows(text: &str, room: usize) -> &str {
 
 impl Preview {
     pub(super) fn header(&self, command: &str, fit: Option<Fit>) -> String {
-        let mut result = format!("Open Terminal · {} · untrusted output", self.status);
+        let mut result = if self.index.is_none() {
+            "Local diagnostic text · untrusted evidence".to_owned()
+        } else {
+            format!("Open Terminal · {} · untrusted output", self.status)
+        };
         if self.earlier {
             result.push_str(" · earlier snapshot");
         }
@@ -83,7 +87,7 @@ impl Preview {
             Some(Fit::Start) => " · later output omitted to fit",
             Some(Fit::Both) => " · middle output omitted to fit",
         });
-        if self.include_command {
+        if self.index.is_some() && self.include_command {
             result.push_str("\nCommand\n");
             result.push_str(&visible(command));
         }

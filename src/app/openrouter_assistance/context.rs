@@ -36,6 +36,10 @@ impl PageState {
                 "Review Open Terminal output",
                 "What can we learn from this Open Terminal output? Compare it with the previous evidence without assuming the same environment.",
             ),
+            Attachment::LocalText { .. } => (
+                "Review diagnostic text",
+                "How does this saved diagnostic text affect your assessment? Compare the evidence and flag differences in collection time or source.",
+            ),
             Attachment::Command(_) => (
                 "Review command result",
                 "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",
@@ -682,6 +686,12 @@ mod tests {
         let first = page.suggested_question(page.turns.last()).unwrap();
         for (attachment, label) in [
             (command, "Review command result"),
+            (
+                Attachment::LocalText {
+                    local_text: "untrusted".into(),
+                },
+                "Review diagnostic text",
+            ),
             (
                 Attachment::Viewport {
                     viewport: "untrusted".into(),

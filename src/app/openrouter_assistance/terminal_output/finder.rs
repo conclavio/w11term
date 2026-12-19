@@ -207,8 +207,8 @@ impl Panel {
                 self.staging = Arc::new(());
             }
             Edit::KeepExcerpt(version) if Arc::ptr_eq(&self.staging, &version) => {
-                let row = self.rows.get(preview.index)?;
-                if finder.keep(preview, &row.command, limit) {
+                let command = preview.command(&self.rows)?;
+                if finder.keep(preview, command, limit) {
                     self.staging = Arc::new(());
                 }
             }
@@ -223,10 +223,8 @@ impl Panel {
             Edit::Use(version)
                 if Arc::ptr_eq(&self.staging, &version) && finder.kept.is_empty() =>
             {
-                let row = self.rows.get(preview.index)?;
-                return finder
-                    .evidence(preview, &row.command, limit)
-                    .map(|q| q.text);
+                let command = preview.command(&self.rows)?;
+                return finder.evidence(preview, command, limit).map(|q| q.text);
             }
             _ => {}
         }
@@ -243,7 +241,8 @@ impl Panel {
         fields: &mut Vec<KeyedView>,
     ) -> Option<(&'static str, bool)> {
         let preview = self.preview.as_ref()?;
-        let row = self.rows.get(preview.index)?;
+        let local = self.is_local();
+        let command = preview.command(&self.rows)?;
         let input = finder.input.clone();
         ctx.use_effect(
             "focus output search",
@@ -280,7 +279,11 @@ impl Panel {
                     TextBox::new()
                         .element_ref(&finder.input)
                         .automation_id(find_tag)
-                        .automation_name("Search Open Terminal output")
+                        .automation_name(if local {
+                            "Search diagnostic text"
+                        } else {
+                            "Search Open Terminal output"
+                        })
                         .placeholder_text("Find in edited output")
                         .text(finder.search.query())
                         .on_text_changed(
@@ -295,7 +298,11 @@ impl Panel {
                         )),
                     ComboBox::new()
                         .grid_column(2)
-                        .automation_name("Open Terminal excerpt")
+                        .automation_name(if local {
+                            "Diagnostic text excerpt"
+                        } else {
+                            "Open Terminal excerpt"
+                        })
                         .items_source(choices.map(|m| m.label().to_owned()))
                         .selected_index(choices.iter().position(|m| *m == finder.search.mode))
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -305,7 +312,7 @@ impl Panel {
                         })),
                 )),
         ));
-        let quote = finder.evidence(preview, &row.command, page.input_limit);
+        let quote = finder.evidence(preview, command, page.input_limit);
         let mut status = finder.status(quote.as_ref());
         if quote
             .as_ref()
@@ -373,7 +380,7 @@ impl Panel {
                             } else {
                                 action("Use as evidence", Edit::Use, true)
                             },
-                            if kept {
+                            if kept || local {
                                 View::empty()
                             } else {
                                 action("Keep and browse", Edit::KeepRun, true)
@@ -419,14 +426,18 @@ impl Panel {
                                 finder.kept.len() <= limit,
                             )
                         },
-                        action("Keep and browse", Edit::KeepRun, finder.kept.len() <= limit),
+                        if local {
+                            View::empty()
+                        } else {
+                            action("Keep and browse", Edit::KeepRun, finder.kept.len() <= limit)
+                        },
                         action("Undo last excerpt", Edit::UndoExcerpt, true),
                     )),
             ));
             fields.push(line("discard", "Back or Esc clears the kept excerpts."));
-            Some(("Save kept Open Terminal excerpts…", true))
+            (!local).then_some(("Save kept Open Terminal excerpts…", true))
         } else {
-            Some(("Save Open Terminal excerpt…", has_excerpt))
+            (!local).then_some(("Save Open Terminal excerpt…", has_excerpt))
         }
     }
 }

@@ -191,6 +191,7 @@ pub enum Action {
     FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
     ShowTerminalOutput(TabId, u64),
+    OpenDiagnosticText(TabId, u64, usize),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
     Zdr(TabId, bool),
@@ -230,6 +231,7 @@ pub enum Outcome {
     Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
+    DiagnosticText(Option<String>),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
@@ -1603,6 +1605,31 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::OpenDiagnosticText(id, sequence, turns) => {
+                if self.tabs.active_id() == Some(*id)
+                    && self.can_open_window_dialog()
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && let Some(owner) = self.keyboard.hwnd()
+                    && let Some(page) = self.openrouter_page(*id)
+                    && page.sequence == *sequence
+                    && page.turns.len() == *turns
+                    && page.can_open_diagnostic_text()
+                {
+                    let (ticket, _) = page.begin("Opening diagnostic text…", false);
+                    let owner = owner.0 as usize;
+                    run(ctx, *id, ticket, move |stopped| {
+                        if stopped() {
+                            return Ok(Outcome::DiagnosticText(None));
+                        }
+                        let text = file_picker::pick(owner, file_picker::Purpose::DiagnosticText)?
+                            .map(|selection| openrouter::read_diagnostic_text(&selection.path))
+                            .transpose()?;
+                        Ok(Outcome::DiagnosticText(text))
+                    });
+                }
+                return;
+            }
             Action::Link(id, change) => {
                 self.link_action(*id, change);
                 return;
@@ -2591,6 +2618,8 @@ impl PageState {
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Direct(change)) => self.direct_outcome(change),
             Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
+            Ok(Outcome::DiagnosticText(Some(text))) => self.preview_diagnostic_text(text),
+            Ok(Outcome::DiagnosticText(None)) => {}
             Ok(Outcome::Prepared {
                 startup,
                 preferences,
@@ -3125,6 +3154,7 @@ impl PageState {
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::TerminalOutput { .. } => "Review Open Terminal output",
+                Attachment::LocalText { .. } => "Review attached diagnostic text before sending",
                 Attachment::Scratchpad { .. } => "Review scratchpad results before sending",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
@@ -3150,6 +3180,7 @@ impl PageState {
             Task::Viewport => "Explain visible terminal output",
             Task::Scratchpad => "SSH scratchpad",
             Task::Explain => "Explain terminal output",
+            Task::LocalText => "Review diagnostic text before sending",
             Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
@@ -3190,6 +3221,7 @@ impl PageState {
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::LocalText { .. } => "Remove diagnostic text",
                 Attachment::Scrollback { .. } => "Remove scrollback matches",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
@@ -4049,6 +4081,7 @@ impl PageState {
                         button("Saved analyses", idle, |id| {
                             Action::Library(id, library::Action::Browse)
                         }),
+                        self.diagnostic_text_button(id, ctx),
                     )),
             ),
         ];

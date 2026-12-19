@@ -66,6 +66,7 @@ pub(super) enum Purpose {
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
     PrivatePageMarkdown,
+    DiagnosticText,
     SavePrivatePageMarkdown(String),
     WorkspaceFile {
         save: bool,
@@ -535,6 +536,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RolloutReceipt { save: false, .. }
                 | Purpose::DotfileFragment(_)
                 | Purpose::PrivatePageMarkdown
+                | Purpose::DiagnosticText
                 | Purpose::WorkspaceFile { save: false }
                 | Purpose::ToolBundle(_)
                 | Purpose::ToolExecutable(_)
@@ -1432,6 +1434,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     | FOS_NOTESTFILECREATE
                     | FOS_NODEREFERENCELINKS;
                 options &= !FOS_OVERWRITEPROMPT;
+                None
+            }
+            Purpose::DiagnosticText => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open diagnostic text"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Diagnostic text"),
+                        pszSpec: w!("*.txt;*.log;*.json;*.md;*.strace;*.csv;*.out"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
                 None
             }
             Purpose::PrivatePageMarkdown => {
