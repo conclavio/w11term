@@ -361,7 +361,13 @@ try {
             (Find-Element 'Only in current folder  1')
     }
     Wait-SavedCheck
-    Click 'Close saved report'
+    Click ('Analyze page' + [char]0x2026)
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('config.txt') -or !$copy.Contains('different contents') -or
+        $copy -match 'stable.txt|shell directory|[a-fA-F0-9]{64}|127\.0\.0\.1' -or
+        (Find-Element 'Close saved report' $button) -or (Find-Element 'Send reviewed request' $button)) {
+        throw "Unexpected evidence from the saved report: $copy"
+    }
 } catch {
     $failure = $_
     $reader = Open-PeerTraceReader (Join-Path $State 'offline-gui.log')

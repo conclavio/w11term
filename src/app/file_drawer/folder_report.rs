@@ -661,15 +661,30 @@ impl FileDrawer {
             || panel.serial != serial
             || self.pending.is_some()
             || self.picking.is_some()
-            || !panel.verification.open
+            || panel.reveal.checking()
+            || panel.digest_archive.is_some()
         {
             return None;
         }
-        let result = panel
-            .verification
-            .text
-            .as_mut()?
-            .choose_analysis(revision, choice, current, available)?;
+        let result = if panel.verification.open {
+            panel
+                .verification
+                .text
+                .as_mut()?
+                .choose_analysis(revision, choice, current, available)?
+        } else {
+            let State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
+                return None;
+            };
+            panel.comparison.choose_analysis(
+                report,
+                &panel.verification.checks,
+                revision,
+                choice,
+                current,
+                available,
+            )?
+        };
         // Closing the old ContentDialog can post a late Close. Give the
         // resumed dialog a new serial before the tab switch.
         self.dialog_serial = self.dialog_serial.wrapping_add(1);

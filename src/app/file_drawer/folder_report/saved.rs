@@ -22,6 +22,7 @@ pub enum Action {
     Compare(deployment_compare::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
+    Analyze(u64, Arc<()>, ReviewChoice),
     Policy(u64, policy::Action),
     Live(u64, live::Action),
     OpenEditor(u64),
@@ -143,6 +144,17 @@ impl Panel {
         self.editor = Some(editor::Panel::new(selection, sources));
     }
 
+    // A standalone saved JSON report can be reopened. Keep live checks
+    // and nested bundle navigation intact when they own this dialog.
+    fn can_analyze_report(&self) -> bool {
+        self.live.is_none()
+            && self.bundle.is_none()
+            && self.deployment_comparison.is_none()
+            && self.editor.is_none()
+            && self.policy.ready()
+            && !self.policy.showing_findings()
+    }
+
     fn report_view(
         &self,
         report: &FolderComparisonReport,
@@ -198,11 +210,15 @@ impl Panel {
                 super::Action::Browse(action) => {
                     Message::SavedFolderComparison(Action::Browse(ticket, action))
                 }
+                super::Action::Analyze(revision, choice) => {
+                    Message::SavedFolderComparison(Action::Analyze(ticket, revision, choice))
+                }
                 _ => Message::ControlIdle,
             },
             0,
             comparison::Controls::Saved {
                 reference_label: &reference_label,
+                analyze: self.can_analyze_report(),
             },
             &report.checks,
         ));
@@ -342,6 +358,32 @@ impl TerminalApp {
                     Ok(None) => self.close_saved_folder_comparison(context),
                     Err(error) => panel.report = Some(Err(error)),
                 }
+            }
+            Action::Analyze(ticket, revision, choice) => {
+                let current = self.file_question(None);
+                let available = self.analysis_available();
+                let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket && panel.can_analyze_report())
+                else {
+                    return;
+                };
+                let Some(Ok(report)) = &panel.report else {
+                    return;
+                };
+                let Some((target, text)) = panel.browser.choose_analysis(
+                    &report.comparison,
+                    &report.checks,
+                    &revision,
+                    choice,
+                    current,
+                    available,
+                ) else {
+                    return;
+                };
+                self.close_saved_folder_comparison(context);
+                self.review_file_text(None, target, text, context);
             }
             Action::Browse(ticket, action) => {
                 if let Some(panel) = self

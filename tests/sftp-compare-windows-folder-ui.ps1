@@ -136,6 +136,40 @@ try {
         (Get-NativeTextLabels) -like 'Could not compare file text.*NUL bytes*'
     }
     Click 'Back to comparison'
+    $analyze = 'Analyze page' + [char]0x2026
+    $attach = 'Add to first question' + [char]0x2026
+    Click $analyze
+    $null = Wait-Until 'review or attach the page' { Find-Element $attach $button }
+    Set-Field 'Filter relative paths' 'no such file'
+    $null = Wait-Until 'no destinations remain for an empty page' {
+        (Find-Element 'No differences match these filters.') -and
+            !(Find-Element $analyze $button) -and !(Find-Element $attach $button)
+    }
+    Set-Field 'Filter relative paths' 'CONFIG'
+    $null = Wait-Until 'one matching file' { Find-Element '1 difference' }
+    Click $analyze
+    Click $attach
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('nested/config.txt') -or !$copy.Contains('3 bytes') -or !$copy.Contains('8 bytes') -or
+        $copy -cmatch 'CONFIG|local-only|remote-only|Windows reference|shell directory|127\.0\.0\.1|current!|local edit') {
+        throw "Unexpected folder page: $copy"
+    }
+    Click 'Use as evidence'
+    $null = Wait-Until 'the filtered page is the editable attachment' {
+        $attached = Read-AnalysisField 'OpenRouter request preview'
+        (Find-Element 'Remove diagnostic text' $button) -and $attached.Contains('nested/config.txt') -and
+            !$attached.Contains('edited change') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Edit terminal text'
+    $null = Wait-Until 'the original evidence remains in the same unsent question' {
+        ((Read-AnalysisField 'OpenRouter request preview') -ceq $draft) -and
+            (Find-Element 'Remove diagnostic text' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    $null = Control @('focus-pane','--pane',"$($pane.id)")
+    Wait-Focus $pane.id
+    $null = Wait-Until 'the live folder page retains its filter' {
+        (Find-Element '1 difference') -and (Find-Element 'Compare contents of nested/config.txt' $button)
+    }
     Click 'Close folder comparison'
     $null = Wait-Until 'the comparison dialog closed' { !(Find-Element 'Close folder comparison' $button) }
     $active = (Control @('list')).sessions[0]
