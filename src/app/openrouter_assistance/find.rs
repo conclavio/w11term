@@ -30,6 +30,7 @@ pub struct Selection {
 pub enum Action {
     Open(u64, usize),
     OpenStream(Arc<()>),
+    IncludeNewText(Arc<()>, usize),
     FullReply(Selection),
     Text(Arc<()>, String),
     Scope(Arc<()>, Scope),
@@ -313,7 +314,41 @@ impl PageState {
         self.find = Some(panel);
     }
 
+    fn extend_stream_search(&mut self, owner: &Arc<()>, previous_len: usize) {
+        let Some(preview) = self.pending.as_mut().and_then(|p| p.preview.as_mut()) else {
+            return;
+        };
+        if !preview.has_buffered_text()
+            || preview.visible().len() != previous_len
+            || preview
+                .find
+                .as_ref()
+                .is_none_or(|panel| !Arc::ptr_eq(&panel.ticket, owner))
+        {
+            return;
+        }
+        preview.include_buffered_text();
+        let snapshot = preview.search_snapshot();
+        let Some(panel) = &mut preview.find else {
+            return;
+        };
+        let selected = panel.search.current();
+        let at = panel.search.at;
+        let phrase = std::mem::take(&mut panel.search.phrase);
+        panel.search.refresh(phrase, [&snapshot]);
+        if selected.is_some() && panel.search.hits.get(at).copied() == selected {
+            panel.search.at = at;
+        }
+        panel.snapshot = Some(snapshot);
+        panel.body.take();
+        let _ = panel.input.request_focus();
+    }
+
     pub(super) fn find_action(&mut self, action: Action) {
+        if let Action::IncludeNewText(owner, previous_len) = action {
+            self.extend_stream_search(&owner, previous_len);
+            return;
+        }
         if let Action::FullReply(selected) = action {
             self.search_full_reply(&selected);
             return;
@@ -328,7 +363,7 @@ impl PageState {
             {
                 return;
             }
-            let snapshot = preview.visible().replace("\r\n", "\n").replace('\r', "\n");
+            let snapshot = preview.search_snapshot();
             self.scroll_preview(&ticket, false);
             self.sequence += 1;
             *self.find_slot() = Some(Box::new(Panel {
@@ -461,7 +496,7 @@ impl Panel {
                     "No matches in this selection"
                 })
             } else if self.snapshot.is_some() {
-                "Search the paused reply on this PC. Only text visible at the pause is included."
+                "Search the paused reply on this PC. Only the text shown here is included."
             } else {
                 "Search this analysis on this PC. Choose which parts to include."
             };
@@ -544,7 +579,27 @@ impl Panel {
         };
         let ticket = self.ticket.clone();
         let selector = if self.snapshot.is_some() {
-            View::empty()
+            // Keep the same footprint while chunks arrive and after a refresh.
+            if let Some(preview) = page.pending.as_ref().and_then(|p| p.preview.as_ref()) {
+                let owner = self.ticket.clone();
+                let previous_len = preview.visible().len();
+                let label = "Search new text";
+                Button::new()
+                    .automation_name(label)
+                    .is_enabled(preview.has_buffered_text())
+                    .on_click(ctx.callback(move |_| {
+                        event(id, Action::IncludeNewText(owner.clone(), previous_len))
+                    }))
+                    .content(
+                        TextBlock::new()
+                            .text(label)
+                            .tooltip_with(title_tools::below(
+                                "Search the text received so far and keep scrolling paused.",
+                            )),
+                    )
+            } else {
+                View::empty()
+            }
         } else {
             let scopes = page.scopes();
             let selected = scopes.iter().position(|s| *s == self.scope);
@@ -758,6 +813,74 @@ mod tests {
             paused_search("answer", "   ", "answer")
                 .full_reply_search()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn one_refresh_extends_find_and_keeps_later_text_buffered() {
+        let mut page = conversation();
+        let (ticket, _) = page.begin("Waiting", true);
+        let mut preview = streaming::Preview::default();
+        let prefix = "雪\r\n雪";
+        preview.append(prefix);
+        page.pending.as_mut().unwrap().preview = Some(preview);
+        page.find_action(Action::OpenStream(ticket.clone()));
+        let owner = page.find_slot().as_ref().unwrap().ticket.clone();
+        page.find_action(Action::Text(owner.clone(), "雪".into()));
+        let original = page.find_slot().as_ref().unwrap().search.revision.clone();
+        page.find_action(Action::Step(original.clone(), false));
+        let append = |page: &mut PageState, delta| {
+            page.pending
+                .as_mut()
+                .unwrap()
+                .preview
+                .as_mut()
+                .unwrap()
+                .append(delta);
+        };
+        append(&mut page, "\r\n雪");
+        page.find_action(Action::IncludeNewText(Arc::new(()), prefix.len()));
+        assert_eq!(page.stream_preview().unwrap().1.visible(), prefix);
+        page.find_action(Action::IncludeNewText(owner.clone(), prefix.len()));
+        page.find_action(Action::Step(original, true));
+        let result = page.find_slot().as_ref().unwrap();
+        assert_eq!(result.search.hits.len(), 3);
+        assert_eq!(result.search.at, 0);
+        assert_eq!(result.snapshot.as_deref(), Some("雪\n雪\n雪"));
+        append(&mut page, " later");
+        page.find_action(Action::IncludeNewText(owner.clone(), prefix.len()));
+        let preview = page.stream_preview().unwrap().1;
+        assert!(preview.has_buffered_text());
+        let at = preview.visible().len();
+        page.find_action(Action::Text(owner.clone(), "later".into()));
+        assert!(
+            page.find_slot()
+                .as_ref()
+                .unwrap()
+                .search
+                .current()
+                .is_none()
+        );
+        page.find_action(Action::IncludeNewText(owner.clone(), at));
+        assert!(
+            page.find_slot()
+                .as_ref()
+                .unwrap()
+                .search
+                .current()
+                .is_some()
+        );
+        assert!(!page.stream_preview().unwrap().1.has_buffered_text());
+        page.scroll_preview(&ticket, true);
+        page.find_action(Action::IncludeNewText(owner, at));
+        assert!(page.find_slot().is_none());
+        append(&mut page, " done");
+        assert!(
+            page.stream_preview()
+                .unwrap()
+                .1
+                .visible()
+                .ends_with(" done")
         );
     }
 

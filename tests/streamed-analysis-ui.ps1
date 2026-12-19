@@ -78,6 +78,13 @@ function Test-StreamViewport {
     $null = Wait-Until 'buffered lines stay outside paused search' {
         Find-Element 'No matches in the paused reply'
     }
+    Click 'Search new text'
+    $null = Wait-Until 'one refresh searches buffered lines without resuming the stream' {
+        (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus -and
+            !(Find-Element 'Search new text' $button).Current.IsEnabled -and
+            (Find-Element 'Resume scrolling' $button)
+    }
     Click 'Resume scrolling'
     $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
         (Get-StreamControl 'openrouter-preview').Current.Name -like 'Discard this*Long reply marker*Buffered marker*' -and

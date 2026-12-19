@@ -69,6 +69,19 @@ impl Preview {
         }
     }
 
+    pub(super) fn has_buffered_text(&self) -> bool {
+        self.paused_at.is_some_and(|end| end < self.text.len())
+    }
+
+    pub(super) fn search_snapshot(&self) -> String {
+        self.visible().replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    pub(super) fn include_buffered_text(&mut self) {
+        // Advance the pause point once. Further chunks must stay buffered.
+        self.paused_at = Some(self.text.len());
+    }
+
     pub(super) fn visible(&self) -> &str {
         &self.text[..self.paused_at.unwrap_or(self.text.len())]
     }
@@ -109,7 +122,7 @@ impl Preview {
             status
         } else if self.text.is_empty() {
             page.waiting_label()
-        } else if self.paused_at.is_some_and(|end| end < self.text.len()) {
+        } else if self.has_buffered_text() {
             "Receiving reply · new text below"
         } else if paused {
             "Receiving reply · scrolling paused"
