@@ -830,6 +830,10 @@ impl TerminalApp {
         if !self.active_selection() {
             return None;
         }
+        self.terminal_text_follow_up()
+    }
+
+    pub(super) fn terminal_text_follow_up(&self) -> Option<ConversationTarget> {
         let (origin, _) = self.openrouter_viewport()?;
         self.tabs.entries().iter().find_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
@@ -1161,6 +1165,21 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> bool {
         self.review_detached_text(Task::ManualExample, example, ctx)
+    }
+
+    pub(super) fn attach_scrollback(
+        &mut self,
+        target: ConversationTarget,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(page) = self.openrouter_page(target.analysis).filter(|page| {
+            page.conversation_target(target.analysis, target.origin) == Some(target)
+        }) else {
+            return;
+        };
+        page.stage_excerpt(Attachment::Scrollback { scrollback: text });
+        self.show_follow_up(target.analysis, ctx);
     }
 
     pub(super) fn review_scrollback(
@@ -3083,6 +3102,7 @@ impl PageState {
                 Attachment::Viewport { .. } => {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
                 }
+                Attachment::Scrollback { .. } => "Scrollback matches · Check these filtered lines for secrets before sending.",
                 Attachment::Selection { .. } => {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
@@ -3153,6 +3173,7 @@ impl PageState {
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::Scrollback { .. } => "Remove scrollback matches",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",

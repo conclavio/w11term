@@ -118,6 +118,8 @@ In the same dropdown, **Explain current line with OpenRouter…** opens just the
 
 Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow-up-checks) for secrets and add a question. The model gets a reminder that intervening output can be missing. Nothing goes to the clipboard or the model when the draft opens. Use the source pane link to return to Find. If the full capture exceeds 1 MiB or a regex skipped lines, narrow the search or choose a single line.
 
+To add more evidence to an existing conversation, return to its source pane, search again and choose **Attach to follow-up → Current line** or **All matching lines** from the same arrow. This submenu appears after a reply when the pane and connection still match and the draft has no pending attachment. Edit or redact the lines and review your follow-up again. Your question stays in place.
+
 ## Bookmark scrollback
 
 While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.

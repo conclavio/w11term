@@ -44,6 +44,10 @@ impl PageState {
                 "Review pane update",
                 "What changed in this pane? Explain what the visible rows tell us and what might be missing.",
             ),
+            Attachment::Scrollback { .. } => (
+                "Review matching lines",
+                "How do these matching lines affect the diagnosis? Explain which details matter and where missing context limits the conclusion.",
+            ),
             Attachment::Selection { .. } => (
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
@@ -689,6 +693,12 @@ mod tests {
                     selection: "untrusted".into(),
                 },
                 "Review selected text",
+            ),
+            (
+                Attachment::Scrollback {
+                    scrollback: "untrusted".into(),
+                },
+                "Review matching lines",
             ),
             (
                 Attachment::LogEntry {
