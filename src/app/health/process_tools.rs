@@ -79,7 +79,13 @@ impl Panel {
             return inventory.scratchpad_inspection();
         }
         if self.processes.is_none() {
-            return self.inspected_interface().map(CheckSubject::Interface);
+            let device = || self.inspected_block_device().map(CheckSubject::BlockDevice);
+            let interface = || self.inspected_interface().map(CheckSubject::Interface);
+            return if self.prefer_disk_checks {
+                device().or_else(interface)
+            } else {
+                interface().or_else(device)
+            };
         }
         let inspection = self.processes.as_ref()?.inspection()?;
         if Some(inspection.source()) != self.connection {

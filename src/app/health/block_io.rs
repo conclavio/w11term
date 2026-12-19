@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::{BlockIoSample, BlockIoUsage};
+use w11term::ssh::health::{BlockIoSample, BlockIoUsage, NamedBlockDevice};
 
 const UNAVAILABLE: &str = "Device counters unavailable";
 
@@ -24,7 +24,7 @@ impl Row {
     fn view(
         &self,
         connection: flame_graph::Connection,
-        history: Option<&resource_history::Window>,
+        history: Option<(&resource_history::Window, View)>,
         sender: &LocalSender<Message>,
     ) -> View {
         let queue = format!("{} in flight", self.in_flight);
@@ -102,9 +102,15 @@ impl Row {
                         .orientation(Orientation::Horizontal)
                         .grid_column(1)
                         .spacing(5.0)
-                        .children((toggle, mounts)),
+                        .children((
+                            toggle,
+                            history
+                                .as_ref()
+                                .map_or_else(View::empty, |(_, review)| review.clone()),
+                            mounts,
+                        )),
                 )),
-            history.map_or_else(View::empty, |window| {
+            history.map_or_else(View::empty, |(window, _)| {
                 window.block_overview(&self.id, &self.name)
             }),
         ))
@@ -189,7 +195,7 @@ impl Rows {
     fn source(
         &self,
         connection: flame_graph::Connection,
-        selected: Option<disk::Device>,
+        selected: Option<(disk::Device, View)>,
         history: resource_history::Window,
         sender: LocalSender<Message>,
     ) -> VirtualSource {
@@ -205,7 +211,10 @@ impl Rows {
             },
             move |index| {
                 let row = &data[index];
-                let history = (selected.as_ref() == Some(&row.id)).then_some(&history);
+                let history = selected
+                    .as_ref()
+                    .filter(|(id, _)| *id == row.id)
+                    .map(|(_, button)| (&history, button.clone()));
                 row.view(connection, history, &sender)
             },
         )
@@ -216,7 +225,26 @@ pub(super) fn summary(rows: Option<&Rows>) -> &str {
     rows.map_or(UNAVAILABLE, |rows| &rows.summary)
 }
 
-pub(super) fn view(reading: &Reading, panel: &Panel, sender: LocalSender<Message>) -> View {
+impl Panel {
+    pub(super) fn inspected_block_device(&self) -> Option<NamedBlockDevice> {
+        if self.inventory.is_some()
+            || self.processes.is_some()
+            || self.device_mounts.is_some()
+            || !self.expanded[Resource::BlockIo as usize]
+        {
+            return None;
+        }
+        let id = self.disk_history.as_ref()?;
+        if !self.reading.as_ref()?.block_io.as_ref()?.contains(id) {
+            return None;
+        }
+        NamedBlockDevice::new(std::str::from_utf8(&id.name).ok()?, id.number, id.sequence)
+    }
+}
+
+pub(super) fn view(reading: &Reading, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+    let panel = &app.health;
+    let sender = ctx.sender();
     let (Some(rows), Some(Connection { pane, generation })) = (&reading.block_io, panel.connection)
     else {
         return caption("This Linux host did not report block device counters.").into();
@@ -250,7 +278,23 @@ pub(super) fn view(reading: &Reading, panel: &Panel, sender: LocalSender<Message
             )),
         ItemsRepeater::new().virtual_source(rows.source(
             connection,
-            panel.disk_history.clone(),
+            panel.disk_history.clone().map(|id| {
+                let review = panel
+                    .inspected_block_device()
+                    .map_or_else(View::empty, |device| {
+                        process_tools::checks_button(
+                            app,
+                            ctx,
+                            "Review disk checks in SSH scratchpad",
+                            "Review queue settings and a one-second I/O sample.",
+                            true,
+                            move |origin| {
+                                Message::Health(Action::CheckBlockDevice(origin, device.clone()))
+                            },
+                        )
+                    });
+                (id, review)
+            }),
             reading.history.clone(),
             sender,
         )),
@@ -272,6 +316,7 @@ impl TerminalApp {
                 .is_some_and(|rows| rows.contains(&id))
         {
             panel.disk_history = (panel.disk_history.as_ref() != Some(&id)).then_some(id);
+            panel.prefer_disk_checks = true;
         }
     }
 }

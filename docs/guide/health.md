@@ -112,6 +112,8 @@ Open a device's two-minute history to see how its waits and queue depth changed.
 
 Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
 
+When Linux reports a disk sequence number, expanding a device also reveals **Review disk checks in SSH scratchpad**. [Inspect its settings and I/O counters](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) without leaving the SSH login. Back returns to the same history.
+
 Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
 
 [Storage filters](processes.md#find-linux-processes) such as `write:>=4MiB/s` enable those counters under any sort order. Collection stops when neither the sort nor the filter needs them.

@@ -3933,6 +3933,7 @@ impl server::Handler for Peer {
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# PID ")
             || command.starts_with(b"/bin/sh -c '# Interface ")
+            || command.starts_with(b"/bin/sh -c '# Block device ")
             || command.starts_with(b"/bin/sh -c '# Docker container ")
             || command.starts_with(b"systemctl --system --no-pager show ")
             || command.starts_with(b"journalctl --system --no-pager -n 60 ")

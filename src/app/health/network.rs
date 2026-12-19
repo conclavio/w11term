@@ -352,6 +352,7 @@ impl TerminalApp {
         if self.current_health_interface(source, &id) {
             let panel = &mut self.health;
             panel.network_history = (panel.network_history.as_ref() != Some(&id)).then_some(id);
+            panel.prefer_disk_checks = false;
         }
     }
 

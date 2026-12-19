@@ -2104,6 +2104,48 @@ async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens two disk checks from a live block device history without sending shell input"]
+async fn native_ssh_health_reviews_block_device_checks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "network\teth0.25\t7\t400\t500\nnetwork\tany\t3\t100\t200\n",
+                "network-end\t100.0\tcomplete\n",
+                "block-io\t259\t1\tnvme0n1p1\t15\t100\t200\t8000\t7\n",
+                "block-io\t8\t16\tsdb\t0\t0\t0\t0\t0\nblock-io-end\t100.0\tcomplete\nend\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-block-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert!(root.join("checked-queue").is_file());
+    assert!(root.join("checked-storage").is_file());
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens two interface checks from a live network history without sending shell input"]
 async fn native_ssh_health_reviews_network_interface_checks() {
     let accepted = Arc::new(AtomicUsize::new(0));

@@ -25,7 +25,7 @@ mod network;
 mod oom;
 pub use block_io::{
     BlockDeviceReading, BlockIoSample, BlockIoTiming, BlockIoUsage,
-    MAX_DEVICES as MAX_BLOCK_DEVICES,
+    MAX_DEVICES as MAX_BLOCK_DEVICES, NamedBlockDevice,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};

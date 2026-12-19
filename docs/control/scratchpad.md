@@ -25,6 +25,10 @@ Both checks use the full container ID and withhold output if Docker returns a di
 
 Choose **Summaries only** to leave the container ID, commands and raw lines out of the attachment. The state summary includes an exit code for an exited, dead or restarting container. The usage summary shows CPU, memory, tasks and cumulative network and block I/O totals. CPU can exceed 100% across cores. An all-zero reading with no memory limit appears as unavailable. If a check is incomplete or the command changes, review its raw output instead.
 
+From **SSH Health → Disk I/O**, expand **Show history** beside a device and choose **Review disk checks in SSH scratchpad**. Review the two commands before running them. One reads size in 512-byte sectors, read-only state and queue settings. The other samples reads, writes, sector counts, elapsed I/O time and requests in flight twice, one second apart. A partition has its own counters and shares the parent disk’s queue settings.
+
+The original checks verify the device name, major and minor numbers and disk sequence before and after reading. The shortcut requires a Linux disk sequence number. If the device changed, refresh Health before reviewing it again. In a template, **Use inspected block device** fills `{{device}}` with the quoted kernel name, such as `'nvme0n1'`. Custom commands need their own identity checks.
+
 From **SSH Health → Network**, choose **Show history** for a named interface and then **Review interface checks in SSH scratchpad**. The first check reads the link state, carrier, MTU, speed, duplex and transmit queue length from Linux sysfs. Virtual devices can report unavailable settings. The second reads cumulative RX and TX counters twice with a one-second wait. Compare the two readings for changes during that interval.
 
 Each unedited command checks the Linux interface index against the Health sample before and after reading. If the name now points to a different device, reopen its history and review fresh checks. For your own templates, **Use inspected interface** fills `{{interface}}` with the quoted name alone. It does not add an index check to custom commands.

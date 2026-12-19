@@ -62,6 +62,7 @@ pub enum CheckSubject {
     Service(w11term::ssh::health::ServiceUnit),
     Container(w11term::ssh::health::ContainerId),
     Interface(w11term::ssh::health::NamedInterface),
+    BlockDevice(w11term::ssh::health::NamedBlockDevice),
 }
 
 enum Resource {
@@ -124,6 +125,10 @@ pub enum Action {
     CheckInterface(
         clipboard_paste::Origin,
         w11term::ssh::health::NamedInterface,
+    ),
+    CheckBlockDevice(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedBlockDevice,
     ),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
@@ -321,6 +326,8 @@ pub(super) struct Panel {
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
     disk_history: Option<disk::Device>,
+    // Network and Disk I/O histories can be open at the same time.
+    prefer_disk_checks: bool,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -1549,7 +1556,16 @@ impl TerminalApp {
                 if self.inspection_checks_origin() == Some(origin)
                     && self.health.inspected_interface().as_ref() == Some(&interface)
                 {
+                    self.health.prefer_disk_checks = false;
                     self.review_health_checks(origin, interface.scratchpad_checks(), ctx);
+                }
+            }
+            Action::CheckBlockDevice(origin, device) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_block_device().as_ref() == Some(&device)
+                {
+                    self.health.prefer_disk_checks = true;
+                    self.review_health_checks(origin, device.scratchpad_checks(), ctx);
                 }
             }
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
@@ -2393,7 +2409,7 @@ fn health_resources(
             Resource::BlockIo,
             "Disk I/O",
             block_io::summary(reading.block_io.as_ref()).into(),
-            &|| block_io::view(reading, health, ctx.sender()),
+            &|| block_io::view(reading, app, ctx),
         ),
         expand(
             Resource::Pressure,

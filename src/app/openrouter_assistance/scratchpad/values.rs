@@ -107,6 +107,11 @@ impl Values {
     fn suggestion(&self, subject: &health::CheckSubject) -> Option<Suggestion> {
         let (name, value, label) = match subject {
             health::CheckSubject::Process(pid, _) => ("pid", pid.to_string(), "Use inspected PID"),
+            health::CheckSubject::BlockDevice(device) => (
+                "device",
+                format!("'{}'", device.name()),
+                "Use inspected block device",
+            ),
             health::CheckSubject::Interface(interface) => (
                 "interface",
                 format!("'{}'", interface.name()),
@@ -284,6 +289,22 @@ mod tests {
         draft.edit_values(Edit::CheckValue(ticket, Action::CancelFill));
         assert_eq!(draft.commands[0].as_ref(), template);
         assert_eq!(draft.commands[1].as_ref(), script);
+    }
+
+    #[test]
+    fn fill_the_inspected_block_device_name_as_one_shell_word() {
+        let mut draft = form_for(&[
+            "iostat -d {{device}}",
+            "cat /sys/class/block/{{device}}/stat",
+        ]);
+        let subject = w11term::ssh::health::NamedBlockDevice::new("dm-0", (253, 0), 9).unwrap();
+        let ticket = draft.ticket.clone();
+        draft.use_inspected_value(&ticket, &CheckSubject::BlockDevice(subject));
+        assert_eq!(
+            draft.values.as_ref().unwrap().form.preview().unwrap(),
+            "iostat -d 'dm-0'\ncat /sys/class/block/'dm-0'/stat"
+        );
+        assert_eq!(draft.commands[0].as_ref(), "iostat -d {{device}}");
     }
 
     #[test]

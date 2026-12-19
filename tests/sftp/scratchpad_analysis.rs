@@ -261,7 +261,28 @@ impl crate::Peer {
             std::num::NonZeroU32::new(124).unwrap(),
             15,
         );
-        let (name, output) = if command.starts_with(b"/bin/sh -c '# Interface ") {
+        let (name, output) = if command.starts_with(b"/bin/sh -c '# Block device ") {
+            anyhow::ensure!(self.root.join("approve-block-checks").is_file());
+            let [queue, counters] =
+                w11term::ssh::health::NamedBlockDevice::new("nvme0n1p1", (259, 1), 15)
+                    .unwrap()
+                    .scratchpad_checks();
+            if command == queue.as_bytes() {
+                (
+                    "checked-queue",
+                    "size=2097152\nro=0\nlogical_block_size=512\nphysical_block_size=4096\nrotational=0\nread_ahead_kb=128\n",
+                )
+            } else {
+                anyhow::ensure!(command == counters.as_bytes());
+                (
+                    "checked-storage",
+                    concat!(
+                        "uptime=100.25\nreads=20\nread_sectors=100\nread_ms=90\nwrites=5\nwrite_sectors=200\nwrite_ms=50\nin_flight=7\nbusy_ms=8000\nweighted_ms=10000\n",
+                        "uptime=101.50\nreads=22\nread_sectors=110\nread_ms=95\nwrites=9\nwrite_sectors=220\nwrite_ms=62\nin_flight=2\nbusy_ms=8750\nweighted_ms=13125\n",
+                    ),
+                )
+            }
+        } else if command.starts_with(b"/bin/sh -c '# Interface ") {
             anyhow::ensure!(self.root.join("approve-interface-checks").is_file());
             let [link, traffic] = w11term::ssh::health::NamedInterface::new(
                 "eth0.25",

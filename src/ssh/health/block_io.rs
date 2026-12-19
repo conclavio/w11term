@@ -2,6 +2,9 @@ use super::{comparable_interval, units_per_second};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
+mod checks;
+pub use checks::NamedBlockDevice;
+
 pub const MAX_DEVICES: usize = 512;
 const SECTOR_BYTES: u128 = 512;
 
