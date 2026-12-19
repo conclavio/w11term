@@ -48,6 +48,18 @@ impl PageState {
             }))
     }
 
+    // A fresh Files capture has no terminal, model reply or command to attach to.
+    // Run after both initial provider setup and reuse of a loaded analysis tab.
+    pub(in crate::app::openrouter_assistance) fn preview_captured_text(&mut self) {
+        if self.task == Some(Task::LocalText)
+            && !self.evidence.is_empty()
+            && self.can_open_diagnostic_text()
+        {
+            let text = std::mem::take(&mut self.evidence);
+            self.preview_diagnostic_text(text);
+        }
+    }
+
     pub(in crate::app::openrouter_assistance) fn preview_diagnostic_text(&mut self, text: String) {
         if !self.can_open_diagnostic_text() {
             return;
@@ -72,6 +84,25 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_files_wait_for_settings_and_only_open_an_editable_copy() {
+        let mut page = PageState::default();
+        page.task = Some(Task::LocalText);
+        page.set_evidence(Ok("log\n\u{202e}event".into()));
+        page.preview_captured_text();
+        assert!(page.terminal_output.is_none());
+        page.loaded = true;
+        page.needs_provider = true;
+        page.preview_captured_text();
+        assert!(page.terminal_output.is_none());
+        page.needs_provider = false;
+        page.preview_captured_text();
+        let panel = page.terminal_output.as_ref().unwrap();
+        assert_eq!(panel.preview.as_ref().unwrap().text, "log\r\\u{202e}event");
+        assert!(panel.is_local() && panel.connection.is_none());
+        assert!(page.evidence.is_empty() && page.review.is_none() && page.pane.is_none());
+    }
 
     #[test]
     fn local_files_have_no_command_or_refresh_and_can_be_trimmed_before_staging() {

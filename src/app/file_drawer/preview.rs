@@ -87,6 +87,8 @@ pub(super) struct EntryPreview {
 
 #[derive(Default)]
 struct PreviewCache {
+    // A queued review must refer to the view that the user actually saw.
+    revision: Arc<()>,
     saved: RefCell<Option<CachedPreview>>,
 }
 
@@ -114,6 +116,7 @@ impl PreviewCache {
     }
 
     fn take(&mut self) {
+        self.revision = Arc::new(());
         self.saved.get_mut().take();
     }
 }
@@ -561,6 +564,32 @@ impl EntryPreview {
         self.comparison
             .as_ref()
             .is_some_and(|task| task.result.is_none() || task.refreshing)
+    }
+
+    fn analysis_text(&self) -> Option<Cow<'_, str>> {
+        if !self.searchable() || self.saving_snapshot {
+            return None;
+        }
+        let Contents::Ready(text) = &self.content else {
+            return None;
+        };
+        // An invalid jump or a failed search must never expand to the entire file.
+        let visible = if let Some(hits) = self.current_matches()
+            && !self.full_text
+        {
+            let hit = *hits.lines.get(hits.selected)?;
+            let MatchContext {
+                mut before,
+                excerpt,
+                after,
+            } = MatchContext::from_file(text, hit)?;
+            before.push(excerpt);
+            before.extend(after);
+            Cow::Owned(before.join("\n"))
+        } else {
+            Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text))
+        };
+        (!visible.trim().is_empty()).then_some(visible)
     }
 
     fn dotfile_text(&self) -> Option<&str> {
@@ -1141,6 +1170,34 @@ impl EntryPreview {
 }
 
 impl FileDrawer {
+    pub(super) fn take_text_review(
+        &mut self,
+        serial: u64,
+        revision: &Arc<()>,
+        available: bool,
+    ) -> Option<String> {
+        if self.picking.is_some() {
+            return None;
+        }
+        let (preview, _) = self.ready_preview(serial)?;
+        if !Arc::ptr_eq(revision, &preview.view.revision) {
+            return None;
+        }
+        let text = preview.analysis_text()?;
+        if !available {
+            let preview = self.preview.as_mut()?;
+            preview.status = Some(
+                "Finish the current analysis or close its open panel before reviewing this text."
+                    .into(),
+            );
+            preview.view.take();
+            return None;
+        }
+        let text = text.into_owned();
+        self.cancel_preview();
+        Some(text)
+    }
+
     pub(super) fn dotfile_preview(&self, serial: u64) -> Option<(String, String)> {
         if !self.open || self.picking.is_some() {
             return None;
@@ -2702,6 +2759,59 @@ impl FileDrawer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn file_analysis_copies_the_displayed_context_and_rejects_retired_actions() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        let raw = format!(
+            "private\n{}hidden\nbefore\nwarning 雪\nafter\nend\nprivate",
+            "a".repeat(160)
+        );
+        files.finish_preview(serial, Ok(json!({"text": raw})));
+        let revision = |files: &FileDrawer| files.preview.as_ref().unwrap().view.revision.clone();
+        let full = revision(&files);
+        files.find_in_preview(serial, "warning".into());
+        assert!(files.take_text_review(serial, &full, true).is_none());
+        let found = revision(&files);
+        assert!(files.take_text_review(serial, &found, false).is_none());
+        assert!(files.preview.as_ref().unwrap().status.is_some());
+        assert!(files.take_text_review(serial, &found, true).is_none());
+        let current = revision(&files);
+        assert_eq!(
+            files.take_text_review(serial, &current, true).unwrap(),
+            format!("{}…\nbefore\nwarning 雪\nafter\nend", "a".repeat(160))
+        );
+        assert!(files.preview.is_none());
+    }
+
+    #[test]
+    fn file_analysis_requires_source_and_never_falls_back_to_hidden_text() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "\u{feff}one\ntwo"})));
+        for query in ["no match", ":99", ":0"] {
+            files.find_in_preview(serial, query.into());
+            assert!(files.preview.as_ref().unwrap().analysis_text().is_none());
+        }
+        files.find_in_preview(serial, ":2".into());
+        files.show_full_preview(serial, true);
+        let preview = files.preview.as_mut().unwrap();
+        assert_eq!(preview.analysis_text().as_deref(), Some("one\ntwo"));
+        let mut formatted = markdown::Preview::default();
+        formatted.shown = true;
+        preview.markdown = Some(formatted);
+        assert!(preview.analysis_text().is_none());
+        preview.markdown = None;
+        preview.content = Contents::Ready("  \t\r\n".into());
+        assert!(preview.analysis_text().is_none());
+        preview.content = Contents::Error("unavailable".into());
+        assert!(preview.analysis_text().is_none());
+    }
 
     #[test]
     fn match_preview_keeps_nearby_lines_and_caps_long_context() {

@@ -7883,6 +7883,34 @@ async fn native_stop_ssh_attempt_preserves_the_pane_and_rejects_stale_tokens() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens just the visible SFTP preview lines in the native diagnostic text editor"]
+async fn native_sftp_reviews_only_visible_context_without_rereading_the_file() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("private-log.txt");
+    let text = "hidden-start\nfirst\nsecond\nwarning 雪\nthird\nfourth\nhidden-end";
+    fs::write(&file, text).unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-analysis-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read_to_string(file).unwrap(), text);
+    let transfers = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        transfers
+            .matches("OPEN /shell directory/private-log.txt")
+            .count(),
+        1
+    );
+    assert!(!transfers.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "previews read-only remote text through the native drawer in a live SSH and PowerShell split"]
 async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {

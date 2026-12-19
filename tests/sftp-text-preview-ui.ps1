@@ -98,7 +98,7 @@ try {
         $bounds = $find.Current.BoundingRectangle
         $top = $null
         $right = $bounds.Left - 2
-        foreach ($nameInRow in @('Edit', 'Save SSH snapshot', 'Use in dotfiles editor', ('Compare with local file' + [char]0x2026))) {
+        foreach ($nameInRow in @('Edit', 'Save SSH snapshot', 'Use in dotfiles editor', ('Compare with local file' + [char]0x2026), ('Review full text in analysis' + [char]0x2026))) {
             $action = Find-Element $nameInRow $button -Visible
             if (!$action) { return }
             $box = $action.Current.BoundingRectangle

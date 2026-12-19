@@ -114,6 +114,21 @@ impl EntryPreview {
         } else {
             View::empty()
         };
+        let review = if self.analysis_text().is_some() {
+            let label = if self.current_matches().is_some() && !self.full_text {
+                "Review displayed lines in analysis…"
+            } else {
+                "Review full text in analysis…"
+            };
+            action(
+                label,
+                "Analyze…",
+                true,
+                FileAction::ReviewPreview(pane, generation, serial, self.view.revision.clone()),
+            )
+        } else {
+            View::empty()
+        };
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
@@ -137,6 +152,7 @@ impl EntryPreview {
                         TransferPicker::ComparePreview(serial),
                     ),
                 ),
+                review,
             ))
     }
 

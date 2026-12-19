@@ -11,7 +11,9 @@
 
 ## Read text and Markdown
 
-Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. The top row groups **Edit**, **Snapshot**, **Dotfiles** and **Local diff…**. **Dotfiles** opens eligible source text in the saved profile’s dotfiles editor. **Close preview** returns to the listing.
+Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Dotfiles** opens eligible source text in the saved profile’s dotfiles editor. **Close preview** returns to the listing.
+
+Choose **Analyze…** to open an editable copy of the preview. With a match or a line jump selected, **Analyze…** copies only the visible excerpt and up to two lines on each side, including any ellipses. Switch formatted Markdown to **Source** first. The copy uses the existing preview and adds no file name, path or SSH details. In [Analysis](analysis.md), edit or search the copy, then choose **Use as evidence**. Sending requires a separate review.
 
 **Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `:42:8` to keep column 8 for copying and editing. Double the first colon to search literally, as in `::443` or `::42:8`. Clear the field to return to the original diagnostic, folder search match or full file.
 

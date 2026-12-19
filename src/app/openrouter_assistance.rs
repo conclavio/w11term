@@ -1154,8 +1154,12 @@ impl TerminalApp {
     // Palette offers are computed with the picker still open. Activation
     // checks can_start_analysis again after the picker closes.
     fn can_prepare_analysis(&self) -> bool {
-        self.can_open_window_dialog() && self.switcher.is_none()
-            && !self.tabs.entries().iter().any(|tab| {
+        self.can_open_window_dialog() && self.switcher.is_none() && self.analysis_available()
+    }
+
+    // Files must check this while its own preview dialog is still open.
+    pub(super) fn analysis_available(&self) -> bool {
+        !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
                     if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
             })
@@ -1449,6 +1453,7 @@ impl TerminalApp {
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
+            page.preview_captured_text();
             return;
         }
         let status = if task == Task::Triage {
@@ -2651,6 +2656,7 @@ impl PageState {
                     self.initialize_provider(*startup);
                 }
                 self.loaded = true;
+                self.preview_captured_text();
                 if self.task == Some(Task::Scratchpad) {
                     if self.needs_provider {
                         // An unavailable startup profile opens a blocking choice.
