@@ -32,8 +32,8 @@ pub(super) struct Panel {
     preview: Option<Preview>,
     latest: Option<Preview>,
     editor_revision: u64,
-    // Only staging actions depend on edits. Keep the text editor mounted
-    // and responsive while retiring callbacks from a previous allowance.
+    // Staging and local saves depend on edits. Keep the editor mounted
+    // while retiring callbacks from the previous selection or allowance.
     staging: Arc<()>,
     fitted: bool,
     portion: budget::Fit,
@@ -92,6 +92,7 @@ pub enum Edit {
     ComparisonQuery(String),
     UpdateComparison(Arc<()>, ComparisonEdit),
     UseChanges(Arc<()>),
+    SaveText(Arc<()>),
     SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),
     UseOutputs(Arc<()>),
@@ -135,6 +136,22 @@ impl Preview {
 }
 
 impl Panel {
+    pub(super) fn save_snapshot(
+        &self,
+        owner: &Arc<()>,
+        version: &Arc<()>,
+    ) -> Option<(text_export::Subject, String)> {
+        if !Arc::ptr_eq(owner, &self.ticket)
+            || !Arc::ptr_eq(version, &self.staging)
+            || self.follow.is_some()
+            || self.latest.is_some()
+            || !self.collection.reviewing
+        {
+            return None;
+        }
+        self.collection.snapshot()
+    }
+
     fn can_follow(&self) -> bool {
         !self.fitted
             && self.finder.is_none()

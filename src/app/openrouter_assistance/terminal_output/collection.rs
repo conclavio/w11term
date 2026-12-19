@@ -118,9 +118,40 @@ impl<K: Eq> Collection<K> {
         true
     }
 
+    pub(super) fn save_label(&self) -> (&'static str, bool) {
+        match &self.comparison {
+            Some(diff) => (
+                "Save Open Terminal differences…",
+                diff.export_text().is_some(),
+            ),
+            None => (
+                "Save selected Open Terminal outputs…",
+                self.selection().0 > 0,
+            ),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Option<(text_export::Subject, String)> {
+        match &self.comparison {
+            Some(diff) => Some((
+                text_export::Subject::OpenTerminalDifferences,
+                diff.export_text()?.to_owned(),
+            )),
+            None => Some((
+                text_export::Subject::OpenTerminalOutputs,
+                self.selected_text()?,
+            )),
+        }
+    }
+
     fn combined(&self, limit: InputLimit) -> Option<String> {
+        self.selected_text()
+            .filter(|text| text.len() <= limit.bytes())
+    }
+
+    fn selected_text(&self) -> Option<String> {
         let (count, bytes) = self.selection();
-        if count == 0 || bytes > limit.bytes() {
+        if count == 0 {
             return None;
         }
         let mut text = String::with_capacity(bytes);
@@ -567,6 +598,52 @@ mod tests {
     }
 
     #[test]
+    fn save_freezes_checked_copies_in_display_order_and_never_falls_back_from_a_diff() {
+        let mut kept = Collection::default();
+        let limit = InputLimit::default();
+        for (n, text) in ["one", "private", "雪"].into_iter().enumerate() {
+            assert!(kept.keep(n, text.into(), limit));
+        }
+        assert!(kept.select(Some(1), false));
+        assert!(kept.swap_neighbors(1));
+        assert!(kept.swap_neighbors(0));
+        let (subject, text) = kept.snapshot().unwrap();
+        assert!(matches!(subject, text_export::Subject::OpenTerminalOutputs));
+        kept.comparison = kept.comparison_preview();
+        assert!(kept.comparison.as_mut().unwrap().edit("pending".into()));
+        assert!(!kept.save_label().1);
+        assert!(kept.snapshot().is_none());
+        kept.comparison = Some(comparison::Preview::default());
+        assert!(kept.snapshot().is_none());
+        kept.comparison = None;
+        assert!(kept.select(None, false));
+        assert!(kept.snapshot().is_none());
+        assert_eq!(text, "雪\n\none");
+    }
+
+    #[test]
+    fn unchanged_comparison_saves_only_its_result_and_rejects_stale_clicks() {
+        let mut panel = Panel::default();
+        panel.collection.reviewing = true;
+        let diff = comparison::Preview::numbered([(1, "private"), (2, "private")]);
+        assert!(diff.attachment(InputLimit::default()).is_none());
+        panel.collection.comparison = Some(diff);
+        let owner = panel.ticket.clone();
+        let version = panel.staging.clone();
+        let (subject, text) = panel.save_snapshot(&owner, &version).unwrap();
+        assert!(matches!(
+            subject,
+            text_export::Subject::OpenTerminalDifferences
+        ));
+        assert_eq!(text, "The two kept outputs are identical.");
+        assert!(panel.save_snapshot(&Arc::new(()), &version).is_none());
+        panel.reset_staging();
+        assert!(panel.save_snapshot(&owner, &version).is_none());
+        panel.return_to_list();
+        assert!(panel.save_snapshot(&panel.ticket, &panel.staging).is_none());
+    }
+
+    #[test]
     fn lowering_the_allowance_never_clips_the_reviewed_snapshots() {
         let mut kept = Collection::default();
         let limit = InputLimit::CHOICES[0];
@@ -576,6 +653,7 @@ mod tests {
         assert!(kept.keep(2, "end".into(), large));
         assert!(kept.combined(limit).is_none());
         assert_eq!(kept.combined(large).unwrap(), format!("{text}\n\nend"));
+        assert_eq!(kept.snapshot().unwrap().1, format!("{text}\n\nend"));
         assert!(kept.remove(1));
         assert_eq!(kept.combined(limit).unwrap(), text);
         assert!(kept.remove(0));

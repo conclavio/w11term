@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/open-terminal-save.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
@@ -33,12 +34,14 @@ try {
             (Find-Element 'Use selected outputs' $button).Current.IsEnabled -and
                 !(Find-Element 'Compare outputs' $button).Current.IsEnabled
         }
+        $saved = Save-OpenTerminalText 'Save selected Open Terminal outputs' 'open-terminal-outputs.txt'
         Click 'Use selected outputs'
         $null = Wait-Until 'only the checked copy is present in the editable draft' {
             $draft = Read-AnalysisField 'OpenRouter request preview'
             $draft.Contains('second reading[0]') -and !$draft.Contains('first') -and !$draft.Contains('private-') -and
                 (Find-Element 'Review OpenRouter request' $button) -and !(Find-Element 'Send reviewed request' $button)
         }
+        Assert-OpenTerminalSave $saved (Read-AnalysisField 'OpenRouter request preview')
         return
     }
     Click 'Compare outputs'
@@ -53,13 +56,16 @@ try {
     $null = Wait-Until 'unapplied filter hides stale changes and prevents staging' {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('Apply the filter to compare these lines.') -and
-            !$labels.Contains('first reading') -and !(Find-Element 'Use changes' $button).Current.IsEnabled
+            !$labels.Contains('first reading') -and !(Find-Element 'Use changes' $button).Current.IsEnabled -and
+            !(Find-Element ('Save Open Terminal differences' + [char]0x2026) $button).Current.IsEnabled -and
+            !(Find-Element ('Save selected Open Terminal outputs' + [char]0x2026) $button)
     }
     Click 'Apply output filter'
     $null = Wait-Until 'identical matching lines cannot be staged' {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('No differences among matching lines.') -and
-            !(Find-Element 'Use changes' $button).Current.IsEnabled
+            !(Find-Element 'Use changes' $button).Current.IsEnabled -and
+            (Find-Element ('Save Open Terminal differences' + [char]0x2026) $button).Current.IsEnabled
     }
     Set-Field $query 'same-last-row'
     Click 'Apply output filter'
@@ -107,7 +113,8 @@ try {
     }
     Click 'Clear output selection'
     $null = Wait-Until 'empty selection cannot be staged' {
-        (Find-Element 'Select all kept outputs' $button) -and !(Find-Element 'Use selected outputs' $button).Current.IsEnabled
+        (Find-Element 'Select all kept outputs' $button) -and !(Find-Element 'Use selected outputs' $button).Current.IsEnabled -and
+            !(Find-Element ('Save selected Open Terminal outputs' + [char]0x2026) $button).Current.IsEnabled
     }
     Click 'Select all kept outputs'
     (Wait-CheckBox 'Include kept output 3' On).Toggle()
@@ -149,6 +156,7 @@ try {
             $labels.Contains('- 4: first reading[0]') -and $labels.Contains('+ 4: second reading[0]') -and
             !$labels.Contains('discarded') -and $labels.Contains('Leading timestamps ignored')
     }
+    $saved = Save-OpenTerminalText 'Save Open Terminal differences' 'open-terminal-differences.txt'
     Click 'Use changes'
     $draft = Wait-Until 'only reviewed changes reach the editable draft' {
         $text = Read-AnalysisField 'OpenRouter request preview'
@@ -158,6 +166,7 @@ try {
             $text.Contains('+ 4: second reading') -and (Find-Element 'Review OpenRouter request' $button) -and
             !(Find-Element 'Send reviewed request' $button)) { $text }
     }
+    Assert-OpenTerminalSave $saved $draft
     foreach ($omitted in 'private-', 'excluded', 'common-row', 'same-last-row', 'discarded', 'ReAdInG[0]', 'session-123', 'terminal-only-key', 'router-only-key') {
         if ($draft.Contains($omitted)) { throw "Unexpected evidence in comparison ($omitted)" }
     }

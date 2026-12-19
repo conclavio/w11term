@@ -134,8 +134,13 @@ impl Preview {
         }
     }
 
+    pub(super) fn export_text(&self) -> Option<&str> {
+        self.can_change().then_some(self.text.as_str())
+    }
+
     pub(super) fn attachment(&self, limit: InputLimit) -> Option<&str> {
-        (!self.pending && self.changed && self.text.len() <= limit.bytes()).then_some(&self.text)
+        self.export_text()
+            .filter(|text| self.changed && text.len() <= limit.bytes())
     }
 
     pub(super) fn controls(
