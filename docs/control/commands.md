@@ -146,6 +146,8 @@ and output text. `first_difference` is null or the first differing line number
 and reason. Use `--ignore-line-endings` to ignore line ending differences.
 Add `--ignore-timestamps` (pipe field `ignore_timestamps`) to compare messages
 without leading zone-qualified timestamps, as in `compare-text-files`.
+Use **Ignore timestamps** in Command history to review the same messages
+with their original line numbers and exit codes.
 `exact_output_matches` checks the original bytes. Both options leave exit
 status checks and the saved output unchanged.
 `matches` normally requires both `output_matches` and `exit_codes_match`. Two missing

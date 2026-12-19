@@ -239,7 +239,7 @@ pub enum Action {
     ComparisonReady {
         page: TabId,
         request: Arc<()>,
-        result: Result<text_diff::Difference, &'static str>,
+        result: Result<text_diff::OutputComparison, &'static str>,
     },
 }
 

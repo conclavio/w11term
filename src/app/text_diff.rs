@@ -16,16 +16,27 @@ const MAX_LINE_BYTES: usize = 2048;
 #[derive(Clone, Copy)]
 enum LineFormat {
     Output,
+    OutputWithoutTimestamps,
     File,
     Normalized(TextComparison),
 }
 
 use w11term::sftp::{TextComparison, comparison_lines as file_lines};
 
+const WITHOUT_TIMESTAMPS: TextComparison = TextComparison {
+    ignore_line_endings: false,
+    ignore_timestamps: true,
+};
+
+pub(super) fn has_timestamp(line: &str) -> bool {
+    let (body, ending) = WITHOUT_TIMESTAMPS.line_key(line);
+    body.len() + ending.len() != line.len()
+}
+
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
-            Self::Output => text.split_inclusive('\n').collect(),
+            Self::Output | Self::OutputWithoutTimestamps => text.split_inclusive('\n').collect(),
             Self::File | Self::Normalized(_) => file_lines(text).collect(),
         }
     }
@@ -35,6 +46,7 @@ impl LineFormat {
     fn key(self, line: &str) -> (&str, &str) {
         match self {
             Self::Normalized(options) => options.line_key(line),
+            Self::OutputWithoutTimestamps => WITHOUT_TIMESTAMPS.line_key(line),
             _ => (line, ""),
         }
     }
@@ -87,6 +99,7 @@ pub struct Difference {
     pub(super) changes: Vec<Change>,
     pub(super) unaligned: bool,
     pub(super) limited: bool,
+    pub(super) ignore_timestamps: bool,
 }
 
 struct ChangedSections<'a> {
@@ -212,7 +225,53 @@ fn line_parts(text: &str) -> (&str, &'static str) {
     }
 }
 
+// Retain the two bounded previews, never a second copy of the raw commands.
+pub struct OutputComparison {
+    pub(super) shown: Difference,
+    other: Option<Box<Difference>>,
+}
+
+impl OutputComparison {
+    pub(super) fn new(before: &str, after: &str) -> Self {
+        let shown = Difference::build(before, after);
+        let other = (!shown.changes.is_empty()
+            && before
+                .split_inclusive('\n')
+                .chain(after.split_inclusive('\n'))
+                .any(has_timestamp))
+        .then(|| {
+            Box::new(Difference::build_with(
+                before,
+                after,
+                LineFormat::OutputWithoutTimestamps,
+            ))
+        });
+        Self { shown, other }
+    }
+
+    pub(super) fn timestamp_option(&self) -> Option<bool> {
+        self.other.as_ref().map(|_| self.shown.ignore_timestamps)
+    }
+
+    pub(super) fn set_ignore_timestamps(&mut self, ignore: bool) -> bool {
+        if let Some(other) = &mut self.other
+            && self.shown.ignore_timestamps != ignore
+        {
+            std::mem::swap(&mut self.shown, other);
+            return true;
+        }
+        false
+    }
+}
+
 impl Difference {
+    pub(super) fn output_key<'a>(&self, line: &'a str) -> (&'a str, &'a str) {
+        if self.ignore_timestamps {
+            WITHOUT_TIMESTAMPS.line_key(line)
+        } else {
+            (line, "")
+        }
+    }
     fn preview_counts(before: usize, after: usize) -> (usize, usize) {
         let removed = before.min(MAX_CHANGED_LINES - after.min(MAX_CHANGED_LINES / 2));
         (removed, after.min(MAX_CHANGED_LINES - removed))
@@ -260,6 +319,7 @@ impl Difference {
     fn build_with(before: &str, after: &str, format: LineFormat) -> Self {
         let sections = ChangedSections::new(before, after, format);
         let mut difference = Self {
+            ignore_timestamps: matches!(format, LineFormat::OutputWithoutTimestamps),
             unaligned: sections.unaligned(),
             ..Self::default()
         };
@@ -271,8 +331,10 @@ impl Difference {
             let _ = sections.visit_sources(removed, added, |edit, line, text| {
                 difference.push(edit, line, text, format)
             });
-        } else if matches!(format, LineFormat::Output)
-            && !sections.before().is_empty()
+        } else if matches!(
+            format,
+            LineFormat::Output | LineFormat::OutputWithoutTimestamps
+        ) && !sections.before().is_empty()
             && !sections.after().is_empty()
             && sections.before().len() + sections.after().len() > MAX_CHANGED_LINES
         {
@@ -389,6 +451,26 @@ pub(super) fn write_changes(
     write_changes_with(file, before, after, identical, LineFormat::Output)
 }
 
+pub(super) fn write_command_changes(
+    mut file: impl Write,
+    before: &str,
+    after: &str,
+    ignore_timestamps: bool,
+    identical: &str,
+) -> io::Result<()> {
+    if !ignore_timestamps {
+        return write_changes(file, before, after, identical);
+    }
+    writeln!(file, "Leading timestamps ignored for comparison.\r")?;
+    write_changes_with(
+        file,
+        before,
+        after,
+        "No output changes after ignoring timestamps.",
+        LineFormat::OutputWithoutTimestamps,
+    )
+}
+
 pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) -> io::Result<()> {
     write_changes_with(
         file,
@@ -450,43 +532,101 @@ pub(super) fn output_view(
     result: Option<&Result<Difference, &'static str>>,
     identical: &str,
 ) -> View {
+    render_output(result.map(Result::as_ref), identical)
+}
+
+pub(super) fn command_output_view(
+    result: Option<&Result<OutputComparison, &'static str>>,
+    identical: &str,
+) -> View {
+    render_output(
+        result.map(|r| r.as_ref().map(|pair| &pair.shown)),
+        identical,
+    )
+}
+
+fn render_output(result: Option<Result<&Difference, &&str>>, identical: &str) -> View {
     let text = |value: &str| {
         TextBlock::new()
             .text(value)
             .text_wrapping(TextWrapping::Wrap)
     };
-    match result {
-        None => text("Comparing output lines…").into(),
-        Some(Err(message)) => text(message).into(),
-        Some(Ok(diff)) if diff.changes.is_empty() => text(identical).into(),
-        Some(Ok(diff)) => StackPanel::new().spacing(5.0).children((
-            if diff.unaligned {
-                text("The changed sections are too large to align. Lines are shown by source.")
-                    .into()
-            } else {
-                View::empty()
-            },
-            if diff.limited {
-                text("More changed lines are available in the full output.").into()
-            } else {
-                View::empty()
-            },
-            StackPanel::new()
-                .spacing(4.0)
-                .keyed_children(diff.changes.iter().enumerate().map(|(index, change)| {
-                    let verb = change.edit.verb();
-                    KeyedView::new(
-                        index,
-                        text(&format!("{verb} line {} · {}", change.line, change.text)),
-                    )
-                })),
-        )),
+    let diff = match result {
+        None => return text("Comparing output lines…").into(),
+        Some(Err(message)) => return text(message).into(),
+        Some(Ok(diff)) => diff,
+    };
+    if diff.changes.is_empty() {
+        return text(if diff.ignore_timestamps {
+            "No output changes after ignoring timestamps."
+        } else {
+            identical
+        })
+        .into();
     }
+    StackPanel::new().spacing(5.0).children((
+        if diff.unaligned {
+            text("The changed sections are too large to align. Lines are shown by source.").into()
+        } else {
+            View::empty()
+        },
+        if diff.limited {
+            text("More changed lines are available in the full output.").into()
+        } else {
+            View::empty()
+        },
+        StackPanel::new()
+            .spacing(4.0)
+            .keyed_children(diff.changes.iter().enumerate().map(|(index, change)| {
+                let verb = change.edit.verb();
+                KeyedView::new(
+                    index,
+                    text(&format!("{verb} line {} · {}", change.line, change.text)),
+                )
+            })),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_mode_preserves_output_numbers_and_report_bytes_on_changed_rows() {
+        let before = "2026-12-04T18:30:01Z same\r\n[2026-12-04T18:30:02Z] slow\r\n";
+        let after = "2026-12-04T10:30:01-08:00 same\r\nfast\r\n";
+        let mut result = OutputComparison::new(before, after);
+        assert_eq!(result.timestamp_option(), Some(false));
+        assert_eq!(result.shown.changes.len(), 4);
+        assert!(result.set_ignore_timestamps(true));
+        assert!(!result.set_ignore_timestamps(true));
+        assert_eq!(result.shown.changes.len(), 2);
+        assert_eq!(result.shown.changes[0].line, 2);
+        assert_eq!(result.shown.changes[0].text, "[2026-12-04T18:30:02Z] slow");
+        let mut bytes = vec![];
+        write_command_changes(
+            &mut bytes,
+            before,
+            after,
+            result.shown.ignore_timestamps,
+            "same",
+        )
+        .unwrap();
+        let report = String::from_utf8(bytes).unwrap();
+        assert!(report.contains("Leading timestamps ignored for comparison."));
+        assert!(report.contains("Removed line 2 · [2026-12-04T18:30:02Z] slow"));
+        assert!(report.contains("Added line 2 · fast") && !report.contains("same"));
+        assert!(result.set_ignore_timestamps(false));
+        assert_eq!(result.shown.changes.len(), 4);
+        assert_eq!(
+            OutputComparison::new("before", "after").timestamp_option(),
+            None
+        );
+        assert_eq!(
+            OutputComparison::new(before, before).timestamp_option(),
+            None
+        );
+    }
 
     #[test]
     fn change_context_reads_only_nearby_lines_from_the_corresponding_snapshot() {

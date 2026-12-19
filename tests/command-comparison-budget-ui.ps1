@@ -25,6 +25,15 @@ try {
     Set-Field 'Search command history' 'retry'
     $null = Wait-Until 'retry selected' { Find-Element ('Selected, retry --private ' + [char]0xb7 + ' exit 17') $button }
     Click 'Compare with reference'
+    $null = Wait-Until 'exact mode shows the differently timed shared row' {
+        ((Get-NativeTextLabels) -join ' ').Contains('2026-12-14T00:02:17Z shared data')
+    }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-CheckBox 'Ignore timestamps' On
+    $null = Wait-Until 'only the genuinely changed lines remain in view' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('before-1 ') -and $labels.Contains('after-1 ') -and !$labels.Contains('shared data')
+    }
     Click ('Review command differences with OpenRouter' + [char]0x2026)
     $original = Wait-Until 'both final changes fit in the default review' {
         $text = Read-AnalysisField $preview

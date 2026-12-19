@@ -55,18 +55,10 @@ pub(super) struct Differences {
 impl Differences {
     pub(super) fn new(before: &str, after: &str) -> Self {
         let original = Alignments::new(before, after, false);
-        let timestamps = TextComparison {
-            ignore_timestamps: true,
-            ..Default::default()
-        };
-        let has_timestamp = |line: &str| {
-            let (body, ending) = timestamps.line_key(line);
-            body.len() + ending.len() != line.len()
-        };
         let without_timestamps = (!original.with_endings.is_empty()
             && comparison_lines(before)
                 .chain(comparison_lines(after))
-                .any(has_timestamp))
+                .any(crate::app::text_diff::has_timestamp))
         .then(|| Alignments::new(before, after, true))
         .filter(|changes| *changes != original);
         Self {

@@ -75,7 +75,7 @@ async fn native_command_comparison_rebuilds_only_untouched_changes() {
     let mut history = String::new();
     for (command, metric, code) in [("baseline", "before", 0), ("retry", "after", 17)] {
         history.push_str(&format!(
-            "\x1b]133;C;cmdline_url={command}%20--private\x07shared data\r\n"
+            "\x1b]133;C;cmdline_url={command}%20--private\x072026-12-14T00:02:{code:02}Z shared data\r\n"
         ));
         for row in 1..=100 {
             history.push_str(&format!("{metric}-{row} {}\r\n", "z".repeat(82)));
@@ -101,6 +101,7 @@ async fn native_command_comparison_rebuilds_only_untouched_changes() {
             let messages = request["messages"].as_array().unwrap();
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.len() > 16 * 1024);
+            assert!(text.contains("Leading timestamps ignored for comparison."));
             assert!(text.contains("Reference line 102 · before-end"));
             assert!(text.contains("Selected line 102 · [redacted]"));
             assert_eq!(messages[2]["content"], "What changed?");

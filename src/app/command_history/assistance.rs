@@ -220,17 +220,17 @@ fn distinct_lines(diff: &Difference, edit: Edit, source: &str, other: &str) -> H
         .filter(|c| c.edit == edit)
         .map(|c| c.line)
         .peekable();
-    let mut lines = HashMap::<&str, Vec<usize>>::new();
+    let mut lines = HashMap::<(&str, &str), Vec<usize>>::new();
     for (n, line) in source.split_inclusive('\n').enumerate() {
         if positions.peek().is_none() {
             break;
         }
         if let Some(number) = positions.next_if_eq(&(n + 1)) {
-            lines.entry(line).or_default().push(number);
+            lines.entry(diff.output_key(line)).or_default().push(number);
         }
     }
     for line in other.split_inclusive('\n') {
-        lines.remove(line);
+        lines.remove(&diff.output_key(line));
         if lines.is_empty() {
             break;
         }
@@ -248,6 +248,9 @@ pub(in crate::app) fn comparison(
     limit: w11term::openrouter::InputLimit,
 ) -> String {
     let mut text = format!("Command output comparison\nReference · {before}\nSelected · {after}\n");
+    if diff.ignore_timestamps {
+        text.push_str("Leading timestamps ignored for comparison. Changed lines retain their original timestamps.\n");
+    }
     if diff.changes.is_empty() {
         text.push_str("No output changes.");
         return text;
@@ -428,6 +431,30 @@ mod tests {
         assert!(!text.contains("shared"));
         assert!(text.contains("Reference line 4 · old"));
         assert!(text.contains("Selected line 1 · new"));
+    }
+
+    #[test]
+    fn timestamp_review_keeps_exit_codes_and_omits_shared_messages_even_when_unaligned() {
+        let stamp = "2026-12-14T00:02:03Z";
+        for count in [0, 1100] {
+            let left = format!("{stamp} old\n{stamp} shared\n{}", "before\n".repeat(count));
+            let right = format!("new\n{}shared\nafter\n", "after\n".repeat(count));
+            let mut diff = crate::app::text_diff::OutputComparison::new(&left, &right);
+            assert!(diff.set_ignore_timestamps(true));
+            assert_eq!(diff.shown.unaligned, count > 0);
+            let text = comparison(
+                &diff.shown,
+                "exit 0",
+                "exit 17",
+                [&left, &right],
+                InputLimit::default(),
+            );
+            assert!(text.contains("Reference · exit 0\nSelected · exit 17"));
+            assert!(text.contains("Leading timestamps ignored"));
+            assert!(text.contains("Reference line 1 · 2026-12-14T00:02:03Z old"));
+            assert!(text.contains("Selected line 1 · new"));
+            assert!(!text.contains("shared"));
+        }
     }
 
     #[test]
