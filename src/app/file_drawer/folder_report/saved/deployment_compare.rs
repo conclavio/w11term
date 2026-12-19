@@ -112,6 +112,10 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    pub(super) fn can_leave_report(&self) -> bool {
+        self.report_open && self.saving.is_none()
+    }
+
     pub(super) fn view(&self, ticket: u64, context: &ViewContext<TerminalApp>) -> Option<View> {
         let source = match &self.state {
             State::Picking => return None,

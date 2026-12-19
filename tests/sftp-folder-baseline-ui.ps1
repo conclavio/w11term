@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -15,13 +16,6 @@ $root = '/shell directory'
 $source = $profiles.'baseline-ssh'
 $sourceEndpoint = "$($source.user)@$($source.host):$($source.port)"
 $button = [System.Windows.Automation.ControlType]::Button
-
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-}
 
 function Select-Digest([string]$Path) {
     $checkbox = [System.Windows.Automation.ControlType]::CheckBox
@@ -159,7 +153,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not save the matching batch policy' }
     $passArgs = @('check-sftp-deployments','--reference-file',$guiBaseline,'--policy',$metadataPolicy,
         '--current-root',$root,'--current-pane',"$before",'--current-pane',"$current",'--timeout','15')
-    $passed = & $Cli --pid $app.Id @passArgs | ConvertFrom-Json
+    $bundle = Join-Path $State 'passing deployment.zip'
+    $passed = & $Cli --pid $app.Id @passArgs --evidence-bundle $bundle | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$passed.ok -or $passed.result.status -cne 'passed' -or
         ($passed.result.targets.check.status -join ',') -cne 'passed,passed') {
         throw 'A batch of matching panes should pass'
@@ -350,8 +345,23 @@ try {
         $checked.current.ssh_destination -cne $destination) {
         throw 'The saved native result should replay with the same scope, destination, and digest outcome'
     }
+    Select-NativeComboItem 'Folder comparison filter' 'SHA-256: Contents differ' -Close
+    $null = Wait-Until 'one checked file differs' { Find-Element '1 paired file' }
+    Click ('Analyze page' + [char]0x2026)
+    $page = Read-AnalysisField 'Diagnostic text preview'
+    if (!$page.Contains('config.txt') -or !$page.Contains('different contents') -or $page.Contains($destination)) {
+        throw "Unexpected live deployment evidence: $page"
+    }
+    Click 'Use as evidence'
+    $null = Wait-Until 'the check is staged locally' { (Read-AnalysisField 'OpenRouter request preview').Contains('config.txt') }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Analysis returns to the filtered live check with the policy still loaded' {
+        (Find-Element '1 paired file') -and ((Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json') -and
+            (Find-Element ('Save deployment evidence' + [char]0x2026) $button)
+    }
     Click 'Close deployment check'
     $null = Wait-Until 'close the live policy result' { !(Find-Element 'Close deployment check' $button) }
+    $null = Control @('focus-pane','--pane',"$current")
     Wait-Focus $current
     Run-PaletteAfterDialog ('Open saved folder comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open saved folder comparison'
@@ -413,8 +423,49 @@ try {
     $null = Wait-Until 'the GUI rejects metadata changed after the scan' {
         (Get-NativeTextLabels) -like '*Remote file metadata changed after the folder scan*'
     }
+
+    # Both standalone launch paths open without terminal tabs. Their outer
+    # dialog must survive the trip to Analysis, including the comparison side.
+    $copy = Join-Path $State 'second deployment.zip'
+    [IO.File]::Copy($bundle, $copy)
+    foreach ($paired in @($false, $true)) {
+        Close-FixtureApp $app
+        $app = $null
+        $launch = @('--profiles',('"' + $profilePath + '"'),'--open-deployment-evidence',('"' + $bundle + '"'))
+        if ($paired) { $launch += @('--compare-with',('"' + $copy + '"')) }
+        $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State "offline-$paired.log")
+        $window = Wait-InputWindow
+        if ($paired) {
+            $toggle = Wait-Until 'matching pair loaded' {
+                Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox)
+            }
+            $toggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            $open = "Open after deployment report for pane $current"
+            $back = 'Back to deployment comparison'
+        } else {
+            $open = "Open deployment report for pane $current"
+            $back = 'Back to deployment evidence'
+        }
+        Click $open
+        Select-NativeComboItem 'Folder comparison filter' 'Files with matching metadata' -Close
+        $null = Wait-Until 'the scoped archive contains plain.txt' {
+            (Get-NativeTextLabels) -like 'Matching metadata*plain.txt*'
+        }
+        Click ('Analyze page' + [char]0x2026)
+        $page = Read-AnalysisField 'Diagnostic text preview'
+        if (!$page.Contains('plain.txt') -or $page.Contains($destination) -or @((Control @('list')).sessions).Count) {
+            throw "Unexpected standalone review: $page"
+        }
+        Click 'Go back in active view'
+        $null = Wait-Until 'Analysis restores the selected archived host and filter' {
+            (Find-Element $back $button) -and ((Get-NativeTextLabels) -like 'Matching metadata*plain.txt*') -and
+                ((Get-NativeTextLabels) -like "Current folder  $destination*")
+        }
+        Click $back
+        $null = Wait-Until 'return to the saved run with its display options intact' { Find-Element $open $button }
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

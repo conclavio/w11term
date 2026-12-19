@@ -208,6 +208,7 @@ impl PageState {
     }
 
     pub(super) fn switch_away(&mut self) {
+        self.folder_return = None;
         self.direct = direct::State::default();
         self.terminal_output = None;
         let alternates = self.take_edited_alternates();

@@ -143,6 +143,10 @@ impl Preview {
 }
 
 impl Panel {
+    pub(super) fn local_editor(&self) -> bool {
+        self.is_local() && self.finder.is_none() && self.collection.comparison.is_none()
+    }
+
     pub(super) fn save_snapshot(
         &self,
         owner: &Arc<()>,
@@ -611,7 +615,16 @@ impl PageState {
             });
         } else {
             let limit = self.input_limit;
+            // Staging the initial local preview starts the editable draft,
+            // but its originating report still belongs to this conversation.
+            let report = if local && self.task == Some(Task::LocalText) && self.evidence.is_empty()
+            {
+                self.folder_return.take()
+            } else {
+                None
+            };
             self.switch_away();
+            self.folder_return = report;
             self.input_limit = limit;
             self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
             self.pane = None;

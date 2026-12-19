@@ -50,7 +50,9 @@ Choose **Set Windows folder as reference…** to capture a folder from the Windo
 
 In a folder report, choose **Compare contents** for a file, then **Compare text → Analyze…**. The editable copy contains only the displayed changes or the selected side’s context. Neither file is read again. Switch back to the same SSH pane to pick up at that change. Reconnecting clears the report.
 
-Choose **Analyze page…** in Files or in a saved JSON report to review up to 40 rows from the current filter and page. The draft includes relative paths, displayed metadata and the last recorded SHA-256 outcomes. It omits folder roots, SSH details, search terms, full digests and file contents. Check the relative names before sending. You can return to a live report by selecting its SSH pane. A standalone saved report closes when its copy opens in Analysis.
+Choose **Analyze page…** in Files or in a saved JSON report to review up to 40 rows from the current filter and page. The draft includes relative paths, displayed metadata and the last recorded SHA-256 outcomes. It omits folder roots, SSH details, search terms, full digests and file contents. Check the relative names before sending.
+
+For a comparison opened in Files, select its SSH pane to return. For saved reports, live deployment checks and reports inside deployment ZIPs, use the title bar’s **Back** arrow in Analysis. It restores the captured report, filter and page without rescanning or opening the file again. Close the report to continue editing your draft. The return link belongs to the current conversation and expires when you start or switch to another one.
 
 Use **Save folder reference…** under **Compare folders** to keep a metadata baseline in a `.w11folder` file. For a captured SSH folder, **Save folder reference with SHA-256…** lets you select files to hash and include in the archive. On a later connection, choose **Open saved folder reference…** and **Compare folder with reference…**. The report identifies the saved source and shows when it was saved in your Windows time zone.
 

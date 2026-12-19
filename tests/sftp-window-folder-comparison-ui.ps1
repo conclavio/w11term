@@ -368,6 +368,17 @@ try {
         (Find-Element 'Close saved report' $button) -or (Find-Element 'Send reviewed request' $button)) {
         throw "Unexpected evidence from the saved report: $copy"
     }
+    [IO.File]::WriteAllText($legacy, '{}')
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the captured report and digest filter without reopening the JSON' {
+        (Find-Element '1 paired file') -and (Find-Element 'This report was saved before matching-file rows were included.') -and
+            ((Get-NativeTextLabels) -like "*Current SHA-256  $($report.file_verifications[0].current_sha256)*")
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'closing the restored report leaves the draft open' {
+        !(Find-Element 'Close saved report' $button) -and ((Read-AnalysisField 'Diagnostic text preview') -ceq $copy) -and
+            !(Find-Element 'Go back in active view' $button).Current.IsEnabled
+    }
 } catch {
     $failure = $_
     $reader = Open-PeerTraceReader (Join-Path $State 'offline-gui.log')

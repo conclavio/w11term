@@ -23,6 +23,7 @@ pub enum Action {
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
     Analyze(u64, Arc<()>, ReviewChoice),
+    Resume(u64),
     Policy(u64, policy::Action),
     Live(u64, live::Action),
     OpenEditor(u64),
@@ -81,11 +82,29 @@ impl Panel {
             bundle: None,
             deployment_comparison: None,
             editor: None,
-            // WinUI keeps the original Closed subscription while the dialog is open.
-            closed: context
-                .sender()
-                .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
+            closed: Self::close_callback(ticket, context),
         }
+    }
+
+    fn close_callback(
+        ticket: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Callback<ContentDialogResult> {
+        context
+            .sender()
+            .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket)))
+    }
+
+    pub(in crate::app) fn resume_message(&self) -> Message {
+        Message::SavedFolderComparison(Action::Resume(self.ticket))
+    }
+
+    fn renew_dialog(&mut self, context: &ComponentContext<TerminalApp>) {
+        // The previous ContentDialog may still post Closed or a click. Neither
+        // may affect the reopened report, even when its rows are unchanged.
+        self.ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        self.close_ticket = self.ticket;
+        self.closed = Self::close_callback(self.ticket, context);
     }
 
     fn set_report(&mut self, report: Arc<FolderComparisonReport>) {
@@ -144,12 +163,14 @@ impl Panel {
         self.editor = Some(editor::Panel::new(selection, sources));
     }
 
-    // A standalone saved JSON report can be reopened. Keep live checks
-    // and nested bundle navigation intact when they own this dialog.
     fn can_analyze_report(&self) -> bool {
-        self.live.is_none()
-            && self.bundle.is_none()
-            && self.deployment_comparison.is_none()
+        self.diagnostic_ticket.is_none()
+            && self.live.as_ref().is_none_or(live::Panel::ready)
+            && self.bundle.as_ref().is_none_or(|bundle| bundle.report_open)
+            && self
+                .deployment_comparison
+                .as_ref()
+                .is_none_or(deployment_compare::Panel::can_leave_report)
             && self.editor.is_none()
             && self.policy.ready()
             && !self.policy.showing_findings()
@@ -382,8 +403,37 @@ impl TerminalApp {
                 ) else {
                     return;
                 };
-                self.close_saved_folder_comparison(context);
-                self.review_file_text(None, target, text, context);
+                let Some(panel) = self.saved_folder_comparison.take() else {
+                    return;
+                };
+                // A directly launched ZIP can have no other tab. Dismiss only
+                // the modal here, leaving the diagnostics window alive.
+                self.keyboard.set_modal(false);
+                if self.review_file_text(None, target, text, context)
+                    && let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    page.folder_return = Some(Box::new(panel));
+                } else {
+                    self.saved_folder_comparison = Some(panel);
+                    self.keyboard.set_modal(true);
+                }
+            }
+            Action::Resume(ticket) => {
+                if !matches!(self.toolbar_back(), Some(Message::SavedFolderComparison(Action::Resume(current))) if ticket == current)
+                {
+                    return;
+                }
+                if let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                    && let Some(mut panel) = page.folder_return.take()
+                {
+                    panel.renew_dialog(context);
+                    self.saved_folder_comparison = Some(*panel);
+                    self.keyboard.set_modal(true);
+                }
             }
             Action::Browse(ticket, action) => {
                 if let Some(panel) = self
