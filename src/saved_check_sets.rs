@@ -18,6 +18,28 @@ pub struct CheckSet {
     pub commands: Vec<String>,
 }
 
+impl CheckSet {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            ClipboardPaste::reviewable_line(&self.name) && self.name.trim().chars().count() <= 80,
+            "Enter a visible, single-line name of 1–80 characters."
+        );
+        ensure!(
+            (1..=ReviewedCheck::MAX_GROUP).contains(&self.commands.len()),
+            "A set needs one to three checks."
+        );
+        for (i, line) in self.commands.iter().enumerate() {
+            ReviewedCheck::validate(line).with_context(|| format!("Check {}", i + 1))?;
+            ensure!(
+                !self.commands[..i].contains(line),
+                "Check {} duplicates an earlier check.",
+                i + 1
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(try_from = "Vec<CheckSet>")]
 pub struct Library(Vec<CheckSet>);
@@ -61,23 +83,8 @@ impl Library {
     }
 
     fn insert(&mut self, mut set: CheckSet) -> Result<()> {
-        ensure!(
-            ClipboardPaste::reviewable_line(&set.name) && set.name.trim().chars().count() <= 80,
-            "Enter a visible, single-line name of 1–80 characters."
-        );
+        set.validate()?;
         set.name = set.name.trim().to_owned();
-        ensure!(
-            (1..=ReviewedCheck::MAX_GROUP).contains(&set.commands.len()),
-            "A set needs one to three checks."
-        );
-        for (i, line) in set.commands.iter().enumerate() {
-            ReviewedCheck::validate(line).with_context(|| format!("Check {}", i + 1))?;
-            ensure!(
-                !set.commands[..i].contains(line),
-                "Check {} duplicates an earlier check.",
-                i + 1
-            );
-        }
         let name = set.name.to_lowercase();
         let index = self
             .0

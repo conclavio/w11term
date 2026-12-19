@@ -103,6 +103,40 @@ function Test-CheckSets([string[]]$Templates) {
     Wait-ParallelReview $Templates $true
     Click $sets
     Click $preview
+    Click 'Edit check set'
+    Set-Field 'Check set name' 'Discard this'
+    Click 'Discard edits'
+    $null = Wait-Until 'discarding edits keeps the original set' { Find-Element $preview $button }
+    if ([IO.File]::ReadAllText($file) -cne $saved) { throw 'Discarding set edits changed storage' }
+    Click $preview
+    Click 'Edit check set'
+    Set-Field 'Check set name' 'Service log first'
+    Click 'Move saved check 2 up'
+    $null = Wait-Until 'checks reordered in the local editor' {
+        (Read-AnalysisField 'Saved check 1') -ceq $Templates[1] -and
+        (Read-AnalysisField 'Saved check 2') -ceq $Templates[0]
+    }
+    Click 'Add check to set'
+    $null = Wait-Until 'a blank check cannot be saved' {
+        (Find-Element 'Saved check 3' $edit) -and !(Find-Element 'Save changes to set' $button).Current.IsEnabled
+    }
+    Set-Field 'Saved check 3' 'uptime'
+    Click 'Remove saved check 2'
+    $null = Wait-Until 'removal leaves two ordered checks' {
+        (Read-AnalysisField 'Saved check 2') -ceq 'uptime' -and !(Find-Element 'Saved check 3' $edit)
+    }
+    Click 'Save changes to set'
+    $renamed = 'Preview check set Service log first'
+    $null = Wait-Until 'only the revised name remains in the library' {
+        (Find-Element $renamed $button) -and !(Find-Element $preview $button)
+    }
+    Click 'Back to check review'
+    Wait-ParallelReview $Templates $true
+    Click $sets
+    Click $renamed
+    $saved = [IO.File]::ReadAllText($file)
+    $entry = (ConvertFrom-Json -InputObject $saved)[0]
+    if (($entry.commands -join '|') -cne ($Templates[1] + '|uptime')) { throw 'Unexpected revised commands' }
     Click ('Remove set' + [char]0x2026)
     $null = Wait-Until 'removal needs confirmation' { Find-Element 'Confirm removal' $button }
     if ([IO.File]::ReadAllText($file) -cne $saved) { throw 'Removed a set before approval' }

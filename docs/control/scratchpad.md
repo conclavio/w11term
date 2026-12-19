@@ -49,6 +49,8 @@ Open **New SSH scratchpad check** or start a review from a suggestion. Add up to
 
 On any SSH review, open **Check sets…** and search by name or command. Select a set to preview every check. **Load for review** replaces your unsent checks with that set, keeping the current SSH destination. To undo a load before editing the checks, choose **Check sets… → Restore previous checks**. If the set changed in another window, review its latest version before loading. A set needs enough free scratchpad slots for every result.
 
+Choose the pencil in a set preview to edit its name and checks. Move a check up, remove it, or add a new one. **Save changes to set** updates the local copy and leaves the open SSH review unchanged. **Discard edits** returns to the library without writing. If another window has updated the same set, reopen the library to review that version.
+
 **Remove set…** asks for confirmation and leaves the open review intact. Saving, loading and removing sets never starts a check or sends anything to a model.
 
 ### Fill and review checks

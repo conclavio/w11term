@@ -63,6 +63,89 @@ fn note(text: &str) -> View {
 }
 
 impl Picker {
+    fn edit_view(
+        &self,
+        id: TabId,
+        draft: &Draft,
+        ctx: &ViewContext<TerminalApp>,
+        index: usize,
+        edited: &CheckSet,
+    ) -> View {
+        let action = |action| draft.set_action(id, ctx, action);
+        let ticket = draft.ticket.clone();
+        let problem = edited.validate().err();
+        let changed = self.library.entries()[index] != *edited;
+        let count = edited.commands.len();
+        let rows = edited.commands.iter().enumerate().map(|(i, line)| {
+            let number = i + 1;
+            let owner = draft.ticket.clone();
+            let up = format!("Move saved check {number} up");
+            let remove = format!("Remove saved check {number}");
+            KeyedView::new(
+                i,
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name(format!("Saved check {number}"))
+                            .placeholder_text(format!("Check {number}"))
+                            .accepts_return(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .max_height(96.0)
+                            .text(line.replace('\n', "\r"))
+                            .on_text_changed(ctx.callback(move |value| {
+                                event(id, Edit::CheckSets(owner.clone(), Action::Change(i, value)))
+                            })),
+                        title_tools::button(&up)
+                            .grid_column(1)
+                            .is_enabled(i > 0)
+                            .on_click(action(Action::MoveUp(i)))
+                            .content(FontIcon::new().glyph("\u{e74a}"))
+                            .tooltip_with(title_tools::below(up)),
+                        title_tools::button(&remove)
+                            .grid_column(2)
+                            .is_enabled(count > 1)
+                            .on_click(action(Action::DropCheck(i)))
+                            .content(FontIcon::new().glyph("\u{e8bb}"))
+                            .tooltip_with(title_tools::below(remove)),
+                    )),
+            )
+        });
+        StackPanel::new().spacing(6.0).children((
+            TextBox::new()
+                .automation_name("Check set name")
+                .placeholder_text("Check set name")
+                .text(&edited.name)
+                .on_text_changed(ctx.callback(move |name| {
+                    event(id, Edit::CheckSets(ticket.clone(), Action::Name(name)))
+                })),
+            ScrollViewer::new()
+                .max_height(124.0)
+                .content(StackPanel::new().spacing(4.0).keyed_children(rows)),
+            problem.as_ref().map_or_else(
+                || note("Saved in plain text on this device. Keep secrets out of the set."),
+                |error| note(&format!("{error:#}")),
+            ),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .on_click(action(Action::Browse))
+                        .content("Discard edits"),
+                    Button::new()
+                        .is_enabled(count < ReviewedCheck::MAX_GROUP)
+                        .on_click(action(Action::AddCheck))
+                        .content("Add check to set"),
+                    Button::new()
+                        .is_enabled(changed && problem.is_none())
+                        .on_click(action(Action::Update(edited.clone())))
+                        .content("Save changes to set"),
+                )),
+        ))
+    }
+
     pub(in crate::app::openrouter_assistance::scratchpad) fn view(
         &self,
         id: TabId,
@@ -137,6 +220,10 @@ impl Picker {
                     )),
                 )))
             }
+            Page::Edit(index, edited) => (
+                "Edit check set".to_owned(),
+                self.edit_view(id, draft, ctx, *index, edited),
+            ),
             Page::Preview(i) | Page::Remove(i) => {
                 let set = &self.library.entries()[*i];
                 let removing = matches!(self.page, Page::Remove(_));
@@ -157,6 +244,12 @@ impl Picker {
                             Button::new().on_click(action(Action::ConfirmRemove)).content("Confirm removal")
                         } else {
                             Button::new().is_enabled(fits).on_click(action(Action::Load)).content("Load for review")
+                        },
+                        if removing { View::empty() } else {
+                            title_tools::button("Edit check set")
+                                .on_click(action(Action::StartEdit))
+                                .content(FontIcon::new().glyph("\u{e70f}"))
+                                .tooltip_with(title_tools::below("Edit check set"))
                         },
                         if removing { View::empty() } else {
                             Button::new().on_click(action(Action::Remove)).content("Remove set…")

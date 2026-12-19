@@ -16,6 +16,12 @@ pub enum Action {
     Preview(usize, String),
     Browse,
     StartSave,
+    StartEdit,
+    Change(usize, String),
+    AddCheck,
+    MoveUp(usize),
+    DropCheck(usize),
+    Update(CheckSet),
     Name(String),
     Save(String),
     Load,
@@ -46,6 +52,7 @@ pub(super) struct Picker {
 enum Page {
     Browse,
     Save(String),
+    Edit(usize, CheckSet),
     Preview(usize),
     Remove(usize),
 }
@@ -155,6 +162,47 @@ impl Draft {
                 };
                 let result = path().and_then(|path| Library::update(&path, None, Some(set)));
                 picker.saved(result, "Check set saved on this device.".into());
+            }
+            (Page::Preview(index), Action::StartEdit) => {
+                picker.page = Page::Edit(*index, picker.library.entries()[*index].clone());
+                picker.notice = None;
+            }
+            (Page::Edit(_, edited), Action::Name(name)) => {
+                edited.name = name;
+                picker.notice = None;
+                return;
+            }
+            (Page::Edit(_, edited), Action::Change(i, value)) => {
+                if let Some(line) = edited.commands.get_mut(i) {
+                    *line = value.replace("\r\n", "\n").replace('\r', "\n");
+                    picker.notice = None;
+                }
+                return;
+            }
+            (Page::Edit(_, edited), Action::AddCheck)
+                if edited.commands.len() < ReviewedCheck::MAX_GROUP =>
+            {
+                edited.commands.push(String::new());
+                picker.notice = None;
+            }
+            (Page::Edit(_, edited), Action::MoveUp(i)) if i > 0 && i < edited.commands.len() => {
+                edited.commands.swap(i - 1, i);
+                picker.notice = None;
+            }
+            (Page::Edit(_, edited), Action::DropCheck(i))
+                if edited.commands.len() > 1 && i < edited.commands.len() =>
+            {
+                edited.commands.remove(i);
+                picker.notice = None;
+            }
+            (Page::Edit(index, edited), Action::Update(offered)) if *edited == offered => {
+                let original = &picker.library.entries()[*index];
+                let updated =
+                    path().and_then(|path| Library::update(&path, Some(original), Some(offered)));
+                picker.saved(
+                    updated,
+                    "Check set updated. Your current review is unchanged.".into(),
+                );
             }
             (Page::Preview(index), Action::Remove) => {
                 picker.page = Page::Remove(*index);
