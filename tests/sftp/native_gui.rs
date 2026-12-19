@@ -2104,6 +2104,50 @@ async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews CPU and memory checks from live histories and stages summaries without sending shell input"]
+async fn native_ssh_health_reviews_cpu_and_memory_checks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("scratchpad-exec", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "end\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-overview-checks-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let sent = fs::read_to_string(root.join("scratchpad-exec")).unwrap();
+    use w11term::ssh::triage_intervals::{CPU, LOADAVG, MEMINFO, MEMORY};
+    assert_eq!(sent.lines().count(), 4);
+    for expected in [LOADAVG, CPU, MEMINFO, MEMORY] {
+        assert_eq!(sent.lines().filter(|line| *line == expected).count(), 1);
+    }
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens two disk checks from a live block device history without sending shell input"]
 async fn native_ssh_health_reviews_block_device_checks() {
     let accepted = Arc::new(AtomicUsize::new(0));

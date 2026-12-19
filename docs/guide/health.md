@@ -60,9 +60,13 @@ Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s le
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and follows the verified SSH connection.
 
+Choose **Review CPU checks in SSH scratchpad** beside the chart caption for load averages and a fresh two-second sample across logical CPUs. [Review both commands](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) before collecting. Back returns to the same charts.
+
 ## Check memory and swap
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
+
+Choose **Review memory checks in SSH scratchpad** beside the chart caption to check current memory and swap use and measure changes in paging and major faults over two seconds.
 
 **Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
 

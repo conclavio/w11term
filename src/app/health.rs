@@ -74,6 +74,39 @@ enum Resource {
     BlockIo,
 }
 
+#[derive(Clone, Copy)]
+pub enum OverviewChecks {
+    Cpu,
+    Memory,
+}
+
+impl OverviewChecks {
+    fn commands(self) -> [String; 2] {
+        use w11term::ssh::triage_intervals::{CPU, LOADAVG, MEMINFO, MEMORY};
+        match self {
+            Self::Cpu => [LOADAVG, CPU],
+            Self::Memory => [MEMINFO, MEMORY],
+        }
+        .map(str::to_owned)
+    }
+
+    fn button(self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let (label, hint) = match self {
+            Self::Cpu => (
+                "Review CPU checks in SSH scratchpad",
+                "Review load averages and a two-second per-core CPU sample.",
+            ),
+            Self::Memory => (
+                "Review memory checks in SSH scratchpad",
+                "Review memory, paging, swap and major faults.",
+            ),
+        };
+        process_tools::checks_button(app, ctx, label, hint, true, move |origin| {
+            Message::Health(Action::CheckOverview(origin, self))
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Overview,
@@ -126,6 +159,7 @@ pub enum Action {
         clipboard_paste::Origin,
         w11term::ssh::health::NamedInterface,
     ),
+    CheckOverview(clipboard_paste::Origin, OverviewChecks),
     CheckBlockDevice(
         clipboard_paste::Origin,
         w11term::ssh::health::NamedBlockDevice,
@@ -1560,6 +1594,22 @@ impl TerminalApp {
                     self.review_health_checks(origin, interface.scratchpad_checks(), ctx);
                 }
             }
+            Action::CheckOverview(origin, checks) => {
+                let resource = match checks {
+                    OverviewChecks::Cpu => Resource::Cpu,
+                    OverviewChecks::Memory => Resource::Memory,
+                };
+                let source = flame_graph::Connection {
+                    pane: origin.pane,
+                    generation: origin.connection,
+                };
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.resource_is_open(resource, source)
+                    && self.health.reading.is_some()
+                {
+                    self.review_health_checks(origin, checks.commands(), ctx);
+                }
+            }
             Action::CheckBlockDevice(origin, device) => {
                 if self.inspection_checks_origin() == Some(origin)
                     && self.health.inspected_block_device().as_ref() == Some(&device)
@@ -2341,7 +2391,9 @@ fn health_resources(
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
-                reading.history.cpu_overview(),
+                reading
+                    .history
+                    .cpu_overview(OverviewChecks::Cpu.button(app, ctx)),
                 resource_history::core_rows(reading, health.core_page, ctx),
                 process_ranking(health, reading, true, ctx),
             ))
@@ -2370,7 +2422,9 @@ fn health_resources(
                         .content("Rank processes by major faults")
                 });
                 StackPanel::new().children((
-                    reading.history.memory_overview(),
+                    reading
+                        .history
+                        .memory_overview(OverviewChecks::Memory.button(app, ctx)),
                     detail("Used (from available)", &bytes(memory.used())),
                     detail("Free", &bytes(memory.free)),
                     detail("Cache and reclaimable memory", &bytes(memory.cache)),

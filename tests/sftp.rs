@@ -3979,6 +3979,14 @@ impl server::Handler for Peer {
                     ),
                     0,
                 ),
+                cmd if cmd == w11term::ssh::triage_intervals::MEMORY.as_bytes() => (
+                    "approve-paging",
+                    concat!(
+                        "pgpgin 10\npgpgout 20\npswpin 30\npswpout 40\npgmajfault 50\n",
+                        "pgpgin 15\npgpgout 28\npswpin 37\npswpout 46\npgmajfault 59\n",
+                    ),
+                    0,
+                ),
                 b"cat /proc/meminfo" => (
                     "approve-meminfo",
                     "MemTotal: 8192 kB\nMemFree: 1024 kB\nMemAvailable: 6144 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",

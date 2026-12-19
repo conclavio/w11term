@@ -470,10 +470,21 @@ impl Window {
         })
     }
 
-    pub(super) fn cpu_overview(&self) -> View {
+    fn activity_caption(review: View) -> View {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                caption("Last 2 minutes · Dots mark missing intervals")
+                    .vertical_alignment(VerticalAlignment::Center),
+                Grid::new().grid_column(1).children((review,)),
+            ))
+    }
+
+    pub(super) fn cpu_overview(&self, review: View) -> View {
         StackPanel::new().spacing(3.0).children((
             TextBlock::new().text("Recent CPU usage"),
-            caption("Last 2 minutes · Dots mark missing intervals"),
+            Self::activity_caption(review),
             chart_row("Total CPU", self.cpu_chart("Total CPU", None, 12.0)),
         ))
     }
@@ -488,7 +499,7 @@ impl Window {
         })
     }
 
-    pub(super) fn memory_overview(&self) -> View {
+    pub(super) fn memory_overview(&self, review: View) -> View {
         let row = |name, points| {
             percent_chart(name, points, 12.0).map_or_else(View::empty, |plot| chart_row(name, plot))
         };
@@ -503,10 +514,7 @@ impl Window {
             });
         StackPanel::new().spacing(3.0).keyed_children(
             [
-                KeyedView::new(
-                    "caption",
-                    caption("Last 2 minutes · Dots mark missing intervals"),
-                ),
+                KeyedView::new("caption", Self::activity_caption(review)),
                 KeyedView::new("ram", row("RAM used", self.series(|slot| slot.memory.ram))),
                 KeyedView::new(
                     "swap",

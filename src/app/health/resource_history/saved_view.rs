@@ -305,13 +305,13 @@ impl Loaded {
         let window = self.doc.window.clone();
         match section {
             0 => StackPanel::new().spacing(4.0).children((
-                self.doc.window.cpu_overview(),
+                self.doc.window.cpu_overview(View::empty()),
                 chart_rows(self.cores.clone(), move |id| {
                     let name = format!("CPU {id}");
                     chart_row(&name, window.cpu_chart(&name, Some(*id), 11.0))
                 }),
             )),
-            1 => window.memory_overview(),
+            1 => window.memory_overview(View::empty()),
             2 => window
                 .pressure_overview()
                 .unwrap_or_else(|| caption("No pressure readings were saved.").into()),
