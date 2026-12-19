@@ -5104,6 +5104,73 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares timestamped outputs from two SSH hosts and checks the exit-only change"]
+async fn native_ssh_group_compares_timestamped_runs() {
+    use in_band_resize::Wire;
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, hour) in [("East", 10), ("West", 11)] {
+        let (wire, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (Source::Ssh(ssh), root, opens, server) =
+            fixture_with_wire(false, 1, Arc::default(), Some(wire)).await
+        else {
+            unreachable!()
+        };
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        let (sent, trace) = tokio::sync::mpsc::unbounded_channel();
+        let responder = tokio::spawn(async move {
+            let prompt = format!("\x1b]133;A\x07{name}$ \x1b]133;B\x07");
+            let mut peer = None;
+            while let Some(message) = received.recv().await {
+                match message {
+                    Wire::Shell(id, handle) => {
+                        handle.data(id, prompt.clone().into_bytes()).await.unwrap();
+                        peer = Some(handle);
+                    }
+                    Wire::Window(..) => {}
+                    Wire::Input(id, bytes) => {
+                        sent.send(bytes.clone()).unwrap();
+                        let line = std::str::from_utf8(&bytes).unwrap().trim_end_matches('\r');
+                        let minute = if line == "first" { 1 } else { 2 };
+                        let code = if name == "West" && line == "second" {
+                            17
+                        } else {
+                            0
+                        };
+                        let output = format!(
+                            "{line}\r\n\x1b]133;C\x07[2026-11-01T{hour}:0{minute}:00Z] ready\r\n\x1b]133;D;{code}\x07{prompt}"
+                        );
+                        peer.as_ref()
+                            .unwrap()
+                            .data(id, output.into_bytes())
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        peers.push((root, opens, server, responder, trace));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles":profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-time-comparison-ui.ps1", state.path());
+    for (_root, opens, server, responder, mut trace) in peers {
+        let mut observed = Vec::new();
+        while let Ok(bytes) = trace.try_recv() {
+            observed.extend(bytes);
+        }
+        assert_eq!(observed, b"first\rsecond\r");
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        responder.abort();
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives a native group across two SSH endpoints and a local PowerShell tab"]
 async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
     use termwiz::escape::osc::{FinalTermSemanticPrompt, OperatingSystemCommand};

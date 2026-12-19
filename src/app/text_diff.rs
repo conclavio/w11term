@@ -33,6 +33,19 @@ pub(super) fn has_timestamp(line: &str) -> bool {
     body.len() + ending.len() != line.len()
 }
 
+// Command outputs use LF row numbering even when a message contains a bare CR.
+pub(super) fn output_messages(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split_inclusive('\n')
+        .map(|line| WITHOUT_TIMESTAMPS.line_key(line))
+}
+
+pub(super) fn has_output_timestamp(before: &str, after: &str) -> bool {
+    before
+        .split_inclusive('\n')
+        .chain(after.split_inclusive('\n'))
+        .any(has_timestamp)
+}
+
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
@@ -234,12 +247,7 @@ pub struct OutputComparison {
 impl OutputComparison {
     pub(super) fn new(before: &str, after: &str) -> Self {
         let shown = Difference::build(before, after);
-        let other = (!shown.changes.is_empty()
-            && before
-                .split_inclusive('\n')
-                .chain(after.split_inclusive('\n'))
-                .any(has_timestamp))
-        .then(|| {
+        let other = (!shown.changes.is_empty() && has_output_timestamp(before, after)).then(|| {
             Box::new(Difference::build_with(
                 before,
                 after,
@@ -466,7 +474,7 @@ pub(super) fn write_command_changes(
         file,
         before,
         after,
-        "No output changes after ignoring timestamps.",
+        identical,
         LineFormat::OutputWithoutTimestamps,
     )
 }
@@ -557,12 +565,7 @@ fn render_output(result: Option<Result<&Difference, &&str>>, identical: &str) ->
         Some(Ok(diff)) => diff,
     };
     if diff.changes.is_empty() {
-        return text(if diff.ignore_timestamps {
-            "No output changes after ignoring timestamps."
-        } else {
-            identical
-        })
-        .into();
+        return text(identical).into();
     }
     StackPanel::new().spacing(5.0).children((
         if diff.unaligned {

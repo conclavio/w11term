@@ -4,7 +4,13 @@ use std::io::{self, Write};
 const REFERENCE: &str = "Use output as reference";
 const COMPARE: &str = "Compare with reference";
 const CLEAR: &str = "Clear reference";
-const IDENTICAL: &str = "No output changes.";
+fn no_output_changes(ignore_timestamps: bool) -> &'static str {
+    if ignore_timestamps {
+        "No output changes after ignoring timestamps."
+    } else {
+        "No output changes."
+    }
+}
 const SAVED: &str = "Saved comparison…";
 const TEXT_FILE: &str = "Local text file…";
 
@@ -440,7 +446,7 @@ impl TerminalApp {
                     before.output.as_ref().unwrap(),
                     after.output.as_ref().unwrap(),
                     ignore_timestamps,
-                    IDENTICAL,
+                    no_output_changes(ignore_timestamps),
                 )?;
                 file.flush()
             },
@@ -712,7 +718,11 @@ impl TerminalApp {
                     .grid_row(1)
                     .content(text_diff::command_output_view(
                         panel.result.as_ref(),
-                        IDENTICAL,
+                        no_output_changes(
+                            panel.result.as_ref().is_some_and(|r| {
+                                r.as_ref().is_ok_and(|c| c.shown.ignore_timestamps)
+                            }),
+                        ),
                     )),
             ))
     }

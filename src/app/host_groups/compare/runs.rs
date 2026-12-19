@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::text_diff::{self, OutputComparison};
 use std::io::{self, Write};
 
 pub enum Action {
@@ -13,7 +14,11 @@ pub enum Action {
     },
     Ready {
         revision: u64,
-        result: Result<diff::Difference, &'static str>,
+        result: Result<OutputComparison, &'static str>,
+    },
+    IgnoreTimestamps {
+        revision: u64,
+        ignore: bool,
     },
     Save {
         revision: u64,
@@ -28,13 +33,14 @@ pub(super) struct Open {
     pane: u64,
     baseline: Option<u64>,
     comparison: Option<Pair>,
+    ignore_timestamps: bool,
     feedback: Option<String>,
 }
 
 struct Pair {
     earlier: Side,
     current: Side,
-    result: Option<Result<diff::Difference, &'static str>>,
+    result: Option<Result<OutputComparison, &'static str>>,
 }
 
 #[derive(Clone)]
@@ -68,11 +74,12 @@ fn earlier_runs<'a>(
         })
 }
 
-fn identical(earlier: i32, current: i32) -> &'static str {
-    if earlier == current {
-        "Output and exit codes are identical."
-    } else {
-        "Output is identical. The exit codes differ."
+fn identical(earlier: i32, current: i32, ignore_timestamps: bool) -> &'static str {
+    match (earlier == current, ignore_timestamps) {
+        (true, false) => "Output and exit codes are identical.",
+        (false, false) => "Output is identical. The exit codes differ.",
+        (true, true) => "Output matches when timestamps are ignored. The exit codes match.",
+        (false, true) => "Output matches when timestamps are ignored. The exit codes differ.",
     }
 }
 
@@ -126,6 +133,7 @@ impl TerminalApp {
                         baseline: None,
                         comparison: None,
                         feedback: None,
+                        ignore_timestamps: false,
                     }));
                 }
             }
@@ -152,22 +160,41 @@ impl TerminalApp {
                 open.baseline = baseline;
                 open.comparison = None;
                 open.feedback = None;
+                open.ignore_timestamps = false;
                 page.comparison.revision += 1;
             }
             Action::Compare { revision, baseline } => {
                 self.compare_group_run_outputs(tab, run, revision, baseline, ctx);
             }
-            Action::Ready { revision, result } => {
+            Action::Ready {
+                revision,
+                mut result,
+            } => {
                 if let Some(Page::HostGroup(page)) = self.tabs.get_mut(tab).map(|tab| &mut tab.page)
                     && page.comparison.revision == revision
-                    && let Some(pair) = page
-                        .comparison
-                        .runs
-                        .as_mut()
-                        .filter(|open| open.run == run)
-                        .and_then(|open| open.comparison.as_mut())
+                    && let Some(open) = page.comparison.runs.as_mut().filter(|open| open.run == run)
+                    && let Some(pair) = &mut open.comparison
+                    && pair.result.is_none()
                 {
+                    if let Ok(comparison) = &mut result {
+                        comparison.set_ignore_timestamps(open.ignore_timestamps);
+                        open.ignore_timestamps = comparison.shown.ignore_timestamps;
+                    }
                     pair.result = Some(result);
+                }
+            }
+            Action::IgnoreTimestamps { revision, ignore } => {
+                if let Some(page) = self.host_group_mut(tab)
+                    && page.comparison.revision == revision
+                    && let Some(open) = page.comparison.runs.as_mut().filter(|open| open.run == run)
+                    && let Some(Ok(result)) = open
+                        .comparison
+                        .as_mut()
+                        .and_then(|pair| pair.result.as_mut())
+                    && result.set_ignore_timestamps(ignore)
+                {
+                    open.ignore_timestamps = ignore;
+                    page.comparison.revision += 1;
                 }
             }
             Action::Save { revision } => self.save_group_run_diff(tab, run, revision, ctx),
@@ -300,6 +327,11 @@ impl TerminalApp {
             baseline: Some(baseline),
             comparison: Some(comparison),
             feedback: None,
+            ignore_timestamps: page
+                .comparison
+                .overview
+                .as_ref()
+                .is_some_and(|o| o.ignore_timestamps),
         }));
     }
 
@@ -336,6 +368,7 @@ impl TerminalApp {
         };
         let (earlier, current) = (pair.earlier.clone(), pair.current.clone());
         let pane = open.pane;
+        let ignore_timestamps = open.ignore_timestamps;
         self.begin_text_export(
             text_export::Subject::HostGroupRunDiff {
                 baseline,
@@ -346,11 +379,12 @@ impl TerminalApp {
                 let mut file = io::BufWriter::new(file);
                 writeln!(file, "SSH output differences · Pane {pane}\r")?;
                 writeln!(file, "{}\r\n{}\r", earlier.heading, current.heading)?;
-                diff::write_changes(
+                text_diff::write_command_changes(
                     &mut file,
                     earlier.output.text(),
                     current.output.text(),
-                    identical(earlier.exit_code, current.exit_code),
+                    ignore_timestamps,
+                    identical(earlier.exit_code, current.exit_code, ignore_timestamps),
                 )?;
                 file.flush()
             },
@@ -374,7 +408,7 @@ fn build_diff(
             if cancel.is_cancelled() {
                 ready(Err("Output comparison cancelled."))
             } else {
-                ready(Ok(diff::Difference::build(before.text(), after.text())))
+                ready(Ok(OutputComparison::new(before.text(), after.text())))
             }
         },
         ready(Err("Could not start the output comparison.")),
@@ -446,10 +480,27 @@ impl Open {
                 StackPanel::new().spacing(4.0).children((
                     heading(&pair.earlier.heading),
                     heading(&pair.current.heading),
+                    if let Some(Ok(diff)) = &pair.result
+                        && let Some(ignore) = diff.timestamp_option()
+                    {
+                        CheckBox::new()
+                            .automation_name("Ignore timestamps")
+                            .is_checked(ignore)
+                            .on_is_checked_changed(ctx.callback(move |ignore| {
+                                message(tab, run, Action::IgnoreTimestamps { revision, ignore })
+                            }))
+                            .content("Ignore timestamps")
+                    } else {
+                        View::empty()
+                    },
                 )),
-                diff::result_view(
+                text_diff::command_output_view(
                     pair.result.as_ref(),
-                    identical(pair.earlier.exit_code, pair.current.exit_code),
+                    identical(
+                        pair.earlier.exit_code,
+                        pair.current.exit_code,
+                        self.ignore_timestamps,
+                    ),
                 ),
                 matches!(pair.result, Some(Ok(_))),
             )
@@ -575,8 +626,28 @@ mod tests {
             (17, "Output is identical. The exit codes differ.\r\n"),
         ] {
             let mut bytes = Vec::new();
-            diff::write_changes(&mut bytes, "same", "same", identical(0, code)).unwrap();
+            text_diff::write_command_changes(
+                &mut bytes,
+                "same",
+                "same",
+                false,
+                identical(0, code, false),
+            )
+            .unwrap();
             assert_eq!(String::from_utf8(bytes).unwrap(), expected);
+            let mut report = Vec::new();
+            text_diff::write_command_changes(
+                &mut report,
+                "2026-12-16T08:00:00Z same",
+                "same",
+                true,
+                identical(0, code, true),
+            )
+            .unwrap();
+            let report = String::from_utf8(report).unwrap();
+            assert!(report.contains("Output matches when timestamps are ignored."));
+            assert_eq!(report.contains("exit codes differ"), code != 0);
+            assert_eq!(report.contains("exit codes match"), code == 0);
         }
     }
 }
