@@ -96,6 +96,9 @@ pub enum Subject {
     ScratchpadExcerpt,
     OpenTerminalOutputs,
     OpenTerminalDifferences,
+    OpenTerminalOutput,
+    OpenTerminalExcerpt,
+    OpenTerminalExcerpts,
     WindowCommandHistory,
     HostGroupResults {
         submission: u64,
@@ -210,6 +213,9 @@ impl Subject {
             Self::ScratchpadExcerpt => "scratchpad excerpt".into(),
             Self::OpenTerminalOutputs => "selected Open Terminal outputs".into(),
             Self::OpenTerminalDifferences => "Open Terminal differences".into(),
+            Self::OpenTerminalOutput => "Open Terminal output".into(),
+            Self::OpenTerminalExcerpt => "Open Terminal excerpt".into(),
+            Self::OpenTerminalExcerpts => "kept Open Terminal excerpts".into(),
             Self::WindowCommandHistory => "command history results".into(),
             Self::HostGroupResults { format, shown, .. } => {
                 let scope = if shown { "shown " } else { "" };
@@ -362,6 +368,9 @@ impl Subject {
             Self::ScratchpadExcerpt => file_picker::Purpose::ScratchpadExcerpt,
             Self::OpenTerminalOutputs => file_picker::Purpose::OpenTerminalOutputs,
             Self::OpenTerminalDifferences => file_picker::Purpose::OpenTerminalDifferences,
+            Self::OpenTerminalOutput => file_picker::Purpose::OpenTerminalOutput,
+            Self::OpenTerminalExcerpt => file_picker::Purpose::OpenTerminalExcerpt,
+            Self::OpenTerminalExcerpts => file_picker::Purpose::OpenTerminalExcerpts,
             Self::WindowCommandHistory => file_picker::Purpose::WindowCommandHistory,
             Self::HostGroupResults {
                 submission,

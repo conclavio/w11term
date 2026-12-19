@@ -630,17 +630,26 @@ mod tests {
         panel.collection.comparison = Some(diff);
         let owner = panel.ticket.clone();
         let version = panel.staging.clone();
-        let (subject, text) = panel.save_snapshot(&owner, &version).unwrap();
+        let limit = InputLimit::default();
+        let (subject, text) = panel.save_snapshot(&owner, &version, limit).unwrap();
         assert!(matches!(
             subject,
             text_export::Subject::OpenTerminalDifferences
         ));
         assert_eq!(text, "The two kept outputs are identical.");
-        assert!(panel.save_snapshot(&Arc::new(()), &version).is_none());
+        assert!(
+            panel
+                .save_snapshot(&Arc::new(()), &version, limit)
+                .is_none()
+        );
         panel.reset_staging();
-        assert!(panel.save_snapshot(&owner, &version).is_none());
+        assert!(panel.save_snapshot(&owner, &version, limit).is_none());
         panel.return_to_list();
-        assert!(panel.save_snapshot(&panel.ticket, &panel.staging).is_none());
+        assert!(
+            panel
+                .save_snapshot(&panel.ticket, &panel.staging, limit)
+                .is_none()
+        );
     }
 
     #[test]

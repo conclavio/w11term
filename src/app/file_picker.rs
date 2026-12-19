@@ -127,6 +127,9 @@ pub(super) enum Purpose {
     ScratchpadExcerpt,
     OpenTerminalOutputs,
     OpenTerminalDifferences,
+    OpenTerminalOutput,
+    OpenTerminalExcerpt,
+    OpenTerminalExcerpts,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -1907,6 +1910,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::ScratchpadExcerpt
             | Purpose::OpenTerminalOutputs
             | Purpose::OpenTerminalDifferences
+            | Purpose::OpenTerminalOutput
+            | Purpose::OpenTerminalExcerpt
+            | Purpose::OpenTerminalExcerpts
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -2024,6 +2030,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::OpenTerminalDifferences => (
                         w!("Save Open Terminal differences"),
                         "open-terminal-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutput => (
+                        w!("Save Open Terminal output"),
+                        "open-terminal-output.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpt => (
+                        w!("Save Open Terminal excerpt"),
+                        "open-terminal-excerpt.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpts => (
+                        w!("Save kept Open Terminal excerpts"),
+                        "open-terminal-excerpts.txt",
                         w!("txt"),
                     ),
                     Purpose::CommandOutputDiff(suggestion) => (
