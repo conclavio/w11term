@@ -199,17 +199,21 @@ impl Analysis {
 }
 
 impl PageState {
+    pub(super) fn keep_draft(&self) -> bool {
+        self.input_edited
+            || !self.question.is_empty()
+            || self.attachment.is_some()
+            || (self.task == Some(Task::Scratchpad) && self.scratchpad.has_results())
+            || self.redaction_pending()
+    }
+
     pub(super) fn switch_away(&mut self) {
         self.direct = direct::State::default();
         self.terminal_output = None;
         let alternates = self.take_edited_alternates();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.
-        let draft = (self.input_edited
-            || !self.question.is_empty()
-            || self.attachment.is_some()
-            || self.redaction_pending())
-        .then(|| {
+        let draft = self.keep_draft().then(|| {
             let mut redaction = self.redaction.take();
             if let Some(editor) = &mut redaction {
                 // Keep unfinished replacements blocking review, never the pre-mask text.

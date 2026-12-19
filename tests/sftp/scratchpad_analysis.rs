@@ -48,7 +48,14 @@ async fn native_triage_scratchpad_collects_ssh_health() {
     exercise(Scenario::Health).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a local SSH scratchpad and shares only an explicitly included check"]
+async fn native_open_ssh_scratchpad_without_a_terminal_capture() {
+    exercise(Scenario::Standalone).await;
+}
+
 enum Scenario {
+    Standalone,
     Counters,
     Snapshots,
     Health,
@@ -66,6 +73,7 @@ async fn exercise(scenario: Scenario) {
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
+    let standalone = matches!(scenario, Scenario::Standalone);
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -140,6 +148,9 @@ async fn exercise(scenario: Scenario) {
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
     }
+    if standalone {
+        fs::write(peer.join("scratchpad-standalone"), []).unwrap();
+    }
     if initial {
         fs::write(peer.join("scratchpad-initial"), []).unwrap();
     }
@@ -188,8 +199,12 @@ async fn exercise(scenario: Scenario) {
             fs::read(peer.join("scratchpad-exec")).unwrap(),
             b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat\n"
         );
-    } else if initial {
-        assert_eq!(channels.load(Ordering::Relaxed), 3);
+    } else if initial || standalone {
+        // Standalone opens only the interactive shell and one approved check.
+        assert_eq!(
+            channels.load(Ordering::Relaxed),
+            if standalone { 2 } else { 3 }
+        );
         assert_eq!(
             fs::read(peer.join("scratchpad-exec")).unwrap(),
             b"uptime -p\n"
@@ -307,7 +322,7 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         .take(match scenario {
             Scenario::Snapshots => 0,
             Scenario::Single | Scenario::Health | Scenario::Counters => 2,
-            Scenario::Initial | Scenario::Parallel | Scenario::Recheck => 1,
+            Scenario::Initial | Scenario::Standalone | Scenario::Parallel | Scenario::Recheck => 1,
         })
         .enumerate()
     {
@@ -345,12 +360,21 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
-        if matches!(scenario, Scenario::Initial) {
+        if matches!(scenario, Scenario::Initial | Scenario::Standalone) {
             assert_eq!(messages.len(), 4);
-            assert_eq!(
-                messages[1],
-                json!({"role":"user","content":"Reviewed report excerpt"})
-            );
+            let original = if matches!(scenario, Scenario::Standalone) {
+                assert!(
+                    messages[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("SSH scratchpad")
+                );
+                assert!(!payload.contains("palette-ssh") && !payload.contains("127.0.0.1"));
+                "SSH scratchpad"
+            } else {
+                "Reviewed report excerpt"
+            };
+            assert_eq!(messages[1], json!({"role":"user","content": original}));
             assert_eq!(messages[2]["role"], "user");
             let evidence = messages[2]["content"].as_str().unwrap();
             assert!(evidence.contains("Results of SSH checks"));

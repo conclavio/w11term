@@ -373,6 +373,7 @@ pub enum CommandId {
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
     PaneText(pane_text::Request),
+    OpenSshScratchpad(clipboard_paste::Origin),
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
@@ -1600,6 +1601,14 @@ impl TerminalApp {
                 });
             }
         }
+        if let Some(origin) = origin.filter(|o| self.can_open_ssh_scratchpad(*o)) {
+            rows.push(Row {
+                id: CommandId::OpenSshScratchpad(origin),
+                label: "Open SSH scratchpad…".into(),
+                chord: String::new(),
+                enabled: true,
+            });
+        }
         if let Some(target) = self.scrollback_follow_up() {
             rows.push(Row {
                 id: CommandId::AttachInView(target),
@@ -2460,6 +2469,7 @@ impl TerminalApp {
                 Message::Export(text_export::Action::CopyPaneText(pane))
             }
             CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
+            CommandId::OpenSshScratchpad(origin) => return self.open_ssh_scratchpad(origin, ctx),
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),

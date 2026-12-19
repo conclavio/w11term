@@ -45,6 +45,7 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
         Task::CommandOutput,
         Task::LogEntry,
         Task::Triage,
+        Task::Scratchpad,
     ] {
         let mut page = draft(task);
         let (source, command) = page.check_draft(custom()).unwrap();
@@ -64,6 +65,27 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
     for task in [Task::Draft, Task::LogComparison, Task::CpuProfile] {
         assert!(draft(task).check_draft(custom()).is_none());
     }
+}
+
+#[test]
+fn standalone_scratchpad_starts_without_a_capture_and_keeps_unattached_results() {
+    let mut page = draft(Task::Scratchpad);
+    page.question.clear();
+    page.set_evidence(Evidence::Scratchpad(SOURCE).read());
+    assert_eq!(page.evidence, "SSH scratchpad");
+    assert!(page.is_scratchpad_for(SOURCE));
+    assert!(!page.is_scratchpad_for((SOURCE.0, SOURCE.1 + 1)));
+    assert!(!page.is_scratchpad_for((SOURCE.0 + 1, SOURCE.1)));
+    result(&mut page, "private reading");
+    assert!(page.keep_draft());
+    page.switch_away();
+    assert_eq!(page.recent.len(), 1);
+    page.resume(page.sequence);
+    assert!(page.is_scratchpad_for(SOURCE));
+    assert_eq!(page.draft_text(), "SSH scratchpad");
+    assert!(page.attachment.is_none() && page.can_attach_scratchpad());
+    page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), false));
+    assert!(page.draft_text().contains("private reading"));
 }
 
 #[test]

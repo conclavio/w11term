@@ -9,6 +9,10 @@
 
 ## Run a check in the SSH scratchpad
 
+To start without capturing any terminal text, open the command palette in a writable direct SSH pane and choose **Open SSH scratchpad…**. Enter a new check or choose **Check sets…** and review a saved set. The action returns to an existing scratchpad on the same pane and connection, including unfinished edits. If you switch to another analysis after collecting results, **Recent analyses** keeps the scratchpad as an in-memory draft. Nothing runs until you choose **Run on SSH** or confirm the group.
+
+Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
+
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
 
 For the first question, **Include scratchpad results** adds an editable copy beside the original evidence. Use **Edit terminal text** or **Edit triage report** to trim the original and **Edit excerpt** to return to the copy. **Remove scratchpad results** leaves the question and original evidence intact. The final request includes both inputs when the copy is attached.

@@ -89,6 +89,21 @@ struct Draft {
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
 }
 
+impl Draft {
+    fn new(target: Destination, commands: Vec<Arc<str>>) -> Self {
+        Self {
+            target,
+            commands,
+            saved: None,
+            sets: Default::default(),
+            values: None,
+            choices: None,
+            ticket: Arc::new(()),
+            previous: Default::default(),
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct Destination {
     source: Source,
@@ -231,6 +246,10 @@ impl State {
         }
     }
 
+    pub(super) fn has_results(&self) -> bool {
+        !self.results.entries.is_empty()
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.running.is_some()
             || self.sample.is_some()
@@ -324,6 +343,62 @@ impl State {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn can_open_ssh_scratchpad(&self, origin: clipboard_paste::Origin) -> bool {
+        let source = (origin.pane, origin.connection);
+        self.check_pane(source).is_ok()
+            && self.tabs.entries().iter().all(|tab| {
+                let Page::OpenRouter(page) = &tab.value.page else {
+                    return true;
+                };
+                page.is_scratchpad_for(source)
+                    || (page.conversation_visible()
+                        && !page.direct.editing()
+                        && (!page.turns.is_empty()
+                            || !page.scratchpad.has_results()
+                            || page.keep_draft())
+                        && page.key.is_empty()
+                        && !page.needs_provider
+                        && page.review.is_none())
+            })
+    }
+
+    pub(in crate::app) fn open_ssh_scratchpad(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.paste_origin() != Some(origin) || !self.can_open_ssh_scratchpad(origin) {
+            return;
+        }
+        let source = (origin.pane, origin.connection);
+        let current = self.tabs.entries().iter().find_map(|entry| {
+            matches!(&entry.value.page, Page::OpenRouter(page) if page.is_scratchpad_for(source))
+                .then_some(entry.id)
+        });
+        if let Some(id) = current {
+            // Return to the same review, including an unfinished edit or running check.
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            return;
+        }
+        let (target, _) = match self.check_destination(source, None) {
+            Ok(destination) => destination,
+            Err(reason) => {
+                self.window_error = Some(reason);
+                return;
+            }
+        };
+        self.show_openrouter(Task::Scratchpad, Evidence::Scratchpad(source), ctx);
+        if let Some(id) = self.tabs.active_id()
+            && let Some(page) = self.openrouter_page(id)
+            && page.is_scratchpad_for(source)
+        {
+            page.set_settings_visible(false);
+            page.scratchpad.draft = Some(Draft::new(target, vec![Arc::from("")]));
+        }
+    }
+
     fn check_pane(&self, source: Source) -> Result<(TabId, TabId, &LiveTab), String> {
         let changed =
             "The SSH connection changed or closed. Review the check on a live connection.";
@@ -560,16 +635,8 @@ impl TerminalApp {
                 Ok((target, _)) => {
                     page.review = None;
                     state.notice = None;
-                    let mut draft = Draft {
-                        target,
-                        saved: None,
-                        sets: Default::default(),
-                        values: None,
-                        choices,
-                        ticket: Arc::new(()),
-                        commands,
-                        previous: Default::default(),
-                    };
+                    let mut draft = Draft::new(target, commands);
+                    draft.choices = choices;
                     if close_report {
                         draft.prefer_missing_alternative(page);
                     }
@@ -626,12 +693,20 @@ impl PageState {
         report.recheck_command(index)
     }
 
+    fn is_scratchpad_for(&self, source: Source) -> bool {
+        self.task == Some(Task::Scratchpad) && self.pane == Some(source)
+    }
+
     fn check_source(&self) -> Option<Source> {
         if self.turns.is_empty() {
             // Before the first reply, accept only the original capture's
             // source. A linked saved conversation is never a first draft.
             return match self.task? {
-                Task::Viewport | Task::Explain | Task::CommandOutput | Task::LogEntry => self.pane,
+                Task::Viewport
+                | Task::Explain
+                | Task::CommandOutput
+                | Task::LogEntry
+                | Task::Scratchpad => self.pane,
                 Task::Triage => self.scratchpad.triage,
                 _ => None,
             };

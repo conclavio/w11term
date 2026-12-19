@@ -1004,6 +1004,48 @@ function Read-ScratchpadPreview([string]$AutomationId = 'scratchpad-match-previe
     return ''
 }
 
+function Test-StandaloneScratchpad {
+    $action = 'Open SSH scratchpad' + [char]0x2026
+    Run-Palette $action
+    $null = Wait-Until 'a blank check review without a terminal capture or API key' {
+        (Find-Element 'Scratchpad command' $edit) -and
+            (Find-Element ('Check sets' + [char]0x2026) $button) -and
+            !(Find-Element 'OpenRouter request preview' $edit) -and !(Find-Element $send $button)
+    }
+    Set-Field 'Scratchpad command' 'uptime -p'
+    $null = Control @('focus-pane','--pane',"$ssh")
+    $null = Wait-Until 'the SSH pane has focus' { !(Find-Element 'Scratchpad command' $edit) }
+    Run-Palette $action
+    $null = Wait-Until 'returning to a review keeps the unsent command' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p'
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'An SSH command ran before approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')
+    Click 'Run on SSH'
+    $null = Wait-Until 'local check before provider setup' {
+        $review = Find-Element 'Review OpenRouter request' $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit)
+    }
+    Click $include
+    $copy = Wait-Until 'only the explicitly included result is editable' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        if ($text.Contains('uptime-result') -and !(Find-Element 'Edit terminal text' $button)) { $text }
+    }
+    Set-Field 'Scratchpad results' ($copy.Replace('uptime-result', '[masked reading]'))
+    Set-Field 'Question or context (optional)' 'Compare the two readings'
+    Click 'Model settings'
+    Set-MaskedKey 'OpenRouter API key' 'router-only-key'
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'fixture key ready' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Click 'Review OpenRouter request'
+    Send-Reviewed 0
+    $null = Wait-Until 'scratchpad conversation accepts follow-ups' {
+        (Find-Element 'Ask a follow-up' $edit) -and (Find-Element 'Copy response' $button)
+    }
+}
+
 function Test-InitialScratchpad {
     $question = 'Question or context (optional)'
     Set-Field $question 'Compare the two readings'
@@ -1217,6 +1259,10 @@ try {
     $window = Wait-AnalysisWindow
     $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-ssh-connected','--pane',"$ssh",'--timeout','15')
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-standalone'))) {
+        Test-StandaloneScratchpad
+        return
+    }
     Run-Palette 'Linux performance triage'
     # These two scenarios serve exactly 16 KiB for top. An unsuccessful
     # command below the requested stream limit is a normal command error.

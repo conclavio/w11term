@@ -325,6 +325,7 @@ pub(super) enum CommandStart<'a> {
 
 enum Evidence {
     Saved,
+    Scratchpad((u64, u64)),
     Report {
         report: Arc<TriageReport>,
         origin: Option<(u64, u64)>,
@@ -388,6 +389,7 @@ impl Evidence {
     fn prepare(self) -> Result<(String, Option<usize>), &'static str> {
         let text = match self {
             Self::Saved => Ok(String::new()),
+            Self::Scratchpad(_) => Ok("SSH scratchpad".into()),
             Self::Report {
                 lines: Some(text), ..
             } => Ok(text),
@@ -1219,7 +1221,7 @@ impl TerminalApp {
         };
         let pane = match &evidence {
             Evidence::LogEntry { pane, .. } => *pane,
-            Evidence::Command { pane, .. } => Some(*pane),
+            Evidence::Command { pane, .. } | Evidence::Scratchpad(pane) => Some(*pane),
             Evidence::Viewport(frame) => self
                 .paste_origin()
                 .map(|o| (o.pane, frame.connection_generation)),
@@ -2185,8 +2187,12 @@ impl PageState {
         self.resize_report_preview();
     }
 
+    fn waiting_for_checks(&self) -> bool {
+        self.task == Some(Task::Scratchpad) && self.turns.is_empty() && self.attachment.is_none()
+    }
+
     fn editable(&self) -> bool {
-        self.turns.is_empty() || self.attachment.is_some()
+        (self.turns.is_empty() && !self.waiting_for_checks()) || self.attachment.is_some()
     }
 
     fn draft_text(&self) -> &str {
@@ -2535,6 +2541,15 @@ impl PageState {
                     self.initialize_provider(*startup);
                 }
                 self.loaded = true;
+                if self.task == Some(Task::Scratchpad) {
+                    if self.needs_provider {
+                        // An unavailable startup profile opens a blocking choice.
+                        // Do not leave an invisible review blocking that choice.
+                        self.scratchpad.dismiss();
+                    } else {
+                        self.set_settings_visible(false);
+                    }
+                }
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
@@ -3042,6 +3057,7 @@ impl PageState {
         }
         match self.task.unwrap_or(Task::Draft) {
             Task::Viewport => "Explain visible terminal output",
+            Task::Scratchpad => "SSH scratchpad",
             Task::Explain => "Explain terminal output",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
@@ -3106,7 +3122,7 @@ impl PageState {
                 .is_enabled(idle && !self.redaction_pending())
                 .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
                 .content(label);
-            let controls = if self.has_initial_quote() {
+            let controls = if self.has_initial_quote() && self.task != Some(Task::Scratchpad) {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
@@ -3555,6 +3571,7 @@ impl PageState {
         let pending = self.redaction_pending();
         let sequence = self.sequence;
         let can_review = idle
+            && !self.waiting_for_checks()
             && (!self.has_initial_quote()
                 || (!self.evidence.trim().is_empty()
                     && self
@@ -3951,7 +3968,11 @@ impl PageState {
             fields.push(self.startup_control(id, ctx, idle));
             self.billing.fields(id, ctx, idle, &mut fields);
         }
-        fields.push(line("purpose", task.purpose()));
+        if self.waiting_for_checks() {
+            fields.push(line("purpose", "Checks stay local. Choose Include scratchpad results to prepare a model request. No pane text was captured."));
+        } else {
+            fields.push(line("purpose", task.purpose()));
+        }
         fields.extend(self.process_key_field(id, app, ctx));
         self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
@@ -4036,7 +4057,11 @@ impl PageState {
                 .keyed_children(fields),
         );
         let body = self.with_outline(id, app, ctx, body, idle);
-        self.scratchpad.with_bar(id, ctx, body, self)
+        if self.loaded {
+            self.scratchpad.with_bar(id, ctx, body, self)
+        } else {
+            body
+        }
     }
 }
 
