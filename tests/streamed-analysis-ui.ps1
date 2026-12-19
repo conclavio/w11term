@@ -219,6 +219,26 @@ function Test-ReplyJumps {
     $null = Wait-Until 'the unsent follow-up survives search navigation' {
         (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
     }
+    Click 'Back to search results'
+    Wait-ReaderHeading 'Next steps'
+    $null = Wait-Until 'the original match and phrase return with focus in Find' {
+        (Get-NativeTextLabels) -like 'Match 2 of 2 * Reply 1 *' -and
+            (Read-AnalysisField 'Find in analysis') -ceq '##' -and
+            (Find-Element 'Find in analysis' $edit).Current.HasKeyboardFocus
+    }
+    $null = Press-FocusedKey 0x0d
+    Wait-ReaderHeading 'New answer'
+    Click 'Show in reply'
+    Click 'Back to search results'
+    Wait-ReaderHeading 'New answer'
+    $null = Wait-Until 'returning keeps the first occurrence selected' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2 * Reply 1 * Line 1'
+    }
+    Click 'Close analysis search'
+    $null = Wait-Until 'closing the restored search returns to the draft once' {
+        !(Find-Element 'Back to search results' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'draft remains here'
+    }
     Set-Field 'Ask a follow-up' ''
 }
 
@@ -644,6 +664,12 @@ try {
     }
     $null = Wait-Until 'the matched answer exists in expanded history' { Find-Element 'answer 11' }
     $null = Wait-Until 'scroll the matched answer into view in expanded history' { Find-Element 'answer 11' -Visible }
+    Click 'Back to search results'
+    $null = Wait-Until 'return to the same older answer in Find' {
+        (Read-AnalysisField 'Find in analysis') -ceq 'answer 11' -and
+            (Get-NativeTextLabels) -like 'Match 1 of 1 * Reply 11 * Line 1'
+    }
+    Click 'Close analysis search'
     Set-NativeExpansion 'Earlier replies' $false
     $jump = 'Jump in analysis'
     Invoke-NativeMenuAction $jump 'Top of analysis'

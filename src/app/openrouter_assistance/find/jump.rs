@@ -4,6 +4,11 @@ use std::{cell::Cell, rc::Rc};
 
 pub(in super::super) struct ReplyJump {
     sequence: u64,
+    turn_count: usize,
+    revision: Arc<()>,
+    phrase: String,
+    scope: Scope,
+    hit: Hit,
     turn: usize,
     byte: usize,
     anchor: ElementRef<Grid>,
@@ -45,7 +50,7 @@ impl ReplyJump {
 }
 
 impl PageState {
-    pub(super) fn show_reply_match(&mut self, hit: Hit) -> bool {
+    pub(super) fn show_reply_match(&mut self, panel: &Panel, hit: Hit) -> bool {
         let Some((Part::Reply(number), text)) = self.fields().nth(hit.index()) else {
             return false;
         };
@@ -65,12 +70,75 @@ impl PageState {
         self.turns[turn].formatted.take();
         self.anchors.matched = Some(ReplyJump {
             sequence: self.sequence,
+            // Keep only the query and destination. Release the results,
+            // read-only Markdown and the old search input with the panel.
+            turn_count: self.turns.len(),
+            revision: panel.search.revision.clone(),
+            phrase: panel.search.phrase.clone(),
+            scope: panel.scope,
+            hit,
             turn,
             byte,
             anchor,
             shown: Rc::default(),
         });
         true
+    }
+
+    fn previous_search(&self) -> Option<&ReplyJump> {
+        self.anchors.matched.as_ref().filter(|jump| {
+            self.conversation_visible()
+                && jump.sequence == self.sequence
+                && jump.turn_count == self.turns.len()
+        })
+    }
+
+    pub(super) fn restore_reply_search(&mut self, revision: &Arc<()>) {
+        let Some(previous) = self
+            .previous_search()
+            .filter(|jump| Arc::ptr_eq(&jump.revision, revision))
+        else {
+            return;
+        };
+        let mut panel = Box::new(Panel {
+            scope: previous.scope,
+            ..Default::default()
+        });
+        panel.refresh(self, previous.phrase.clone());
+        let Some(at) = panel
+            .search
+            .hits
+            .iter()
+            .position(|hit| *hit == previous.hit)
+        else {
+            self.anchors.matched = None;
+            return;
+        };
+        panel.search.at = at;
+        self.sequence += 1;
+        self.review = None;
+        self.anchors.matched = None;
+        self.cancel_earlier_jump();
+        self.find = Some(panel);
+    }
+
+    pub(in super::super) fn back_to_search_button(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let Some(previous) = self.previous_search() else {
+            return View::empty();
+        };
+        let revision = previous.revision.clone();
+        let name = "Back to search results";
+        title_tools::button(name)
+            .on_click(ctx.callback(move |_| event(id, Action::BackToResults(revision.clone()))))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e72b}")
+                    .tooltip_with(title_tools::below(name)),
+            )
     }
 
     pub(in super::super) fn reply_jump(&self, turn: usize) -> Option<&ReplyJump> {

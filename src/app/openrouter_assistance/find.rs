@@ -38,6 +38,7 @@ pub enum Action {
     Scope(Arc<()>, Scope),
     Step(Arc<()>, bool),
     ShowReply(Arc<()>, Hit),
+    BackToResults(Arc<()>),
     Ask(Arc<()>, Hit),
     Close(Arc<()>),
 }
@@ -340,6 +341,10 @@ impl PageState {
     }
 
     pub(super) fn find_action(&mut self, action: Action) {
+        if let Action::BackToResults(revision) = action {
+            self.restore_reply_search(&revision);
+            return;
+        }
         if let Action::IncludeNewText(owner, previous_len) = action {
             self.extend_stream_search(&owner, previous_len);
             return;
@@ -377,6 +382,8 @@ impl PageState {
                 // Retire any queued shortcuts from an earlier search in this tab.
                 self.sequence += 1;
                 self.review = None;
+                self.anchors.matched = None;
+                self.cancel_earlier_jump();
                 self.find = Some(Box::default());
             }
             return;
@@ -392,7 +399,7 @@ impl PageState {
                     && Arc::ptr_eq(&revision, &panel.search.revision)
                     && panel.search.current() == Some(hit)
                     && self.conversation_visible()
-                    && self.show_reply_match(hit) =>
+                    && self.show_reply_match(&panel, hit) =>
             {
                 return;
             }
@@ -1009,6 +1016,35 @@ mod tests {
     fn open(page: &mut PageState) -> Arc<()> {
         page.find_action(Action::Open(page.sequence, page.turns.len()));
         page.find.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn returning_to_results_recreates_the_query_at_the_same_occurrence() {
+        let mut page = conversation();
+        let ticket = open(&mut page);
+        page.find_action(Action::Scope(ticket.clone(), Scope::Replies));
+        page.find_action(Action::Text(ticket.clone(), "[io]".into()));
+        let revision = page.find.as_ref().unwrap().search.revision.clone();
+        page.find_action(Action::Step(revision.clone(), true));
+        let hit = page.find.as_ref().unwrap().search.current().unwrap();
+        page.find_action(Action::ShowReply(revision.clone(), hit));
+        page.find_action(Action::BackToResults(Arc::new(())));
+        assert!(page.find.is_none());
+        page.find_action(Action::BackToResults(revision.clone()));
+        let panel = page.find.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&ticket, &panel.ticket));
+        assert!(!Arc::ptr_eq(&revision, &panel.search.revision));
+        assert!(panel.scope == Scope::Replies);
+        assert_eq!(panel.search.phrase, "[io]");
+        assert_eq!(panel.search.at, 0);
+        assert!(panel.search.current() == Some(hit));
+        let next = panel.search.revision.clone();
+        page.find_action(Action::ShowReply(next.clone(), hit));
+        page.find_action(Action::BackToResults(revision));
+        assert!(page.find.is_none());
+        page.turns[0].reply.text = "answer replaced".into();
+        page.find_action(Action::BackToResults(next));
+        assert!(page.find.is_none() && page.anchors.matched.is_none());
     }
 
     #[test]

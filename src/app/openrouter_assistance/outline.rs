@@ -239,7 +239,12 @@ impl PageState {
                     .columns([GridLength::Auto, GridLength::STAR])
                     .column_spacing(6.0)
                     .children((
-                        outline.button(id, ctx, idle, &self.turns[..self.turns.len() - 1]),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                self.back_to_search_button(id, ctx),
+                                outline.button(id, ctx, idle, &self.turns[..self.turns.len() - 1]),
+                            )),
                         Border::new()
                             .grid_column(1)
                             .content(self.heading(id, app, ctx)),

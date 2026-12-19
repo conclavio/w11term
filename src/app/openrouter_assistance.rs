@@ -2231,6 +2231,8 @@ impl PageState {
 
     fn dismiss_analysis_panels(&mut self) {
         self.paused_reply = None;
+        self.anchors.matched = None;
+        self.cancel_earlier_jump();
         self.scratchpad.dismiss();
         // Saved analyses can open over an existing draft without switch_away.
         // Retire the importer's credentials and callbacks before a library read.
@@ -2477,6 +2479,8 @@ impl PageState {
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
         self.paused_reply = None;
+        self.anchors.matched = None;
+        self.cancel_earlier_jump();
         let ticket = Arc::new(());
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
