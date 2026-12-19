@@ -191,7 +191,7 @@ pub enum Action {
     FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
     ShowTerminalOutput(TabId, u64),
-    OpenDiagnosticText(TabId, u64, usize),
+    OpenDiagnosticText(TabId, terminal_output::Pick),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
     Zdr(TabId, bool),
@@ -231,7 +231,7 @@ pub enum Outcome {
     Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
-    DiagnosticText(Option<String>),
+    DiagnosticText(terminal_output::Pick, Option<String>),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
@@ -1605,27 +1605,26 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
-            Action::OpenDiagnosticText(id, sequence, turns) => {
+            Action::OpenDiagnosticText(id, target) => {
                 if self.tabs.active_id() == Some(*id)
                     && self.can_open_window_dialog()
                     && self.picker.is_none()
                     && self.switcher.is_none()
                     && let Some(owner) = self.keyboard.hwnd()
                     && let Some(page) = self.openrouter_page(*id)
-                    && page.sequence == *sequence
-                    && page.turns.len() == *turns
-                    && page.can_open_diagnostic_text()
+                    && page.can_pick_text(target)
                 {
+                    let target = target.clone();
                     let (ticket, _) = page.begin("Opening diagnostic text…", false);
                     let owner = owner.0 as usize;
                     run(ctx, *id, ticket, move |stopped| {
                         if stopped() {
-                            return Ok(Outcome::DiagnosticText(None));
+                            return Ok(Outcome::DiagnosticText(target, None));
                         }
                         let text = file_picker::pick(owner, file_picker::Purpose::DiagnosticText)?
                             .map(|selection| openrouter::read_diagnostic_text(&selection.path))
                             .transpose()?;
-                        Ok(Outcome::DiagnosticText(text))
+                        Ok(Outcome::DiagnosticText(target, text))
                     });
                 }
                 return;
@@ -2618,8 +2617,8 @@ impl PageState {
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Direct(change)) => self.direct_outcome(change),
             Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
-            Ok(Outcome::DiagnosticText(Some(text))) => self.preview_diagnostic_text(text),
-            Ok(Outcome::DiagnosticText(None)) => {}
+            Ok(Outcome::DiagnosticText(target, Some(text))) => self.picked_text(&target, text),
+            Ok(Outcome::DiagnosticText(_, None)) => {}
             Ok(Outcome::Prepared {
                 startup,
                 preferences,

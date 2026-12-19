@@ -37,9 +37,9 @@ impl PageState {
         let turns = self.turns.len();
         title_tools::button(label)
             .is_enabled(self.can_open_diagnostic_text())
-            .on_click(
-                ctx.callback(move |_| message(Action::OpenDiagnosticText(id, sequence, turns))),
-            )
+            .on_click(ctx.callback(move |_| {
+                message(Action::OpenDiagnosticText(id, Pick::First(sequence, turns)))
+            }))
             .content(FontIcon::new().glyph("\u{e8e5}"))
             .tooltip_with(title_tools::below(if self.attachment.is_some() {
                 "Remove the current attachment before opening diagnostic text."
@@ -108,8 +108,15 @@ mod tests {
         page.evidence = "pane".into();
         page.question = "Compare?".into();
         let (ticket, _) = page.begin("Choosing", false);
-        page.finish(ticket.clone(), Ok(Outcome::DiagnosticText(None)));
-        page.finish(ticket, Ok(Outcome::DiagnosticText(Some("late".into()))));
+        let target = Pick::First(page.sequence, 0);
+        page.finish(
+            ticket.clone(),
+            Ok(Outcome::DiagnosticText(target.clone(), None)),
+        );
+        page.finish(
+            ticket,
+            Ok(Outcome::DiagnosticText(target, Some("late".into()))),
+        );
         assert!(page.terminal_output.is_none());
         page.preview_diagnostic_text("first\rsecret\rlast".into());
         let panel = page.terminal_output.as_mut().unwrap();

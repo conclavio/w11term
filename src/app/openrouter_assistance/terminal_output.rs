@@ -10,6 +10,8 @@ mod collection;
 mod comparison;
 mod finder;
 mod local;
+mod local_pair;
+pub use local_pair::Pick;
 mod refresh;
 mod view;
 
@@ -31,6 +33,7 @@ pub(super) struct Panel {
     browser: browser::Browser,
     collection: collection::Collection,
     preview: Option<Preview>,
+    second_file: Option<String>,
     latest: Option<Preview>,
     editor_revision: u64,
     // Staging and local saves depend on edits. Keep the editor mounted
@@ -78,6 +81,8 @@ pub enum Edit {
     Keep,
     Replace,
     Text(String),
+    SecondText(String),
+    CompareFiles(Arc<()>),
     Include(bool),
     Find(Arc<()>),
     Query(String),
@@ -151,7 +156,7 @@ impl Panel {
         {
             return None;
         }
-        if self.collection.reviewing {
+        if self.collection.reviewing || self.collection.comparison.is_some() {
             return self.collection.snapshot();
         }
         let preview = self.preview.as_ref()?;
@@ -394,10 +399,14 @@ impl PageState {
             }
             return;
         }
-        if panel.collection.reviewing {
+        if panel.collection.reviewing || panel.collection.comparison.is_some() {
             if let Some(text) = panel.collection_edit(edit, self.input_limit) {
                 self.stage_terminal_output(text);
             }
+            return;
+        }
+        if panel.second_file.is_some() {
+            panel.edit_pair(edit);
             return;
         }
         let collect = matches!(edit, Edit::KeepRun(_));

@@ -24,8 +24,8 @@ impl Panel {
         let local = self.is_local();
         let setup = self.connection.is_none() && !local;
         let collecting = !self.collection.is_empty();
-        let reviewing = self.collection.reviewing;
-        let back = if (local && self.finder.is_some())
+        let reviewing = self.collection.reviewing || self.collection.comparison.is_some();
+        let back = if (local && (self.finder.is_some() || self.second_file.is_some()))
             || (self.connection.is_some() && (!collecting || reviewing || self.preview.is_some()))
         {
             button("Back", idle || following, |_| Edit::Back)
@@ -86,6 +86,7 @@ impl Panel {
         } else {
             View::empty()
         };
+        let compare = self.second_file_button(id, idle, ctx);
         let close = button(
             if collecting {
                 "Discard and close"
@@ -114,7 +115,7 @@ impl Panel {
                             .grid_column(1)
                             .orientation(Orientation::Horizontal)
                             .spacing(8.0)
-                            .children((save, find, follow, refresh, back, close)),
+                            .children((save, compare, find, follow, refresh, back, close)),
                     )),
             )
         };
@@ -190,6 +191,8 @@ impl Panel {
             ]);
         } else if reviewing {
             // The local review replaces the list, including its read controls.
+        } else if let Some(second) = &self.second_file {
+            self.file_pair_fields(id, second, idle, ctx, &mut fields);
         } else if let Some(finder) = &self.finder {
             save_target = self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
         } else if let Some(preview) = &self.preview {
@@ -467,6 +470,8 @@ impl Panel {
             "review-changes".into()
         } else if reviewing {
             "review-outputs".into()
+        } else if self.second_file.is_some() {
+            "diagnostic-pair".into()
         } else if self.finder.is_some() {
             "output-find".into()
         } else if self.preview.is_some() {

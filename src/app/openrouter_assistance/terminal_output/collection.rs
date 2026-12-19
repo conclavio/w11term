@@ -121,7 +121,11 @@ impl<K: Eq> Collection<K> {
     pub(super) fn save_label(&self) -> (&'static str, bool) {
         match &self.comparison {
             Some(diff) => (
-                "Save Open Terminal differences…",
+                if diff.local_files {
+                    "Save diagnostic text differences…"
+                } else {
+                    "Save Open Terminal differences…"
+                },
                 diff.export_text().is_some(),
             ),
             None => (
@@ -134,7 +138,11 @@ impl<K: Eq> Collection<K> {
     pub(super) fn snapshot(&self) -> Option<(text_export::Subject, String)> {
         match &self.comparison {
             Some(diff) => Some((
-                text_export::Subject::OpenTerminalDifferences,
+                if diff.local_files {
+                    text_export::Subject::DiagnosticTextDifferences
+                } else {
+                    text_export::Subject::OpenTerminalDifferences
+                },
                 diff.export_text()?.to_owned(),
             )),
             None => Some((
@@ -175,6 +183,8 @@ impl Panel {
         self.reset_staging();
         self.finder = None;
         self.preview = None;
+        self.second_file = None;
+        self.collection.comparison = None;
         self.collection.reviewing = false;
     }
 
@@ -192,7 +202,15 @@ impl Panel {
                     }
                 }
                 Edit::UpdateComparison(version, change) if Arc::ptr_eq(&version, &self.staging) => {
-                    let [(_, first), (_, second)] = pair(&self.collection.entries)?;
+                    let (first, second) = if preview.local_files {
+                        (
+                            self.preview.as_ref()?.text.as_str(),
+                            self.second_file.as_deref()?,
+                        )
+                    } else {
+                        let [(_, first), (_, second)] = pair(&self.collection.entries)?;
+                        (first, second)
+                    };
                     if !preview.update(first, second, change) {
                         return None;
                     }
@@ -256,9 +274,6 @@ impl Panel {
     ) {
         let kept = &self.collection;
         let count = kept.entries.len();
-        if count == 0 {
-            return;
-        }
         if let Some(preview) = &kept.comparison {
             header.push(KeyedView::new(
                 "input-limit",
@@ -274,6 +289,9 @@ impl Panel {
                     selectable_text(&preview.text, "open-terminal-changes"),
                 ));
             }
+            return;
+        }
+        if count == 0 {
             return;
         }
         let limit = page.input_limit.bytes();

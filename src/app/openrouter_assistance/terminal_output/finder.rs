@@ -126,7 +126,11 @@ impl Finder {
 
 impl Panel {
     pub(in crate::app::openrouter_assistance) fn can_search(&self) -> bool {
-        self.preview.is_some() && self.latest.is_none() && !self.fitted && self.follow.is_none()
+        self.second_file.is_none()
+            && self.preview.is_some()
+            && self.latest.is_none()
+            && !self.fitted
+            && self.follow.is_none()
     }
 
     pub(in crate::app::openrouter_assistance) fn search_number(&self) -> Option<u64> {

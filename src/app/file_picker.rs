@@ -128,6 +128,7 @@ pub(super) enum Purpose {
     ScratchpadExcerpt,
     OpenTerminalOutputs,
     OpenTerminalDifferences,
+    DiagnosticTextDifferences,
     OpenTerminalOutput,
     OpenTerminalExcerpt,
     OpenTerminalExcerpts,
@@ -1928,6 +1929,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::ScratchpadExcerpt
             | Purpose::OpenTerminalOutputs
             | Purpose::OpenTerminalDifferences
+            | Purpose::DiagnosticTextDifferences
             | Purpose::OpenTerminalOutput
             | Purpose::OpenTerminalExcerpt
             | Purpose::OpenTerminalExcerpts
@@ -2048,6 +2050,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::OpenTerminalDifferences => (
                         w!("Save Open Terminal differences"),
                         "open-terminal-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::DiagnosticTextDifferences => (
+                        w!("Save diagnostic text differences"),
+                        "diagnostic-differences.txt",
                         w!("txt"),
                     ),
                     Purpose::OpenTerminalOutput => (
