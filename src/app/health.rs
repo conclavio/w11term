@@ -88,6 +88,7 @@ pub enum Action {
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
     CaptureInspected(Arc<()>, process_tools::Tool),
+    ReviewProcessChecks(Arc<()>, clipboard_paste::Origin, std::num::NonZeroU32, u64),
     ReviewTriage(flame_graph::Connection),
     ReturnFromCapture,
     InspectedService(Arc<()>, inventory::ProcessDestination),
@@ -1476,6 +1477,18 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::ReviewProcessChecks(owner, origin, pid, started) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && let Some((_, current_pid, current_start)) = self.inspected_process(&owner)
+                    && (current_pid, current_start) == (pid, started)
+                {
+                    self.review_health_checks(
+                        origin,
+                        w11term::ssh::health::process_scratchpad_checks(pid, started),
+                        ctx,
+                    );
+                }
+            }
             Action::InspectedShell(owner, origin, destination) => {
                 self.open_inspected_shell(&owner, origin, destination, ctx)
             }

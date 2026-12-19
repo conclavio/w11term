@@ -61,6 +61,22 @@ try {
     Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
     Set-Field 'Filter command arguments' '#2'
     Wait-FilteredArguments
+    Click 'Review process checks in SSH scratchpad'
+    $null = Wait-Until 'two reviewed checks for the inspected PID and start tick' {
+        $status = Read-AnalysisField 'Scratchpad command'
+        $io = Read-AnalysisField 'Scratchpad command 2'
+        foreach ($command in @($status, $io)) {
+            if (!$command.Contains('cd /proc/124') -or !$command.Contains('[ "${20}" = "15" ]') -or
+                $command.Contains('worker') -or $command.Contains('--label')) { return $false }
+        }
+        $status.Contains('VmRSS') -and $io.Contains('sleep 1') -and (Find-Element 'Run 2 together' $button)
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the check review was dismissed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ProcessDetails "Late audit task$($dot)PID 124" 'Back to processes' 'Inspect parent PID 222'
+    Wait-FilteredArguments
     Click 'Inspect parent PID 222'
     Wait-ProcessDetails "worker beta$($dot)PID 222" 'Back to PID 124' 'Inspect parent PID 42'
     Click 'Next arguments'

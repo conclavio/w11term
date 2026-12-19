@@ -87,6 +87,17 @@ try {
     }
     Click 'Inspect main process'
     Wait-WorkerDetails
+    Click 'Review process checks in SSH scratchpad'
+    $null = Wait-Until 'service process uses the inspected PID and start time' {
+        $io = Read-AnalysisField 'Scratchpad command 2'
+        $io.Contains('cd /proc/42') -and $io.Contains('[ "${20}" = "7" ]') -and
+            !$io.Contains('worker@') -and !$io.Contains('service-worker')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the process check review was dismissed' { !(Find-Element 'Scratchpad command' $edit) }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-WorkerDetails
     Click 'Inspect process memory'
     $null = Wait-Until 'the initial memory reading' { Find-Element '4.0 MiB' }
     Click 'Watch process memory'

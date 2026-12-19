@@ -15,7 +15,11 @@ Checks stay local. Use **Include scratchpad results** to create an editable copy
 
 From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
 
-Use the toolbar **Back** arrow to return to the same service details. An unfinished command review stays in the scratchpad. Reopen it from the palette to finish or cancel it before starting another pair. The scratchpad needs two free result slots.
+To check a specific process, inspect its PID in **Processes** or choose **Inspect main process** on a service. Choose **Review process checks in SSH scratchpad** next to the profiling and tracing controls. The first check reads memory, thread count and context switches. The second reads cumulative I/O counters twice, one second apart. Compare the difference between readings. Reading another account’s I/O counters can require extra permissions.
+
+Both commands verify the selected PID’s start time before reading its files. If the PID changed, refresh Health and inspect the replacement. Editing the commands can remove this check. The drafts contain the PID and start tick. They omit process arguments, environment variables and paths to the program.
+
+Use the toolbar **Back** arrow to return to the same service or process details. An unfinished command review stays in the scratchpad. Reopen it from the palette to finish or cancel it before starting another pair. The scratchpad needs two free result slots.
 
 You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
 

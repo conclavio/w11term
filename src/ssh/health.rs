@@ -63,7 +63,7 @@ pub mod saved;
 mod services;
 mod snapshot_tail;
 pub use pressure::{PressureStalls, ResourceStalls};
-pub use process_details::{ProcessDetails, ServiceMainProcess};
+pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
 pub use processes::{

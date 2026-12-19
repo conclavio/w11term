@@ -280,7 +280,7 @@ pub(super) fn heading(
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let actions = if app.inspected_process(owner).is_some() {
+    let actions = if let Some((_, pid, started)) = app.inspected_process(owner) {
         // A service's Main PID is already inside its own inventory. Do not
         // replace that browser with another service lookup.
         let service_action = |label: &str, glyph: &str, destination| {
@@ -307,6 +307,22 @@ pub(super) fn heading(
             "\u{e8a5}",
             inventory::ProcessDestination::Journal,
         );
+        let check_owner = owner.clone();
+        let checks = checks_button(
+            app,
+            ctx,
+            "Review process checks in SSH scratchpad",
+            "Review memory, thread counts and two I/O readings for this PID",
+            true,
+            move |origin| {
+                Message::Health(Action::ReviewProcessChecks(
+                    check_owner.clone(),
+                    origin,
+                    pid,
+                    started,
+                ))
+            },
+        );
         let trace_owner = owner.clone();
         let owner = owner.clone();
         StackPanel::new()
@@ -330,6 +346,7 @@ pub(super) fn heading(
                         Message::Health(Action::CaptureInspected(trace_owner.clone(), Tool::Trace))
                     }),
                 ),
+                checks,
                 details,
                 journal,
             ))
