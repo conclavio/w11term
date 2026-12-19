@@ -42,6 +42,7 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
     for task in [
         Task::Viewport,
         Task::Explain,
+        Task::Scrollback,
         Task::CommandOutput,
         Task::LogEntry,
         Task::Triage,

@@ -114,6 +114,10 @@ Open the arrow beside the copy icon for **Copy current line**, **Copy all matchi
 
 Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
 
+In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
+
+Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow-up-checks) for secrets and add a question. The model gets a reminder that intervening output can be missing. Nothing goes to the clipboard or the model when the draft opens. Use the source pane link to return to Find. If the full capture exceeds 1 MiB or a regex skipped lines, narrow the search or choose a single line.
+
 ## Bookmark scrollback
 
 While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.

@@ -376,6 +376,10 @@ enum Evidence {
         text: String,
     },
     MissingSelection,
+    Scrollback {
+        pane: (u64, u64),
+        text: String,
+    },
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
 }
@@ -408,6 +412,7 @@ impl Evidence {
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
+            | Self::Scrollback { text, .. }
             | Self::ProcessPage { text, .. }
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
@@ -1158,6 +1163,22 @@ impl TerminalApp {
         self.review_detached_text(Task::ManualExample, example, ctx)
     }
 
+    pub(super) fn review_scrollback(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(
+            Task::Scrollback,
+            Evidence::Scrollback {
+                pane: (origin.pane, origin.connection),
+                text,
+            },
+            ctx,
+        );
+    }
+
     pub(super) fn review_log_entry_with_openrouter(
         &mut self,
         view: u64,
@@ -1233,7 +1254,9 @@ impl TerminalApp {
         };
         let pane = match &evidence {
             Evidence::LogEntry { pane, .. } => *pane,
-            Evidence::Command { pane, .. } | Evidence::Scratchpad(pane) => Some(*pane),
+            Evidence::Scrollback { pane, .. }
+            | Evidence::Command { pane, .. }
+            | Evidence::Scratchpad(pane) => Some(*pane),
             Evidence::Viewport(frame) => self
                 .paste_origin()
                 .map(|o| (o.pane, frame.connection_generation)),
@@ -3090,6 +3113,7 @@ impl PageState {
             Task::Viewport => "Explain visible terminal output",
             Task::Scratchpad => "SSH scratchpad",
             Task::Explain => "Explain terminal output",
+            Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",

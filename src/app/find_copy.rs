@@ -9,9 +9,14 @@ pub struct Offer {
     target: LineTarget,
 }
 
+pub enum Delivery {
+    Clipboard(&'static str),
+    Review,
+}
+
 pub enum Action {
     Request(Offer, LineRequest),
-    Ready(Offer, &'static str, u64, Result<String, &'static str>),
+    Ready(Offer, Delivery, u64, Result<String, &'static str>),
 }
 
 #[derive(Clone)]
@@ -41,6 +46,8 @@ impl Component for LineMenu {
         const LINE: &str = "Copy current line";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
+        const REVIEW: &str = "Explain current line with OpenRouter…";
+        const REVIEW_ALL: &str = "Explain all matching lines with OpenRouter…";
         let offer = input.offer;
         title_tools::button("Find copy options")
             .width(20.0)
@@ -49,13 +56,16 @@ impl Component for LineMenu {
             .content(
                 TextBlock::new()
                     .text("▾")
-                    .tooltip_with(title_tools::below("Copy or save matching lines")),
+                    .tooltip_with(title_tools::below("Copy, save or analyze matching lines")),
             )
             .menu(Menu::new(
                 [
                     MenuItem::item("line", LINE),
                     MenuItem::item("all", ALL),
                     MenuItem::item("save", SAVE),
+                    MenuItem::separator("analysis"),
+                    MenuItem::item("review", REVIEW),
+                    MenuItem::item("review-all", REVIEW_ALL),
                 ],
                 input.sender.callback(move |label: String| {
                     let Some(offer) = offer else {
@@ -65,6 +75,8 @@ impl Component for LineMenu {
                         LINE => LineRequest::CopyCurrent,
                         ALL => LineRequest::CopyAll,
                         SAVE => LineRequest::SaveAll,
+                        REVIEW => LineRequest::ReviewCurrent,
+                        REVIEW_ALL => LineRequest::ReviewAll,
                         _ => return Message::ControlIdle,
                     };
                     Message::CopyFindLines(Action::Request(offer, request))
@@ -84,6 +96,13 @@ impl TerminalApp {
         let Some(id) = self.tabs.active_id() else {
             return;
         };
+        // Check again after the worker returns. A dialog or a previous analysis
+        // may have become active while collecting a large set of matches.
+        let review_blocked = matches!(
+            action,
+            Action::Request(_, LineRequest::ReviewCurrent | LineRequest::ReviewAll)
+                | Action::Ready(_, Delivery::Review, ..)
+        ) && !self.can_start_analysis();
         let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -105,7 +124,12 @@ impl TerminalApp {
         let changed = "Results changed. Try again.";
         let notice = match action {
             Action::Ready(_, _, serial, _) if serial != tab.find.copy_serial => return,
-            _ if result.line_target != Some(offer.target) => changed,
+            _ if frame.connection_generation != offer.origin.connection
+                || result.line_target != Some(offer.target) =>
+            {
+                changed
+            }
+            _ if review_blocked => "Finish the active review or dialog first.",
             Action::Request(_, LineRequest::SaveAll) if self.export.pending.is_some() => {
                 "Another export is in progress"
             }
@@ -123,9 +147,10 @@ impl TerminalApp {
                     })
                     .is_ok()
                 {
-                    let notice = match request {
-                        LineRequest::CopyCurrent => "Line copied",
-                        LineRequest::CopyAll => "Matching lines copied",
+                    let delivery = match request {
+                        LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
+                        LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
+                        LineRequest::ReviewCurrent | LineRequest::ReviewAll => Delivery::Review,
                         LineRequest::SaveAll => {
                             drop(frame);
                             self.capture_text_export(
@@ -142,14 +167,20 @@ impl TerminalApp {
                     };
                     ctx.spawn_background(move |_| {
                         let text = rx.blocking_recv().unwrap_or(Err("Pane closed"));
-                        Message::CopyFindLines(Action::Ready(offer, notice, serial, text))
+                        Message::CopyFindLines(Action::Ready(offer, delivery, serial, text))
                     });
                     return;
                 }
                 "Pane closed"
             }
             Action::Ready(_, _, _, Err(reason)) => reason,
-            Action::Ready(_, notice, _, Ok(text)) => {
+            Action::Ready(_, Delivery::Review, _, Ok(text)) => {
+                tab.find.copy_notice = None;
+                drop(frame);
+                self.review_scrollback(offer.origin, text, ctx);
+                return;
+            }
+            Action::Ready(_, Delivery::Clipboard(notice), _, Ok(text)) => {
                 if w11term::clipboard::write(&text).is_err() {
                     "Could not copy lines"
                 } else {

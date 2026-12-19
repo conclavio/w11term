@@ -1,0 +1,58 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
+$preview = 'OpenRouter request preview'
+$find = 'Find in scrollback'
+$second = 'warn second ' + (' ' * 6) + ' end'
+
+function Wait-MatchPreview([string]$Expected) {
+    $null = Wait-Until 'only selected visible lines in the editable draft' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and
+            ($field.GetCurrentPattern($value).Current.Value -replace '\r\n?', [char]10) -ceq $Expected -and
+            (Find-Element 'Review matching scrollback lines for secrets before sharing') -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review changed the clipboard' }
+}
+
+function Wait-FindQuery([string]$Expected) {
+    $null = Wait-Until 'return to the same scrollback query' {
+        $field = Find-Element $find $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $Expected
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','120','--rows','30') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Focus $pane
+    Wait-Text $pane 'find-ready'
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    Set-Field $find 'second'
+    $null = Wait-Until 'one selected match' { Find-Element '1 / 1' }
+    Invoke-NativeMenuAction 'Find copy options' ('Explain current line with OpenRouter' + [char]0x2026)
+    Wait-MatchPreview $second
+    Set-Field $preview 'manually redacted'
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Wait-FindQuery 'second'
+    Set-Field $find 'WARN'
+    $null = Wait-Until 'three hits in two rows' { Find-Element '3 / 3' }
+    Invoke-NativeMenuAction 'Find copy options' ('Explain all matching lines with OpenRouter' + [char]0x2026)
+    Wait-MatchPreview ('warn first WARN' + [char]10 + $second)
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Wait-FindQuery 'WARN'
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

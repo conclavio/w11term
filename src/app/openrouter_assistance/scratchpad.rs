@@ -912,6 +912,7 @@ impl PageState {
             return match self.task? {
                 Task::Viewport
                 | Task::Explain
+                | Task::Scrollback
                 | Task::CommandOutput
                 | Task::LogEntry
                 | Task::Scratchpad => self.pane,

@@ -5006,6 +5006,16 @@ async fn native_find_from_selected_text_uses_a_literal_and_keeps_input_on_the_or
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review selected SSH scrollback matches and return to Find without sending input"]
+async fn native_find_review_keeps_matching_lines_private_until_approval() {
+    let history = format!(
+        "warn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
+        "other private rows\r\n".repeat(80)
+    );
+    run_palette_fixture("find-analysis-ui.ps1", b"", Some(&history)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "finds offscreen text across SSH and PowerShell tabs and checks both viewports and local Find state"]
 async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_match() {
     let mut history = String::new();
