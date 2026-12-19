@@ -105,6 +105,38 @@ try {
     $null = Wait-Until 'absolute timeline restored without losing the selected event' {
         (Find-Element $measure $button) -and !(Find-Element $jump $button) -and !(Find-Element '+1 s')
     }
+    Click $measure
+    $windowSelector = 'Timeline time window'
+    $plusMinus = [string][char]0xb1
+    $range = 'Matches 1' + [char]0x2013 + '7 of 7 ' + [char]0xb7 + ' 13 saved'
+    Select-NativeComboItem $windowSelector ($plusMinus + '5 s')
+    $null = Wait-Until 'five seconds includes the boundary and hides the later citation' {
+        (Find-Element $range) -and (Find-Element 'Inspect timeline entry 7' $button) -and
+            !(Find-Element 'Inspect timeline entry 8' $button) -and
+            (Find-Element ('Cited evidence ' + [char]0xb7 + ' 1'))
+    }
+    Set-Field 'Filter timeline entries' 'outside-page'
+    $null = Wait-Until 'the text and time filters both apply' {
+        (Find-Element 'No matching timeline entries') -and (Find-Element $jump $button) -and
+            !(Find-Element $jump $button).Current.IsEnabled
+    }
+    Select-NativeComboItem $windowSelector ($plusMinus + '30 s')
+    $null = Wait-Until 'widening the window keeps the text filter' {
+        (Find-Element 'Inspect timeline entry 13' $button) -and
+            !(Find-Element 'Inspect timeline entry 2' $button) -and (Find-Element '+11 s')
+    }
+    Select-NativeComboItem $windowSelector 'All times'
+    $null = Wait-Until 'an unrestricted time window keeps the same clock' {
+        (Find-Element '+11 s') -and !(Find-Element 'Inspect timeline entry 2' $button)
+    }
+    Select-NativeComboItem $windowSelector ($plusMinus + '5 s')
+    $null = Wait-Until 'the matching event is outside the smaller window' { Find-Element 'No matching timeline entries' }
+    Click $clear
+    $null = Wait-Until 'removing the clock removes the time restriction and keeps the text filter' {
+        (Find-Element 'Inspect timeline entry 13' $button) -and !(Find-Element 'Inspect timeline entry 2' $button) -and
+            !(Find-Element $jump $button) -and !(Find-Element '+11 s') -and
+            (Read-AnalysisField 'Filter timeline entries') -ceq 'outside-page'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

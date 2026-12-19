@@ -144,6 +144,27 @@ try {
         throw 'The filtered export did not preserve the latest query and its full matching line'
     }
     Click-Timeline 'Inspect timeline entry 13'
+    Click-Timeline 'Measure from this timeline event'
+    Select-NativeComboItem 'Timeline time window' ([string][char]0xb1 + '5 s')
+    Write-TimelineField $filter @($previousFilter)
+    $null = Wait-Until 'the journal window ends just before the filtered application reference' {
+        (Find-Element "Matches 1${dash}5 of 5 ${dot} 13 saved") -and
+            (Find-Element 'Inspect timeline entry 8' $button) -and !(Find-Element 'Inspect timeline entry 13' $button)
+    }
+    $timed = Save-TimelineMarkdown (Join-Path $State 'nearby journal') $saveMatchingMarkdown
+    if (!$timed.Contains('Within 5 s of event 13') -or !$timed.Contains($previousFilter) -or
+        !$timed.Contains('5 of 13 saved entries') -or !$timed.Contains('**Entry 8**') -or
+        !$timed.Contains('**Entry 12**') -or $timed.Contains('**Entry 7**') -or
+        $timed.Contains('**Source 2**') -or $timed.Contains('application.txt') -or
+        $timed.Contains('application failure') -or $timed.Contains('## Saved context')) {
+        throw 'The timed export lost a boundary or included a hidden source'
+    }
+    Click-Timeline 'Clear timeline time reference'
+    Write-TimelineField $filter @($latestFilter)
+    $null = Wait-Until 'the original application filter works after clearing the clock' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and (Find-Element 'Inspect timeline entry 13' $button)
+    }
+    Click-Timeline 'Inspect timeline entry 13'
     Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
     $null = Wait-Until 'the comparison places both captured sources beside the selected time' {
         (Find-Element 'SSH log source comparison') -and

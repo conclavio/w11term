@@ -171,7 +171,7 @@ impl Browser {
             .checked_sub(self.report.entry_offset)?;
         self.report.timeline.get(index)?;
         let position = match self.filter.matches() {
-            Some(matches) => matches.iter().position(|row| *row == index)?,
+            Some(matches) => matches.binary_search(&index).ok()?,
             None => index,
         };
         Some((position / PAGE_SIZE * PAGE_SIZE, index))

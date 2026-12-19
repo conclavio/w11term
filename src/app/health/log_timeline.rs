@@ -236,6 +236,7 @@ impl Browser {
     }
 
     pub(super) fn refresh_filter(&mut self, ctx: &ComponentContext<TerminalApp>) {
+        self.sync_window();
         let (matches_changed, next) = self.filter.advance(&self.report);
         if matches_changed {
             self.first = 0;
@@ -672,6 +673,8 @@ impl TerminalApp {
                 if let Some(number) = browser.apply_timing(action) {
                     let report = Arc::downgrade(&browser.report);
                     self.select_timeline_event(&report, number);
+                } else {
+                    browser.refresh_filter(ctx);
                 }
             }
             Action::Review(page) if self.health.open && page.current(browser) => {
@@ -757,7 +760,11 @@ impl TerminalApp {
                     && let Some((query, entries)) =
                         browser.filter.export_selection(&browser.report) =>
             {
-                let (query, entries) = (query.to_owned(), entries.clone());
+                let query = browser
+                    .filter
+                    .window()
+                    .map_or_else(|| query.to_owned(), |window| window.label(query));
+                let entries = entries.clone();
                 let report = browser.report.clone();
                 self.begin_text_export(
                     text_export::Subject::SshLogTimelineMarkdown,

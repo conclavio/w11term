@@ -145,6 +145,10 @@ In an SSH log search or bookmark timeline, expand a timestamped event and choose
 
 Choose **Time from event** to jump back to the reference. If the filter hides that event or it is outside the loaded batch, the jump is disabled and the offsets stay visible. You can measure from a different event or use **Clear timeline time reference** to hide the offsets. Starting a new search resets the reference. The measurement is local to this view and does not change exports or the time origin of a model review.
 
+In a saved timeline, use **All times** next to the reference to limit results to **±5 s**, **±30 s**, **±5 min** or **±1 h** around that event. Both endpoints are included. The window applies to the whole saved report, including other pages and files. Only timestamped events that also match your text filter appear. Choose **All times** again to keep the reference and remove the time limit. Clearing the reference also removes the time limit. Neither action clears your text filter.
+
+**Save matching entries as Markdown…** includes only the matching rows and identifies the window by event number and duration. **Save as Markdown…** still exports the entire saved timeline. The model review uses the currently visible page within the window.
+
 ## Review an incident timeline
 
 Open a saved search or bookmark timeline, filter it if needed and select the event you want to investigate. Choose **Review timeline page with OpenRouter…** beside the page count. The editable draft includes only the current page of up to 12 events. Each row identifies the original timeline entry, source number and log line. Offsets are relative to the first timed entry on this page. Untimed events are marked **time unknown**. The selected event is marked even when its timestamp is missing.
