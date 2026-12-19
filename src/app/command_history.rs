@@ -312,7 +312,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput => None,
+            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput | Self::Collect => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -322,7 +322,7 @@ impl InView {
         let link = frame.command_in_view()?;
         let entry = frame.command_for_link(link)?;
         match self {
-            Self::Explain if !can_analyze(entry) => return None,
+            Self::Explain | Self::Collect if !can_analyze(entry) => return None,
             Self::SaveOutput if entry.output.is_err() => return None,
             Self::Manual
                 if entry
@@ -1412,6 +1412,28 @@ impl TerminalApp {
             return;
         }
         if let Action::InView(operation, target) = action {
+            if operation == InView::Collect {
+                if let Some((origin, link)) = target
+                    && self.paste_origin() == Some(origin)
+                    && let Some(return_to) = self.tab_for_pane(origin.pane)
+                    && let Some(frame) = self.history_frame(origin.pane)
+                    && operation.target(&frame) == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && self.can_open_ssh_scratchpad(origin)
+                {
+                    let capture = self.scratchpad_capture(origin, entry);
+                    if let Err(reason) =
+                        self.collect_from_command_history(return_to, origin, &[capture], ctx)
+                    {
+                        self.export.status = Some(reason.into());
+                    }
+                } else {
+                    self.export.status = Some(
+                        "Choose a retained command in a writable SSH pane and try again.".into(),
+                    );
+                }
+                return;
+            }
             if operation == InView::Explain {
                 if let Some((origin, link)) = target
                     && self.can_start_analysis()

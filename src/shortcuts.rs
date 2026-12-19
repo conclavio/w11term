@@ -102,6 +102,7 @@ pub enum Action {
     LookupCommandInView,
     SaveCommandOutputInView,
     ExplainCommandInView,
+    CollectCommandInView,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -647,6 +648,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CollectCommandInView,
+        "collect_command_in_view",
+        "Add command output in view to SSH scratchpad",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         SaveCommandOutputInView,
         "save_command_output_in_view",
         "Save command output in view…",
@@ -866,6 +874,7 @@ impl Action {
                 | LookupCommandInView
                 | SaveCommandOutputInView
                 | ExplainCommandInView
+                | CollectCommandInView
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1194,6 +1203,7 @@ mod tests {
             LookupCommandInView,
             SaveCommandOutputInView,
             ExplainCommandInView,
+            CollectCommandInView,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,

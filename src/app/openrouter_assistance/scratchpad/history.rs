@@ -363,7 +363,7 @@ impl TerminalApp {
 
     pub(in crate::app) fn collect_from_command_history(
         &mut self,
-        history: TabId,
+        return_to: TabId,
         origin: clipboard_paste::Origin,
         captures: &[command_history::ScratchpadCapture],
         ctx: &ComponentContext<Self>,
@@ -416,7 +416,7 @@ impl TerminalApp {
         }
         let id = self.focus_scratchpad(source, current, ctx).ok_or(STALE)?;
         let page = self.openrouter_page(id).ok_or(STALE)?;
-        page.source_tab = Some(history);
+        page.source_tab = Some(return_to);
         let pad = &mut page.scratchpad;
         pad.dismiss();
         if missing == 0

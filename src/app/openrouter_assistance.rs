@@ -1284,6 +1284,14 @@ impl TerminalApp {
         page.command = None;
         page.question.clear();
         page.task = Some(task);
+        // A local scratchpad can load preferences with setup hidden. Reusing
+        // that tab for a model request skips the normal first-load setup.
+        if page.loaded
+            && task != Task::Scratchpad
+            && (!page.can_submit() || page.selected_model().is_empty())
+        {
+            page.set_settings_visible(true);
+        }
         page.source_tab = match &mut evidence {
             Evidence::ProcessPage { local_key, .. } => {
                 // Keep identities on the local page, outside the draft and saved chat.
@@ -4013,10 +4021,18 @@ impl PageState {
         if let Some(editor) = &self.redaction {
             fields.push(editor.view(id, self, ctx, idle, self.relative_log_time(id, app)));
         }
-        if self.source_tab.is_some() {
+        if let Some(source) = self.source_tab {
             let label = match self.task {
                 Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
+                Some(Task::Scratchpad)
+                    if matches!(
+                        app.tabs.get(source).map(|tab| &tab.page),
+                        Some(Page::Terminal(_))
+                    ) =>
+                {
+                    "Back to SSH pane"
+                }
                 _ => "Back to command history",
             };
             fields.insert(
