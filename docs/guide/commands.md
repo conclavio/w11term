@@ -33,6 +33,8 @@ To make a reusable template, save a line such as `journalctl {{[-u|--unit]}} {{s
 
 On a writable direct SSH pane, press **F3** on a saved command or click the play icon to [review it in the SSH scratchpad](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad). This opens the original line for editing. To use specific values, press **F2**, fill the fields and click the play icon beside **Insert into terminal**. Check the SSH destination and command, then choose **Run on SSH**. Opening a review leaves your shell input untouched.
 
+To review several saved checks together, search the main palette by [check set name](../control/scratchpad.md#reuse-a-set-of-checks) or type **Review SSH check set**. The result shows the number of checks. **Enter** opens an editable review on the active SSH connection.
+
 Selecting the command itself always uses the original text, so literal braces in commands such as `docker ps --format '{{.Names}}'` still work. To mix literal braces and placeholders in a filled command, write `\{\{.Names\}\}` for the literal part. Filling a command leaves the saved copy unchanged.
 
 If you remember the command but forgot its name, open **Find saved command…** and enter `text: --since` or `text: ^journalctl !debug`. This searches the command lines and shows an excerpt near the first match. Use `text:` alone to browse previews. Clear the prefix to return to name search. The general palette always searches names. Take care when sharing your screen because a command may include private data.

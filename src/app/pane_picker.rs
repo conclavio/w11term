@@ -2785,6 +2785,9 @@ impl TerminalApp {
             ) {
                 self.reload_saved_commands();
             }
+            if mode == Mode::Commands(Search::Window) {
+                self.reload_palette_check_sets();
+            }
             (vec![], self.picker_command_rows(mode, ""))
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())

@@ -1019,6 +1019,32 @@ function Test-StandaloneScratchpad {
     $null = Wait-Until 'returning to a review keeps the unsent command' {
         (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p'
     }
+    Click 'Cancel'
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    $sets = Join-Path $env:W11TERM_DATA_DIR 'saved-check-sets.json'
+    $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+    [IO.File]::WriteAllText($sets, '[{"name":"Service pair","commands":["systemctl status {{unit}}","journalctl -u {{unit}}"]},{"name":"Boot duration","commands":["uptime -p"]}]')
+    $prefix = 'Review SSH check set ' + [char]0xb7 + ' '
+    $field = Open-Palette 'Service pair'
+    $field.GetCurrentPattern($value).SetValue('^service\ pair$')
+    Invoke-PaletteResult ($prefix + 'Service pair    2 checks') -Enter
+    Wait-ParallelReview @('systemctl status {{unit}}', 'journalctl -u {{unit}}') $true
+    Click 'Fill check placeholders'
+    Set-Field 'Value for unit' 'api'
+    $null = Wait-Until 'both commands use the filled value' { Find-Element "systemctl status api`njournalctl -u api" }
+    Click 'Apply to checks'
+    Wait-ParallelReview @('systemctl status api', 'journalctl -u api') $true
+    Click 'Cancel'
+    Click 'Back to SSH pane'
+    Wait-Focus $ssh
+    $field = Open-Palette 'Boot duration'
+    $field.GetCurrentPattern($value).SetValue('btdrtn')
+    Invoke-PaletteResult ($prefix + 'Boot duration    1 check')
+    $null = Wait-Until 'only the saved uptime check awaits approval' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p' -and
+            !(Find-Element 'Scratchpad command 2' $edit) -and (Find-Element 'Run on SSH' $button)
+    }
     if ([IO.File]::ReadAllText($trace)) { throw 'An SSH command ran before approval' }
     [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')
     Click 'Run on SSH'

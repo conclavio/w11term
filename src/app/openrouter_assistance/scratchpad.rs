@@ -420,26 +420,36 @@ impl TerminalApp {
         })
     }
 
-    pub(in crate::app) fn review_saved_check(
+    pub(in crate::app) fn review_saved_checks(
         &mut self,
         origin: clipboard_paste::Origin,
-        command: String,
+        commands: &[String],
         ctx: &ComponentContext<Self>,
     ) {
         if !self.can_start_analysis() || self.saved_command_origin() != Some(origin) {
             self.window_error = Some("Return to the original SSH pane and try again.".into());
             return;
         }
-        if let Some(reason) = self.new_checks_problem(origin, 1) {
+        if !(1..=ReviewedCheck::MAX_GROUP).contains(&commands.len()) {
+            return;
+        }
+        if let Some(reason) = self.new_checks_problem(origin, commands.len()) {
             self.window_error = Some(reason.into());
             return;
         }
-        if let Err(reason) = ReviewedCheck::validate(&command) {
+        if let Err(reason) = commands
+            .iter()
+            .try_for_each(|line| ReviewedCheck::validate(line))
+        {
             self.window_error = Some(reason.to_string());
             return;
         }
+        let checks = commands
+            .iter()
+            .map(|line| Arc::from(line.as_str()))
+            .collect();
         if let Some(source) = self.tab_for_pane(origin.pane)
-            && let Some(id) = self.start_scratchpad(origin, Some(vec![Arc::from(command)]), ctx)
+            && let Some(id) = self.start_scratchpad(origin, Some(checks), ctx)
             && let Some(page) = self.openrouter_page(id)
         {
             page.source_tab = Some(source);

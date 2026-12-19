@@ -111,7 +111,7 @@ impl TerminalApp {
         }
         self.close_picker(ctx);
         if self.confirm_saved_command(entry) {
-            self.review_saved_check(origin, text, ctx);
+            self.review_saved_checks(origin, &[text], ctx);
         }
     }
 

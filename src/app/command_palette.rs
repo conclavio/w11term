@@ -7,6 +7,7 @@ use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::{BookmarkKey, BookmarkScreen};
 
+mod check_sets;
 pub(super) mod drop_down;
 mod highlight;
 mod pins;
@@ -374,6 +375,10 @@ pub enum CommandId {
     CopyPaneText(Option<u64>),
     PaneText(pane_text::Request),
     OpenSshScratchpad(clipboard_paste::Origin),
+    ReviewCheckSet(
+        clipboard_paste::Origin,
+        Arc<w11term::saved_check_sets::CheckSet>,
+    ),
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
@@ -645,8 +650,11 @@ impl Row {
         (self.enabled && current == *address).then_some(address)
     }
 
-    fn saved_command_name(&self) -> Option<&str> {
-        self.saved_command().map(|(_, entry)| entry.name.as_str())
+    fn saved_item_name(&self) -> Option<&str> {
+        match &self.id {
+            CommandId::ReviewCheckSet(_, set) => Some(&set.name),
+            _ => self.saved_command().map(|(_, entry)| entry.name.as_str()),
+        }
     }
 
     pub(super) fn saved_command(
@@ -767,7 +775,7 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
             let label = row.label.to_lowercase();
             let chord = row.chord.to_lowercase();
             let saved_name = row
-                .saved_command_name()
+                .saved_item_name()
                 .map(|name| (name, name.to_lowercase()));
             let rank = if let Some((name, folded)) = &saved_name {
                 pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
@@ -1608,6 +1616,7 @@ impl TerminalApp {
                 chord: String::new(),
                 enabled: true,
             });
+            self.add_palette_check_sets(origin, &mut rows);
         }
         if let Some(target) = self.scrollback_follow_up() {
             rows.push(Row {
@@ -2471,6 +2480,9 @@ impl TerminalApp {
             }
             CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
             CommandId::OpenSshScratchpad(origin) => return self.open_ssh_scratchpad(origin, ctx),
+            CommandId::ReviewCheckSet(origin, set) => {
+                return self.review_palette_check_set(origin, &set, ctx);
+            }
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),
@@ -3768,7 +3780,7 @@ pub(super) fn view(
                             .map(|range| (range.start + offset)..(range.end + offset)),
                     );
                     [path_matches, Vec::new()]
-                } else if let Some(name) = row.saved_command_name()
+                } else if let Some(name) = row.saved_item_name()
                     && let Some(prefix) = row.label.strip_suffix(name)
                 {
                     let [name, mut label] =
