@@ -1,10 +1,9 @@
 //! Local, name-free observations for the two built-in interface checks.
-use super::{HealthCheckSummary, ReviewedCheck, centiseconds, clean_stdout, counter};
+use super::{Fields, HealthCheckSummary, ReviewedCheck, counter};
 use crate::{
     diagnostic_text::bytes,
     ssh::health::{NamedInterface, comparable_interval, units_per_second},
 };
-use std::time::Duration;
 
 pub fn summarize_interface_check(
     command: &str,
@@ -16,12 +15,8 @@ pub fn summarize_interface_check(
         .split_once(" index ")?;
     let index = header.split_once(" - ")?.0.parse().ok()?;
     let interface = NamedInterface::new(name, index)?;
-    let stdout = clean_stdout(check)?.strip_suffix('\n')?;
-    if stdout.len() > 1024 || !stdout.is_ascii() {
-        return None;
-    }
     let [link, traffic] = interface.scratchpad_checks();
-    let mut fields = Fields(stdout.split('\n'));
+    let mut fields = Fields::new(check)?;
     let (title, summary) = if command == link {
         ("Link settings", fields.link()?)
     } else if command == traffic {
@@ -29,20 +24,10 @@ pub fn summarize_interface_check(
     } else {
         return None;
     };
-    fields.0.next().is_none().then(|| HealthCheckSummary {
-        label: format!("{name} · {title}"),
-        summary,
-    })
+    fields.finish(name, title, summary)
 }
 
-struct Fields<'a>(std::str::Split<'a, char>);
-
-impl<'a> Fields<'a> {
-    fn next(&mut self, key: &str) -> Option<&'a str> {
-        let (field, value) = self.0.next()?.split_once('=')?;
-        (field == key).then_some(value)
-    }
-
+impl Fields<'_> {
     fn link(&mut self) -> Option<String> {
         let state = self.next("operstate")?;
         if !matches!(
@@ -78,8 +63,7 @@ impl<'a> Fields<'a> {
         ))
     }
 
-    fn sample(&mut self) -> Option<(Duration, [u64; 8])> {
-        let uptime = centiseconds(self.next("uptime")?)?;
+    fn traffic(&mut self) -> Option<String> {
         let fields = [
             "rx_bytes",
             "rx_packets",
@@ -90,16 +74,8 @@ impl<'a> Fields<'a> {
             "tx_errors",
             "tx_dropped",
         ];
-        let mut values = [0; 8];
-        for (value, key) in values.iter_mut().zip(fields) {
-            *value = counter(self.next(key)?)?;
-        }
-        Some((Duration::from_millis(uptime.checked_mul(10)?), values))
-    }
-
-    fn traffic(&mut self) -> Option<String> {
-        let (start, before) = self.sample()?;
-        let (end, mut delta) = self.sample()?;
+        let (start, before) = self.sample(fields)?;
+        let (end, mut delta) = self.sample(fields)?;
         let elapsed = comparable_interval(end, start)?;
         for (value, old) in delta.iter_mut().zip(before) {
             *value = value.checked_sub(old)?;

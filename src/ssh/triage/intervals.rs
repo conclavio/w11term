@@ -2,6 +2,7 @@
 //! The capture worker and scratchpad both preserve the raw lines used here.
 use super::reviewed::ReviewedCheck;
 
+mod block;
 mod container;
 mod cpu;
 mod disk;
@@ -12,13 +13,14 @@ mod network;
 mod pressure;
 pub mod process;
 mod service;
+pub use block::summarize_block_check;
 pub use container::summarize_container_check;
 pub use inspected::summarize_process_check;
 pub use interface::summarize_interface_check;
 pub use pressure::PressureSnapshot;
 pub use service::summarize_service_check;
 
-/// The local label can identify the inspected service, process, interface or container.
+/// The local label can name the inspected service, process, device or container.
 /// Summary-only attachments carry only the observation.
 pub struct HealthCheckSummary {
     pub label: String,
@@ -96,6 +98,44 @@ fn clean_stdout(check: &ReviewedCheck) -> Option<&str> {
         && !check.stderr_truncated
         && check.stderr.is_empty())
     .then_some(check.stdout.as_str())
+}
+
+// The interface and disk scripts emit fixed-order, newline-terminated
+// key=value records. Both also use the kernel uptime for elapsed time.
+struct Fields<'a>(std::str::Split<'a, char>);
+
+impl<'a> Fields<'a> {
+    fn new(check: &'a ReviewedCheck) -> Option<Self> {
+        let stdout = clean_stdout(check)?.strip_suffix('\n')?;
+        (stdout.len() <= 1024 && stdout.is_ascii()).then(|| Self(stdout.split('\n')))
+    }
+
+    fn next(&mut self, key: &str) -> Option<&'a str> {
+        let (field, value) = self.0.next()?.split_once('=')?;
+        (field == key).then_some(value)
+    }
+
+    fn sample<const N: usize>(
+        &mut self,
+        fields: [&str; N],
+    ) -> Option<(std::time::Duration, [u64; N])> {
+        let uptime = centiseconds(self.next("uptime")?)?;
+        let mut values = [0; N];
+        for (value, key) in values.iter_mut().zip(fields) {
+            *value = counter(self.next(key)?)?;
+        }
+        Some((
+            std::time::Duration::from_millis(uptime.checked_mul(10)?),
+            values,
+        ))
+    }
+
+    fn finish(mut self, name: &str, title: &str, summary: String) -> Option<HealthCheckSummary> {
+        self.0.next().is_none().then(|| HealthCheckSummary {
+            label: format!("{name} · {title}"),
+            summary,
+        })
+    }
 }
 
 /// A command block can contain several distinct pressure files. Only

@@ -29,6 +29,8 @@ From **SSH Health → Disk I/O**, expand **Show history** beside a device and ch
 
 The original checks verify the device name, major and minor numbers and disk sequence before and after reading. The shortcut requires a Linux disk sequence number. If the device changed, refresh Health before reviewing it again. In a template, **Use inspected block device** fills `{{device}}` with the quoted kernel name, such as `'nvme0n1'`. Custom commands need their own identity checks.
 
+Choose **Summaries only** to share capacity, queue settings, read and write rates, busy time, requests still in flight, average waits and queue depth. Rates use the measured interval. A dash for wait means no requests completed in that direction or timing was unavailable. The device name, number, sequence, timestamps, commands and cumulative counters stay local. Incomplete readings, counter resets and modified checks keep the raw result available for review.
+
 From **SSH Health → Network**, choose **Show history** for a named interface and then **Review interface checks in SSH scratchpad**. The first check reads the link state, carrier, MTU, speed, duplex and transmit queue length from Linux sysfs. Virtual devices can report unavailable settings. The second reads cumulative RX and TX counters twice with a one-second wait. Compare the two readings for changes during that interval.
 
 Each unedited command checks the Linux interface index against the Health sample before and after reading. If the name now points to a different device, reopen its history and review fresh checks. For your own templates, **Use inspected interface** fills `{{interface}}` with the quoted name alone. It does not add an index check to custom commands.

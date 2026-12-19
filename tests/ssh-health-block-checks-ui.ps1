@@ -69,6 +69,18 @@ try {
             $text.Contains('read_sectors=110') -and !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Remove scratchpad results'
+    Click 'Include local summaries only'
+    $null = Wait-Until 'disk summaries carry measured rates and waits without device identity or raw counters' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('Size 1.0 GiB') -and $text.Contains('Physical block 4.0 KiB') -and
+            $text.Contains('Disk I/O over 1.25 s') -and $text.Contains('Read 4.0 KiB/s') -and
+            $text.Contains('Write 8.0 KiB/s') -and $text.Contains('60% busy') -and
+            $text.Contains('In flight 2') -and $text.Contains('Read wait 2.500 ms') -and
+            $text.Contains('Write wait 3.000 ms') -and $text.Contains('Avg queue 2.500') -and
+            $text -notmatch 'nvme|259:1|sequence 15|uptime|13125|read_sectors|/sys/|/bin/sh' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove scratchpad results'
     Click 'Go back in active view'
     Wait-Focus $pane
     $null = Wait-Until 'Back from the results keeps both histories expanded' {

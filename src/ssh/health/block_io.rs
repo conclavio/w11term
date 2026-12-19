@@ -185,6 +185,55 @@ impl Device {
     }
 }
 
+impl BlockIoUsage {
+    /// Fields in the order emitted by the block device scratchpad check.
+    /// Only requests in flight may fall between consecutive readings.
+    pub(in crate::ssh) fn from_sysfs_pair(
+        before: [u64; 9],
+        after: [u64; 9],
+        elapsed: Duration,
+    ) -> Option<(Self, u32)> {
+        let decode = |[
+            reads_completed,
+            read_sectors,
+            read_ms,
+            writes_completed,
+            written_sectors,
+            write_ms,
+            in_flight,
+            busy_ms,
+            weighted_io_ms,
+        ]: [u64; 9]| {
+            let counters = Counters {
+                read_sectors,
+                written_sectors,
+                busy_ms,
+                timing: Some(TimingCounters {
+                    reads_completed,
+                    read_ms,
+                    writes_completed,
+                    write_ms,
+                    weighted_io_ms,
+                }),
+            };
+            Some((counters, u32::try_from(in_flight).ok()?))
+        };
+        const IN_FLIGHT: usize = 6;
+        if elapsed.is_zero()
+            || after
+                .iter()
+                .zip(&before)
+                .enumerate()
+                .any(|(i, (new, old))| i != IN_FLIGHT && new < old)
+        {
+            return None;
+        }
+        let (previous, _) = decode(before)?;
+        let (current, active) = decode(after)?;
+        Some((current.usage(&previous, elapsed)?, active))
+    }
+}
+
 impl Counters {
     pub(super) fn usage(&self, before: &Self, elapsed: Duration) -> Option<BlockIoUsage> {
         let rate = |after: u64, before| {
