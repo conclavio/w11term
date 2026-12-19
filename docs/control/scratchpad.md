@@ -119,6 +119,8 @@ If you already found a command in **Command history**, choose **Collect output i
 
 After collection the same button becomes **View collected output in SSH scratchpad**. It takes you to your existing result, including any edits, local name and selection state. This works even when all 12 result slots are in use. To collect a fresh copy of the original, first remove the local result while the command is still in history.
 
+In **View and edit**, choose **View original output** to read the retained shell output above your local edit. The page controls work independently of Command history. **Back** hides the original first. Saving or attaching the result still uses your edit. The preview omits the recorded command line, but the output itself may contain sensitive text. It becomes unavailable when the original command leaves history or the connection changes.
+
 To bring over a pair from **Command output differences**, choose **Compare in SSH scratchpad**. Both captures must come from the same writable SSH pane and connection. **Add and compare** collects only missing readings and compares the edited copies in reference order. The list keeps its original order and checkboxes. If both copies already exist, the comparison opens immediately. Change the picker selection to collect a different set without opening a comparison. No commands run and nothing is sent.
 
 Search by command or exit status, including abbreviations. **Failed only** shows known nonzero exits. The header counts selected commands hidden by the current filters. **Add to scratchpad** includes those selections too, so you can choose a successful retry and then find its failed predecessor.

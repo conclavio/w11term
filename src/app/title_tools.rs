@@ -308,9 +308,14 @@ impl TerminalApp {
                 page.back_message(|pane| self.tab_for_pane(pane).is_some())
             }
             Page::OpenRouter(page) => page
-                .back_source()
-                .filter(|&source| self.tabs.get(source).is_some())
-                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab)))
+                .original_output_back(tab)
+                .or_else(|| {
+                    page.back_source()
+                        .filter(|&source| self.tabs.get(source).is_some())
+                        .map(|_| {
+                            Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))
+                        })
+                })
                 .or_else(|| page.process_back(tab, self))
                 .or_else(|| self.health_capture_back()),
             Page::Terminal(live) if live.files.open => {

@@ -161,6 +161,20 @@ try {
             !(Find-Element 'Add to scratchpad' $button) -and !(Find-Element 'Edit scratchpad result 2' $button)
     }
     $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'View original output for scratchpad result 1'
+    $null = Wait-Until 'the retained capture is displayed separately from the scrubbed result' {
+        (Find-Element 'baseline reading 412') -and
+            (Find-Element "Original output${dot}Pane $pane${dot}exit 7${dot}Read only") -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            !(Find-Element 'Review scratchpad check 1 again' $button)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back closes only the original and preserves the name and edit' {
+        !(Find-Element 'baseline reading 412') -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $scrubbed -and
+            (Read-AnalysisField 'Local name for scratchpad result 1') -ceq 'Reviewed baseline'
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
     Click 'Remove scratchpad result 1'
     $null = Wait-Until 'the result was removed' { !(Find-Element 'Edit scratchpad result 1' $button) }
     Click 'Go back in active view'

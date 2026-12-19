@@ -434,6 +434,24 @@ impl PageState {
                                 .tooltip_with(title_tools::below(
                                     "Review this command again before running a new check",
                                 ))
+                        } else if open && entry.shell_id().is_some() && pad.finder.is_none() {
+                            let close = pad.original.as_ref().map(|panel| panel.owner.clone());
+                            let (title, glyph) = if close.is_some() {
+                                ("Hide original output", "\u{e8bb}")
+                            } else {
+                                ("View original output", "\u{e890}")
+                            };
+                            title_tools::button(&format!("{title} for scratchpad result {n}"))
+                                .grid_column(2)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, match &close {
+                                        Some(owner) => Edit::CloseOriginal(owner.clone()),
+                                        None => Edit::ShowOriginal(recheck.clone(), number),
+                                    })
+                                }))
+                                .content(FontIcon::new().glyph(glyph))
+                                .tooltip_with(title_tools::below(title))
                         } else if open && entry.is_health() && pad.finder.is_none()
                             && pad.origin.is_some() && self.check_source() == pad.origin
                         {
@@ -467,6 +485,12 @@ impl PageState {
                     )),
             )];
             if open {
+                if let Some(panel) = &pad.original {
+                    row.push(KeyedView::new(
+                        format!("original-{number}-{}", panel.page),
+                        panel.view(id, ctx, app, self, entry),
+                    ));
+                }
                 let name = entry.ticket.clone();
                 row.push(KeyedView::new(
                     format!("local-name-{number}"),

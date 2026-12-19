@@ -14,7 +14,7 @@ mod compare;
 pub(super) mod filters;
 mod matching_lines;
 pub(super) mod navigation;
-mod pages;
+pub(super) mod pages;
 mod setup;
 mod visible;
 pub use compare::Request as CompareRequest;

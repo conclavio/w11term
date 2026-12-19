@@ -22,6 +22,29 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn inspecting_the_original_neither_restores_secrets_nor_extends_shell_history() {
+    let original = command(7, "first reading");
+    let mut row = results::Entry::capture(&original, false, 4096).unwrap();
+    row.text = "reviewed".into();
+    let mut history = Captures::from([original.clone()]);
+    assert_eq!(row.shell_id(), Some(7));
+    assert!(Arc::ptr_eq(
+        &row.retained_shell(&history).unwrap(),
+        &original
+    ));
+    assert_eq!(row.full_text(), "reviewed");
+    history.clear();
+    assert!(row.retained_shell(&history).is_none());
+    history.push_back(command(7, "replacement"));
+    assert!(row.retained_shell(&history).is_none());
+    let weak = Arc::downgrade(&original);
+    drop(original);
+    assert!(weak.upgrade().is_none());
+    assert!(row.retained_shell(&history).is_none());
+    assert_eq!(row.full_text(), "reviewed");
+}
+
+#[test]
 fn scratchpad_save_uses_only_the_checked_edits_at_the_reviewed_revision() {
     let mut pad = State::default();
     assert!(pad.save_snapshot(&pad.revision).is_none());

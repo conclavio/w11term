@@ -66,6 +66,7 @@ impl State {
     }
 
     fn start_search(&mut self, across: bool) {
+        self.original = None;
         // A close and reopen can leave both the page sequence and the
         // editor unchanged. Reject shortcuts queued for the earlier finder.
         self.finder_number += 1;

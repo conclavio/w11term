@@ -18,6 +18,7 @@ mod history;
 #[cfg(test)]
 mod initial;
 mod intervals;
+mod original;
 mod progress;
 mod reading;
 mod results;
@@ -51,6 +52,7 @@ pub(super) struct State {
     removal: Option<Removal>,
     editing: Option<Arc<()>>,
     editor_number: u64,
+    original: Option<original::Panel>,
     finder: Option<finder::Panel>,
     finder_number: u64,
     comparison: Option<comparison::Preview>,
@@ -165,6 +167,9 @@ pub enum Edit {
     Dismiss(Arc<()>),
     ViewResult(Arc<()>),
     Expand(Arc<()>),
+    ShowOriginal(Arc<()>, u64),
+    CloseOriginal(Arc<()>),
+    OriginalPage(Arc<()>, usize),
     Find(Arc<()>, u64),
     FindAll(Arc<()>),
     Query(Arc<()>, String),
@@ -278,6 +283,11 @@ impl State {
             .filter(|review| Arc::ptr_eq(&review.version, &self.revision))
     }
 
+    fn next_editor(&mut self) {
+        self.editor_number += 1;
+        self.original = None;
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.history = None;
         self.draft = None;
@@ -286,7 +296,7 @@ impl State {
         self.activity = None;
         self.finder = None;
         // A restored analysis can reopen the same entry in a new native editor.
-        self.editor_number += 1;
+        self.next_editor();
         self.invalidate_results();
     }
 
@@ -1007,14 +1017,14 @@ impl PageState {
                     .notice
                     .as_ref()
                     .filter(|notice| Arc::ptr_eq(&notice.ticket, &ticket))
-                    .and_then(|notice| notice.anchor.as_ref())
+                    .and_then(|notice| notice.anchor.clone())
                 {
                     if !pad
                         .editing
                         .as_ref()
                         .is_some_and(|t| Arc::ptr_eq(t, &ticket))
                     {
-                        pad.editor_number += 1;
+                        pad.next_editor();
                         pad.finder = None;
                         pad.editing = Some(ticket);
                     }
@@ -1024,6 +1034,37 @@ impl PageState {
                 }
                 false
             }
+            Edit::ShowOriginal(ticket, number) => {
+                if pad.finder.is_none()
+                    && pad.original.is_none()
+                    && pad.editor_number == number
+                    && pad.open_result().is_some_and(|(_, entry)| {
+                        entry.shell_id().is_some() && Arc::ptr_eq(&entry.ticket, &ticket)
+                    })
+                {
+                    pad.original = Some(original::Panel::default());
+                }
+                return;
+            }
+            Edit::CloseOriginal(owner) => {
+                if pad
+                    .original
+                    .as_ref()
+                    .is_some_and(|panel| Arc::ptr_eq(&panel.owner, &owner))
+                {
+                    pad.original = None;
+                }
+                return;
+            }
+            Edit::OriginalPage(owner, to) => {
+                if let Some(panel) = &mut pad.original
+                    && Arc::ptr_eq(&panel.owner, &owner)
+                {
+                    panel.owner = Arc::new(());
+                    panel.page = to;
+                }
+                return;
+            }
             Edit::Expand(ticket) => {
                 if pad
                     .results
@@ -1031,7 +1072,7 @@ impl PageState {
                     .iter()
                     .any(|e| Arc::ptr_eq(&e.ticket, &ticket))
                 {
-                    pad.editor_number += 1;
+                    pad.next_editor();
                     pad.finder = None;
                     pad.editing = if pad
                         .editing
@@ -1198,7 +1239,7 @@ impl PageState {
                 if !pad.finder.as_ref().is_some_and(|panel| panel.all_results()) {
                     pad.finder = None;
                 }
-                pad.editor_number += 1;
+                pad.next_editor();
             }
             if pad.results.entries.is_empty() {
                 pad.origin = None;

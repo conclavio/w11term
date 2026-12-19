@@ -2,6 +2,7 @@
 use super::super::*;
 use w11term::ssh::ReviewedCheck;
 use w11term::ssh::health::ActivityCounters;
+use wezterm_term::CompletedCommand;
 
 pub(super) const MAX_CHECKS: usize = 12;
 const COMMAND: &str = "Command · ";
@@ -41,10 +42,9 @@ pub(super) struct Entry {
     health_counters: Option<Box<ActivityCounters>>,
 }
 
-#[derive(PartialEq, Eq)]
 enum Origin {
     Check,
-    Shell(u64),
+    Shell(u64, std::sync::Weak<CompletedCommand>),
     Report(usize, &'static str),
     Health,
 }
@@ -100,7 +100,7 @@ impl Entry {
     }
 
     pub(super) fn capture(
-        entry: &wezterm_term::CompletedCommand,
+        entry: &Arc<CompletedCommand>,
         include_lines: bool,
         limit: usize,
     ) -> Result<Self, &'static str> {
@@ -131,7 +131,7 @@ impl Entry {
             included: true,
             staged: Staged::No,
             shared_lines: Default::default(),
-            source: Origin::Shell(entry.id),
+            source: Origin::Shell(entry.id, Arc::downgrade(entry)),
             failed: entry.exit_code.is_some_and(|code| code != 0),
             status,
             truncated,
@@ -260,19 +260,41 @@ impl Entry {
         visible(&self.text)
     }
 
+    pub(super) fn shell_id(&self) -> Option<u64> {
+        match self.source {
+            Origin::Shell(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn retained_shell(
+        &self,
+        history: &std::collections::VecDeque<Arc<CompletedCommand>>,
+    ) -> Option<Arc<CompletedCommand>> {
+        let Origin::Shell(_, original) = &self.source else {
+            return None;
+        };
+        let command = original.upgrade()?;
+        // An older frame may still hold the allocation after eviction.
+        history
+            .iter()
+            .any(|current| Arc::ptr_eq(current, &command))
+            .then_some(command)
+    }
+
     pub(super) fn can_recheck(&self) -> bool {
         self.original.is_some()
     }
 
     pub(super) fn is_health(&self) -> bool {
-        self.source == Origin::Health
+        matches!(self.source, Origin::Health)
     }
 
     pub(super) fn check_key(&self) -> Option<CheckKey> {
         match self.source {
             Origin::Health => Some(CheckKey::Health),
             Origin::Check => self.command().map(CheckKey::Command),
-            Origin::Shell(_) | Origin::Report(..) => None,
+            Origin::Shell(..) | Origin::Report(..) => None,
         }
     }
 
@@ -293,7 +315,7 @@ impl Entry {
 
     pub(super) fn original_for(&self, current: &Self) -> bool {
         matches!(self.source, Origin::Report(..))
-            && current.source == Origin::Check
+            && matches!(current.source, Origin::Check)
             && self.comparison_key() == current.comparison_key()
     }
 
@@ -430,7 +452,7 @@ impl Results {
             self.entries
                 .iter()
                 .enumerate()
-                .find(|(_, entry)| entry.source == Origin::Shell(id))
+                .find(|(_, entry)| entry.shell_id() == Some(id))
         };
         Some([lookup(before)?, lookup(after)?])
     }
@@ -438,7 +460,7 @@ impl Results {
     pub(super) fn capture_ticket(&self, id: u64) -> Option<&Arc<()>> {
         self.entries
             .iter()
-            .find(|entry| entry.source == Origin::Shell(id))
+            .find(|entry| entry.shell_id() == Some(id))
             .map(|entry| &entry.ticket)
     }
 
@@ -533,7 +555,7 @@ impl Results {
                 entry.original = None;
             }
         }
-        if entry.source == Origin::Check {
+        if matches!(entry.source, Origin::Check) {
             entry.label = Entry::label(&text, &entry.status);
         }
         // A change to the source or summary can invalidate the original
