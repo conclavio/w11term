@@ -74,7 +74,7 @@ fn earlier_runs<'a>(
         })
 }
 
-fn identical(earlier: i32, current: i32, ignore_timestamps: bool) -> &'static str {
+pub(super) fn identical(earlier: i32, current: i32, ignore_timestamps: bool) -> &'static str {
     match (earlier == current, ignore_timestamps) {
         (true, false) => "Output and exit codes are identical.",
         (false, false) => "Output is identical. The exit codes differ.",

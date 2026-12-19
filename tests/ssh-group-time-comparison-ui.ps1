@@ -96,9 +96,58 @@ try {
     Outcome $eastName 'Exit 0'
     Outcome $westName 'Exit 0'
 
+    $two = "2 distinct results${dot}2 hosts compared${dot}0 pending or unavailable"
+    $one = "1 distinct result${dot}2 hosts compared${dot}0 pending or unavailable"
+    Invoke-RunAction "Compare results$ellipsis"
+    $null = Wait-Until 'the two clocks differ' { Find-Element $two }
+    Click "Use pane $west as comparison reference"
+    $null = Wait-Until 'selected the second host' { Find-Element 'Selected reference group' }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-Until 'one group retaining the original reference output' {
+        (Find-Element $one) -and (Find-Element '[2026-11-01T11:01:00Z] ready') -and
+            (Find-Element "Prepare follow-up for result group starting at pane $east${dot}Prepare follow-up (2 hosts)" $button)
+    }
+    Click 'Refresh comparison'
+    $null = Wait-Until 'refreshed comparison retains the chosen host and mode' {
+        (Find-Element 'Selected reference group') -and (Find-Element $one) -and
+            (Find-Element '[2026-11-01T11:01:00Z] ready')
+    }
+    (Wait-CheckBox 'Ignore timestamps' On).Toggle()
+    $null = Wait-Until 'restored the exact groups' {
+        (Find-Element $two) -and (Find-Element "View differences for pane $east" $button)
+    }
+    Click 'Back to results'
+
+
     Submit 'second' 'Send to 2 hosts'
     Outcome $eastName 'Exit 0'
     Outcome $westName 'Exit 17'
+
+    Invoke-RunAction "Compare results$ellipsis"
+    $null = Wait-Until 'second submission has two distinct results' { Find-Element $two }
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-Until 'same output but different exit codes remain separate' {
+        (Find-Element $two) -and (Find-Element 'Same output as largest group')
+    }
+    Click "View differences for pane $west"
+    $exitOnly = 'Output matches when timestamps are ignored. The exit codes differ.'
+    $null = Wait-Until 'detail originally compares the messages' {
+        (Find-Element $exitOnly) -and (Find-Element "Selected${dot}$westName${dot}Exit 17")
+    }
+    Click "Save full differences$ellipsis"
+    $text = Save-Comparison 'Save SSH group differences' "ssh-group-diff-2-$east-to-$west.txt"
+    if (!$text.Contains($exitOnly) -or !$text.Contains('Exit 17') -or $text.Contains('2026-11-01')) {
+        throw 'Cross-host export does not match the message comparison'
+    }
+    (Wait-CheckBox 'Ignore timestamps' On).Toggle()
+    $null = Wait-Until 'original clock differences between hosts' {
+        (Find-Element "Removed line 1${dot}[2026-11-01T10:02:00Z] ready") -and
+            (Find-Element "Added line 1${dot}[2026-11-01T11:02:00Z] ready")
+    }
+    Click 'Back to comparison'
+    $null = Wait-CheckBox 'Ignore timestamps' On
+    Click 'Back to results'
+
     Click "Compare earlier run for pane $east"
     $null = Select-NativeComboItem 'Earlier group run' "Run 1${dot}first" -Close
     Click 'Compare output'
@@ -140,7 +189,6 @@ try {
     }
     Click "View run differences for pane $west"
     $null = Wait-CheckBox 'Ignore timestamps' On
-    $exitOnly = 'Output matches when timestamps are ignored. The exit codes differ.'
     $null = Wait-Until 'the host detail inherits the mode and retains the failure' {
         (Find-Element $exitOnly) -and (Find-Element "Run 2${dot}second${dot}Exit 17")
     }

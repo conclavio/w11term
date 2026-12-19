@@ -536,24 +536,10 @@ fn write_changes_with(
     })
 }
 
-pub(super) fn output_view(
-    result: Option<&Result<Difference, &'static str>>,
-    identical: &str,
-) -> View {
-    render_output(result.map(Result::as_ref), identical)
-}
-
 pub(super) fn command_output_view(
     result: Option<&Result<OutputComparison, &'static str>>,
     identical: &str,
 ) -> View {
-    render_output(
-        result.map(|r| r.as_ref().map(|pair| &pair.shown)),
-        identical,
-    )
-}
-
-fn render_output(result: Option<Result<&Difference, &&str>>, identical: &str) -> View {
     let text = |value: &str| {
         TextBlock::new()
             .text(value)
@@ -562,7 +548,7 @@ fn render_output(result: Option<Result<&Difference, &&str>>, identical: &str) ->
     let diff = match result {
         None => return text("Comparing output lines…").into(),
         Some(Err(message)) => return text(message).into(),
-        Some(Ok(diff)) => diff,
+        Some(Ok(diff)) => &diff.shown,
     };
     if diff.changes.is_empty() {
         return text(identical).into();

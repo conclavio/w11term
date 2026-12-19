@@ -117,7 +117,9 @@ Text and JSON reports include the known per-host times when you open the Save di
 
 Choose **Compare results…** from **Run actions** to group the viewed submission by exact captured output and verified exit code. Smaller groups appear first. Each distinct result shows its hosts, an output preview, and where its output first differs from the largest group. If sizes tie, the earliest group in the submission is the reference. Running commands, unverified exits, and results with only a truncated preview are listed separately. Use **Refresh comparison** to include results that arrived after opening the view.
 
-Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history.
+For timestamped logs, select **Ignore timestamps** to group hosts by message and exit code. Hosts with identical messages and different exits stay separate. A merged group identifies the pane used for its preview. If you picked a reference host, the preview and differences use that host’s own output. **Refresh comparison** keeps the setting when timestamps are present. Clear the checkbox to restore exact groups from the same captures.
+
+Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history. The detail view starts with the group’s timestamp setting. Changing it here only affects the detail view and **Save full differences…**. Going back preserves your groups.
 
 Use **Compare with earlier run…** on a completed host result to compare the same pane and SSH address across two retained runs. Pick the earlier run and choose **Compare output**. Both sides need complete output and a reported exit code. The view shows the two run IDs, command labels, and exit codes. Choose **Save full run differences…** to export the complete line changes.
 
