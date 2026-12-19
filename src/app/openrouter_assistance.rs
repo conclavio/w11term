@@ -215,6 +215,7 @@ pub enum Action {
     ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
+    ReadNewText(TabId, Arc<()>, usize),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -1897,6 +1898,7 @@ impl TerminalApp {
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
+            | Action::ReadNewText(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -1997,6 +1999,9 @@ impl TerminalApp {
             }
             Action::ScrollPreview(_, ticket, follow) => {
                 page.scroll_preview(&ticket, follow);
+            }
+            Action::ReadNewText(_, ticket, previous_len) => {
+                page.read_new_text(&ticket, previous_len);
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {

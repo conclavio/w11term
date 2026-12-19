@@ -57,6 +57,30 @@ impl PageState {
         }
     }
 
+    pub(super) fn read_new_text(&mut self, ticket: &Arc<()>, previous_len: usize) {
+        let preview = if let Some(pending) = &mut self.pending {
+            if !Arc::ptr_eq(ticket, &pending.ticket) {
+                return;
+            }
+            pending.preview.as_mut()
+        } else {
+            self.paused_reply
+                .as_mut()
+                .filter(|(owner, _)| Arc::ptr_eq(ticket, owner))
+                .map(|(_, preview)| preview)
+        };
+        let Some(preview) = preview else { return };
+        if preview.paused_at != Some(previous_len) || preview.find.is_some() {
+            return;
+        }
+        if let Some(tail) = preview.final_tail(&self.turns, self.opinion.as_deref()) {
+            preview.text.push_str(tail);
+        }
+        if preview.has_buffered_text() {
+            preview.include_buffered_text();
+        }
+    }
+
     pub(super) fn scroll_preview(&mut self, ticket: &Arc<()>, follow: bool) {
         if let Some(pending) = &mut self.pending
             && Arc::ptr_eq(ticket, &pending.ticket)
@@ -70,6 +94,29 @@ impl PageState {
 }
 
 impl Preview {
+    // A completed stream releases its buffer. Only append a suffix of the
+    // exact displayed prefix, from the destination that received this reply.
+    fn final_tail<'a>(
+        &self,
+        turns: &'a [Turn],
+        opinion: Option<&'a opinion::Panel>,
+    ) -> Option<&'a str> {
+        if !matches!(
+            self.completion,
+            Some(Completion::Ready | Completion::Limited)
+        ) {
+            return None;
+        }
+        let reply = match opinion {
+            Some(panel) => panel.second.as_ref()?,
+            None => &turns.last()?.reply,
+        };
+        reply
+            .text
+            .strip_prefix(self.visible())
+            .filter(|tail| !tail.is_empty())
+    }
+
     pub(super) fn flush(&mut self) {
         let delta = self.updates.lock().unwrap().take();
         if let Some(delta) = delta {
@@ -174,6 +221,27 @@ impl Preview {
                 ctx.callback(move |_| message(Action::ScrollPreview(id, stream.clone(), false))),
             )
         };
+        let advance =
+            if paused && reader.is_none() && !self.interrupted() {
+                let stream = ticket.clone();
+                let previous_len = self.visible().len();
+                let enabled = self.has_buffered_text()
+                    || self
+                        .final_tail(&page.turns, page.opinion.as_deref())
+                        .is_some();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Read new text")
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::ReadNewText(id, stream.clone(), previous_len))
+                    }))
+                    .content(TextBlock::new().text("Read new text").tooltip_with(
+                        title_tools::below("Show the latest text below without jumping to the end"),
+                    ))
+            } else {
+                View::empty()
+            };
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
             match status {
@@ -240,11 +308,18 @@ impl Preview {
                             } else {
                                 "Pause scrolling"
                             }),
-                        TextBlock::new()
+                        Grid::new()
                             .grid_column(2)
-                            .text(caption)
-                            .text_trimming(TextTrimming::CharacterEllipsis)
-                            .vertical_alignment(VerticalAlignment::Center),
+                            .columns([GridLength::Auto, GridLength::STAR])
+                            .column_spacing(6.0)
+                            .children((
+                                advance,
+                                TextBlock::new()
+                                    .grid_column(1)
+                                    .text(caption)
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
                         search,
                     )),
                 Grid::new()
@@ -412,6 +487,63 @@ mod tests {
         answer.push_str("final 🎯");
         updates.receive(&answer);
         assert_eq!(updates.take().as_deref(), Some("final 🎯"));
+    }
+
+    #[test]
+    fn advance_shows_one_batch_and_keeps_a_stable_position_through_completion() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        let first = "first 雪".len();
+        page.read_new_text(&Arc::new(()), first);
+        assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
+        page.read_new_text(&ticket, first);
+        let preview = page.pending.as_mut().unwrap().preview.as_mut().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let shown = preview.visible().len();
+        preview.append(" and");
+        page.read_new_text(&ticket, first);
+        assert_eq!(page.stream_preview().unwrap().1.visible().len(), shown);
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(true))));
+        page.read_new_text(&ticket, shown);
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered and final");
+        assert_eq!(preview.paused_at, Some(preview.text.len()));
+        assert_eq!(preview.completion, Some(Completion::Limited));
+        assert!(preview.final_tail(&page.turns, None).is_none());
+        assert_eq!(page.turns.len(), 1);
+    }
+
+    #[test]
+    fn advancing_a_second_opinion_only_uses_its_own_answer() {
+        let mut page = PageState::default();
+        page.saved_key = true;
+        let first = pending_reply(&mut page, false);
+        page.finish(first, Ok(Outcome::Reply(reply(false))));
+        page.opinion_action(opinion::Action::Open(page.sequence, 1));
+        assert!(page.opinion.is_some());
+        let second = pending_reply(&mut page, true);
+        let mut answer = reply(false);
+        answer.text = "first 雪 from the other model".into();
+        page.finish(second.clone(), Ok(Outcome::Reply(answer)));
+        page.read_new_text(&second, "first 雪".len());
+        assert_eq!(
+            page.stream_preview().unwrap().1.visible(),
+            "first 雪 from the other model"
+        );
+        assert_eq!(page.turns[0].reply.text, "first 雪 buffered and final");
+    }
+
+    #[test]
+    fn a_different_final_prefix_never_gets_spliced_into_the_reader() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        let mut changed = reply(false);
+        changed.text = "different final answer".into();
+        page.finish(ticket.clone(), Ok(Outcome::Reply(changed)));
+        page.read_new_text(&ticket, "first 雪".len());
+        assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
+        page.scroll_preview(&ticket, true);
+        assert_eq!(page.turns[0].reply.text, "different final answer");
     }
 
     #[test]

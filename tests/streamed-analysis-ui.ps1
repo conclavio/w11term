@@ -84,6 +84,17 @@ function Test-StreamViewport {
     $null = Wait-Until 'scrolling back pauses before another chunk arrives' {
         $scroll.Current.VerticalScrollPercent -le 1 -and (Find-Element 'Resume scrolling' $button)
     }
+    [IO.File]::WriteAllText((Join-Path $State 'advance'), '')
+    $null = Wait-Until 'the reader can reveal the first update' {
+        (Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Get-StreamControl 'openrouter-preview').Current.Name -notlike '*First update while reading*'
+    }
+    Click 'Read new text'
+    $null = Wait-Until 'the first update is visible without following the end' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*First update while reading*' -and
+            !(Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Find-Element 'Resume scrolling' $button) -and $scroll.Current.VerticalScrollPercent -le 1
+    }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
     $null = Wait-Until 'an update arrived while the previous text stayed in place' {
         Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
@@ -512,6 +523,16 @@ try {
     }
     $null = Wait-Until 'without a search the normal formatted reply button returns' {
         Find-Element 'Show formatted reply' $button -Visible
+    }
+    # Offset in viewport heights stays constant when the document grows.
+    $before = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
+    Click 'Read new text'
+    $null = Wait-Until 'the last chunk can be read in place after completion' {
+        $after = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text' -and
+            [Math]::Abs($before - $after) -le 2 -and
+            !(Find-Element 'Read new text' $button).Current.IsEnabled -and
+            (Find-Element 'Show formatted reply' $button)
     }
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' '##'

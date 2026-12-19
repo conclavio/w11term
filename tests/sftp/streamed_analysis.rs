@@ -165,6 +165,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                             "a short line\n".repeat(85)
                         ),
                     ),
+                    ("advance", "\nFirst update while reading".to_owned()),
                     (
                         "reading",
                         format!("\n{}Buffered marker", "another line\n".repeat(22)),

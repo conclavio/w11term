@@ -41,6 +41,8 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 While a reply streams, the text fills the available tab and follows the newest line. Scroll up to pause at an earlier line. You can also choose **Pause scrolling** before selecting text. The provider continues responding while you read. **Resume scrolling** reveals any buffered text and jumps to the latest line.
 
+Choose **Read new text** to reveal the lines that arrived since you paused. Your position stays fixed and later lines wait for another click. This also works after completion if the final answer continues the text you were reading. While Find is open, use **Search new text** instead.
+
 Choose **Find in streaming reply** or press **Ctrl+Shift+F** to pause and search the text received up to that point. **Enter** and **Shift+Enter** move between matches. **Esc** closes Find and leaves scrolling paused. While the reply is streaming, **Search new text** searches the lines received since you paused. It keeps your current match selected and leaves scrolling paused. Later text waits for another click. Choose **Resume scrolling** during the request to return to the live text. Searching is local and leaves the question and evidence alone.
 
 When the answer finishes, choose **Find in full reply** to continue searching in formatted Markdown. Your phrase stays in Find. If you selected the first of several identical matches, the reader keeps that occurrence when more matches arrive. A phrase that was missing from the paused text can now match the rest of the answer. Close Find first to use **Show formatted reply** without carrying the search over.
