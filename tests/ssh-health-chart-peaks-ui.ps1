@@ -31,7 +31,7 @@ function Click-Peak([string]$name) {
     Invoke-Button (Wait-Until $name {
         $item = Find-Element $name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll } else { $item }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll -HalfPage } else { $item }
     })
 }
 
@@ -69,6 +69,19 @@ try {
     Set-NativeExpansion 'Processes at interval peaks' $true
     $null = Wait-Until 'only the earlier rankings are visible' {
         (Find-Element 'private-peak') -and !(Find-Element 'after-load')
+    }
+    $gap = $history.buckets[-2].seconds_before_latest_interval
+    Invoke-Button (Get-ScrollableMenuAction 'Compare intervals' "Next reading${dot}$gap s later" -VisibleItem)
+    $null = Wait-Until 'compare the peak with the next reading on core 12' {
+        (Find-Element ('private-peak ' + [char]0x2192 + " after-load${dot}PID 42")) -and
+            (Find-Element ([char]0x2212 + '150.0 pp')) -and
+            (Find-Element "CPU core history${dot}CPU 12${dot}10%${dot}Host 10%")
+    }
+    $null = Wait-CheckBox 'Full range' Off
+    Click-Peak 'Clear interval baseline'
+    Invoke-Button (Get-ScrollableMenuAction 'Compare intervals' "Previous reading${dot}$gap s earlier" -VisibleItem)
+    $null = Wait-Until 'previous keeps the selection and uses the earlier reading as baseline' {
+        (Find-Element ([char]0x2212 + '150.0 pp')) -and (Find-Element 'Clear interval baseline' $button)
     }
     Click-Peak 'Return to SSH Health'
     Click-Peak $total

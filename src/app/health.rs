@@ -207,6 +207,7 @@ pub enum Action {
     LocateSavedLogBookmark(Arc<()>),
     SavedLogBookmarkLocated(Arc<()>, Result<Option<PathBuf>, String>),
     ToggleSavedHistoryBaseline(Arc<()>),
+    CompareSavedHistoryIntervals(Arc<()>, usize, usize),
     SavedHistoryChangesOnly(Arc<()>, bool),
     SavedHistoryProcessReview(Arc<()>, IntervalReview, bool),
     SavedHistoryTrace(Arc<()>, resource_history::saved_view::TraceAction),
@@ -1710,6 +1711,9 @@ impl TerminalApp {
                 self.saved_health_log_loaded(ticket, result, ctx)
             }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
+            Action::CompareSavedHistoryIntervals(visit, selected, other) => {
+                self.compare_saved_health_intervals(&visit, selected, other)
+            }
             Action::SavedHistoryChangesOnly(visit, enabled) => self
                 .set_saved_history_filter(&visit, |inspection| inspection.changes_only = enabled),
             Action::SavedHistoryProcessReview(visit, review, enabled) => {

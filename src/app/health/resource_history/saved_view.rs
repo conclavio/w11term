@@ -1107,6 +1107,34 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app::health) fn compare_saved_health_intervals(
+        &mut self,
+        visit: &Arc<()>,
+        selected: usize,
+        other: usize,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            inspection,
+            expanded,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+            && inspection.compare_readings(selected, other, |index| {
+                loaded
+                    .doc
+                    .window
+                    .intervals()
+                    .nth(index)
+                    .is_some_and(|(_, slot)| slot.is_some())
+            })
+        {
+            loaded.return_range = None;
+        }
+    }
+
     pub(in crate::app::health) fn toggle_saved_health_baseline(&mut self, visit: &Arc<()>) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
