@@ -2866,6 +2866,7 @@ impl TerminalApp {
     fn set_picker_stage(&self, mode: Mode) {
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
+            Mode::Commands(Search::SavedCommands(_)) => PickerStage::SavedCommands,
             Mode::Commands(Search::Bookmarks(_)) => PickerStage::Bookmarks,
             Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
                 PickerStage::RecentSftpFiles

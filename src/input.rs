@@ -43,6 +43,7 @@ pub enum PickerStage {
     WindowsOrTabs,
     Alerts,
     SearchSyntax,
+    SavedCommands,
     Bookmarks,
     BookmarkName,
     SavedCommandValues,
@@ -425,6 +426,7 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerAcceptMatch,
+    PickerFillSavedCommand,
     PickerNameBookmark,
     PickerRefreshBookmarks,
     PickerSaveBookmarkName,
@@ -2315,6 +2317,11 @@ impl State {
                     (PickerStage::Bookmarks, 0x74) if modifiers().is_empty() => {
                         Shortcut::PickerRefreshBookmarks
                     }
+                    (PickerStage::Palette | PickerStage::SavedCommands, 0x71)
+                        if modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerFillSavedCommand
+                    }
                     (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerNameBookmark
                     }
@@ -2346,6 +2353,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::SavedCommands
                         | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2470,6 +2478,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::SavedCommands
                         | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2494,6 +2503,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::SavedCommands
                         | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2514,6 +2524,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::SavedCommands
                         | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2534,6 +2545,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::SavedCommands
                         | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -4296,6 +4308,29 @@ mod tests {
     #[test]
     fn tab_search_ctrl_enter_focuses_the_match_once_without_changing_enter() {
         assert_picker_ctrl_enter(PickerStage::WindowsOrTabs, Shortcut::PickerAcceptMatch);
+    }
+
+    #[test]
+    fn fill_saved_command_is_local_to_the_palettes_and_does_not_repeat_into_the_form() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        for stage in [PickerStage::Palette, PickerStage::SavedCommands] {
+            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let seen = actions.clone();
+            let mut state = State {
+                picker: Some(stage),
+                ..State::new(move |s| seen.borrow_mut().push(s))
+            };
+            let f2 = |msg, repeat| find_key(msg, 0x71, 0x3c, repeat);
+            assert!(state.handle(&f2(WM_KEYDOWN, false)));
+            state.picker = Some(PickerStage::SavedCommandValues);
+            assert!(state.handle(&f2(WM_KEYDOWN, true)));
+            assert!(state.handle(&f2(WM_KEYUP, false)));
+            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
+            state.picker = Some(PickerStage::SearchSyntax);
+            assert!(!state.handle(&f2(WM_KEYDOWN, false)));
+            assert_eq!(*actions.borrow(), [Shortcut::PickerFillSavedCommand]);
+        }
     }
 
     #[test]

@@ -43,7 +43,8 @@ function Insert-Command([switch]$Library) {
         $preview = $insert + "    'saved-' + (40+7)"
         $null = Wait-Until 'explicit text search reveals the matching line' { Find-Element $preview $buttons }
         $search.GetCurrentPattern($value).SetValue('text:filled-')
-        Click 'Fill placeholders for Repeated value'
+        $null = Wait-Until 'matching template offers Fill' { Find-Element 'Fill placeholders for Repeated value' $buttons }
+        Press-Key 0x71 # F2 opens the selected template without inserting it.
         Click 'Cancel placeholder values'
         $search = Wait-PickerEditor $editor 'canceling Fill after a command text match'
         if ($search.GetCurrentPattern($value).Current.Value -cne 'text:filled-') { throw 'Lost the command text search' }
@@ -68,6 +69,7 @@ function Insert-Command([switch]$Library) {
         $null = Wait-Until 'syntax help closes' { !(Find-Element 'Saved command search syntax') }
         $search.GetCurrentPattern($value).SetValue('text:40+7')
         $null = Wait-Until 'the original text match is selectable' { Find-Element $preview $buttons }
+        Press-Key 0x71 # A plain result has no fields. F2 must leave Enter to the picker.
     }
     Press-Key 13
     $null = Wait-Until 'command search closes' { !(Find-Element $editor $edits) }
@@ -112,7 +114,8 @@ try {
     $search = Open-Palette 'Repeated value'
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $search.GetCurrentPattern($value).SetValue('repeated')
-    Click 'Fill placeholders for Repeated value'
+    $null = Wait-Until 'template selected in the general palette' { Find-Element 'Fill placeholders for Repeated value' $buttons }
+    Press-Key 0x71
     Set-Field 'Value for n' 'discarded'
     $null = Wait-Until 'a single edit fills both occurrences' { Find-Element "'filled-' + (discarded+discarded)" }
     Press-Key 27

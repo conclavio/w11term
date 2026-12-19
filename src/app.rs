@@ -8933,6 +8933,9 @@ impl Component for TerminalApp {
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
+                Shortcut::PickerFillSavedCommand => {
+                    self.accept_picker(pane_picker::CommandAction::FillSavedCommand, context)
+                }
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),
                 Shortcut::PickerSaveBookmarkName => self.save_bookmark_name(context),

@@ -3008,7 +3008,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"^status\ check$ matches the full name. 'check' matches a whole word.",
                 "text: --since searches command lines and shows matching text. text: alone previews all.",
                 "!backup excludes a term. status | logs accepts either term.",
-                "Enter inserts the command in the shell or loads it into the group draft for review.",
+                "F2 fills placeholders. Enter inserts the original text into the shell or group draft.",
             ],
         ),
         _ => (
@@ -3911,7 +3911,7 @@ pub(super) fn view(
                 }))
                 .content("Fill…")
                 .tooltip_with(title_tools::below(
-                    "Fill placeholders and review the command",
+                    "Fill placeholders and review the command · F2",
                 ));
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
