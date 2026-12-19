@@ -1213,6 +1213,27 @@ fn detail_with_caption(label: &str, subtitle: View) -> View {
         ))
 }
 
+// The log reader and the multi-file timeline show the same signed seconds.
+fn log_elapsed(delta: chrono::TimeDelta) -> String {
+    if delta.is_zero() {
+        return "0 s".into();
+    }
+    let sign = if delta < chrono::TimeDelta::zero() {
+        "−"
+    } else {
+        "+"
+    };
+    let elapsed = delta.abs();
+    let seconds = elapsed.num_seconds();
+    let fraction = elapsed.subsec_nanos();
+    if fraction == 0 {
+        format!("{sign}{seconds} s")
+    } else {
+        let digits = format!("{fraction:09}");
+        format!("{sign}{seconds}.{} s", digits.trim_end_matches('0'))
+    }
+}
+
 fn caption(value: &str) -> TextBlock {
     TextBlock::new()
         .text(value)

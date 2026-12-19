@@ -304,9 +304,16 @@ try {
     $null = Wait-Until 'return restores the same page and selected hit' {
         (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)
     }
+    Click-Timeline 'Measure from this timeline event'
+    $clock = 'Go to timeline time reference'
+    $null = Wait-Until 'the reference is the selected application entry' {
+        (Find-Element $clock $button).Current.IsEnabled -and (Find-Element '0 s')
+    }
     Click-Timeline 'Continue SSH log search'
     $null = Wait-Until 'the continuation respects the saved filters and advances past the saved hits' {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element '+2 s') -and (Find-Element $clock $button) -and
+            !(Find-Element $clock $button).Current.IsEnabled -and
             (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
     }
     Click-Timeline 'Inspect timeline entry 14'
@@ -328,8 +335,10 @@ try {
     Click-Timeline 'Return to SSH log timeline'
     Click-Timeline 'Previous timeline page'
     $null = Wait-Until 'previous restores the saved page and its selected hit' {
+        (Find-Element $clock $button).Current.IsEnabled -and (Find-Element '0 s') -and
         (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button)
     }
+    Click-Timeline 'Clear timeline time reference'
 
     $original = [IO.File]::ReadAllText($source)
     [IO.File]::WriteAllText($source, $original.Replace('10:30:12Z', '10:30:13Z'), [Text.UTF8Encoding]::new($false))

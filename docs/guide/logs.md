@@ -6,6 +6,7 @@
 - [Timestamps and live logs](#timestamps-and-live-logs)
 - [Copy and review entries](#copy-and-review-entries)
 - [Bookmarks and timelines](#bookmarks-and-timelines)
+- [Measure time across logs](#measure-time-across-logs)
 - [Review an incident timeline](#review-an-incident-timeline)
 - [Reopen and search logs from scripts](#reopen-and-search-logs-from-scripts)
 - [Search and compare saved captures](#search-and-compare-saved-captures)
@@ -137,6 +138,12 @@ Scripts can list, export, and import the same bookmarks without opening a window
 Choose **Build SSH log bookmark timeline…** in **Diagnostics → More diagnostic file actions** to turn bookmarked lines across several saved snapshots into an incident report. Timestamped entries appear in chronological order, followed by entries without a timestamp. Each entry keeps its label and original line and opens against the verified snapshot. [Offline timeline builder](../control/logs.md#build-a-timeline-from-saved-ssh-log-bookmarks)
 
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
+
+## Measure time across logs
+
+In an SSH log search or bookmark timeline, expand a timestamped event and choose the clock beside **Open original log line**. Each result now shows signed seconds from that event alongside the local timestamp. Negative values occurred earlier. A dash means the entry has no usable timestamp. Offsets account for time zones and daylight saving changes. Differences between machines can also reflect clock skew.
+
+Choose **Time from event** to jump back to the reference. If the filter hides that event or it is outside the loaded batch, the jump is disabled and the offsets stay visible. You can measure from a different event or use **Clear timeline time reference** to hide the offsets. Starting a new search resets the reference. The measurement is local to this view and does not change exports or the time origin of a model review.
 
 ## Review an incident timeline
 

@@ -17,6 +17,7 @@ mod related;
 mod review;
 mod search;
 mod sources;
+mod timing;
 
 pub(super) use related::Comparison;
 pub(super) use review::Jump;
@@ -33,6 +34,7 @@ pub enum Action {
     },
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
+    Timing(timing::Action),
     Review(review::Page),
     Reveal(Arc<()>),
     OpenSource(Arc<()>, usize),
@@ -63,6 +65,7 @@ pub struct Browser {
     origin: Origin,
     first: usize,
     selected: Option<usize>,
+    reference: Option<timing::Reference>,
     filter: filter::Filter,
     sources: sources::Sources,
 }
@@ -156,9 +159,14 @@ impl State {
 }
 
 impl Browser {
-    fn revisit(&self, ctx: &ComponentContext<TerminalApp>) -> Box<Self> {
+    fn revisit(
+        &self,
+        reference: Option<timing::Reference>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) -> Box<Self> {
         let mut browser = Box::new(Self {
             visit: Arc::new(()),
+            reference,
             ..self.clone()
         });
         browser.refresh_filter(ctx);
@@ -355,6 +363,12 @@ impl Browser {
         if matches!(self.origin, Origin::Saved(_)) && total > 0 {
             rows.push(KeyedView::new("filter", self.filter.view(&self.visit, ctx)));
         }
+        if let Some(reference) = self.reference {
+            rows.push(KeyedView::new(
+                "time-reference",
+                reference.controls(self, ctx),
+            ));
+        }
         rows.push(KeyedView::new(
             "range",
             Grid::new()
@@ -453,11 +467,14 @@ impl Browser {
                     ))
                     .on_click(ctx.callback(move |_| message(Action::Select(visit.clone(), index))))
                     .content(StackPanel::new().spacing(2.0).children((
-                        caption(&format!(
-                            "{timestamp} · {} · Line {}",
-                            visible(&name.to_string_lossy(), 140),
-                            hit.line
-                        )),
+                        self.time_heading(
+                            hit,
+                            &format!(
+                                "{timestamp} · {} · Line {}",
+                                visible(&name.to_string_lossy(), 140),
+                                hit.line
+                            ),
+                        ),
                         label,
                         caption(&visible(&hit.text, 180)),
                     ))),
@@ -516,10 +533,20 @@ impl Browser {
                 .max_height(210.0)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(text),
-            Button::new()
-                .is_enabled(!self.sources.busy())
-                .on_click(ctx.callback(move |_| message(Action::OpenSource(visit.clone(), index))))
-                .content("Open original log line"),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(!self.sources.busy())
+                        .on_click(
+                            ctx.callback(move |_| {
+                                message(Action::OpenSource(visit.clone(), index))
+                            }),
+                        )
+                        .content("Open original log line"),
+                    self.measure_button(index, ctx),
+                )),
             related::button(self, index, ctx),
         ))
     }
@@ -570,6 +597,7 @@ impl TerminalApp {
                                 report: Arc::new(report),
                                 first: 0,
                                 selected: None,
+                                reference: None,
                                 filter: filter::Filter::default(),
                                 sources,
                             }))
@@ -640,6 +668,12 @@ impl TerminalApp {
         };
         let State::Ready(browser) = state else { return };
         match action {
+            Action::Timing(action) if self.health.open => {
+                if let Some(number) = browser.apply_timing(action) {
+                    let report = Arc::downgrade(&browser.report);
+                    self.select_timeline_event(&report, number);
+                }
+            }
             Action::Review(page) if self.health.open && page.current(browser) => {
                 let evidence = browser.review_evidence();
                 let report = browser.report.clone();
@@ -665,7 +699,7 @@ impl TerminalApp {
                 if let Origin::Search(batch) = &browser.origin
                     && let Some(saved) = &batch.saved
                 {
-                    *state = State::Ready(saved.revisit(ctx));
+                    *state = State::Ready(saved.revisit(browser.reference, ctx));
                 }
             }
             Action::Filter(visit, query)
@@ -686,7 +720,7 @@ impl TerminalApp {
                         if let Some(adjacent) = batch.adjacent(forward) {
                             self.start_log_timeline_search(adjacent, !forward, ctx);
                         } else if !forward && let Some(saved) = &batch.saved {
-                            *state = State::Ready(saved.revisit(ctx));
+                            *state = State::Ready(saved.revisit(browser.reference, ctx));
                         }
                     }
                     return;

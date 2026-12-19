@@ -18,6 +18,14 @@ try {
     $window = Wait-InputWindow
     Click 'Inspect timeline entry 2'
     $null = Wait-Until 'expanded event' { Find-Element 'Open original log line' $button }
+    $jump = 'Go to timeline time reference'
+    $measure = 'Measure from this timeline event'
+    $clear = 'Clear timeline time reference'
+    Click $measure
+    $null = Wait-Until 'elapsed time around the second event across both sources' {
+        (Find-Element $jump $button).Current.IsEnabled -and
+            (Find-Element ([string][char]0x2212 + '1 s')) -and (Find-Element '+1 s')
+    }
     Click $review
     $draft = Wait-Until 'first page ready for review' {
         $text = Read-AnalysisField $preview
@@ -51,6 +59,8 @@ try {
     Set-Field 'Filter timeline entries' 'outside-page'
     $null = Wait-Until 'filter changes retire hidden targets' {
         (Find-Element 'Inspect timeline entry 13' $button) -and
+            (Find-Element '+11 s') -and (Find-Element $jump $button) -and
+            !(Find-Element $jump $button).Current.IsEnabled -and
             !(Find-Element 'Inspect timeline event 2' $button) -and !(Find-Element 'Cited evidence')
     }
     Click 'Inspect timeline entry 13'
@@ -84,6 +94,16 @@ try {
     $null = Wait-Until 'a committed attachment cannot be added again' {
         (Find-Element 'Inspect timeline entry 13' $button) -and
             (Find-Element 'Timeline source context' -Visible) -and !(Find-Element $attach $button)
+    }
+    Click $jump
+    $null = Wait-Until 'jump across pages to the event in the other snapshot' {
+        $local = Find-Element 'Timeline source context' -Visible
+        $local -and (Read-NativeDocumentText $local).Contains('private-value') -and
+            !(Find-Element $measure $button)
+    }
+    Click $clear
+    $null = Wait-Until 'absolute timeline restored without losing the selected event' {
+        (Find-Element $measure $button) -and !(Find-Element $jump $button) -and !(Find-Element '+1 s')
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

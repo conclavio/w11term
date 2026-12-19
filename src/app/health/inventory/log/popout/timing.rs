@@ -21,20 +21,7 @@ impl Reference {
         let Some(time) = time else {
             return "—".into();
         };
-        let delta = time.signed_duration_since(self.at);
-        if delta.is_zero() {
-            return "0 s".into();
-        }
-        let sign = if time < self.at { "−" } else { "+" };
-        let elapsed = delta.abs();
-        let seconds = elapsed.num_seconds();
-        let fraction = elapsed.subsec_nanos();
-        if fraction == 0 {
-            format!("{sign}{seconds} s")
-        } else {
-            let digits = format!("{fraction:09}");
-            format!("{sign}{seconds}.{} s", digits.trim_end_matches('0'))
-        }
+        crate::app::health::log_elapsed(time.signed_duration_since(self.at))
     }
 
     pub(super) fn column(&self, rows: &[Row]) -> Vec<String> {

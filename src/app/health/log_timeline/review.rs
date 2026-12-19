@@ -26,7 +26,7 @@ impl Page {
 }
 
 impl Browser {
-    fn can_review(&self) -> bool {
+    pub(super) fn can_review(&self) -> bool {
         !self.sources.busy()
             && !self.filter.pending(&self.report)
             && !self.filter.failed(&self.report)
@@ -162,7 +162,7 @@ impl Jump {
 }
 
 impl Browser {
-    fn position(&self, report: &Weak<Report>, number: usize) -> Option<(usize, usize)> {
+    pub(super) fn position(&self, report: &Weak<Report>, number: usize) -> Option<(usize, usize)> {
         if !self.can_review() || !report.ptr_eq(&Arc::downgrade(&self.report)) {
             return None;
         }
@@ -285,6 +285,7 @@ mod tests {
             origin: Origin::Saved("private-path".into()),
             first: 0,
             selected: Some(1),
+            reference: None,
             filter: Default::default(),
             sources: Default::default(),
         }

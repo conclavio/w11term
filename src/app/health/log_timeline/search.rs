@@ -55,6 +55,7 @@ pub(in crate::app::health) struct Form {
 
 struct Pending {
     batch: Batch,
+    reference: Option<timing::Reference>,
     cancel: TransferCancel,
     show_last_page: bool,
 }
@@ -325,6 +326,12 @@ impl TerminalApp {
         let visit = form.visit.clone();
         form.pending = Some(Pending {
             batch: batch.clone(),
+            // Only adjacent batches and continuation start in an open timeline.
+            // Running the search form always begins a new measurement scope.
+            reference: match self.health.saved.as_ref() {
+                Some(saved::ViewState::LogTimeline(State::Ready(browser))) => browser.reference,
+                _ => None,
+            },
             cancel: cancel.clone(),
             show_last_page,
         });
@@ -385,7 +392,14 @@ impl TerminalApp {
             }
             Action::Cancel(visit) if Arc::ptr_eq(&visit, &form.visit) => {
                 if let Some(saved) = &form.saved {
-                    *state = State::Ready(saved.revisit(ctx));
+                    *state = State::Ready(
+                        saved.revisit(
+                            form.pending
+                                .as_ref()
+                                .map_or(saved.reference, |pending| pending.reference),
+                            ctx,
+                        ),
+                    );
                 } else {
                     form.pending = None;
                     form.visit = Arc::new(());
@@ -411,6 +425,7 @@ impl TerminalApp {
                             origin: Origin::Search(batch),
                             first,
                             selected: None,
+                            reference: pending.reference,
                             filter: filter::Filter::default(),
                             sources: sources::Sources::default(),
                         }));
