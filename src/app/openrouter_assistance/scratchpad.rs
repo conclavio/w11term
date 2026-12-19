@@ -434,10 +434,7 @@ impl TerminalApp {
             return None;
         }
         let source = (origin.pane, origin.connection);
-        let current = self.tabs.entries().iter().find_map(|entry| {
-            matches!(&entry.value.page, Page::OpenRouter(page) if page.is_scratchpad_for(source))
-                .then_some(entry.id)
-        });
+        let current = self.scratchpad_tab(source);
         // The palette can return to an unfinished edit. Only a new review
         // needs an idle page and a freshly verified destination.
         let draft = if current.is_some() && checks.is_none() {
@@ -455,6 +452,30 @@ impl TerminalApp {
                 checks.unwrap_or_else(|| vec![Arc::from("")]),
             ))
         };
+        let id = self.focus_scratchpad(source, current, ctx)?;
+        let page = self.openrouter_page(id)?;
+        if let Some(draft) = draft {
+            page.source_tab = None;
+            page.scratchpad.activity = None;
+            page.scratchpad.notice = None;
+            page.scratchpad.draft = Some(draft);
+        }
+        Some(id)
+    }
+
+    fn scratchpad_tab(&self, source: Source) -> Option<TabId> {
+        self.tabs.entries().iter().find_map(|entry| {
+            matches!(&entry.value.page, Page::OpenRouter(page) if page.is_scratchpad_for(source))
+                .then_some(entry.id)
+        })
+    }
+
+    fn focus_scratchpad(
+        &mut self,
+        source: Source,
+        current: Option<TabId>,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<TabId> {
         if let Some(id) = current {
             self.tabs.select(id);
             self.sync_selection(ctx);
@@ -466,13 +487,8 @@ impl TerminalApp {
         let page = self
             .openrouter_page(id)
             .filter(|p| p.is_scratchpad_for(source))?;
-        if let Some(draft) = draft {
-            if current.is_none() {
-                page.set_settings_visible(false);
-            }
-            page.scratchpad.activity = None;
-            page.scratchpad.notice = None;
-            page.scratchpad.draft = Some(draft);
+        if current.is_none() {
+            page.set_settings_visible(false);
         }
         Some(id)
     }
@@ -783,6 +799,13 @@ impl PageState {
         if !self.is_scratchpad_for(source) {
             return None;
         }
+        self.scratchpad_review_problem(source).or_else(|| {
+            (self.scratchpad.capacity() < 2)
+                .then_some("Make room for two results in the SSH scratchpad.")
+        })
+    }
+
+    fn scratchpad_review_problem(&self, source: Source) -> Option<&'static str> {
         let pad = &self.scratchpad;
         if !self.conversation_visible()
             || self.direct.editing()
@@ -796,7 +819,7 @@ impl PageState {
         {
             return Some("Finish the current scratchpad review first.");
         }
-        (pad.capacity() < 2).then_some("Make room for two results in the SSH scratchpad.")
+        None
     }
 
     fn is_scratchpad_for(&self, source: Source) -> bool {

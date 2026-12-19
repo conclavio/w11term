@@ -22,6 +22,51 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn history_shortcut_pins_only_the_exact_capture_and_keeps_shell_order() {
+    let pad = State::default();
+    let history = Captures::from([
+        command(1, "first"),
+        command(2, "chosen"),
+        command(3, "latest"),
+    ]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    // The command text and exit status are identical for all three entries.
+    assert!(!picker.preselect(&pad.results, &Arc::downgrade(&command(2, "replacement"))));
+    assert!(picker.preselect(&pad.results, &Arc::downgrade(&history[1])));
+    assert_eq!(picker.display_rows(), [1, 0, 2]);
+    assert_eq!(picker.selected, [1]);
+    assert!(!picker.include_lines);
+    picker.filter("absent".into(), false);
+    assert!(picker.display_rows().is_empty());
+    picker.filter(String::new(), false);
+    assert_eq!(picker.display_rows(), [1, 0, 2]);
+    picker.select(&pad.results, 0, true);
+    let items = picker.collect(&pad, origin(), &history, 4096).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].text.contains("chosen"));
+    assert!(items[1].text.contains("latest"));
+    assert!(items.iter().all(|row| !row.text.contains("private")));
+    let replaced = Captures::from([command(2, "replacement"), history[2].clone()]);
+    assert!(picker.collect(&pad, origin(), &replaced, 4096).is_err());
+}
+
+#[test]
+fn preselection_cannot_duplicate_an_import_or_select_missing_output() {
+    let mut pad = State::default();
+    let mut history = Captures::from([command(1, "first"), command(2, "")]);
+    Arc::get_mut(&mut history[1]).unwrap().output = Err("evicted");
+    pad.results
+        .entries
+        .push(results::Entry::capture(&history[0], false, 4096).unwrap());
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for row in &history {
+        assert!(!picker.preselect(&pad.results, &Arc::downgrade(row)));
+    }
+    assert!(picker.selected.is_empty());
+    assert!(picker.pinned.is_none());
+}
+
+#[test]
 fn imports_show_original_shell_timing_separately_from_the_output() {
     let mut shell = command(42, "reading");
     let timing = &mut Arc::get_mut(&mut shell).unwrap().timing;

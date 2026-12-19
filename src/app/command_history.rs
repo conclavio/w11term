@@ -267,6 +267,7 @@ pub enum HistoryAction {
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
     ExplainOutput((u64, u64)),
+    Collect(clipboard_paste::Origin, Weak<CompletedCommand>),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
     OpenShell(CommandLink, directory_split::Destination),
@@ -1800,6 +1801,24 @@ impl TerminalApp {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
                 return;
             }
+            HistoryAction::Collect(origin, capture) => {
+                if page.comparison.is_none()
+                    && page.browser.is_none()
+                    && page.setup_review.is_none()
+                    && origin.pane == pane
+                    && let Some(entry) = capture.upgrade()
+                    && page.selected == Some((origin.connection, entry.id))
+                    && page.search.includes(&frame, &entry, page.status)
+                    && self.sibling_history_preview(pane).is_none()
+                    && let Err(reason) =
+                        self.collect_from_command_history(id, origin, &capture, ctx)
+                    && let Some(Page::CommandHistory(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    page.feedback = reason.into();
+                }
+                return;
+            }
             HistoryAction::ExplainOutput(target) => {
                 if page.comparison.is_none()
                     && page.browser.is_none()
@@ -2272,6 +2291,28 @@ impl TerminalApp {
                     export_target,
                     HistoryAction::ExportOutput,
                 ),
+                if browser.is_none()
+                    && self.sibling_history_preview(pane).is_none()
+                    && let Some(entry) = selected.filter(|e| can_analyze(e))
+                    && let Some(capture) = frame.command_for_link(CommandLink { generation, id: entry.id })
+                    && let Some((tab, live)) = self.suggestion_source(Some((pane, generation)))
+                    && !live.read_only.get()
+                    && let Some(group) = self.tabs.group_id(tab)
+                {
+                    let origin = clipboard_paste::Origin { pane, group, connection: generation };
+                    let weak = Arc::downgrade(capture);
+                    let label = "Collect output in SSH scratchpad";
+                    title_tools::button(label)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(ctx.callback(move |_| {
+                            action(HistoryAction::Collect(origin, weak.clone()))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e896}"))
+                        .tooltip_with(title_tools::below("Review the captured output in the SSH scratchpad without running the command again"))
+                } else {
+                    View::empty()
+                },
                 if let Some(browser) = browser {
                     browser.review_button(pane, page.stepping.is_some(), None, ctx)
                 } else {

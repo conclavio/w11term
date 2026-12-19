@@ -74,6 +74,8 @@ Command history shows the selected capture’s timestamps in the Windows time zo
 
 Choose **Insert command** to paste the selected one-line command into its source pane for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. You can still copy commands that contain line breaks or tabs.
 
+On a writable direct SSH pane, choose **Collect output in SSH scratchpad** in the Output toolbar. The selected capture appears first and checked. Review the selection and choose **Add to scratchpad**. This copies the recorded output and status locally without running the command or contacting a model. **Include command lines** starts off. Use **Back** to return to your history selection. [Compare the collected readings](../control/scratchpad.md#repeat-and-compare-checks)
+
 Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. Use `w11term-cli find-command-output --pane 2 --status failed --regex 'error|timeout'` to get matching lines with their command IDs and line numbers, even after the output leaves scrollback. Add `--context 2` to include two lines on each side within the same command. [Command history in the control reference](../control/commands.md#completed-shell-commands)
 
 ## Inspect logs and search command history

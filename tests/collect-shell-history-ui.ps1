@@ -108,4 +108,41 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
     Click $send
     $null = Wait-Until 'the provider received just the reviewed question' { Find-Element 'Readings compared' }
+
+    # Find one older reading from the full history UI, without retyping a search
+    # or treating any OSC-reported command as an executable draft.
+    $null = Control @('focus-pane','--pane',"$pane")
+    Wait-Focus $pane
+    Run-Palette 'Command history' -Enter
+    $dot = ' ' + [char]0xb7 + ' '
+    $original = "check-before --private-alpha${dot}exit 7"
+    $collect = 'Collect output in SSH scratchpad'
+    Click $original
+    $null = Wait-Until 'the older failed command is selected' { Find-Element "Selected, $original" $button }
+    Click $collect
+    $null = Wait-CheckBox 'Collect shell command 2' On
+    $null = Wait-CheckBox 'Collect shell command 1' Off
+    $null = Wait-CheckBox 'Include command lines' Off
+    $null = Wait-Until 'the selected older capture appears first for local review' {
+        $first = Find-Element 'Collect shell command 2'
+        $second = Find-Element 'Collect shell command 1'
+        $first -and $second -and $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
+            !(Find-Element 'Scratchpad command' $edit) -and !(Find-Element $send $button)
+    }
+    Click 'Cancel'
+    Click 'Go back in active view'
+    $null = Wait-Until 'cancel returns to the original selection' { Find-Element "Selected, $original" $button }
+    Click $collect
+    $null = Wait-CheckBox 'Collect shell command 2' On
+    Click 'Add to scratchpad'
+    Click 'Edit scratchpad result 1'
+    $row = Read-AnalysisField 'Scratchpad result 1'
+    if (!$row.Contains('baseline reading 412') -or !$row.Contains('exit 7') -or
+        $row -match 'retry reading|check-before|private-|checked' -or
+        (Find-Element 'Edit scratchpad result 2' $button) -or (Find-Element 'Review scratchpad check 1 again' $button) -or
+        (Find-Element 'Scratchpad results' $edit) -or (Find-Element $send $button)) {
+        throw 'The history shortcut must import only the original selected output and status'
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'the command stays selected after collection' { Find-Element "Selected, $original" $button }
 } finally { Close-FixtureApp $app }

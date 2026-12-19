@@ -33,6 +33,7 @@ pub(super) struct Picker {
     failed_only: bool,
     visible_ticket: Arc<()>,
     selected: Vec<usize>,
+    pinned: Option<usize>,
     include_lines: bool,
 }
 
@@ -52,8 +53,33 @@ impl Picker {
             failed_only: false,
             visible_ticket: Arc::new(()),
             selected: Vec::new(),
+            pinned: None,
             include_lines: false,
         }
+    }
+
+    fn preselect(&mut self, results: &results::Results, capture: &Weak<CompletedCommand>) -> bool {
+        let Some(index) = self.rows.iter().position(|row| row.ptr_eq(capture)) else {
+            return false;
+        };
+        self.select(results, index, true);
+        if self.selected.contains(&index) {
+            self.pinned = Some(index);
+            return true;
+        }
+        false
+    }
+
+    fn display_rows(&self) -> Vec<usize> {
+        let mut rows = self.matches();
+        // Move only the visual row. Keep selection and collection in the
+        // original index space, even for identically named commands.
+        if let Some(index) = self.pinned
+            && let Some(i) = rows.iter().position(|&row| row == index)
+        {
+            rows[..=i].rotate_right(1);
+        }
+        rows
     }
 
     fn available(results: &results::Results, entry: &CompletedCommand) -> bool {
@@ -168,7 +194,7 @@ impl Picker {
     ) -> View {
         let count = self.selected.len();
         let capacity = results::MAX_CHECKS - results.entries.len();
-        let visible = self.matches();
+        let visible = self.display_rows();
         let hidden = self
             .selected
             .iter()
@@ -237,7 +263,11 @@ impl Picker {
         StackPanel::new().spacing(5.0).children((
             TextBlock::new().font_weight(FontWeight::SEMI_BOLD).text(title),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
-                .text("Newest first. Copies output and exit status into editable local results. Nothing runs or sends."),
+                .text(if self.pinned.is_some() {
+                    "Selected history entry first. Review output and exit status. Nothing runs or sends."
+                } else {
+                    "Newest first. Copies output and exit status into editable local results. Nothing runs or sends."
+                }),
             Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
                 TextBox::new().automation_name("Search shell commands")
                     .placeholder_text("Search commands and exit status")
@@ -267,6 +297,64 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn collect_from_command_history(
+        &mut self,
+        history: TabId,
+        origin: clipboard_paste::Origin,
+        capture: &Weak<CompletedCommand>,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), &'static str> {
+        let source = (origin.pane, origin.connection);
+        let (_, frame) = self
+            .analysis_source(source.0, source.1)
+            .filter(|(current, _)| *current == origin)
+            .ok_or(STALE)?;
+        if self.incoming.is_some()
+            || self.outgoing.is_some()
+            || !self.can_start_analysis()
+            || !self.can_open_ssh_scratchpad(origin)
+        {
+            return Err("Finish the current review or check the source SSH pane.");
+        }
+        let current = self.scratchpad_tab(source);
+        if let Some(id) = current {
+            let page = self.openrouter_page(id).ok_or(STALE)?;
+            if let Some(problem) = page.scratchpad_review_problem(source) {
+                return Err(problem);
+            }
+            let results = &page.scratchpad.results;
+            if results.contains_capture(capture.upgrade().ok_or(STALE)?.id) {
+                return Err("This output is already in the SSH scratchpad.");
+            }
+            if results.is_full() {
+                return Err("Make room for a result in the SSH scratchpad.");
+            }
+        }
+        if !frame
+            .command_history
+            .iter()
+            .rev()
+            .take(MAX_ROWS)
+            .any(|entry| {
+                capture.ptr_eq(&Arc::downgrade(entry)) && command_history::can_analyze(entry)
+            })
+        {
+            return Err(STALE);
+        }
+        let id = self.focus_scratchpad(source, current, ctx).ok_or(STALE)?;
+        let page = self.openrouter_page(id).ok_or(STALE)?;
+        page.source_tab = Some(history);
+        let pad = &mut page.scratchpad;
+        pad.dismiss();
+        let mut picker = Picker::new(origin, pad, &frame.command_history);
+        if picker.preselect(&pad.results, capture) {
+            pad.history = Some(picker);
+        } else {
+            pad.fail(STALE.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn history_action(&mut self, id: TabId, action: Action) {
         let source = self.openrouter_page(id).and_then(|p| p.check_source());
         let live = source.and_then(|s| {
