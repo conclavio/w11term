@@ -64,6 +64,10 @@ impl PageState {
                 "Compare CPU changes",
                 "How does this change relate to the earlier evidence? Compare self and inclusive shares where available, and avoid double counting overlapping samples.",
             ),
+            Attachment::TimelineEvent { .. } => (
+                "Review timeline event",
+                "How does this event change the sequence of events and the likely explanations? Cite the relevant entries and note any gaps or uncertainty.",
+            ),
             Attachment::LogChange { .. } => (
                 "Compare log changes",
                 "How does this additional message change the diagnosis? Compare its frequency with the earlier evidence, accounting for the coverage of each log.",

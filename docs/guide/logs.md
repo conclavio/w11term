@@ -6,6 +6,7 @@
 - [Timestamps and live logs](#timestamps-and-live-logs)
 - [Copy and review entries](#copy-and-review-entries)
 - [Bookmarks and timelines](#bookmarks-and-timelines)
+- [Review an incident timeline](#review-an-incident-timeline)
 - [Reopen and search logs from scripts](#reopen-and-search-logs-from-scripts)
 - [Search and compare saved captures](#search-and-compare-saved-captures)
 
@@ -144,6 +145,10 @@ Open a saved search or bookmark timeline, filter it if needed and select the eve
 Source numbers identify snapshot files. Multiple files may come from one host. The draft excludes bookmark names, query and filter text, source paths, SSH metadata and surrounding lines. It includes up to 2 KiB per matching log message, which can reveal more than the short list preview. Check for secrets, addresses and hostnames in the messages themselves. Edit the draft and review it before choosing **Send reviewed request**. Opening the draft neither sends data nor connects to a server.
 
 If the answer cites an event such as `[event:2]`, expand **Cited evidence** to bring that entry into view on the original timeline. Its locally displayed message can include text you removed from the draft. The link preserves your follow-up question. It does not open a file or contact the server. A filter can hide cited rows. Clear it to see those links again. Links require the same timeline to remain open.
+
+To ask about an event outside the original page, select it on the same timeline and choose **Attach timeline event** beside your follow-up. The draft adds only that event and keeps your question. Its time is relative to the first timed event on the original page, so an earlier event can have a negative offset. If the original page had no timestamps, the draft reports that there is no common time origin.
+
+Edit the message, choose **Review follow-up**, then **Send reviewed request**. **Remove timeline event** discards the attachment before sending. Events already included in a draft you sent are excluded from the attachment choices, including rows you edited or removed. This prevents accidentally bringing back a redacted message.
 
 ## Reopen and search logs from scripts
 

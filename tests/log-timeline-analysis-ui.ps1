@@ -53,6 +53,38 @@ try {
         (Find-Element 'Inspect timeline entry 13' $button) -and
             !(Find-Element 'Inspect timeline event 2' $button) -and !(Find-Element 'Cited evidence')
     }
+    Click 'Inspect timeline entry 13'
+    $attach = 'Attach timeline event 13'
+    Click $attach
+    $extra = Wait-Until 'only the new event with the original clock and draft question' {
+        $text = Read-AnalysisField $preview
+        if ($text.Contains('[event:13] Source 1') -and $text.Contains('+12000 ms') -and
+            $text.Contains('outside-page') -and (Read-AnalysisField 'Ask a follow-up') -ceq 'keep this draft') { $text }
+    }
+    if ($extra.Contains('private-') -or $extra.Contains('[event:2]') -or
+        (Find-Element 'Send reviewed request' $button) -or (Find-Element 'Cited evidence')) {
+        throw 'Staging disclosed unexpected information or skipped review'
+    }
+    Click 'Remove timeline event'
+    Click $attach
+    Set-Field $preview ($extra.Replace('outside-page', 'reviewed-only'))
+    Click 'Review follow-up'
+    $null = Wait-Until 'approval for the additional event' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-follow-up'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the new citation respects the current filter' {
+        (Find-Element ('Cited evidence ' + [char]0xb7 + ' 1')) -and !(Find-Element $attach $button)
+    }
+    Set-Field 'Filter timeline entries' ''
+    $null = Wait-Until 'the initial page and additional event can both be inspected' {
+        Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect timeline event 13'
+    $null = Wait-Until 'a committed attachment cannot be added again' {
+        (Find-Element 'Inspect timeline entry 13' $button) -and
+            (Find-Element 'Timeline source context' -Visible) -and !(Find-Element $attach $button)
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

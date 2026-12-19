@@ -135,6 +135,7 @@ pub enum Action {
     InspectComparedLog(log_comparison::Citation),
     InspectTimelineEvent(log_timeline::Citation),
     AttachLogChange(log_comparison::Target),
+    AttachTimelineEvent(log_timeline::Target),
     AttachCpuChange(cpu_comparison::Target),
     AttachTriageChange(triage_changes::Target),
     AttachPacketRange(packets::Citation),
@@ -448,6 +449,7 @@ enum CapturedOutput {
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
+    TimelineEvent(log_timeline::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
     PacketRange(packets::Reading),
@@ -1618,6 +1620,10 @@ impl TerminalApp {
             }
             Action::AttachLogChange(target) => {
                 self.attach_log_change(*target);
+                return;
+            }
+            Action::AttachTimelineEvent(target) => {
+                self.attach_timeline_event(*target);
                 return;
             }
             Action::InspectPacket(citation) => {
@@ -3018,6 +3024,7 @@ impl PageState {
                 | Attachment::SyscallPair { .. }
                 | Attachment::SyscallSamples { .. }
                 | Attachment::LogChange { .. }
+                | Attachment::TimelineEvent { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
                 | Attachment::PacketRange { .. }
@@ -3087,6 +3094,7 @@ impl PageState {
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
                 Attachment::SyscallSamples { .. } => "Remove slow calls",
                 Attachment::LogChange { .. } => "Remove log change",
+                Attachment::TimelineEvent { .. } => "Remove timeline event",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",
                 Attachment::PacketRange { .. } => "Remove packet interval",
@@ -3966,6 +3974,9 @@ impl PageState {
             fields.push(target.button(ctx));
         }
         if let Some(target) = app.log_change_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.timeline_event_target() {
             fields.push(target.button(ctx));
         }
         if let Some(target) = app.interval_attachment_target() {

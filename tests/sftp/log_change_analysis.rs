@@ -104,24 +104,44 @@ fn native_timeline_citations_reveal_only_approved_events() {
     .unwrap();
     let root = dir.to_owned();
     let server = std::thread::spawn(move || {
-        let (mut client, _) = listener.accept().unwrap();
-        assert!(root.join("approved").is_file());
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let (method, _, body) = receive(&mut client);
-        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
-        let request: Value = serde_json::from_slice(&body).unwrap();
-        let turns = request["messages"].as_array().unwrap();
-        assert!(turns[0]["content"].as_str().unwrap().contains("clock skew"));
-        let text = turns[1]["content"].as_str().unwrap();
-        assert!(text.contains("[event:2]") && text.contains("[redacted]"));
-        for omitted in ["private-", "outside-page", "[event:1]", "[event:13]"] {
-            assert!(!text.contains(omitted));
+        for (i, reply) in [
+            "Check [event:1], [event:2], [event:2], [event:13] and [event:99].",
+            "Compare [event:2] and [event:13].",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut client, _) = listener.accept().unwrap();
+            let approval = if i == 0 {
+                "approved"
+            } else {
+                "approved-follow-up"
+            };
+            assert!(root.join(approval).is_file());
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert!(!request.to_string().contains("private-"));
+            let turns = request["messages"].as_array().unwrap();
+            assert!(turns[0]["content"].as_str().unwrap().contains("clock skew"));
+            let text = turns[1]["content"].as_str().unwrap();
+            assert!(text.contains("[event:2]") && text.contains("[redacted]"));
+            for omitted in ["outside-page", "[event:1]", "[event:13]"] {
+                assert!(!text.contains(omitted));
+            }
+            if i == 1 {
+                let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+                assert!(extra.contains("[event:13] Source 1") && extra.contains("+12000 ms"));
+                assert!(extra.contains("reviewed-only") && !extra.contains("[event:2]"));
+                assert!(!request.to_string().contains("outside-page"));
+                assert_eq!(turns.last().unwrap()["content"], "keep this draft");
+            }
+            let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
-        let reply = "Check [event:1], [event:2], [event:2], [event:13] and [event:99].";
-        let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
-        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
     super::super::drive_gui("log-timeline-analysis-ui.ps1", dir);
     server.join().unwrap();

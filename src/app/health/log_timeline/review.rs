@@ -75,33 +75,64 @@ impl Browser {
             text.push_str("Other batches are outside this page.\n");
         }
         text.push_str("Source numbers identify snapshots. Times are milliseconds from the first timed event on this page. Only matching lines are included.\n\n");
-        let mut base = None;
+        let base = self
+            .page_entries()
+            .find_map(|i| entry_instant(&report.timeline[i]));
         for index in self.page_entries() {
-            let hit = &report.timeline[index];
-            let n = report.entry_offset.saturating_add(index + 1);
-            let selected = if self.selected == Some(index) {
-                " · selected"
-            } else {
-                ""
-            };
-            let time = entry_instant(hit).map_or_else(
-                || "time unknown".into(),
-                |timestamp| {
-                    let elapsed = timestamp - *base.get_or_insert(timestamp);
-                    format!("{:+} ms", elapsed.num_milliseconds())
-                },
-            );
-            let (line, shortened) = excerpt_text(&hit.text, false);
-            let body = approval_text(&line);
-            let clipped = if shortened { " · shortened" } else { "" };
-            let _ = writeln!(
-                text,
-                "[event:{n}] Source {} · Line {} · {time}{selected}{clipped} | {body}",
-                hit.file_index + 1,
-                hit.line
-            );
+            self.write_event(&mut text, index, base);
         }
         text
+    }
+
+    fn write_event(&self, text: &mut String, index: usize, base: Option<DateTime<Utc>>) {
+        let report = &self.report;
+        let hit = &report.timeline[index];
+        let n = report.entry_offset.saturating_add(index + 1);
+        let selected = if self.selected == Some(index) {
+            " · selected"
+        } else {
+            ""
+        };
+        let time = match (entry_instant(hit), base) {
+            (None, _) => "time unknown".into(),
+            (Some(_), None) => "no common time origin".into(),
+            (Some(stamp), Some(origin)) => format!("{:+} ms", (stamp - origin).num_milliseconds()),
+        };
+        let (line, shortened) = excerpt_text(&hit.text, false);
+        let body = approval_text(&line);
+        let clipped = if shortened { " · shortened" } else { "" };
+        let _ = writeln!(
+            text,
+            "[event:{n}] Source {} · Line {} · {time}{selected}{clipped} | {body}",
+            hit.file_index + 1,
+            hit.line
+        );
+    }
+
+    fn selected_event(&self, report: &Weak<Report>) -> Option<usize> {
+        let index = self.selected?;
+        if !self.can_review()
+            || !report.ptr_eq(&Arc::downgrade(&self.report))
+            || !self.page_entries().any(|i| i == index)
+        {
+            return None;
+        }
+        self.report.entry_offset.checked_add(index + 1)
+    }
+
+    fn event_evidence(&self, original: &[usize]) -> Option<String> {
+        let index = self.selected?;
+        let base = original.iter().find_map(|number| {
+            let i = number
+                .checked_sub(1)?
+                .checked_sub(self.report.entry_offset)?;
+            entry_instant(self.report.timeline.get(i)?)
+        });
+        let mut text = String::from(
+            "Additional SSH log timeline event · Time relative to the original page\n",
+        );
+        self.write_event(&mut text, index, base);
+        Some(text)
     }
 }
 
@@ -167,10 +198,35 @@ impl Browser {
 }
 
 impl TerminalApp {
+    fn active_log_timeline(&self) -> Option<&Browser> {
+        match self.health.saved.as_ref()? {
+            saved::ViewState::LogTimeline(State::Ready(browser)) if self.health.open => {
+                Some(browser)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn selected_timeline_event(&self, report: &Weak<Report>) -> Option<usize> {
+        self.active_log_timeline()?.selected_event(report)
+    }
+
+    pub(in crate::app) fn timeline_event_evidence(
+        &self,
+        report: &Weak<Report>,
+        number: usize,
+        original: &[usize],
+    ) -> Option<String> {
+        let browser = self.active_log_timeline()?;
+        if browser.selected_event(report)? != number {
+            return None;
+        }
+        browser.event_evidence(original)
+    }
+
     pub(in crate::app) fn has_timeline_event(&self, report: &Weak<Report>, number: usize) -> bool {
-        self.health.open
-            && matches!(&self.health.saved, Some(saved::ViewState::LogTimeline(State::Ready(browser)))
-                if browser.position(report, number).is_some())
+        self.active_log_timeline()
+            .is_some_and(|browser| browser.position(report, number).is_some())
     }
 
     pub(in crate::app) fn select_timeline_event(&mut self, report: &Weak<Report>, number: usize) {
@@ -301,6 +357,34 @@ mod tests {
         b.report = Arc::new((*b.report).clone());
         b.filter = Default::default();
         assert_eq!(b.position(&report, 213), None);
+    }
+
+    #[test]
+    fn a_single_additional_event_keeps_the_original_filtered_pages_time_base() {
+        let mut b = browser();
+        Arc::get_mut(&mut b.report).unwrap().entry_offset = 200;
+        let report = Arc::downgrade(&b.report);
+        b.selected = Some(0);
+        assert_eq!(b.selected_event(&report), Some(201));
+        let text = b.event_evidence(&[203, 202]).unwrap();
+        assert!(text.contains("[event:201] Source 1 · Line 10 · -750 ms · selected | failure-00"));
+        assert!(!text.contains("private") && !text.contains("failure-01"));
+        assert!(
+            b.event_evidence(&[203])
+                .unwrap()
+                .contains("no common time origin")
+        );
+        b.first = PAGE_SIZE;
+        assert_eq!(b.selected_event(&report), None);
+        b.selected = Some(12);
+        assert_eq!(b.selected_event(&report), Some(213));
+        assert!(
+            b.event_evidence(&[201, 202])
+                .unwrap()
+                .contains("time unknown")
+        );
+        b.filter.set_query("failure-13".into());
+        assert_eq!(b.selected_event(&report), None);
     }
 
     #[test]
