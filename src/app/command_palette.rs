@@ -507,10 +507,28 @@ pub struct TabAddress {
 
 type BoundCommand = (CommandId, query::CommandBinding);
 
-fn binding_for(bindings: &[BoundCommand], row: &Row) -> Option<query::CommandBinding> {
-    bindings
-        .iter()
-        .find_map(|(id, binding)| (*id == row.id).then_some(*binding))
+#[derive(Default)]
+struct CommandInfo {
+    bindings: Vec<BoundCommand>,
+    pinned: Vec<CommandId>,
+    recent: Vec<CommandId>,
+}
+
+impl CommandInfo {
+    fn binding(&self, row: &Row) -> Option<query::CommandBinding> {
+        self.bindings
+            .iter()
+            .find_map(|(id, binding)| (*id == row.id).then_some(*binding))
+    }
+
+    fn state(&self, row: &Row) -> query::CommandState {
+        query::CommandState {
+            binding: self.binding(row),
+            pinned: self.pinned.contains(&row.id),
+            recent: row.enabled && self.recent.contains(&row.id),
+            available: row.enabled,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -525,7 +543,7 @@ pub(super) struct CommandResults {
     draft_addresses: BTreeMap<(u64, TabId), String>,
     // Track the final command identity, including its tab or pane target.
     // Labels and assigned keys can change, and either can be shared or empty.
-    bindings: Vec<BoundCommand>,
+    info: CommandInfo,
     pinned_count: usize,
     recent_count: usize,
 }
@@ -541,7 +559,9 @@ impl From<Vec<Row>> for CommandResults {
 
 impl CommandResults {
     pub(super) fn binding_at(&self, index: usize) -> Option<KeyAction> {
-        binding_for(&self.bindings, self.rows.get(index)?).map(|binding| binding.action)
+        self.info
+            .binding(self.rows.get(index)?)
+            .map(|binding| binding.action)
     }
 
     pub(super) fn tab_address(&self, index: usize) -> Option<TabAddress> {
@@ -611,7 +631,19 @@ impl CommandResults {
         recent: &RecentActions,
     ) -> Self {
         pins.add_unavailable(&mut rows);
-        let mut rows = rank_commands(rows, query, Some(&bindings));
+        let pattern = query::Query::commands(query);
+        let mut info = CommandInfo {
+            bindings,
+            ..Default::default()
+        };
+        // Resolve ambiguity before narrowing the list. A single visible result
+        // must never turn an unresolved pin into an executable action.
+        let filters = pattern.uses_command_filters();
+        if filters {
+            info.pinned = pins.resolved(&rows);
+            info.recent = recent.resolved(&rows);
+        }
+        let mut rows = rank_commands(rows, query, pattern, filters.then_some(&info));
         let (pinned_count, recent_count) = if query.trim().is_empty() {
             let pinned = pins.promote(&mut rows);
             let recent = recent.promote(&mut rows[pinned..]);
@@ -629,7 +661,7 @@ impl CommandResults {
         }
         Self {
             rows,
-            bindings,
+            info,
             pinned_count,
             recent_count,
             ..Self::default()
@@ -784,17 +816,15 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
 }
 
 fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
-    rank_commands(rows, query, None)
+    rank_commands(rows, query, query::Query::new(query), None)
 }
 
-fn rank_commands(rows: Vec<Row>, query: &str, bindings: Option<&[BoundCommand]>) -> Vec<Row> {
-    let pattern = if bindings.is_some() {
-        query::Query::commands(query)
-    } else {
-        query::Query::new(query)
-    };
-    // Ordinary typing does not need to look up each command's key assignment.
-    let bindings = bindings.filter(|_| pattern.uses_binding_filters());
+fn rank_commands(
+    rows: Vec<Row>,
+    query: &str,
+    pattern: query::Query,
+    info: Option<&CommandInfo>,
+) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = rows
         .into_iter()
@@ -804,12 +834,21 @@ fn rank_commands(rows: Vec<Row>, query: &str, bindings: Option<&[BoundCommand]>)
             let saved_name = row
                 .saved_item_name()
                 .map(|name| (name, name.to_lowercase()));
-            let rank = if let Some((name, folded)) = &saved_name {
-                pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
-            } else if let Some(bindings) = bindings {
-                pattern.rank_command(binding_for(bindings, &row), &row.label, &label, &chord)?
+            let fields = if let Some((name, folded)) = &saved_name {
+                [
+                    (*name, folded.as_str(), true),
+                    (row.label.as_str(), label.as_str(), true),
+                ]
             } else {
-                pattern.rank(&row.label, &label, &chord)?
+                [
+                    (row.label.as_str(), label.as_str(), true),
+                    ("", chord.as_str(), false),
+                ]
+            };
+            let rank = if let Some(info) = info {
+                pattern.rank_command(info.state(&row), fields)?
+            } else {
+                pattern.rank_fields(fields)?
             };
             let group = [
                 "new tab with ",
@@ -3083,6 +3122,8 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Command search syntax",
                 [
                     "rnmtb matches Rename tab by letters in order.",
+                    "Use is:pinned or is:recent to find favorites and recent actions.",
+                    "is:unavailable shows disabled commands when Available actions only is off.",
                     "is:remappable lists actions you can edit with F4.",
                     "Try is:unassigned or is:assigned. is:customized includes cleared shortcuts.",
                     "'raw matches a literal substring. 'tab' matches a whole word.",
@@ -3842,8 +3883,12 @@ pub(super) fn view(
                 } else if let Some(name) = row.saved_item_name()
                     && let Some(prefix) = row.label.strip_suffix(name)
                 {
-                    let [name, mut label] =
-                        query.highlight_fields([(name, true), (&row.label, true)]);
+                    let fields = [(name, true), (row.label.as_str(), true)];
+                    let [name, mut label] = if mode == Search::Window {
+                        query.command_highlights(commands.info.state(row), fields)
+                    } else {
+                        query.highlight_fields(fields)
+                    };
                     label.extend(
                         name.into_iter()
                             .map(|range| (range.start + prefix.len())..(range.end + prefix.len())),
@@ -3853,9 +3898,8 @@ pub(super) fn view(
                     query.highlight_fields([(&row.label, true), (&row.chord, true)])
                 } else if mode == Search::Window {
                     query.command_highlights(
-                        binding_for(&commands.bindings, row),
-                        &row.label,
-                        &row.chord,
+                        commands.info.state(row),
+                        [(&row.label, true), (&row.chord, false)],
                     )
                 } else {
                     query.highlights(&row.label, &row.chord)

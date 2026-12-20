@@ -1,4 +1,4 @@
-//! Command palette filters use the binding snapshot that produced each row.
+//! Palette constraints share one snapshot with action highlighting and key editing.
 use super::{Field, Highlights, MatchMode, Query, Rank, Subject, Syntax, tokenize};
 use crate::shortcuts::{Action, Chord};
 
@@ -8,12 +8,23 @@ pub struct CommandBinding {
     pub current: Option<Chord>,
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct CommandState {
+    pub binding: Option<CommandBinding>,
+    pub pinned: bool,
+    pub recent: bool,
+    pub available: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Filter {
     Remappable,
     Assigned,
     Unassigned,
     Customized,
+    Pinned,
+    Recent,
+    Available(bool),
 }
 
 impl Filter {
@@ -23,16 +34,29 @@ impl Filter {
             "is:assigned" => Self::Assigned,
             "is:unassigned" => Self::Unassigned,
             "is:customized" => Self::Customized,
+            "is:pinned" => Self::Pinned,
+            "is:recent" => Self::Recent,
+            "is:available" => Self::Available(true),
+            "is:unavailable" => Self::Available(false),
             _ => return None,
         })
     }
 
-    pub(super) fn matches(self, binding: CommandBinding) -> bool {
+    pub(super) fn matches(self, state: CommandState) -> bool {
         match self {
-            Self::Remappable => true,
-            Self::Assigned => binding.current.is_some(),
-            Self::Unassigned => binding.current.is_none(),
-            Self::Customized => binding.current != binding.action.binding().default_chord(),
+            Self::Pinned => state.pinned,
+            Self::Recent => state.recent,
+            Self::Available(wanted) => state.available == wanted,
+            Self::Remappable => state.binding.is_some(),
+            Self::Assigned => state
+                .binding
+                .is_some_and(|binding| binding.current.is_some()),
+            Self::Unassigned => state
+                .binding
+                .is_some_and(|binding| binding.current.is_none()),
+            Self::Customized => state
+                .binding
+                .is_some_and(|binding| binding.current != binding.action.binding().default_chord()),
         }
     }
 }
@@ -43,38 +67,25 @@ impl Query {
         Self::from_tokens(tokenize(&folded), |_| true, Syntax::Commands)
     }
 
-    pub fn uses_binding_filters(&self) -> bool {
+    pub fn uses_command_filters(&self) -> bool {
         self.groups
             .iter()
             .flatten()
-            .any(|term| matches!(term.mode, MatchMode::Binding(_)))
+            .any(|term| matches!(term.mode, MatchMode::Command(_)))
     }
 
     pub fn rank_command(
         &self,
-        binding: Option<CommandBinding>,
-        label: &str,
-        folded_label: &str,
-        folded_chord: &str,
+        state: CommandState,
+        fields: [(&str, &str, bool); 2],
     ) -> Option<Rank> {
-        let mut fields = [
-            Field::new(label, folded_label, true),
-            Field::new("", folded_chord, false),
-        ];
-        self.match_fields(&mut fields, None, binding.map(Subject::Binding))
+        let mut fields = fields.map(|(label, folded, fuzzy)| Field::new(label, folded, fuzzy));
+        self.match_fields(&mut fields, None, Some(Subject::Command(state)))
             .map(|(rank, _)| rank)
     }
 
-    pub fn command_highlights(
-        &self,
-        binding: Option<CommandBinding>,
-        label: &str,
-        chord: &str,
-    ) -> Highlights {
-        self.highlight_scoped_fields(
-            [(label, true), (chord, false)],
-            binding.map(Subject::Binding),
-        )
+    pub fn command_highlights(&self, state: CommandState, fields: [(&str, bool); 2]) -> Highlights {
+        self.highlight_scoped_fields(fields, Some(Subject::Command(state)))
     }
 }
 
@@ -84,8 +95,55 @@ mod tests {
 
     fn matches(query: &str, binding: Option<CommandBinding>) -> bool {
         Query::commands(query)
-            .rank_command(binding, "Rename tab", "rename tab", "")
+            .rank_command(
+                CommandState {
+                    binding,
+                    ..Default::default()
+                },
+                [("Rename tab", "rename tab", true), ("", "", false)],
+            )
             .is_some()
+    }
+
+    #[test]
+    fn fixed_and_saved_actions_can_be_filtered_by_pin_history_and_availability() {
+        let state = CommandState {
+            pinned: true,
+            recent: true,
+            available: true,
+            binding: None,
+        };
+        let fields = [
+            ("Disk checks", "disk checks", true),
+            ("Insert disk checks", "insert disk checks", true),
+        ];
+        let query = Query::commands("is:pinned is:recent !is:unavailable !is:remappable disk");
+        assert!(query.rank_command(state, fields).is_some());
+        assert!(
+            query
+                .rank_command(
+                    CommandState {
+                        recent: false,
+                        ..state
+                    },
+                    fields
+                )
+                .is_none()
+        );
+        assert!(
+            Query::commands("is:unavailable | is:assigned")
+                .rank_command(state, fields)
+                .is_none()
+        );
+        assert!(
+            Query::commands("is:available 'is:pinned")
+                .rank_command(state, fields)
+                .is_none()
+        );
+        let [name, label] =
+            query.command_highlights(state, [("Disk checks", true), ("Insert disk checks", true)]);
+        assert_eq!(name, [0..1, 1..2, 2..3, 3..4]);
+        assert!(label.is_empty());
     }
 
     #[test]
@@ -128,18 +186,19 @@ mod tests {
             current: Some("F13".parse().unwrap()),
         });
         let query = Query::commands("is:unassigned | is:customized ^ren F13$");
-        assert!(query.uses_binding_filters());
-        assert!(
-            query
-                .rank_command(assigned, "Rename tab", "rename tab", "f13")
-                .is_some()
-        );
-        for spans in query.command_highlights(assigned, "Rename tab", "F13") {
+        assert!(query.uses_command_filters());
+        let state = CommandState {
+            binding: assigned,
+            ..Default::default()
+        };
+        let fields = [("Rename tab", "rename tab", true), ("F13", "f13", false)];
+        assert!(query.rank_command(state, fields).is_some());
+        for spans in query.command_highlights(state, [("Rename tab", true), ("F13", false)]) {
             assert_eq!(spans, [0..1, 1..2, 2..3]);
         }
         assert!(
             query
-                .rank_command(None, "Rename tab", "rename tab", "f13")
+                .rank_command(CommandState::default(), fields)
                 .is_none()
         );
     }
@@ -150,9 +209,14 @@ mod tests {
             Query::commands("'is:assigned"),
             Query::commands("is:assign"),
             Query::new("is:assigned"),
+            Query::new("is:pinned"),
         ] {
-            assert!(!query.uses_binding_filters());
-            assert!(query.rank("is:assigned", "is:assigned", "").is_some());
+            assert!(!query.uses_command_filters());
+            assert!(
+                query
+                    .rank("is:assigned is:pinned", "is:assigned is:pinned", "")
+                    .is_some()
+            );
         }
     }
 }

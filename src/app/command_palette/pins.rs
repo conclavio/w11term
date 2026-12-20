@@ -287,6 +287,14 @@ impl PinnedActions {
         }
     }
 
+    pub(super) fn resolved(&self, rows: &[Row]) -> Vec<CommandId> {
+        self.entries
+            .iter()
+            .filter_map(|entry| unique_match(rows, entry))
+            .map(|index| rows[index].id.clone())
+            .collect()
+    }
+
     pub(super) fn promote(&self, rows: &mut [Row]) -> usize {
         let mut count = 0;
         for entry in &self.entries {
@@ -540,6 +548,34 @@ mod tests {
         assert_eq!((filtered.pinned_count, filtered.recent_count), (0, 0));
         assert_eq!(filtered.rows.len(), 1);
         assert_eq!(filtered.rows[0].id, rename(8).id);
+    }
+
+    #[test]
+    fn filtered_pins_and_recents_resolve_on_the_full_command_list() {
+        let pins = pins();
+        let mut recent = RecentActions::default();
+        recent.record(&rename(1));
+        recent.record(&settings());
+        let results = |rows, query, available| {
+            CommandResults::window(rows, vec![], query, available, &pins, &recent)
+        };
+        let ambiguous = || vec![rename(2), rename(3), settings()];
+        let hidden = results(ambiguous(), "is:pinned is:unavailable", false);
+        assert_eq!(hidden.rows.len(), 1);
+        assert!(matches!(hidden.rows[0].id, CommandId::UnavailablePin(_)));
+        assert!(results(ambiguous(), "is:pinned", true).rows.is_empty());
+        let recent = results(ambiguous(), "is:recent", false);
+        assert_eq!(recent.rows.len(), 1);
+        assert_eq!(recent.rows[0].label, "Settings");
+        let both = results(
+            vec![rename(4), settings()],
+            "is:pinned is:recent is:available",
+            false,
+        );
+        assert_eq!(both.rows.len(), 1);
+        assert_eq!(both.rows[0].id, rename(4).id);
+        let other = results(vec![rename(4), settings()], "is:recent !is:pinned", false);
+        assert_eq!(other.rows[0].label, "Settings");
     }
 
     #[test]

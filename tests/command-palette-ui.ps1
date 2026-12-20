@@ -193,6 +193,12 @@ try {
         (Find-Element 'Pinned actions') -and (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
             (Find-Element $renameAction) -and (Find-Element $powerShellAction)
     }
+    $null = Search-Command $field 'is:recent !is:pinned powershell' $powerShellAction
+    $null = Wait-Until 'recent search excludes the pinned action' {
+        !(Find-Element $renameAction) -and !(Find-Element 'Recent actions')
+    }
+    $null = Search-Command $field 'is:pinned is:recent is:available rnmtb' $renameAction
+    $null = Wait-Until 'search can find a recently used pin' { Find-Element 'Unpin selected action' }
     Press-Key 13
     Cancel-TabRename $local
 
@@ -202,7 +208,7 @@ try {
     Press-Key 13
     $null = Wait-Until 'settings utility tab' { Find-Element 'Keyboard' }
     $field = Open-Palette 'Copy selection'
-    $disabled = Search-Command $field '^copy\ selection$' 'Copy selection    Ctrl+Shift+C'
+    $disabled = Search-Command $field 'is:unavailable ^copy\ selection$' 'Copy selection    Ctrl+Shift+C'
     if ($disabled.Current.IsEnabled) { throw 'Settings has no terminal selection' }
     $null = Wait-Until 'fixed copy shortcut has no pencil' { !(Find-Element 'Edit shortcut') }
     Press-Key 0x73 # F4 cannot edit a fixed command.
@@ -271,10 +277,12 @@ try {
     $null = Wait-Until 'the pin survives restart and is selected on open' {
         (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')
     }
+    $null = Search-Command $field 'is:pinned !is:recent is:customized F13$' $renameAction
+    $null = Wait-Until 'pin persists but recency does not' { !(Find-Element 'Pinned actions') }
     Invoke-Button (Find-Element 'Unpin selected action' ([System.Windows.Automation.ControlType]::Button))
     $null = Wait-PickerEditor 'Search commands' 'unpinning the action'
-    $null = Wait-Until 'unpinning removes the pinned section without closing the palette' {
-        !(Find-Element 'Pinned actions') -and (Find-Element 'Search commands')
+    $null = Wait-Until 'the unpinned action leaves the filtered results' {
+        (Find-Element 'No matching commands') -and !(Find-Element $renameAction) -and (Find-Element 'Search commands')
     }
     Press-Key 0x1b
     Wait-PowerShellTerminal $restarted

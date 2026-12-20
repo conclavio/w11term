@@ -9,7 +9,7 @@ mod fuzzy;
 mod profile;
 mod tab;
 mod workspace;
-pub use command::CommandBinding;
+pub use command::{CommandBinding, CommandState};
 pub use profile::ProfileState;
 pub use tab::TabState;
 pub use workspace::WorkspaceState;
@@ -28,7 +28,7 @@ enum Syntax {
 #[derive(Clone, Copy)]
 enum Subject<'a> {
     Run(u64),
-    Binding(CommandBinding),
+    Command(CommandState),
     Tab(TabState),
     Alert(&'a crate::events::Notice),
     Profile(ProfileState<'a>),
@@ -73,7 +73,7 @@ enum MatchMode {
     Suffix,
     Whole,
     RunId(u64),
-    Binding(command::Filter),
+    Command(command::Filter),
     Tab(tab::Filter),
     Alert(alert::Filter),
     Profile(profile::Filter),
@@ -408,7 +408,7 @@ impl Term {
                 };
             }
             let mode = match syntax {
-                Syntax::Commands => command::Filter::parse(&text).map(MatchMode::Binding),
+                Syntax::Commands => command::Filter::parse(&text).map(MatchMode::Command),
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
                 Syntax::Profiles => profile::Filter::parse(&text).map(MatchMode::Profile),
@@ -467,8 +467,8 @@ impl Term {
             return (matches!(subject,Some(Subject::Run(run)) if run == id) != self.excluded)
                 .then_some(Match::Constraint);
         }
-        if let MatchMode::Binding(filter) = self.mode {
-            return (matches!(subject, Some(Subject::Binding(binding)) if filter.matches(binding))
+        if let MatchMode::Command(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Command(state)) if filter.matches(state))
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
@@ -536,7 +536,7 @@ impl MatchMode {
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
             Self::RunId(_)
-            | Self::Binding(_)
+            | Self::Command(_)
             | Self::Tab(_)
             | Self::Workspace(_)
             | Self::Alert(_)
