@@ -154,7 +154,9 @@ impl TerminalApp {
             draft: entry.label.clone().unwrap_or_default(),
             pending: None,
         };
-        self.picker.as_mut().unwrap().bookmarks.editor = Some(editor);
+        let state = &mut self.picker.as_mut().unwrap().bookmarks;
+        state.reset_copy();
+        state.editor = Some(editor);
         self.keyboard.set_picker(Some(PickerStage::BookmarkName));
         self.focus_picker_input(0, ctx);
     }
@@ -294,7 +296,7 @@ impl TerminalApp {
 }
 
 impl BookmarkReport {
-    fn entry(&self, target: Target, key: BookmarkKey) -> Option<&BookmarkEntry> {
+    pub(super) fn entry(&self, target: Target, key: BookmarkKey) -> Option<&BookmarkEntry> {
         self.panes
             .iter()
             .find(|(t, _)| *t == target)?

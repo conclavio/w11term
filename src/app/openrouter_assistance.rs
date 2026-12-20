@@ -86,11 +86,21 @@ pub struct ConversationTarget {
     turns: usize,
     limit: openrouter::InputLimit,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ManualTarget {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuoteTarget {
     id: TabId,
     sequence: u64,
     turns: usize,
+}
+
+impl QuoteTarget {
+    pub(super) fn file_action(self) -> &'static str {
+        if self.turns == 0 {
+            "Add to first question…"
+        } else {
+            "Add to follow-up…"
+        }
+    }
 }
 
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
@@ -191,6 +201,7 @@ pub enum Action {
     FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
     ShowTerminalOutput(TabId, u64),
+    OpenDiagnosticText(TabId, terminal_output::Pick),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
     Zdr(TabId, bool),
@@ -230,6 +241,7 @@ pub enum Outcome {
     Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
+    DiagnosticText(terminal_output::Pick, Option<String>),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
@@ -606,6 +618,8 @@ impl Turn {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    // Window-local navigation only. Never serialize the source or copy it into Recent.
+    pub(super) file_return: Option<file_drawer::analysis::Return>,
     billing: billing::Panel,
     reminder: Option<billing::Notice>,
     input_limit: openrouter::InputLimit,
@@ -1100,22 +1114,46 @@ impl TerminalApp {
             .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
     }
 
-    pub(super) fn manual_example_target(&self) -> Option<ManualTarget> {
+    pub(super) fn manual_example_target(&self) -> Option<QuoteTarget> {
         let id = self.tabs.active_id()?;
         let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
             return None;
         };
-        if !page.conversation_visible() || page.quote_target().is_none() || page.prepare_result {
-            return None;
-        }
-        Some(ManualTarget {
-            id,
-            sequence: page.sequence,
-            turns: page.turns.len(),
+        page.quote_id(id)
+    }
+
+    pub(super) fn file_question(&self, origin: Option<(u64, u64)>) -> Option<QuoteTarget> {
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.file_question(tab.id, origin)
         })
     }
 
-    pub(super) fn attach_manual_example(&mut self, target: ManualTarget, text: String) {
+    pub(super) fn review_file_text(
+        &mut self,
+        origin: Option<(u64, u64)>,
+        target: Option<QuoteTarget>,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        let Some(target) = target else {
+            return self.review_detached_text(Task::LocalText, text, ctx);
+        };
+        if self.can_start_analysis()
+            && self.file_question(origin) == Some(target)
+            && let Some(page) = self.openrouter_page(target.id)
+        {
+            let text = page.prepare_text(&text);
+            page.preview_diagnostic_text(text);
+            self.show_follow_up(target.id, ctx);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn attach_manual_example(&mut self, target: QuoteTarget, text: String) {
         if self.manual_example_target() != Some(target)
             || !self.can_open_window_dialog()
             || self.picker.is_some()
@@ -1151,9 +1189,13 @@ impl TerminalApp {
 
     // Palette offers are computed with the picker still open. Activation
     // checks can_start_analysis again after the picker closes.
-    fn can_prepare_analysis(&self) -> bool {
-        self.can_open_window_dialog() && self.switcher.is_none()
-            && !self.tabs.entries().iter().any(|tab| {
+    pub(super) fn can_prepare_analysis(&self) -> bool {
+        self.can_open_window_dialog() && self.switcher.is_none() && self.analysis_available()
+    }
+
+    // Files must check this while its own preview dialog is still open.
+    pub(super) fn analysis_available(&self) -> bool {
+        !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
                     if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
             })
@@ -1167,10 +1209,21 @@ impl TerminalApp {
         self.review_detached_text(Task::ManualExample, example, ctx)
     }
 
+    pub(super) fn review_bookmarks(&mut self, text: String, ctx: &ComponentContext<Self>) -> bool {
+        // The picker is still open until show_openrouter activates the new page.
+        // A selection may span hosts, so it cannot inherit a command target.
+        if !self.can_prepare_analysis() {
+            return false;
+        }
+        self.show_openrouter(Task::ScrollbackBookmarks, Evidence::Text(text), ctx);
+        true
+    }
+
     pub(super) fn attach_scrollback(
         &mut self,
         target: ConversationTarget,
         text: String,
+        with_context: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(page) = self.openrouter_page(target.analysis).filter(|page| {
@@ -1178,7 +1231,13 @@ impl TerminalApp {
         }) else {
             return;
         };
-        page.stage_excerpt(Attachment::Scrollback { scrollback: text });
+        page.stage_excerpt(if with_context {
+            Attachment::ScrollbackContext {
+                scrollback_context: text,
+            }
+        } else {
+            Attachment::Scrollback { scrollback: text }
+        });
         self.show_follow_up(target.analysis, ctx);
     }
 
@@ -1186,10 +1245,15 @@ impl TerminalApp {
         &mut self,
         origin: clipboard_paste::Origin,
         text: String,
+        with_context: bool,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
-            Task::Scrollback,
+            if with_context {
+                Task::ScrollbackContext
+            } else {
+                Task::Scrollback
+            },
             Evidence::Scrollback {
                 pane: (origin.pane, origin.connection),
                 text,
@@ -1447,6 +1511,7 @@ impl TerminalApp {
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
+            page.preview_captured_text();
             return;
         }
         let status = if task == Task::Triage {
@@ -1603,6 +1668,30 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::OpenDiagnosticText(id, target) => {
+                if self.tabs.active_id() == Some(*id)
+                    && self.can_open_window_dialog()
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && let Some(owner) = self.keyboard.hwnd()
+                    && let Some(page) = self.openrouter_page(*id)
+                    && page.can_pick_text(target)
+                {
+                    let target = target.clone();
+                    let (ticket, _) = page.begin("Opening diagnostic text…", false);
+                    let owner = owner.0 as usize;
+                    run(ctx, *id, ticket, move |stopped| {
+                        if stopped() {
+                            return Ok(Outcome::DiagnosticText(target, None));
+                        }
+                        let text = file_picker::pick(owner, file_picker::Purpose::DiagnosticText)?
+                            .map(|selection| openrouter::read_diagnostic_text(&selection.path))
+                            .transpose()?;
+                        Ok(Outcome::DiagnosticText(target, text))
+                    });
+                }
+                return;
+            }
             Action::Link(id, change) => {
                 self.link_action(*id, change);
                 return;
@@ -2074,6 +2163,23 @@ impl TerminalApp {
                     self.show_inserted_command(id, target, ctx);
                 }
             }
+            Action::TerminalOutput(_, owner, terminal_output::Edit::SaveText(version)) => {
+                if page.pending.is_none()
+                    && let Some(panel) = &page.terminal_output
+                    && let Some((subject, text)) =
+                        panel.save_snapshot(&owner, &version, page.input_limit)
+                {
+                    // Freeze the reviewed text before opening the asynchronous picker.
+                    self.begin_text_export(
+                        subject,
+                        move |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes())
+                        },
+                        ctx,
+                    );
+                }
+            }
             Action::TerminalOutput(_, owner, edit) => {
                 page.terminal_output_action(id, owner, edit, ctx)
             }
@@ -2213,6 +2319,20 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn file_review_back(&self, app: &TerminalApp) -> Option<Message> {
+        let source = self.file_return.as_ref()?;
+        if self.conversation_visible()
+            || self
+                .terminal_output
+                .as_ref()
+                .is_some_and(|panel| panel.local_editor())
+        {
+            source.back_message(app)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn back_source(&self) -> Option<TabId> {
         self.source_tab
     }
@@ -2307,6 +2427,28 @@ impl PageState {
 
     fn bound_to(&self, pane: u64, generation: u64) -> bool {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
+    }
+
+    fn quote_id(&self, id: TabId) -> Option<QuoteTarget> {
+        if !self.conversation_visible() || self.quote_target().is_none() || self.prepare_result {
+            return None;
+        }
+        Some(QuoteTarget {
+            id,
+            sequence: self.sequence,
+            turns: self.turns.len(),
+        })
+    }
+
+    fn file_question(&self, id: TabId, origin: Option<(u64, u64)>) -> Option<QuoteTarget> {
+        // Saved and multi-source comparisons have no single trusted session.
+        // Only an unlinked conversation can accept them as an attachment.
+        if !self.can_open_diagnostic_text()
+            || self.terminal().is_some_and(|pane| Some(pane) != origin)
+        {
+            return None;
+        }
+        self.quote_id(id)
     }
 
     fn quote_target(&self) -> Option<&'static str> {
@@ -2574,6 +2716,8 @@ impl PageState {
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Direct(change)) => self.direct_outcome(change),
             Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
+            Ok(Outcome::DiagnosticText(target, Some(text))) => self.picked_text(&target, text),
+            Ok(Outcome::DiagnosticText(_, None)) => {}
             Ok(Outcome::Prepared {
                 startup,
                 preferences,
@@ -2606,6 +2750,7 @@ impl PageState {
                     self.initialize_provider(*startup);
                 }
                 self.loaded = true;
+                self.preview_captured_text();
                 if self.task == Some(Task::Scratchpad) {
                     if self.needs_provider {
                         // An unavailable startup profile opens a blocking choice.
@@ -3103,11 +3248,13 @@ impl PageState {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
                 }
                 Attachment::Scrollback { .. } => "Scrollback matches · Check these filtered lines for secrets before sending.",
+                Attachment::ScrollbackContext { .. } => "Scrollback matches and context · Check nearby lines for secrets before sending.",
                 Attachment::Selection { .. } => {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::TerminalOutput { .. } => "Review Open Terminal output",
+                Attachment::LocalText { .. } => "Review attached diagnostic text before sending",
                 Attachment::Scratchpad { .. } => "Review scratchpad results before sending",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
@@ -3133,7 +3280,12 @@ impl PageState {
             Task::Viewport => "Explain visible terminal output",
             Task::Scratchpad => "SSH scratchpad",
             Task::Explain => "Explain terminal output",
+            Task::LocalText => "Review diagnostic text before sending",
             Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
+            Task::ScrollbackContext => "Review matches and nearby lines for secrets before sharing",
+            Task::ScrollbackBookmarks => {
+                "Review bookmark names and lines for secrets before sharing"
+            }
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",
@@ -3173,7 +3325,9 @@ impl PageState {
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::LocalText { .. } => "Remove diagnostic text",
                 Attachment::Scrollback { .. } => "Remove scrollback matches",
+                Attachment::ScrollbackContext { .. } => "Remove scrollback matches and context",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
@@ -3216,6 +3370,8 @@ impl PageState {
                                 "Edit triage report"
                             } else if self.task == Some(Task::LogEntry) {
                                 "Edit log excerpt"
+                            } else if self.task == Some(Task::LocalText) {
+                                "Edit original text"
                             } else {
                                 "Edit terminal text"
                             }),
@@ -3970,7 +4126,13 @@ impl PageState {
             return draft.view(id, ctx, app);
         }
         if let Some(panel) = &self.terminal_output {
-            return panel.view(id, self, ctx, app.keyboard.find_tag());
+            return panel.view(
+                id,
+                self,
+                ctx,
+                app.keyboard.find_tag(),
+                app.export.pending.is_none(),
+            );
         }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);
@@ -4026,6 +4188,7 @@ impl PageState {
                         button("Saved analyses", idle, |id| {
                             Action::Library(id, library::Action::Browse)
                         }),
+                        self.diagnostic_text_button(id, ctx),
                     )),
             ),
         ];

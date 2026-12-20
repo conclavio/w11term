@@ -276,7 +276,9 @@ function Expect-Text([int]$Pane, [string]$Value) {
     $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Value)
 }
 
-function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow, [switch]$RecoverExternalFocus) {
+function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow,
+                      [switch]$RecoverExternalFocus, [int]$StableMilliseconds = 0) {
+    $stableFocus = [Diagnostics.Stopwatch]::new()
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
             # Read the fixture's selection before preparing the desktop for input.
@@ -295,7 +297,12 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
                 Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                 Use-Window $Hwnd
             }
-            $matchesPane -and [FixtureMessages]::HasForegroundInput($Hwnd)
+            if (!$matchesPane -or ![FixtureMessages]::HasForegroundInput($Hwnd)) {
+                $stableFocus.Reset()
+                return $false
+            }
+            $stableFocus.Start()
+            $stableFocus.ElapsedMilliseconds -ge $StableMilliseconds
         }
     } catch {
         $failure = $_.Exception.Message
@@ -599,17 +606,36 @@ function Test-ProfileInNewWindow {
     }
 
     $window = $origin
+    # Establish the input precondition after the CLI and shell identity probes.
+    # Never reactivate a window between the toggle and the focus assertion.
+    Use-Window $origin
     $bounds = [TabFixtureWindows]::Bounds($origin)
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13' -Submenu 'Window')
     $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    $localTop = [TabFixtureWindows]::IsTopmost($localWindow)
+    $remoteTop = [TabFixtureWindows]::IsTopmost($remoteWindow)
+    if ($localTop -or $remoteTop) {
+        throw "Always on top changed a sibling. PowerShell topmost=$localTop, SSH topmost=$remoteTop"
+    }
+    $actualBounds = [TabFixtureWindows]::Bounds($origin)
+    if ($actualBounds -cne $bounds) {
+        throw "Always on top changed the source bounds from $bounds to $actualBounds"
+    }
+    # A WinUI menu can briefly own the foreground HWND. Check the actual
+    # input root before starting another CLI process, as in Expect-Focus.
+    try {
+        $null = Wait-Until 'input stays in the source after Always on top' {
+            [FixtureMessages]::HasForegroundInput($origin)
+        }
+    } catch {
+        $foreground = [TabFixtureWindows]::GetForegroundWindow()
+        $focused = [FixtureMessages]::ForegroundFocus()
+        $focusRoot = [FixtureMessages]::WindowRoot($focused)
+        throw "$_ Expected $origin. Foreground $([TabFixtureWindows]::Describe($foreground)). Keyboard HWND $focused (root $focusRoot)."
+    }
     $null = Wait-Until 'only the source window publishes Always on top' {
         $topmost = @((Control @('list-windows')).windows | Where-Object always_on_top)
         $topmost.Count -eq 1 -and $topmost[0].window_id -eq $ssh.window_id
-    }
-    if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
-        [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
-        [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
-        throw 'Setting Always on top changed a sibling, the source window bounds, or foreground focus'
     }
     Press-Key 0x7a # F11
     $null = Wait-Until 'the source enters borderless fullscreen' { ![TabFixtureWindows]::HasCaptionStyle($origin) }
@@ -2295,9 +2321,9 @@ function Test-ControlWorkspace {
         (Control @('list')).sessions | Where-Object label -eq 'Destination PowerShell'
     }
     $targetId = $initialChild.window_id
-    # The interactive picker registers the child before handing it focus.
-    # Finish that launch before setting the baseline for focus-neutral CLI reads.
-    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window'
+    # ChildActivation::advance can reclaim focus from the opener for 600 ms.
+    # Let the interactive handoff settle before establishing the CLI baseline.
+    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window' -StableMilliseconds 600
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground before workspace restore' -PrepareWindow
 
     $catalog = @((Control @('list-workspaces')).workspaces)

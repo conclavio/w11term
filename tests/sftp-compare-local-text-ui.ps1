@@ -14,12 +14,11 @@ $remoteFile = Join-Path (Join-Path $fixture 'shell directory') $filename
 $button = [System.Windows.Automation.ControlType]::Button
 $text = [System.Windows.Automation.TextPattern]::Pattern
 
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-}
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$analyze = 'Analyze displayed differences' + [char]0x2026
+
 function Compare-With([string]$Name) {
     Click ('Compare with local file' + [char]0x2026)
     $title = 'Choose a local file to compare'
@@ -136,7 +135,48 @@ try {
     }
     Click 'Return to preview'
     Wait-RemotePreview
-    Click 'Close preview'
+    Compare-With 'different [local].txt'
+    Wait-Differences
+    Set-Field 'Filter changed lines' 'missing'
+    $null = Wait-Until 'no hidden changes can be analyzed from an empty filter result' {
+        (Find-Element 'No matching changed lines') -and !(Find-Element $analyze $button)
+    }
+    Set-Field 'Filter changed lines' 'FROM LOCAL'
+    $null = Wait-Until 'a single local line is visible for review' {
+        $field = Find-Element 'Text differences'
+        if (!$field) { return }
+        $shown = $field.GetCurrentPattern($text).DocumentRange.GetText(-1)
+        $shown.Contains('from local') -and !$shown.Contains('from server') -and (Find-Element $analyze $button)
+    }
+    [IO.File]::WriteAllText($changed, 'changed after filtering')
+    try {
+        Click $analyze
+        $copy = Read-AnalysisField 'Diagnostic text preview'
+        if (!$copy.Contains('filtered') -or !$copy.Contains("+ Local line 2 $([char]0xb7) from local [LF]") -or
+            $copy -cmatch 'FROM LOCAL|from server|header|footer|changed after|external change|config|different|shell directory|palette-ssh') {
+            throw "Unexpected filtered comparison '$copy'"
+        }
+        Set-Field 'Diagnostic text preview' 'reviewed local change'
+        Click 'Use as evidence'
+        $draft = Read-AnalysisField 'OpenRouter request preview'
+        if (!$draft.EndsWith('reviewed local change') -or $draft.Contains('from local') -or
+            (Find-Element 'Send reviewed request' $button)) {
+            throw "Only the edited comparison belongs in the draft, got '$draft'"
+        }
+        Click 'Go back in active view'
+        Wait-Focus $pane.id
+        $null = Wait-Until 'the filtered diff returns even though the local file changed' {
+            $field = Find-Element 'Text differences'
+            if (!$field) { return }
+            $shown = $field.GetCurrentPattern($text).DocumentRange.GetText(-1)
+            $shown.Contains('from local') -and $shown -notmatch 'from server|changed after' -and
+                (Read-AnalysisField 'Filter changed lines') -ceq 'FROM LOCAL'
+        }
+        Click 'Return to preview'
+        Wait-RemotePreview
+    } finally {
+        [IO.File]::WriteAllBytes($changed, $changedBytes)
+    }
     $current = (Control @('list')).sessions[0]
     if ($current.id -ne $pane.id -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'Comparison changed the SSH session'

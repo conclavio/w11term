@@ -82,6 +82,12 @@ try {
         (Read-ClipboardFixture) -ceq 'TRACE-KEY second' -and (Find-Element 'Copied matching line') -and
             (Find-Element $later $button -Visible)
     }
+    Invoke-NativeMenuAction 'Command output options' 'Copy command and output as Markdown'
+    $fullReport = @('**Command**','','```text','test-log','```','','**Output** (exit 0)','','```text','trace-key first',('x' * 9000),'TRACE-KEY second','```','') -join [char]10
+    $null = Wait-Until 'Markdown uses the whole capture and preserves the selected output match' {
+        ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $fullReport -and
+            (Find-Element 'Copied Markdown') -and (Find-Element $later $button -Visible)
+    }
     Invoke-NativeMenuAction 'Command output options' 'Copy command output'
     $null = Wait-Until 'the complete output includes the original line breaks and unpreviewed bytes' {
         (Read-ClipboardFixture) -ceq ('trace-key first' + "`r`n" + ('x' * 9000) + "`r`nTRACE-KEY second`r`n") -and
@@ -396,6 +402,13 @@ try {
     Invoke-NativeMenuAction 'Command output options' 'Copy command output'
     $null = Wait-Until 'cross-window output copy includes the line ending' {
         (Read-ClipboardFixture) -ceq ($olderOutput + "`r`n") -and (Find-Element 'Copied output')
+    }
+    Invoke-NativeMenuAction 'Command output options' 'Copy command and output as Markdown'
+    $visible = $olderOutput.Replace([string][char]0x34f, '\u{34f}')
+    $markdown = @('**Command**','','```text','git log -5','```','','**Output** (exit 5)','','```text',$visible,'```','') -join [char]10
+    $null = Wait-Until 'cross-window Markdown uses the same result and reveals hidden formatting' {
+        ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $markdown -and (Find-Element 'Copied Markdown') -and
+            (Picker-Search).GetCurrentPattern($value).Current.Value -ceq $crossQuery
     }
     Click 'Copy selected command'
     $null = Wait-Until 'copy keeps the output search open and copies the command alone' {

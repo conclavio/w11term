@@ -6,7 +6,7 @@ use w11term::{
     sftp::{
         TransferCancel,
         deployment_evidence::compare::{
-            Change, Observation, OpenedComparison, Run, Side, archive, status_label,
+            Observation, OpenedComparison, Run, Side, archive, status_label,
         },
     },
 };
@@ -68,6 +68,7 @@ enum State {
 pub(super) struct Panel {
     state: State,
     changes_only: bool,
+    offer: analysis::Offer,
     pub(super) report_open: bool,
     saving: Option<Saving>,
     feedback: Option<String>,
@@ -112,6 +113,31 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    pub(super) fn can_leave_report(&self) -> bool {
+        self.report_open && self.saving.is_none()
+    }
+
+    pub(super) fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        let State::Ready(source) = &self.state else {
+            return None;
+        };
+        if self.report_open || self.saving.is_some() {
+            return None;
+        }
+        self.offer.choose(revision, choice, current, available, || {
+            Some(deployment_review::comparison(
+                &source.opened.comparison,
+                self.changes_only,
+            ))
+        })
+    }
+
     pub(super) fn view(&self, ticket: u64, context: &ViewContext<TerminalApp>) -> Option<View> {
         let source = match &self.state {
             State::Picking => return None,
@@ -127,7 +153,7 @@ impl Panel {
         let comparison = &source.opened.comparison;
         let mut rows = Vec::new();
         for (index, row) in comparison.rows.iter().enumerate() {
-            if self.changes_only && row.change == Change::Unchanged {
+            if !deployment_review::visible(row.change, self.changes_only) {
                 continue;
             }
             rows.push(KeyedView::new(
@@ -138,7 +164,7 @@ impl Panel {
                         row.change.label(),
                         safe_text(&row.ssh_destination)
                     )),
-                    text(safe_text(&row.path)),
+                    text(format!("Target {} · {}", index + 1, safe_text(&row.path))),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::STAR])
                         .column_spacing(12.0)
@@ -149,12 +175,14 @@ impl Panel {
                 )),
             ));
         }
+        let mut number = comparison.rows.len();
         for (side, observations) in [
             (Side::Before, &comparison.unidentified.before),
             (Side::After, &comparison.unidentified.after),
         ] {
             for observation in observations {
                 let pane = observation.pane;
+                number += 1;
                 rows.push(KeyedView::new(
                     format!("{}-unidentified-{pane}", side.label()),
                     StackPanel::new().spacing(4.0).children((
@@ -162,7 +190,10 @@ impl Panel {
                             "{} pane {pane} · Destination unavailable",
                             side.label()
                         )),
-                        text(safe_text(&observation.path)),
+                        text(format!(
+                            "Target {number} · {}",
+                            safe_text(&observation.path)
+                        )),
                         observation_view(side, observation, ticket, context),
                     )),
                 ));
@@ -174,6 +205,17 @@ impl Panel {
         let can_export = self.saving.is_none();
         let summarize =
             |side, name: &str, run: &Run| run_summary(side, name, run, ticket, can_export, context);
+        let analyze = if can_export {
+            self.offer.actions(
+                "Analyze comparison…",
+                move |revision, choice| {
+                    Message::SavedFolderComparison(SavedAction::Analyze(ticket, revision, choice))
+                },
+                context,
+            )
+        } else {
+            View::empty()
+        };
         Some(
             StackPanel::new().min_width(360.0).spacing(9.0).children((
                 Grid::new()
@@ -190,7 +232,11 @@ impl Panel {
                 )),
                 text(comparison.regression_gate.to_string()),
                 StackPanel::new()
-                    .orientation(Orientation::Horizontal)
+                    .orientation(if self.offer.has_feedback() {
+                        Orientation::Vertical
+                    } else {
+                        Orientation::Horizontal
+                    })
                     .spacing(8.0)
                     .children((
                         CheckBox::new()
@@ -209,6 +255,7 @@ impl Panel {
                                 }),
                             )
                             .content("Save comparison bundle…"),
+                        analyze,
                     )),
                 if let Some(saving) = &self.saving {
                     text(format!("Saving {}…", saving.export.label()))
@@ -397,6 +444,7 @@ impl TerminalApp {
         panel.deployment_comparison = Some(Panel {
             state,
             changes_only: true,
+            offer: analysis::Offer::default(),
             report_open: false,
             saving: None,
             feedback: None,
@@ -532,8 +580,11 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::ChangesOnly(_, checked) if !comparison.report_open => {
+            Action::ChangesOnly(_, checked)
+                if !comparison.report_open && checked != comparison.changes_only =>
+            {
                 comparison.changes_only = checked;
+                comparison.offer.reset();
             }
             Action::Save(_, export) if !comparison.report_open && comparison.saving.is_none() => {
                 let State::Ready(source) = &comparison.state else {
@@ -544,6 +595,7 @@ impl TerminalApp {
                     comparison.feedback = Some("The window is unavailable.".into());
                     return;
                 };
+                comparison.offer.reset();
                 let owner = owner.0 as usize;
                 let cancel = TransferCancel::default();
                 comparison.saving = Some(Saving {
@@ -603,6 +655,7 @@ impl TerminalApp {
                     return;
                 };
                 let source = source.clone();
+                comparison.offer.reset();
                 comparison.report_open = true;
                 panel.open_captured_report(move || source.opened.report(side, pane), context);
             }

@@ -19,7 +19,7 @@ impl Panel {
             (Some(current), Edit::Refresh(revision))
                 if self.latest.is_none() && self.browser.revision == revision =>
             {
-                Some(current.index)
+                current.index
             }
             _ => None,
         }

@@ -8,6 +8,8 @@ use std::{
 };
 use wezterm_term::KeyModifiers as Mods;
 
+mod portable;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Action {
     FocusLeft,
@@ -99,6 +101,7 @@ pub enum Action {
     InspectCommand,
     CopyCommandInView,
     CopyCommandOutputInView,
+    CopyCommandMarkdownInView,
     LookupCommandInView,
     SaveCommandOutputInView,
     ExplainCommandInView,
@@ -114,6 +117,8 @@ pub enum Action {
     KeyboardHints,
     CopyMode,
     SelectAll,
+    CopyOneLine,
+    PasteOneLine,
     ClearScrollback,
     NextTab,
     PreviousTab,
@@ -136,6 +141,10 @@ pub struct Binding {
     default: Option<Chord>,
 }
 impl Binding {
+    pub fn default_chord(&self) -> Option<Chord> {
+        self.default
+    }
+
     const fn new(
         action: Action,
         id: &'static str,
@@ -641,6 +650,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CopyCommandMarkdownInView,
+        "copy_command_markdown_in_view",
+        "Copy command and output in view as Markdown",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         ExplainCommandInView,
         "explain_command_in_view",
         "Explain command in view with OpenRouter",
@@ -732,6 +748,20 @@ pub const BINDINGS: &[Binding] = &[
         "Select all terminal text",
         0x41,
         CTRL_SHIFT,
+    ),
+    Binding::new(
+        CopyOneLine,
+        "copy_selection_one_line",
+        "Copy selection as one line",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PasteOneLine,
+        "paste_one_line",
+        "Paste as one line…",
+        0,
+        Mods::NONE,
     ),
     Binding::new(
         ClearScrollback,
@@ -862,6 +892,8 @@ impl Action {
                 | KeyboardHints
                 | CopyMode
                 | SelectAll
+                | CopyOneLine
+                | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
                 | PreviousBookmark
@@ -871,6 +903,7 @@ impl Action {
                 | InspectCommand
                 | CopyCommandInView
                 | CopyCommandOutputInView
+                | CopyCommandMarkdownInView
                 | LookupCommandInView
                 | SaveCommandOutputInView
                 | ExplainCommandInView
@@ -999,6 +1032,24 @@ impl FromStr for Chord {
     }
 }
 impl Chord {
+    /// Describe a recorded Windows key even if the editor will flag it as reserved.
+    /// Unsupported keys must never reach Display or lose a modifier in translation.
+    pub fn recorded_text(key: u32, mods: Mods, right_alt: bool) -> Result<String> {
+        ensure!(
+            !right_alt,
+            "Right Alt is reserved for typing. Use Left Alt for shortcuts."
+        );
+        ensure!(
+            (mods - (Mods::CTRL | Mods::ALT | Mods::SHIFT)).is_empty(),
+            "Use Ctrl, Alt or Shift as shortcut modifiers."
+        );
+        ensure!(
+            matches!(key, 0x30..=0x39 | 0x41..=0x5a | 0x70..=0x87)
+                || KEY_NAMES.iter().any(|(vk, _)| *vk == key),
+            "That key cannot be assigned. Try a letter, digit, function key or navigation key."
+        );
+        Ok(Self { key, mods }.to_string())
+    }
     /// Apply the same stricter rules to global shortcuts from Settings and launch arguments.
     pub fn validate_summon(self) -> Result<Self> {
         ensure!(
@@ -1049,28 +1100,73 @@ impl Shortcuts {
         })
     }
 
+    pub fn owner(&self, chord: Chord) -> Option<Action> {
+        BINDINGS
+            .iter()
+            .find(|binding| self.get(binding) == Some(chord))
+            .map(|binding| binding.action)
+    }
+
     pub fn set(&mut self, action: Action, chord: Option<Chord>) -> Result<()> {
-        let binding = action.binding();
         if let Some(chord) = chord
-            && let Some(other) = BINDINGS
-                .iter()
-                .find(|b| b.action != action && self.get(b) == Some(chord))
+            && let Some(other) = self.owner(chord)
+            && other != action
         {
             bail!(
                 "{chord} is already assigned to {}. Clear or change that shortcut first.",
-                other.label
+                other.binding().label
             );
         }
+        self.write(action, chord);
+        Ok(())
+    }
+
+    /// Move an effective shortcut only if its confirmed owner still holds it.
+    pub fn reassign(&mut self, chord: Chord, from: Action, to: Action) -> Result<()> {
+        ensure!(
+            from != to && self.owner(chord) == Some(from),
+            "The shortcut changed. Review the current assignment and try again."
+        );
+        // Clearing a custom binding can temporarily expose a newer default.
+        // Move both overrides together so that default stays shadowed.
+        self.write(from, None);
+        self.write(to, Some(chord));
+        Ok(())
+    }
+
+    fn write(&mut self, action: Action, chord: Option<Chord>) {
+        let binding = action.binding();
         if binding.default == chord {
             self.0.remove(binding.id);
         } else {
             self.0.insert(binding.id.into(), chord);
         }
-        Ok(())
     }
 
     pub fn restore(&mut self, action: Action) -> Result<()> {
         self.set(action, action.binding().default)
+    }
+
+    /// Replace recognized keys together, so a swap never creates an intermediate
+    /// collision. Keep unknown settings and explicitly saved defaults intact.
+    pub(crate) fn with_layout(&self, layout: &Self) -> Result<Self> {
+        layout.keymap()?;
+        let mut updated = self.clone();
+        for binding in BINDINGS {
+            let next = layout.get(binding);
+            if self.get(binding) != next {
+                updated.write(binding.action, next);
+            }
+        }
+        // Moving a key can uncover a previously displaced default. Keep it
+        // unassigned if that is what the user reviewed.
+        for binding in BINDINGS {
+            if layout.get(binding).is_none() && updated.get(binding).is_some() {
+                updated.write(binding.action, None);
+            }
+        }
+        updated.keymap()?;
+        Ok(updated)
     }
 
     pub fn keymap(&self) -> Result<KeyMap> {
@@ -1120,6 +1216,30 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_uses_the_same_labels_as_manual_shortcut_entry() {
+        for chord in BINDINGS.iter().filter_map(|binding| binding.default) {
+            let label = Chord::recorded_text(chord.key, chord.mods, false).unwrap();
+            assert_eq!(label.parse::<Chord>().unwrap(), chord);
+        }
+        for (vk, label) in KEY_NAMES {
+            assert_eq!(
+                Chord::recorded_text(*vk, CTRL_ALT, false).unwrap(),
+                format!("Ctrl+Alt+{label}")
+            );
+        }
+        assert_eq!(
+            Chord::recorded_text(0x87, Mods::NONE, false).unwrap(),
+            "F24"
+        );
+        let reserved = Chord::recorded_text(0x56, Mods::CTRL, false).unwrap();
+        assert_eq!(reserved, "Ctrl+V");
+        assert!(reserved.parse::<Chord>().is_err());
+        assert!(Chord::recorded_text(0x41, CTRL_ALT, true).is_err());
+        assert!(Chord::recorded_text(0x41, Mods::SUPER, false).is_err());
+        assert!(Chord::recorded_text(0xe7, Mods::CTRL, false).is_err());
+    }
 
     #[test]
     fn window_presentation_actions_have_optional_window_shortcuts() {
@@ -1190,6 +1310,31 @@ mod tests {
     }
 
     #[test]
+    fn one_line_clipboard_keys_are_opt_in_and_terminal_only() {
+        let mut keys = Shortcuts::default();
+        for (action, chord) in [(CopyOneLine, "F6"), (PasteOneLine, "F8")] {
+            assert_eq!(keys.get(action.binding()), None);
+            keys.set(action, Some(chord.parse().unwrap())).unwrap();
+        }
+        let mut keys: Shortcuts =
+            serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
+        assert!(keys.set(PasteOneLine, Some("F6".parse().unwrap())).is_err());
+        for (action, vk) in [(CopyOneLine, 0x75), (PasteOneLine, 0x77)] {
+            let map = keys.keymap().unwrap();
+            assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
+            assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);
+            assert_eq!(map.resolve_in_find(vk, Mods::NONE, false), None);
+            assert_eq!(map.resolve_in_profile(vk, Mods::NONE, false), None);
+            keys.set(action, None).unwrap();
+            assert_eq!(
+                keys.keymap().unwrap().resolve(vk, Mods::NONE, true, false),
+                None
+            );
+        }
+        assert_eq!(serde_json::to_string(&keys).unwrap(), "{}");
+    }
+
+    #[test]
     fn marks_and_failed_command_shortcuts_are_opt_in_and_scoped_to_their_view() {
         for action in [
             ToggleBookmark,
@@ -1200,6 +1345,7 @@ mod tests {
             InspectCommand,
             CopyCommandInView,
             CopyCommandOutputInView,
+            CopyCommandMarkdownInView,
             LookupCommandInView,
             SaveCommandOutputInView,
             ExplainCommandInView,
@@ -1538,6 +1684,25 @@ mod tests {
             Some(FocusRight)
         );
     }
+    #[test]
+    fn reassign_keeps_shadowed_defaults_and_checks_the_owner_before_writing() {
+        let mut keys: Shortcuts =
+            serde_json::from_str(r#"{"focus_right":"Ctrl+Shift+P"}"#).unwrap();
+        let key = "Ctrl+Shift+P".parse().unwrap();
+        assert!(keys.reassign(key, PanePicker, PasteOneLine).is_err());
+        assert_eq!(keys.owner(key), Some(FocusRight));
+        keys.reassign(key, FocusRight, PasteOneLine).unwrap();
+        assert_eq!(keys.get(FocusRight.binding()), None);
+        assert_eq!(keys.get(PanePicker.binding()), None);
+        assert_eq!(keys.owner(key), Some(PasteOneLine));
+        assert!(keys.reassign(key, FocusRight, CopyOneLine).is_err());
+        assert_eq!(keys.owner(key), Some(PasteOneLine));
+        keys.reassign(key, PasteOneLine, PanePicker).unwrap();
+        assert_eq!(keys.owner(key), Some(PanePicker));
+        assert_eq!(keys.get(PasteOneLine.binding()), None);
+        keys.keymap().unwrap();
+    }
+
     #[test]
     fn editing_the_hint_binding_releases_its_old_chord() {
         let mut shortcuts = Shortcuts::default();

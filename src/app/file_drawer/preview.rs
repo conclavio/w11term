@@ -87,6 +87,9 @@ pub(super) struct EntryPreview {
 
 #[derive(Default)]
 struct PreviewCache {
+    // A queued review must refer to the view that the user actually saw.
+    revision: Arc<()>,
+    question: Option<openrouter_assistance::QuoteTarget>,
     saved: RefCell<Option<CachedPreview>>,
 }
 
@@ -114,6 +117,8 @@ impl PreviewCache {
     }
 
     fn take(&mut self) {
+        self.revision = Arc::new(());
+        self.question = None;
         self.saved.get_mut().take();
     }
 }
@@ -348,6 +353,26 @@ impl Comparison {
         }
     }
 
+    fn snapshots<'a>(&self, comparison: &'a ComparedText) -> comparison_view::Snapshots<'a> {
+        comparison_view::Snapshots {
+            before: &comparison.before,
+            after: &comparison.after,
+            difference: comparison.difference.selected(&self.review),
+            labels: match &self.files {
+                ComparisonFiles::Local { .. } => ("− Remote", "+ Local"),
+                ComparisonFiles::Remote { .. } => ("− Reference", "+ Current"),
+            },
+            wrap: false,
+        }
+    }
+
+    fn reviewable(&self) -> Option<comparison_view::Snapshots<'_>> {
+        if self.saving || self.refreshing {
+            return None;
+        }
+        Some(self.snapshots(self.compared_text()?))
+    }
+
     fn text_view(
         &self,
         pane: u64,
@@ -362,17 +387,9 @@ impl Comparison {
                 .text_wrapping(TextWrapping::Wrap)
         };
         let (before, after) = self.files.labels();
-        let (before_line, after_line, identical) = match &self.files {
-            ComparisonFiles::Local { .. } => (
-                "− Remote",
-                "+ Local",
-                "The local file matches the remote preview.",
-            ),
-            ComparisonFiles::Remote { .. } => (
-                "− Reference",
-                "+ Current",
-                "The current preview matches the reference.",
-            ),
+        let identical = match &self.files {
+            ComparisonFiles::Local { .. } => "The local file matches the remote preview.",
+            ComparisonFiles::Remote { .. } => "The current preview matches the reference.",
         };
         let content = match &self.result {
             None => summary("Comparing text…").into(),
@@ -386,22 +403,15 @@ impl Comparison {
                         pane, generation, serial, id, action,
                     ))
                 };
-                let difference = comparison.difference.selected(&self.review);
-                let changes = if difference.is_empty() {
+                let snapshots = self.snapshots(comparison);
+                let changes = if snapshots.difference.is_empty() {
                     summary(crate::app::text_diff::match_message(
                         self.review.options,
                         identical,
                     ))
                     .into()
                 } else {
-                    comparison_view::Snapshots {
-                        before: &comparison.before,
-                        after: &comparison.after,
-                        difference,
-                        labels: (before_line, after_line),
-                        wrap: false,
-                    }
-                    .changes(&self.review, inspect, context)
+                    snapshots.changes(&self.review, inspect, context)
                 };
                 let mode = comparison.difference.toggle(
                     &self.review,
@@ -526,6 +536,10 @@ impl Drop for EntryPreview {
 }
 
 impl EntryPreview {
+    pub(super) fn target_is_current(&self, files: &FileDrawer) -> bool {
+        files.checked_target_path(&self.target).is_ok()
+    }
+
     fn selected_line(&self) -> Option<NonZeroUsize> {
         self.current_matches()
             .and_then(|hits| hits.lines.get(hits.selected))
@@ -561,6 +575,41 @@ impl EntryPreview {
         self.comparison
             .as_ref()
             .is_some_and(|task| task.result.is_none() || task.refreshing)
+    }
+
+    fn analysis_text(&self) -> Option<Cow<'_, str>> {
+        if !self.kind.is_text() || self.saving_snapshot {
+            return None;
+        }
+        let Contents::Ready(text) = &self.content else {
+            return None;
+        };
+        if let Some(comparison) = &self.comparison {
+            return comparison
+                .reviewable()?
+                .analysis_text(&comparison.review)
+                .map(Cow::Owned);
+        }
+        if !self.searchable() {
+            return None;
+        }
+        // An invalid jump or a failed search must never expand to the entire file.
+        let visible = if let Some(hits) = self.current_matches()
+            && !self.full_text
+        {
+            let hit = *hits.lines.get(hits.selected)?;
+            let MatchContext {
+                mut before,
+                excerpt,
+                after,
+            } = MatchContext::from_file(text, hit)?;
+            before.push(excerpt);
+            before.extend(after);
+            Cow::Owned(before.join("\n"))
+        } else {
+            Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text))
+        };
+        (!visible.trim().is_empty()).then_some(visible)
     }
 
     fn dotfile_text(&self) -> Option<&str> {
@@ -809,10 +858,10 @@ impl EntryPreview {
                             .content("Compare with local file…"),
                     ));
                 }
-                if let Some(comparison) = text_compare {
+                if text_compare.is_some() {
                     fields.push(KeyedView::new(
                         "comparison-actions",
-                        comparison.actions(pane, generation, serial, picking, context),
+                        self.document_actions(pane, files, named_profile, context),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -1141,6 +1190,52 @@ impl EntryPreview {
 }
 
 impl FileDrawer {
+    pub(super) fn take_text_review(
+        &mut self,
+        serial: u64,
+        revision: &Arc<()>,
+        available: bool,
+        choice: ReviewChoice,
+        question: Option<openrouter_assistance::QuoteTarget>,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.picking.is_some() || self.pending.is_some() {
+            return None;
+        }
+        let (preview, _) = self.ready_preview(serial)?;
+        if !Arc::ptr_eq(revision, &preview.view.revision) {
+            return None;
+        }
+        let text = preview.analysis_text()?;
+        let target = match choice.resolve(preview.view.question, question, available) {
+            analysis::Decision::Review(target) => target,
+            analysis::Decision::Stay { offer, notice } => {
+                let preview = self.preview.as_mut()?;
+                preview.view.take();
+                preview.view.question = offer;
+                preview.status = notice.map(str::to_owned);
+                return None;
+            }
+        };
+        let text = text.into_owned();
+        let mut preview = self.take_preview()?;
+        // The old dialog can still post Close or Find while Analysis opens.
+        // Keep the captured contents, but retire every callback from that view.
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        preview.serial = self.dialog_serial;
+        preview.view.take();
+        if let Some(comparison) = &mut preview.comparison {
+            comparison.review.renew_controls();
+        }
+        if let Some(markdown) = &mut preview.markdown {
+            // A pending render will report back to the old dialog serial.
+            markdown.parsing = false;
+            markdown.set_shown(false);
+        }
+        self.analysis_return = Some(analysis::Snapshot::Preview(Box::new(preview)));
+        self.cached.get_mut().take();
+        Some((target, text))
+    }
+
     pub(super) fn dotfile_preview(&self, serial: u64) -> Option<(String, String)> {
         if !self.open || self.picking.is_some() {
             return None;
@@ -1918,9 +2013,10 @@ impl FileDrawer {
     }
 
     fn ready_preview(&self, serial: u64) -> Option<(&EntryPreview, &str)> {
-        let preview = self.preview.as_ref().filter(|p| {
-            p.serial == serial && self.open && self.checked_target_path(&p.target).is_ok()
-        })?;
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|p| p.serial == serial && self.open && p.target_is_current(self))?;
         let Contents::Ready(text) = &preview.content else {
             return None;
         };
@@ -2704,6 +2800,129 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn file_analysis_copies_the_displayed_context_and_rejects_retired_actions() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        let raw = format!(
+            "private\n{}hidden\nbefore\nwarning 雪\nafter\nend\nprivate",
+            "a".repeat(160)
+        );
+        files.finish_preview(serial, Ok(json!({"text": raw})));
+        let revision = |files: &FileDrawer| files.preview.as_ref().unwrap().view.revision.clone();
+        let full = revision(&files);
+        files.find_in_preview(serial, "warning".into());
+        assert!(
+            files
+                .take_text_review(serial, &full, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let found = revision(&files);
+        assert!(
+            files
+                .take_text_review(serial, &found, false, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        assert!(files.preview.as_ref().unwrap().status.is_some());
+        assert!(
+            files
+                .take_text_review(serial, &found, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let current = revision(&files);
+        let (_, text) = files
+            .take_text_review(serial, &current, true, ReviewChoice::Ask, None)
+            .unwrap();
+        assert_eq!(
+            text,
+            format!("{}…\nbefore\nwarning 雪\nafter\nend", "a".repeat(160))
+        );
+        assert!(!files.entry_dialog_open() && files.busy());
+        let visit = files.analysis_visit(1, 7).unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        files.close_preview(serial);
+        files.find_in_preview(serial, ":1".into());
+        let restored = files.preview.as_ref().unwrap();
+        assert_ne!(restored.serial, serial);
+        assert!(!Arc::ptr_eq(&current, &revision(&files)));
+        assert_eq!(restored.analysis_text().as_deref(), Some(text.as_str()));
+        let next = restored.serial;
+        assert!(
+            files
+                .take_text_review(next, &current, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let fresh = revision(&files);
+        assert_eq!(
+            files
+                .take_text_review(next, &fresh, true, ReviewChoice::Ask, None)
+                .unwrap()
+                .1,
+            text
+        );
+        assert_ne!(files.analysis_visit(1, 7).unwrap(), visit);
+        files.selected = None;
+        assert!(files.analysis_visit(1, 7).is_none());
+        files.resume_analysis_snapshot(files.generation, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
+    }
+
+    #[test]
+    fn reconnect_discards_parked_file_and_pending_markdown_cannot_stall_a_return() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "before"})));
+        let preview = files.preview.as_mut().unwrap();
+        let mut markdown = markdown::Preview::default();
+        markdown.parsing = true;
+        preview.markdown = Some(markdown);
+        let first = preview.view.revision.clone();
+        files
+            .take_text_review(serial, &first, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        let preview = files.preview.as_ref().unwrap();
+        assert!(!preview.markdown.as_ref().unwrap().parsing);
+        let next = preview.serial;
+        let revision = preview.view.revision.clone();
+        files
+            .take_text_review(next, &revision, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.observe_connection(3);
+        files.resume_analysis_snapshot(3, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
+    }
+
+    #[test]
+    fn file_analysis_requires_source_and_never_falls_back_to_hidden_text() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "\u{feff}one\ntwo"})));
+        for query in ["no match", ":99", ":0"] {
+            files.find_in_preview(serial, query.into());
+            assert!(files.preview.as_ref().unwrap().analysis_text().is_none());
+        }
+        files.find_in_preview(serial, ":2".into());
+        files.show_full_preview(serial, true);
+        let preview = files.preview.as_mut().unwrap();
+        assert_eq!(preview.analysis_text().as_deref(), Some("one\ntwo"));
+        let mut formatted = markdown::Preview::default();
+        formatted.shown = true;
+        preview.markdown = Some(formatted);
+        assert!(preview.analysis_text().is_none());
+        preview.markdown = None;
+        preview.content = Contents::Ready("  \t\r\n".into());
+        assert!(preview.analysis_text().is_none());
+        preview.content = Contents::Error("unavailable".into());
+        assert!(preview.analysis_text().is_none());
+    }
+
+    #[test]
     fn match_preview_keeps_nearby_lines_and_caps_long_context() {
         let text = format!(
             "\u{feff}Écho\r\n{}\r\n\r\n\tÉcho Écho\r\nfollowing\r\nlast nearby\r\noutside",
@@ -3124,6 +3343,52 @@ mod tests {
         assert!(files.begin_comparison_refresh(serial, 21).is_none());
         files.dismiss_comparison(serial);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
+    }
+
+    #[test]
+    fn comparison_analysis_never_falls_back_to_raw_contents_or_a_retired_page() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"secret raw file"})));
+        let preview = files.preview.as_mut().unwrap();
+        preview.comparison = Some(Comparison {
+            id: 42,
+            files: ComparisonFiles::Remote {
+                reference: "/secret-before".into(),
+                current: "/secret-after".into(),
+            },
+            result: None,
+            cancel: TransferCancel::default(),
+            saving: false,
+            refreshing: false,
+            review: Default::default(),
+        });
+        assert!(preview.analysis_text().is_none());
+        let result = ComparedText::new("secret old\n".into(), "visible\n".into());
+        files.finish_comparison(serial, 42, Ok(ComparisonOutput::Text(result)));
+        let retired = files.preview.as_ref().unwrap().view.revision.clone();
+        files.review_comparison(
+            serial,
+            42,
+            comparison_view::Action::Filter("visible".into()),
+        );
+        assert!(
+            files
+                .take_text_review(serial, &retired, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let preview = files.preview.as_mut().unwrap();
+        let text = preview.analysis_text().unwrap();
+        assert!(text.contains("+ Current line 1") && text.contains("visible"));
+        assert!(!text.contains("secret"));
+        preview.comparison.as_mut().unwrap().refreshing = true;
+        assert!(preview.analysis_text().is_none());
+        let comparison = preview.comparison.as_mut().unwrap();
+        comparison.refreshing = false;
+        comparison.saving = true;
+        assert!(preview.analysis_text().is_none());
     }
 
     #[test]

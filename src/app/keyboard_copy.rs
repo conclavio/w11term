@@ -3,6 +3,32 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use w11term::copy_mode::{CopyKey, CopyMode};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Format {
+    Original,
+    OneLine,
+}
+
+impl Format {
+    pub(super) fn key(self) -> CopyKey {
+        match self {
+            Self::Original => CopyKey::Copy,
+            Self::OneLine => CopyKey::CopyOneLine,
+        }
+    }
+
+    pub(super) fn write(self, selection: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Original => w11term::clipboard::write(selection),
+            Self::OneLine => {
+                let line = w11term::clipboard::join_lines(selection);
+                anyhow::ensure!(!line.is_empty(), "Select some non-blank text to copy.");
+                w11term::clipboard::write(&line)
+            }
+        }
+    }
+}
+
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 const MAX_QUEUED_KEYS: usize = 256;
 
@@ -426,7 +452,12 @@ impl TerminalApp {
                         Err(reason) => mode.error = Some(reason.into()),
                     }
                 }
-                CopyKey::Copy => {
+                CopyKey::Copy | CopyKey::CopyOneLine => {
+                    let format = if key == CopyKey::CopyOneLine {
+                        Format::OneLine
+                    } else {
+                        Format::Original
+                    };
                     let Some(selection) = mode.state.selection() else {
                         continue;
                     };
@@ -450,9 +481,7 @@ impl TerminalApp {
                                 .blocking_recv()
                                 .unwrap_or(Err("Pane closed before copying"))
                                 .map_err(str::to_owned)
-                                .and_then(|s| {
-                                    w11term::clipboard::write(&s).map_err(|e| e.to_string())
-                                });
+                                .and_then(|s| format.write(&s).map_err(|e| e.to_string()));
                             Message::CopyResult(pane, request, result)
                         },
                         Message::CopyResult(

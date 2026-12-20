@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+#[ignore = "compares two edited local text files and saves only reviewed differences without sending"]
+fn native_diagnostic_text_compares_edited_files() {
+    run_output_ui("diagnostic-text-ui.ps1", |listener, root| {
+        fs::write(root.join("compare"), []).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        listener
+    });
+}
+
+#[test]
+#[ignore = "opens local UTF-8 diagnostics, stages selected lines and checks that nothing is sent"]
+fn native_diagnostic_text_only_stages_reviewed_evidence() {
+    run_output_ui("diagnostic-text-ui.ps1", |listener, _| {
+        listener.set_nonblocking(true).unwrap();
+        listener
+    });
+}
+
+#[test]
 #[ignore = "imports a selected Open Terminal command's output into a native analysis draft"]
 fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
     run_output_ui("open-terminal-output-ui.ps1", serve);

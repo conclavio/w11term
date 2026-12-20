@@ -55,7 +55,9 @@ $pasteNotices = @{
     '5,120' = 'The clipboard exceeds 5,120 UTF-16 code units.'
     'both' = 'The clipboard contains multiple lines and exceeds 5,120 UTF-16 code units.'
     'control characters' = 'The clipboard contains control or escape characters.'
+    'one line' = 'Review the joined text. Line breaks and tabs become spaces. No Enter is added.'
 }
+$oneLine = 'Paste as one line' + [char]0x2026
 
 function Set-FixtureClipboard([string]$Value) {
     if (!$realClipboard) { [IO.File]::WriteAllText($env:W11TERM_TEST_PASTE_FILE,$Value,$utf8); return }
@@ -134,6 +136,33 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
         throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$foreground Root=$root Focus=$focus Fixture=$window Expected bytes=$($expected.Count)"
     }
 }
+function Wait-LineEditor([string]$Expected) {
+    return Wait-Until 'focused one-line paste text with the full draft' {
+        try {
+            $field = Find-Element 'One-line paste text' ([System.Windows.Automation.ControlType]::Edit) -Visible
+            if (!$field -or !$field.Current.HasKeyboardFocus) { return }
+            $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($value.Current.Value -ceq $Expected) { $value }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+function Wait-EditedLine([string]$Text) {
+    $status = "$($utf8.GetByteCount($Text)) / 4,096 UTF-8 bytes"
+    $null = Wait-Until 'validated draft with updated UTF-8 count' {
+        $accept = Find-Element 'Paste edited line' $button
+        $accept -and $accept.Current.IsEnabled -and (Find-Element $status -Visible)
+    }
+}
+
+function Toggle-Join {
+    $join = Wait-Until 'option to join the original clipboard lines' {
+        Find-Element 'Join as one line' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+    }
+    $join.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+}
+
 function Wait-ClipboardPreview([string]$Display, [int]$Lines, [int]$Bytes) {
     $type = [System.Windows.Automation.ControlType]::Text
     $lineWord = if ($Lines -eq 1) { 'line' } else { 'lines' }
@@ -207,6 +236,27 @@ function Back-ToSsh {
     Wait-TerminalInput
 }
 
+function Set-OneLineShortcut([switch]$Clear) {
+    Run-Palette 'Settings'
+    Click 'Keyboard'
+    Click "Edit $oneLine"
+    $field = Wait-Until 'one-line paste shortcut editor' { Find-Element "Shortcut for $oneLine" }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($Clear) {
+        if ($value.Current.Value -cne 'F6') { throw 'Saved paste shortcut missing' }
+        Click 'Clear shortcut'
+    } else {
+        if ($value.Current.Value) { throw 'Paste as one line should start unassigned' }
+        $value.SetValue('F6')
+        Click 'Save shortcut'
+    }
+    $null = Wait-Until 'paste shortcut saved' { Find-Element "Edit $oneLine" $button }
+    $saved = (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).shortcuts.paste_one_line
+    if (($Clear -and $saved) -or (!$Clear -and $saved -cne 'F6')) { throw "Unexpected saved binding '$saved'" }
+    Click 'Back to settings'
+    Back-ToSsh
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $traceReader = Open-PeerTraceReader $trace
@@ -240,10 +290,36 @@ try {
     Wait-Prompt 'Paste' 'multiple lines'
     Wait-ClipboardPreview $prepared 2 $preparedBytes
     Set-FixtureClipboard 'discard-replacement'
+    Toggle-Join
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview "two lines $snow" 1 $preparedBytes
+    Toggle-Join
+    Wait-Prompt 'Paste' 'multiple lines'
     Wait-ClipboardPreview $prepared 2 $preparedBytes
     Click 'Paste'
     Wait-NoPrompt
     Expect-Bytes ($prepared.Replace("`n", "`r"))
+    Wait-TerminalInput
+
+    # The tab menu freezes the joined bytes, including a Windows path and
+    # spaces inside quotes. Replacing the clipboard cannot change the offer.
+    $wrappedPath = "  rg  'a  b'  `r`n`t`r`n    C:\src`t$snow`r"
+    $joined = "  rg  'a  b' C:\src $snow"
+    Set-FixtureClipboard $wrappedPath
+    Invoke-TabMenuAction $oneLine -Submenu 'Clipboard'
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview $joined 1 ($utf8.GetByteCount($joined))
+    Set-FixtureClipboard 'discard-replacement'
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor $joined
+    $value.SetValue('discard-example')
+    Wait-EditedLine 'discard-example'
+    Click 'Restore joined text'
+    Wait-ClipboardPreview $joined 1 ($utf8.GetByteCount($joined))
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes $joined
+    Wait-TerminalInput
 
     $controlText = 'discard-control/' + $esc + [char]9 + '\t'
     Set-FixtureClipboard $controlText
@@ -258,6 +334,8 @@ try {
     Set-FixtureClipboard $excerptText
     Start-Paste 'Raw'
     Wait-Prompt 'Paste raw' 'multiple lines'
+    if (Find-Element 'Join as one line') { throw 'Raw paste cannot offer a text transformation' }
+    if (Find-Element 'Edit one-line paste') { throw 'Raw paste cannot offer an editor' }
     Wait-ClipboardPreview "discard-begin`ntwo`nthree" 7 $excerptBytes
     Wait-ClipboardPreview "five`nsix`nend" 7 $excerptBytes
     $null = Wait-Until 'explicit omission label between the excerpts' {
@@ -274,6 +352,36 @@ try {
     Set-FixtureClipboard $wrapped
     Start-Paste 'Normal'
     Expect-Bytes ($esc + '[200~' + $wrapped + $esc + '[201~')
+    Wait-TerminalInput
+
+    # The palette action always reviews, including with brackets active.
+    Set-FixtureClipboard ("printf`n  $snow`n")
+    Run-Palette $oneLine
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview "printf $snow" 1 ($utf8.GetByteCount("printf $snow"))
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~printf ' + $snow + $esc + '[201~')
+    Wait-TerminalInput
+
+    # Live remapping must preserve review, bracket encoding and the original
+    # shell. Clearing the shortcut hands F6 straight back to SSH.
+    Set-OneLineShortcut
+    Set-FixtureClipboard ("assigned" + $crlf + "key")
+    Press-Key 0x75
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview 'assigned key' 1 12
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~assigned key' + $esc + '[201~')
+    Wait-TerminalInput
+    Invoke-TabMenuAction "$oneLine    F6" -Submenu 'Clipboard'
+    Wait-Prompt 'Paste one line' 'one line'
+    Click 'Cancel'
+    Wait-TerminalInput
+    Set-OneLineShortcut -Clear
+    Press-Key 0x75
+    Expect-Bytes ($esc + '[17~')
     $raw = "raw $snow$crlf" + [char]9 + " $crlf"
     Set-FixtureClipboard $raw
     Start-Paste 'CtrlAltV'
@@ -311,6 +419,35 @@ try {
     Start-Paste 'Normal'
     Wait-Prompt 'Paste' 'multiple lines'
     Click 'Cancel'
+    Wait-TerminalInput
+
+    # The toggle uses the original offer, even after the clipboard changes.
+    Set-FixtureClipboard ("printf" + $crlf + "  '$snow'")
+    Start-Paste 'Normal'
+    Wait-Prompt 'Paste' 'multiple lines'
+    Set-FixtureClipboard 'discard-replacement'
+    Toggle-Join
+    Wait-Prompt 'Paste one line' 'one line'
+    $line = "printf '$snow'"
+    Wait-ClipboardPreview $line 1 ($utf8.GetByteCount($line))
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor $line
+    $value.SetValue("discard-first" + $crlf + 'second')
+    $null = Wait-Until 'a line break disables paste and explains why' {
+        $accept = Find-Element 'Paste edited line' $button
+        $accept -and !$accept.Current.IsEnabled -and (Find-Element 'Remove line breaks, tabs, control characters, or hidden formatting.')
+    }
+    $edited = "  printf 'new $snow'  "
+    $value.SetValue($edited)
+    Wait-EditedLine $edited
+    Toggle-Join
+    Wait-Prompt 'Paste' 'multiple lines'
+    Toggle-Join
+    $null = Wait-LineEditor $edited
+    Wait-EditedLine $edited
+    Click 'Paste edited line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~' + $edited + $esc + '[201~')
     Wait-TerminalInput
 
     # A reconnect may close the dialog immediately or invalidate its ticket
@@ -356,6 +493,15 @@ try {
         $settings.multiLinePasteWarning -ceq 'never' -and $settings.largePasteWarning -eq $false
     }
     Back-ToSsh
+    Set-FixtureClipboard ("discard-one" + $crlf + 'line')
+    Run-Palette $oneLine
+    Wait-Prompt 'Paste one line' 'one line'
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor 'discard-one line'
+    $value.SetValue('discard-edited')
+    Wait-EditedLine 'discard-edited'
+    Click 'Cancel'
+    Wait-TerminalInput
     $unprompted = $atLimit + $crlf + 'disabled'
     Set-FixtureClipboard $unprompted
     Start-Paste 'Raw'

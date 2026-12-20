@@ -49,7 +49,38 @@ Use **Settings → Word selection delimiters…** to choose which punctuation se
 
 ## Remap pane shortcuts
 
-Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command palette, the pane picker and workspaces. Select **Edit…**, enter a chord such as `Ctrl+Alt+Right` or `F8`, and choose **Save shortcut**. **Clear shortcut** releases its key for the terminal. **Restore default** restores that action’s original binding. The editor identifies conflicts, and pane menus show the current bindings. Changes apply immediately and persist in the per-user settings file.
+Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command palette, the pane picker and workspaces. Select **Edit…**, then **Record shortcut** and press a combination such as `Ctrl+Alt+Right` or `F8`. You can also type the shortcut in the field. Review the result and choose **Save shortcut**. **Clear shortcut** releases the key for the terminal. **Restore default** restores the action’s original binding. Saved changes apply immediately and update pane menus.
+
+Recording listens for one combination in this window. **Esc** or **Stop recording** keeps the previous entry. Leaving the tab or switching windows also stops recording. Use Left Alt for shortcuts so Right Alt stays available for typing. Windows may intercept system shortcuts before the editor sees them.
+
+Use **Find by key** on the Keyboard page to check one exact combination against the current bindings, including **Summon this window**. Press **Esc** to cancel. If a key is unassigned, search for an action and choose **Use F7**, for example, to preview the change. You still need to save it. **Back to search** restores your original text filter.
+
+Select **Customized only** to see saved actions whose current keys differ from their defaults. The list includes cleared shortcuts and any action that lost its default key to another binding. Search by action, current key or default key. **Find by key** still checks all actions. The **Summon this window** shortcut lasts only for this window and stays out of the customized list.
+
+Use **Export keyboard shortcuts** (the save icon beside **Review reset…**) to back up this window’s local bindings. The suggested filename is `w11term-shortcuts-YYMMDD_HHMM.json`. Choose a new name if the destination exists. The file includes all recognized actions, even those hidden by a filter. Unassigned actions have a `null` key. Profiles, credentials, other preferences and the temporary global shortcut stay out of the file.
+
+Choose **Import keyboard shortcuts** (the folder icon) to open a backup. Review **Current** and **Imported** side by side, then choose **Apply shortcuts** to use the changes in this window and future launches. **Cancel** keeps your bindings and filter. The review holds a snapshot of the file. To pick up edits to the file, cancel and open it again. If another window saved different shortcuts, select **Reload shortcuts** and import again.
+
+You can also share just a few bindings. Save a UTF-8 JSON file up to 128 KiB using the action IDs in an export. Omitted actions keep their keys. To move a key, include both its old and new actions and either clear or reassign the old one. This example assigns `F8` to **Focus right** and clears **Focus left**.
+
+```json
+{
+  "format": "w11term-keyboard-shortcuts",
+  "schema_version": 1,
+  "bindings": {
+    "focus_right": "F8",
+    "focus_left": null
+  }
+}
+```
+
+The review rejects unknown or repeated actions, invalid keys and conflicting assignments. If an imported key conflicts with **Summon this window**, change or clear the summon shortcut first.
+
+**Review reset…** shows every customized action with its current and default keys, including changes hidden by the search. **Restore defaults** applies the whole list together in this window and saves it for future launches. **Cancel** leaves your bindings and search intact. If another window changed the saved shortcuts, choose **Reload shortcuts** and review the updated list. If a default conflicts with **Summon this window**, change or clear the summon shortcut first.
+
+If another action uses the key, the editor names it as you type. For example, **Reassign F7** moves `F7` to the action you’re editing and leaves its previous owner unassigned. **Cancel** keeps both bindings. Restoring a default that’s in use also asks you to reassign it. To resolve a conflict with **Summon this window**, clear or change the existing shortcut first. The global shortcut belongs to the current window.
+
+**Copy selection as one line** and **Paste as one line…** start unassigned. Search for `one line` in **Keyboard** to assign either action. The copy shortcut also works in [keyboard copy mode](#keyboard-copy-mode), including immediately after **Select all terminal text**. The paste shortcut opens the [confirmation preview](#paste-confirmation-and-osc-52). The Clipboard menu and command palette show your current shortcuts.
 
 | Pane action | Default shortcut |
 | --- | --- |
@@ -61,7 +92,9 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 
 ## Clipboard and selection
 
-Open **Tab menu → Clipboard** for **Paste**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
+Open **Tab menu → Clipboard** for **Paste**, **Paste as one line…**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
+
+Select several lines and choose **Copy selection as one line** in **Clipboard** or the command palette. In keyboard copy mode, press **o** with a selection. For example, select a column of PIDs with **r** and press **o** to put `731 42 8` on the clipboard. This uses the same spacing rules as [Paste as one line](#paste-confirmation-and-osc-52). Normal copy and copy-on-select keep their usual line breaks.
 
 ## Keyboard copy mode
 
@@ -102,6 +135,12 @@ The Settings tab exposes auto-copy, block-selection trimming, paste trimming, gr
 Under **Settings → Multiline paste warning**, **Automatic** asks before sending multiple lines to an ordinary prompt or using raw paste. It lets a bracketed paste through without the multiline prompt. **Always** asks for multiline text in either mode, and **Never** turns off that prompt. **Warn about large pastes** is an independent switch, enabled by default, for clipboard text over 5,120 UTF-16 code units. A paste that meets both conditions opens one dialog. Confirmation sends the clipboard text captured when you invoked paste to the original pane and connection. Cancel sends nothing. These settings apply to keyboard, menu, and right-click clipboard paste. Scripts using `w11term-cli send-text` keep their existing byte and paste behavior.
 
 **Confirm paste** shows the prepared text after any trimming and before terminal paste encoding. The dialog shows line and UTF-8 byte counts, displays control characters as escapes, and marks any content omitted from the preview.
+
+For a normal multiline paste, select **Join as one line** to review the combined command. Clear it to restore the original preview. Both choices use the same captured text, even if you copy something else while the dialog is open. The option is hidden for empty results, control characters, and hidden formatting. Check the command before pasting. Raw paste always keeps its original bytes.
+
+Choose **Paste as one line…** in **Clipboard** or the command palette to review a wrapped command before pasting. This action always asks for confirmation, even when warnings are off. It skips blank lines, joins lines with one space, removes spaces and tabs at joins and at the end, and converts remaining tabs to spaces. Leading spaces on the first line stay intact. Quotes and backslashes stay literal, so check any shell continuations. Control characters and hidden formatting are rejected. The preview shows the joined line in full through 4,096 UTF-8 bytes and marks omissions for longer text. **Paste one line** respects bracketed paste and never adds Enter.
+
+Choose **Edit** on a complete one-line preview to fix a path, argument, or shell continuation. **Paste edited line** sends the edited text with spaces intact, respects bracketed paste, and adds no Enter. Keep the line within 4,096 UTF-8 bytes. The dialog explains any invalid input. **Restore joined text** discards the edits. Switching back to the multiline preview keeps the draft but sends the original if you choose **Paste** there. Canceling discards the draft. Editing leaves the Windows clipboard alone.
 
 Remote programs can set the local Windows clipboard with **OSC 52**, without a forwarded control pipe. For example, on the SSH host:
 

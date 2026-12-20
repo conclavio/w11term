@@ -1,5 +1,5 @@
-//! Import a snapshot of an existing Open Terminal run. No model or SSH key
-//! reaches this client, and the connection is dropped on close or attachment.
+//! Review one local file or import snapshots of existing Open Terminal runs.
+//! File previews have no remote connection, run identity or command.
 use super::*;
 use crate::ui_timer::RetryTimer;
 use openrouter::webui::terminal::{Connection, Output, Process};
@@ -9,6 +9,9 @@ mod budget;
 mod collection;
 mod comparison;
 mod finder;
+mod local;
+mod local_pair;
+pub use local_pair::Pick;
 mod refresh;
 mod view;
 
@@ -30,10 +33,11 @@ pub(super) struct Panel {
     browser: browser::Browser,
     collection: collection::Collection,
     preview: Option<Preview>,
+    second_file: Option<String>,
     latest: Option<Preview>,
     editor_revision: u64,
-    // Only staging actions depend on edits. Keep the text editor mounted
-    // and responsive while retiring callbacks from a previous allowance.
+    // Staging and local saves depend on edits. Keep the editor mounted
+    // while retiring callbacks from the previous selection or allowance.
     staging: Arc<()>,
     fitted: bool,
     portion: budget::Fit,
@@ -43,7 +47,8 @@ pub(super) struct Panel {
 }
 
 struct Preview {
-    index: usize,
+    // A local file has no process row.
+    index: Option<usize>,
     status: String,
     running: bool,
     truncated: bool,
@@ -76,6 +81,8 @@ pub enum Edit {
     Keep,
     Replace,
     Text(String),
+    SecondText(String),
+    CompareFiles(Arc<()>),
     Include(bool),
     Find(Arc<()>),
     Query(String),
@@ -92,6 +99,7 @@ pub enum Edit {
     ComparisonQuery(String),
     UpdateComparison(Arc<()>, ComparisonEdit),
     UseChanges(Arc<()>),
+    SaveText(Arc<()>),
     SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),
     UseOutputs(Arc<()>),
@@ -122,7 +130,7 @@ impl Preview {
         // The transport bounds decoded output. Keep that whole snapshot
         // editable even when the current analysis has a smaller allowance.
         Self {
-            index,
+            index: Some(index),
             status,
             running,
             truncated: output.truncated,
@@ -135,6 +143,44 @@ impl Preview {
 }
 
 impl Panel {
+    pub(super) fn local_editor(&self) -> bool {
+        self.is_local() && self.finder.is_none() && self.collection.comparison.is_none()
+    }
+
+    pub(super) fn save_snapshot(
+        &self,
+        owner: &Arc<()>,
+        version: &Arc<()>,
+        limit: openrouter::InputLimit,
+    ) -> Option<(text_export::Subject, String)> {
+        if !Arc::ptr_eq(owner, &self.ticket)
+            || !Arc::ptr_eq(version, &self.staging)
+            || self.follow.is_some()
+            || self.latest.is_some()
+        {
+            return None;
+        }
+        if self.collection.reviewing || self.collection.comparison.is_some() {
+            return self.collection.snapshot();
+        }
+        let preview = self.preview.as_ref()?;
+        let row = self.rows.get(preview.index?)?;
+        if let Some(finder) = &self.finder {
+            return finder.snapshot(preview, &row.command, limit);
+        }
+        if self.fitted {
+            let plan = preview.plan_bytes(&row.command, self.collection.room(limit), self.portion);
+            return Some((
+                text_export::Subject::OpenTerminalExcerpt,
+                plan.selected(true)?.to_owned(),
+            ));
+        }
+        Some((
+            text_export::Subject::OpenTerminalOutput,
+            preview.full_text(&row.command),
+        ))
+    }
+
     fn can_follow(&self) -> bool {
         !self.fitted
             && self.finder.is_none()
@@ -286,7 +332,10 @@ impl PageState {
             }
             Change::Loaded(index, output)
                 if index < panel.rows.len()
-                    && panel.preview.as_ref().is_none_or(|p| p.index == index)
+                    && panel
+                        .preview
+                        .as_ref()
+                        .is_none_or(|p| p.index == Some(index))
                     && panel.latest.is_none() =>
             {
                 // The list may still say running when the selected job exited.
@@ -354,13 +403,21 @@ impl PageState {
             }
             return;
         }
-        if panel.collection.reviewing {
+        if panel.collection.reviewing || panel.collection.comparison.is_some() {
             if let Some(text) = panel.collection_edit(edit, self.input_limit) {
                 self.stage_terminal_output(text);
             }
             return;
         }
+        if panel.second_file.is_some() {
+            panel.edit_pair(edit);
+            return;
+        }
         let collect = matches!(edit, Edit::KeepRun(_));
+        let local = panel.is_local();
+        if local && collect {
+            return;
+        }
         // Never let single-output actions bypass an existing collection.
         if !panel.collection.is_empty() && matches!(edit, Edit::Use(_) | Edit::UseKept(_)) {
             return;
@@ -371,7 +428,7 @@ impl PageState {
             }
             return;
         }
-        let setup = panel.connection.is_none();
+        let setup = panel.connection.is_none() && !local;
         match edit {
             Edit::Find(version) if Arc::ptr_eq(&version, &panel.staging) => panel.open_search(),
             Edit::ReviewOutputs
@@ -380,6 +437,10 @@ impl PageState {
                 panel.ticket = Arc::new(());
                 panel.reset_staging();
                 panel.collection.reviewing = true;
+                self.status = None;
+            }
+            Edit::Back if local => {
+                self.terminal_output = None;
                 self.status = None;
             }
             Edit::Back if !setup => {
@@ -395,7 +456,7 @@ impl PageState {
                 panel.return_to_list();
                 self.status = None;
             }
-            Edit::List(destination) if panel.can_list(&destination) => {
+            Edit::List(destination) if !local && panel.can_list(&destination) => {
                 let connection = match &panel.connection {
                     Some(connection) => connection.clone(),
                     None => match Connection::new(&panel.address, &panel.key, panel.session.trim())
@@ -481,7 +542,7 @@ impl PageState {
                     panel.reset_staging();
                 }
             }
-            Edit::Include(include) if !panel.fitted => {
+            Edit::Include(include) if !local && !panel.fitted => {
                 if let Some(preview) = &mut panel.preview
                     && preview.include_command != include
                 {
@@ -498,11 +559,14 @@ impl PageState {
                 let Some(preview) = &panel.preview else {
                     return;
                 };
-                let Some(row) = panel.rows.get(preview.index) else {
+                if local && preview.text.trim().is_empty() {
+                    return;
+                }
+                let Some(command) = preview.command(&panel.rows) else {
                     return;
                 };
                 let plan = preview.plan_bytes(
-                    &row.command,
+                    command,
                     panel.collection.room(self.input_limit),
                     panel.portion,
                 );
@@ -526,7 +590,11 @@ impl PageState {
         let Some(panel) = &mut self.terminal_output else {
             return;
         };
-        let Some(row) = panel.preview.as_ref().and_then(|p| panel.rows.get(p.index)) else {
+        let Some(row) = panel
+            .preview
+            .as_ref()
+            .and_then(|p| panel.rows.get(p.index?))
+        else {
             return;
         };
         if panel.collection.keep(row.run_id(), text, self.input_limit) {
@@ -536,25 +604,44 @@ impl PageState {
     }
 
     fn stage_terminal_output(&mut self, text: String) {
-        self.terminal_output = None;
+        let local = self.terminal_output.take().is_some_and(|p| p.is_local());
         if self.quote_target().is_some() {
-            self.stage_excerpt(Attachment::TerminalOutput {
-                terminal_output: text,
+            self.stage_excerpt(if local {
+                Attachment::LocalText { local_text: text }
+            } else {
+                Attachment::TerminalOutput {
+                    terminal_output: text,
+                }
             });
         } else {
             let limit = self.input_limit;
+            // Staging the initial local preview starts the editable draft,
+            // but its source still belongs to this conversation.
+            let source = if local && self.task == Some(Task::LocalText) && self.evidence.is_empty()
+            {
+                self.file_return.take()
+            } else {
+                None
+            };
             self.switch_away();
+            self.file_return = source;
             self.input_limit = limit;
             self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
             self.pane = None;
             self.source_tab = None;
-            self.task = Some(Task::Explain);
+            self.task = Some(if local {
+                Task::LocalText
+            } else {
+                Task::Explain
+            });
             self.set_evidence(Ok(text));
             self.input_edited = true;
         }
-        self.status = Some(
-            "Open Terminal output staged. Review the text and destination before sending.".into(),
-        );
+        self.status = Some(if local {
+            "Diagnostic text staged. Check for secrets and review the destination before sending."
+        } else {
+            "Open Terminal output staged. Review the text and destination before sending."
+        }.into());
     }
 }
 
@@ -624,7 +711,7 @@ mod tests {
     #[test]
     fn pasted_edits_fit_only_if_the_full_visible_text_fits_the_analysis_editor() {
         let mut preview = Preview {
-            index: 0,
+            index: Some(0),
             status: "done".into(),
             running: false,
             truncated: false,

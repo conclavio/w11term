@@ -9,6 +9,7 @@ mod bookmark;
 pub use bookmark::MatchBookmark;
 mod context;
 pub use context::ContextLine;
+pub(crate) use context::logical_line;
 mod copy_match;
 pub use copy_match::MatchText;
 mod copy_lines;

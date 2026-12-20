@@ -53,6 +53,24 @@ impl Finder {
         Some(quote)
     }
 
+    pub(super) fn snapshot(
+        &self,
+        preview: &Preview,
+        command: &str,
+        limit: InputLimit,
+    ) -> Option<(text_export::Subject, String)> {
+        // Once there is a kept preview, it is the only save target. Never
+        // append or substitute a match the user is still considering.
+        if !self.kept.is_empty() {
+            return Some((
+                text_export::Subject::OpenTerminalExcerpts,
+                self.kept.clone(),
+            ));
+        }
+        let quote = self.evidence(preview, command, limit)?;
+        (!quote.rows.is_empty()).then_some((text_export::Subject::OpenTerminalExcerpt, quote.text))
+    }
+
     fn keep(&mut self, preview: &Preview, command: &str, limit: InputLimit) -> bool {
         let Some(quote) = self
             .evidence(preview, command, limit)
@@ -108,7 +126,11 @@ impl Finder {
 
 impl Panel {
     pub(in crate::app::openrouter_assistance) fn can_search(&self) -> bool {
-        self.preview.is_some() && self.latest.is_none() && !self.fitted && self.follow.is_none()
+        self.second_file.is_none()
+            && self.preview.is_some()
+            && self.latest.is_none()
+            && !self.fitted
+            && self.follow.is_none()
     }
 
     pub(in crate::app::openrouter_assistance) fn search_number(&self) -> Option<u64> {
@@ -189,8 +211,8 @@ impl Panel {
                 self.staging = Arc::new(());
             }
             Edit::KeepExcerpt(version) if Arc::ptr_eq(&self.staging, &version) => {
-                let row = self.rows.get(preview.index)?;
-                if finder.keep(preview, &row.command, limit) {
+                let command = preview.command(&self.rows)?;
+                if finder.keep(preview, command, limit) {
                     self.staging = Arc::new(());
                 }
             }
@@ -205,10 +227,8 @@ impl Panel {
             Edit::Use(version)
                 if Arc::ptr_eq(&self.staging, &version) && finder.kept.is_empty() =>
             {
-                let row = self.rows.get(preview.index)?;
-                return finder
-                    .evidence(preview, &row.command, limit)
-                    .map(|q| q.text);
+                let command = preview.command(&self.rows)?;
+                return finder.evidence(preview, command, limit).map(|q| q.text);
             }
             _ => {}
         }
@@ -223,13 +243,10 @@ impl Panel {
         ctx: &mut ViewContext<TerminalApp>,
         find_tag: String,
         fields: &mut Vec<KeyedView>,
-    ) {
-        let Some(preview) = &self.preview else {
-            return;
-        };
-        let Some(row) = self.rows.get(preview.index) else {
-            return;
-        };
+    ) -> Option<(&'static str, bool)> {
+        let preview = self.preview.as_ref()?;
+        let local = self.is_local();
+        let command = preview.command(&self.rows)?;
         let input = finder.input.clone();
         ctx.use_effect(
             "focus output search",
@@ -266,7 +283,11 @@ impl Panel {
                     TextBox::new()
                         .element_ref(&finder.input)
                         .automation_id(find_tag)
-                        .automation_name("Search Open Terminal output")
+                        .automation_name(if local {
+                            "Search diagnostic text"
+                        } else {
+                            "Search Open Terminal output"
+                        })
                         .placeholder_text("Find in edited output")
                         .text(finder.search.query())
                         .on_text_changed(
@@ -281,7 +302,11 @@ impl Panel {
                         )),
                     ComboBox::new()
                         .grid_column(2)
-                        .automation_name("Open Terminal excerpt")
+                        .automation_name(if local {
+                            "Diagnostic text excerpt"
+                        } else {
+                            "Open Terminal excerpt"
+                        })
                         .items_source(choices.map(|m| m.label().to_owned()))
                         .selected_index(choices.iter().position(|m| *m == finder.search.mode))
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -291,7 +316,7 @@ impl Panel {
                         })),
                 )),
         ));
-        let quote = finder.evidence(preview, &row.command, page.input_limit);
+        let quote = finder.evidence(preview, command, page.input_limit);
         let mut status = finder.status(quote.as_ref());
         if quote
             .as_ref()
@@ -327,6 +352,7 @@ impl Panel {
         let limit = self.collection.room(page.input_limit);
         let collecting = !self.collection.is_empty();
         let kept = !finder.kept.is_empty();
+        let has_excerpt = quote.as_ref().is_some_and(|q| !q.rows.is_empty());
         if let Some(quote) = quote {
             if !quote.rows.is_empty() {
                 let size = if kept {
@@ -358,7 +384,7 @@ impl Panel {
                             } else {
                                 action("Use as evidence", Edit::Use, true)
                             },
-                            if kept {
+                            if kept || local {
                                 View::empty()
                             } else {
                                 action("Keep and browse", Edit::KeepRun, true)
@@ -404,11 +430,18 @@ impl Panel {
                                 finder.kept.len() <= limit,
                             )
                         },
-                        action("Keep and browse", Edit::KeepRun, finder.kept.len() <= limit),
+                        if local {
+                            View::empty()
+                        } else {
+                            action("Keep and browse", Edit::KeepRun, finder.kept.len() <= limit)
+                        },
                         action("Undo last excerpt", Edit::UndoExcerpt, true),
                     )),
             ));
             fields.push(line("discard", "Back or Esc clears the kept excerpts."));
+            (!local).then_some(("Save kept Open Terminal excerpts…", true))
+        } else {
+            (!local).then_some(("Save Open Terminal excerpt…", has_excerpt))
         }
     }
 }
@@ -484,6 +517,38 @@ mod tests {
         let available = limit.bytes() - collect(0).unwrap();
         assert_eq!(collect(available), Some(limit.bytes()));
         assert_eq!(collect(available + 1), None);
+    }
+
+    #[test]
+    fn export_follows_the_visible_excerpt_until_a_selection_is_kept() {
+        let limit = InputLimit::default();
+        let preview = sample("first\nsecret\nnext");
+        let mut finder = Finder::default();
+        finder.search.mode = Excerpt::Matches;
+        assert!(finder.snapshot(&preview, "private", limit).is_none());
+        finder.search.update(&preview.text, "first".into());
+        let (subject, first) = finder.snapshot(&preview, "private", limit).unwrap();
+        assert!(matches!(subject, text_export::Subject::OpenTerminalExcerpt));
+        assert!(first.ends_with("1: first"));
+        assert!(!first.contains("secret") && !first.contains("private"));
+        assert!(finder.keep(&preview, "private", limit));
+        finder.search.update(&preview.text, "next".into());
+        let (subject, saved) = finder.snapshot(&preview, "private", limit).unwrap();
+        assert!(matches!(
+            subject,
+            text_export::Subject::OpenTerminalExcerpts
+        ));
+        assert_eq!(saved, first);
+        assert!(finder.undo());
+        assert!(
+            finder
+                .snapshot(&preview, "private", limit)
+                .unwrap()
+                .1
+                .ends_with("3: next")
+        );
+        finder.search.update(&preview.text, "unmatched".into());
+        assert!(finder.snapshot(&preview, "private", limit).is_none());
     }
 
     #[test]

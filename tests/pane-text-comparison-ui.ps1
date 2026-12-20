@@ -352,6 +352,24 @@ try {
     }
     Click 'Close comparison'
     Wait-Focus $local
+    Run-PaletteAfterDialog $compare
+    $null = Wait-Until 'compare the pinned SSH capture with the current PowerShell pane' {
+        $diff = Read-Differences
+        $diff.Contains('build=ssh-before') -and $diff.Contains('refreshed-output') -and
+            (Find-Element 'Refresh current pane' $button)
+    }
+    Click "Analyze$ellipsis"
+    $null = Wait-Until 'visible changes open in Analysis' { Find-Element 'Diagnostic text preview' }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the captured panes without offering to refresh from Analysis' {
+        $diff = Read-Differences
+        $diff.Contains('build=ssh-before') -and $diff.Contains('refreshed-output') -and
+            !(Find-Element 'Refresh current pane' $button) -and !(Find-Element 'Refresh both panes' $button)
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'close the comparison over Analysis' { !(Find-Element 'Close comparison' $button) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
     Run-PaletteAfterDialog 'Clear pane text reference'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
 } catch {

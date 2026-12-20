@@ -1578,6 +1578,8 @@ fn tab_menu_message(label: String) -> Message {
         "Keyboard copy mode" => Message::Shortcut(Shortcut::CopyMode),
         "Select all terminal text" => Message::Shortcut(Shortcut::SelectAll),
         "Copy selection" => Message::Shortcut(Shortcut::Copy),
+        "Copy selection as one line" => Message::Shortcut(Shortcut::CopyOneLine),
+        "Paste as one line…" => Message::Shortcut(Shortcut::PasteOneLine),
         "Keyboard hints" => Message::Shortcut(Shortcut::KeyboardHints),
         _ => Message::ControlIdle,
     }
@@ -1995,6 +1997,8 @@ pub enum Message {
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
+    PaletteMovePin(Arc<()>, bool, Arc<[w11term::palette_pins::Entry; 2]>),
+    PaletteEditBinding(Arc<()>, KeyAction),
     PickerProfilePin(Arc<()>, command_palette::CommandId, bool),
     PickerTestProfile(Arc<()>, command_palette::CommandId),
     PickerDestination(
@@ -2025,6 +2029,8 @@ pub enum Message {
     PickerFrame(u64, u64),
     BookmarksRead(Arc<()>, Option<pane_picker::BookmarkReport>),
     BookmarkRevealed(pane_picker::Reveal, bool),
+    CopyBookmark(Arc<pane_picker::BookmarkCopy>),
+    BookmarkCopied(Arc<pane_picker::BookmarkCopy>, Result<String, &'static str>),
     BookmarkLabel(pane_picker::BookmarkLabel),
     SavedManualsRead(
         Arc<()>,
@@ -2048,6 +2054,7 @@ pub enum Message {
     SavedFileComparison(file_drawer::comparison_archive::Action),
     PaneTextCaptured(u64, Result<Option<pane_text::Capture>, String>),
     SavedFolderComparison(file_drawer::folder_report::saved::Action),
+    ResumeFileReview(file_drawer::analysis::LiveReview),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
@@ -2163,6 +2170,7 @@ pub enum Message {
     SettingsMenu,
     EditSummon,
     Keyboard(keyboard_settings::Edit),
+    KeyboardFile(keyboard_settings::transfer::Action),
     Patterns(pattern_settings::Edit),
     SavedCommands(saved_commands::Edit),
     CommandReference(command_reference::Action),
@@ -2219,7 +2227,7 @@ pub enum Message {
         Option<clipboard_paste::Origin>,
         Option<w11term::events::MatchWatch>,
     ),
-    CopySelection(Option<clipboard_paste::Origin>),
+    CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     SelectAllResult(
         TabId,
         u64,
@@ -2457,6 +2465,7 @@ impl TerminalApp {
     fn can_show_title_editor(&self) -> bool {
         !self.choosing_powershell_folder
             && !self.saving_profile_shortcut
+            && !self.keyboard_file_pending()
             && self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
             && self.saved_folder_comparison.is_none()
@@ -2827,10 +2836,11 @@ impl TerminalApp {
         let wrap_status = width < 602.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
-        let list_matches = frame
+        let matches = frame
             .search
             .as_ref()
-            .is_some_and(|result| tab.find.matches(result) && result.total > 1);
+            .filter(|result| tab.find.matches(result) && result.selected.is_some());
+        let preview = matches.is_some_and(|result| result.total == 1);
         let watch = tab.session.events.match_watch();
         let armed = watch.is_some_and(|watch| watch.armed());
         let watch_name = if armed {
@@ -2965,7 +2975,13 @@ impl TerminalApp {
                                         Message::FindOption(id, FindOption::WholeWord, v)
                                     }))
                                     .content("Whole word"),
-                                if list_matches {
+                                if matches.is_some() {
+                                    let hint = match (preview, self.keyboard.find_preview_key_available()) {
+                                        (true, true) => "Preview surrounding lines · F4",
+                                        (true, false) => "Preview surrounding lines",
+                                        (false, true) => "List matches in this pane · Ctrl+Enter\nPreview surrounding lines · F4",
+                                        (false, false) => "List matches in this pane · Ctrl+Enter",
+                                    };
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .padding(Thickness::new(5.0, 0.0, 5.0, 0.0))
@@ -2976,16 +2992,14 @@ impl TerminalApp {
                                         .automation_id("find-status")
                                         .automation_name(status.clone())
                                         .on_click(context.callback(move |_| {
-                                            Message::PaneFind(origin, Shortcut::FindList)
+                                            Message::PaneFind(origin, Shortcut::FindList { preview })
                                         }))
                                         .content(
                                             TextBlock::new()
                                                 .text(status)
                                                 .text_wrapping(TextWrapping::Wrap),
                                         )
-                                        .tooltip_with(title_tools::below(
-                                            "List matches in this pane · Ctrl+Enter",
-                                        ))
+                                        .tooltip_with(title_tools::below(hint))
                                 } else {
                                     TextBlock::new()
                                         .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
@@ -3071,7 +3085,7 @@ impl TerminalApp {
         self.keyboard.set_selection(false);
         self.invalidator.invalidate();
     }
-    fn copy(&self) {
+    fn copy(&self, format: keyboard_copy::Format) {
         if let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -3087,7 +3101,7 @@ impl TerminalApp {
                     .trim_block_selection,
             );
             if !text.is_empty()
-                && let Err(e) = w11term::clipboard::write(&text)
+                && let Err(e) = format.write(&text)
             {
                 log::warn!("Copy: {e:#}");
             }
@@ -3410,7 +3424,7 @@ impl TerminalApp {
             self.keyboard.set_selection(selected);
         }
         if should_copy {
-            self.copy();
+            self.copy(keyboard_copy::Format::Original);
             if kind == MouseEventKind::Press
                 && button == MouseButton::Right
                 && !preferences.copy_on_select
@@ -4091,7 +4105,7 @@ impl TerminalApp {
         self.title_editor = None;
         self.disconnect_review = None;
         self.close_review = None;
-        self.cancel_inactive_entry_dialog();
+        self.sync_file_dialogs();
         self.close_copy_mode();
         self.close_hints();
         self.sync_inspector();
@@ -4121,6 +4135,7 @@ impl TerminalApp {
                 }
                 Page::HostGroup(group) => group.deactivated(),
                 Page::QuickConnect(draft) => draft.deactivate(),
+                Page::Settings(Some(SettingsEditor::Keyboard(page))) => page.deactivate(),
                 _ => {}
             }
         }
@@ -5262,10 +5277,8 @@ impl TerminalApp {
             disconnect_ssh::LABEL => disconnect_ssh.map_or(Message::ControlIdle, |target| {
                 Message::DisconnectSsh(disconnect_ssh::Action::Review(target))
             }),
-            "Paste" => Message::Clipboard(clipboard_paste::Action::Start(paste, false)),
-            "Paste raw (no bracketed paste)" => {
-                Message::Clipboard(clipboard_paste::Action::Start(paste, true))
-            }
+            "Paste" => clipboard_paste::Mode::Normal.start(paste),
+            "Paste raw (no bracketed paste)" => clipboard_paste::Mode::Raw.start(paste),
             label if let Some((rule, enabled)) = attention::command_toggle(label) => {
                 attention::set_command_notification(paste, rule, enabled)
             }
@@ -5325,7 +5338,15 @@ impl TerminalApp {
                     pane.map_or(Message::ControlIdle, Message::ClearScrollback)
                 }
                 Message::Shortcut(Shortcut::SelectAll) => Message::SelectAll(paste),
-                Message::Shortcut(Shortcut::Copy) => Message::CopySelection(paste),
+                Message::Shortcut(Shortcut::CopyOneLine) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::OneLine)
+                }
+                Message::Shortcut(Shortcut::PasteOneLine) => {
+                    clipboard_paste::Mode::OneLine.start(paste)
+                }
+                Message::Shortcut(Shortcut::Copy) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::Original)
+                }
                 message => bind_tab_action(message, group),
             },
         });
@@ -6557,7 +6578,7 @@ impl Component for TerminalApp {
                 Shortcut::Find
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
-                | Shortcut::FindList
+                | Shortcut::FindList { .. }
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindEdge { .. }
@@ -6567,6 +6588,10 @@ impl Component for TerminalApp {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::CopyOneLine => {
+                    Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
+                }
+                Shortcut::PasteOneLine => clipboard_paste::Mode::OneLine.start(paste_origin.get()),
                 Shortcut::CommandInView(operation, link) => Message::History(
                     command_history::Action::InView(operation, paste_origin.get().zip(link)),
                 ),
@@ -6574,10 +6599,8 @@ impl Component for TerminalApp {
                     paste_origin.get().map(|origin| (origin.pane, origin.group)),
                 ),
                 Shortcut::Paste | Shortcut::PasteRaw => {
-                    Message::Clipboard(clipboard_paste::Action::Start(
-                        paste_origin.get(),
-                        shortcut == Shortcut::PasteRaw,
-                    ))
+                    clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw)
+                        .start(paste_origin.get())
                 }
                 Shortcut::SwapPane(direction) => shortcut_menu
                     .borrow()
@@ -7121,6 +7144,7 @@ impl Component for TerminalApp {
                 | Message::PaneActivityChanged
                 | Message::BookmarksRead(..)
                 | Message::BookmarkRevealed(..)
+                | Message::BookmarkCopied(..)
                 | Message::BookmarkLabel(..)
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
@@ -7414,6 +7438,12 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PaletteMovePin(launch, up, pair) => {
+                self.move_palette_pin(up, Some((&launch, &pair)), context)
+            }
+            Message::PaletteEditBinding(launch, action) => {
+                self.edit_palette_shortcut(Some((&launch, action)), context)
+            }
             Message::PickerTestProfile(launch, id) => {
                 self.test_picker_profile(Some((&launch, &id)), context)
             }
@@ -7461,6 +7491,10 @@ impl Component for TerminalApp {
             Message::PickerHover(pane) => self.hover_picker(pane, context),
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
+            Message::CopyBookmark(request) => self.copy_bookmark_line(request, context),
+            Message::BookmarkCopied(request, result) => {
+                self.bookmark_copied(request, result, context)
+            }
             Message::BookmarkLabel(action) => self.bookmark_label(action, context),
             Message::BookmarkRevealed(target, accepted) => {
                 self.bookmark_revealed(target, accepted, context)
@@ -7509,6 +7543,7 @@ impl Component for TerminalApp {
             Message::SavedFolderComparison(action) => {
                 self.saved_folder_comparison_action(action, context)
             }
+            Message::ResumeFileReview(visit) => self.resume_file_review(visit, context),
             Message::AccessibleSelection(request) => {
                 if let Some(AppTab {
                     page: Page::Terminal(tab),
@@ -8944,8 +8979,10 @@ impl Component for TerminalApp {
                     self.open_copy_mode();
                 }
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
-                // Keyboard input uses the worker receiving the keydown. Menus carry its pane ID.
-                Shortcut::ClearScrollback
+                // Keyboard and menu dispatch bind these actions to the original pane.
+                Shortcut::CopyOneLine
+                | Shortcut::PasteOneLine
+                | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
                 | Shortcut::CommandInView(..) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
@@ -8959,6 +8996,15 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),
+                Shortcut::PickerCopyBookmark => {
+                    if let Some(request) = self
+                        .picker
+                        .as_ref()
+                        .and_then(pane_picker::Picker::bookmark_copy)
+                    {
+                        self.copy_bookmark_line(request, context);
+                    }
+                }
                 Shortcut::PickerSaveBookmarkName => self.save_bookmark_name(context),
                 Shortcut::PickerCancelBookmarkName => self.cancel_bookmark_name(context),
                 Shortcut::PickerAccept => {
@@ -9009,6 +9055,8 @@ impl Component for TerminalApp {
                     self.change_profile_destination(None, context)
                 }
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
+                Shortcut::PaletteMovePin { up } => self.move_palette_pin(up, None, context),
+                Shortcut::PaletteEditBinding => self.edit_palette_shortcut(None, context),
                 Shortcut::PickerReopenSeparately => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
                     {
@@ -9138,6 +9186,7 @@ impl Component for TerminalApp {
                     Message::Workspace(workspace_view::WorkspaceAction::Show),
                     context,
                 ),
+                Shortcut::RecordingReady => self.edit_keyboard(keyboard_settings::Edit::Recorded),
                 Shortcut::AppActivation(active) => {
                     let pending = self.windows.borrow_mut().app_activation(active);
                     if pending {
@@ -9224,7 +9273,7 @@ impl Component for TerminalApp {
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
-                Shortcut::FindList => self.open_find_list(context),
+                Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
                 Shortcut::FindEdge { newest } => {
@@ -9254,7 +9303,7 @@ impl Component for TerminalApp {
                         context,
                     );
                 }
-                Shortcut::Copy => self.copy(),
+                Shortcut::Copy => self.copy(keyboard_copy::Format::Original),
                 Shortcut::Paste => self.paste(false, context),
                 Shortcut::PasteRaw => self.paste(true, context),
                 Shortcut::ClearSelection => self.clear_selection(),
@@ -9373,7 +9422,8 @@ impl Component for TerminalApp {
                     }
                 }
             }
-            Message::Keyboard(edit) => self.edit_keyboard(edit),
+            Message::Keyboard(edit) => self.update_keyboard(edit, context),
+            Message::KeyboardFile(action) => self.keyboard_file(action, context),
             Message::Patterns(edit) => self.edit_patterns(edit),
             Message::SavedCommands(edit) => self.edit_saved_commands(edit),
             Message::CommandReference(action) => self.command_reference_action(action, context),
@@ -9575,12 +9625,12 @@ impl Component for TerminalApp {
                 }
             }
             Message::SelectAll(origin) => self.select_all(origin, context),
-            Message::CopySelection(origin) => {
+            Message::CopySelection(origin, format) => {
                 if origin.is_some() && self.paste_origin() == origin && self.active_selection() {
                     if self.copy_mode.borrow().is_some() {
-                        self.copy_key(w11term::copy_mode::CopyKey::Copy, context);
+                        self.copy_key(format.key(), context);
                     } else {
-                        self.copy();
+                        self.copy(format);
                     }
                 }
             }

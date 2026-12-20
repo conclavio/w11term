@@ -7,6 +7,7 @@ type Offer = (Selection, Option<Range<usize>>);
 struct Input {
     launch: Arc<()>,
     offer: Option<Offer>,
+    can_copy_markdown: bool,
     can_save: bool,
     sender: LocalSender<Message>,
 }
@@ -16,6 +17,7 @@ impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.launch, &other.launch)
             && self.offer == other.offer
+            && self.can_copy_markdown == other.can_copy_markdown
             && self.can_save == other.can_save
     }
 }
@@ -23,12 +25,14 @@ impl PartialEq for Input {
 pub(super) fn view(
     launch: Arc<()>,
     offer: Option<Offer>,
+    can_copy_markdown: bool,
     can_save: bool,
     sender: LocalSender<Message>,
 ) -> View {
     View::component::<CopyMenu>(Input {
         launch,
         offer,
+        can_copy_markdown,
         can_save,
         sender,
     })
@@ -46,11 +50,13 @@ impl Component for CopyMenu {
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
         const OUTPUT: &str = "Copy command output";
+        const MARKDOWN: &str = "Copy command and output as Markdown";
         const LINE: &str = "Copy matching output line";
         const SAVE: &str = text_export::COMMAND_OUTPUT_LABEL;
         let Input {
             launch,
             offer,
+            can_copy_markdown,
             can_save,
             sender,
         } = input.clone();
@@ -58,6 +64,11 @@ impl Component for CopyMenu {
             MenuItem::item("line", LINE)
         } else {
             MenuItem::disabled("line", LINE)
+        };
+        let markdown = if can_copy_markdown {
+            MenuItem::item("markdown", MARKDOWN)
+        } else {
+            MenuItem::disabled("markdown", MARKDOWN)
         };
         let save = if can_save {
             MenuItem::item("save", SAVE)
@@ -74,7 +85,7 @@ impl Component for CopyMenu {
                     .tooltip_with(title_tools::below("Copy or save command output")),
             )
             .menu(Menu::new(
-                [MenuItem::item("output", OUTPUT), line, save],
+                [MenuItem::item("output", OUTPUT), line, markdown, save],
                 sender.callback(move |choice: String| {
                     let Some((target, hit)) = &offer else {
                         return Message::ControlIdle;
@@ -84,6 +95,7 @@ impl Component for CopyMenu {
                     }
                     let part = match (choice.as_str(), hit) {
                         (OUTPUT, _) => CopyPart::Output,
+                        (MARKDOWN, _) if can_copy_markdown => CopyPart::Markdown,
                         (LINE, Some(range)) => CopyPart::MatchingLine {
                             start: range.start,
                             end: range.end,

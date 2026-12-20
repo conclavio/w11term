@@ -19,9 +19,10 @@ function Approve-Request([int]$Index) {
     Click $send
 }
 
-function Wait-Attachment([string]$Expected) {
+function Wait-Attachment([string]$Expected, [switch]$WithContext) {
+    $remove = if ($WithContext) { 'Remove scrollback matches and context' } else { 'Remove scrollback matches' }
     $null = Wait-Until 'filtered draft replaces approval but keeps the question' {
-        (Find-Element 'Remove scrollback matches' $button) -and
+        (Find-Element $remove $button) -and
             !(Find-Element $send $button) -and
             (Read-AnalysisField $follow) -ceq 'What changed?' -and
             ((Read-AnalysisField $preview) -replace '\r\n?', [char]10) -ceq $Expected
@@ -72,6 +73,30 @@ try {
     Click 'Review follow-up'
     Approve-Request 1
     $null = Wait-Until 'approved attachment reached the provider' { Find-Element 'More lines reviewed' }
+    Set-Field $follow 'What changed?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review ready before adding surrounding text' { Find-Element $send $button }
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Set-Field $find 'second'
+    $null = Wait-Until 'selected one line for additional context' { Find-Element '1 / 1' }
+    Invoke-NativeMenuAction 'Find copy options' 'Current line with context' -Submenu 'Attach to follow-up'
+    $neighbors = 'WARN first WARN','not-for-the-model',$second,'private-note','find-ready' -join [char]10
+    Wait-Attachment $neighbors -WithContext
+    Click 'Remove scrollback matches and context'
+    $null = Wait-Until 'context removed' { !(Find-Element 'Remove scrollback matches and context' $button) }
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Set-Field $find 'WARN'
+    $null = Wait-Until 'three hits for a single merged context' {
+        (Find-Element '1 / 3') -or (Find-Element '2 / 3') -or (Find-Element '3 / 3')
+    }
+    Invoke-NativeMenuAction 'Find copy options' 'All matches with context' -Submenu 'Attach to follow-up'
+    Wait-Attachment ('ready' + [char]10 + 'start sample' + [char]10 + $neighbors) -WithContext
+    Set-Field $preview ('start sample' + [char]13 + 'WARN [edited]')
+    Click 'Review follow-up'
+    Approve-Request 2
+    $null = Wait-Until 'approved context reached the provider' { Find-Element 'Nearby lines reviewed' }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review wrote to clipboard' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

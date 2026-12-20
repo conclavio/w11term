@@ -11,6 +11,8 @@ use w11term::{
     terminal::{FrameStore, KeyDetails, KeypadKey},
 };
 use wezterm_term::{KeyCode, KeyModifiers};
+mod shortcut_recording;
+pub(crate) use shortcut_recording::{Recorded, ShortcutRecording};
 mod drawer_focus;
 pub(crate) mod ime;
 use windows::Win32::{
@@ -111,6 +113,7 @@ struct State {
     surrogate: Option<u16>,
     preferences: Interaction,
     keymap: KeyMap,
+    recorder: shortcut_recording::Recorder,
     switcher_trigger: SwitchTrigger,
     selection: bool,
     profile_editor: Option<u64>,
@@ -238,6 +241,7 @@ pub enum InView {
     Open,
     CopyCommand,
     CopyOutput,
+    CopyMarkdown,
     Manual,
     SaveOutput,
     Explain,
@@ -250,6 +254,7 @@ impl InView {
             Self::Open => Action::InspectCommand,
             Self::CopyCommand => Action::CopyCommandInView,
             Self::CopyOutput => Action::CopyCommandOutputInView,
+            Self::CopyMarkdown => Action::CopyCommandMarkdownInView,
             Self::Manual => Action::LookupCommandInView,
             Self::SaveOutput => Action::SaveCommandOutputInView,
             Self::Explain => Action::ExplainCommandInView,
@@ -314,6 +319,7 @@ pub enum Shortcut {
     SetDropDownHeight(w11term::options::DropDownHeight),
     DropDownAutoHide,
     AppActivation(bool),
+    RecordingReady,
     ToggleTabSidebar,
     ExpandSidebarTabs(bool),
     TabSidebarWidth(TabSidebarWidth),
@@ -374,7 +380,9 @@ pub enum Shortcut {
     ClosePane,
     Select(usize),
     Copy,
+    CopyOneLine,
     Paste,
+    PasteOneLine,
     PasteRaw,
     ClearSelection,
     ClearScrollback,
@@ -391,7 +399,7 @@ pub enum Shortcut {
     FindNext,
     FindMark,
     FindCopy,
-    FindList,
+    FindList { preview: bool },
     FindPrevious,
     FindEdge { newest: bool },
     FindHistory { older: bool },
@@ -433,6 +441,7 @@ pub enum Shortcut {
     PickerReviewSavedCommand,
     PickerNameBookmark,
     PickerRefreshBookmarks,
+    PickerCopyBookmark,
     PickerSaveBookmarkName,
     PickerCancelBookmarkName,
     PickerEditProfile,
@@ -476,6 +485,8 @@ pub enum Shortcut {
     PickerSaveHistory,
     PickerToggleFuzzy,
     PaletteToggleAvailable,
+    PaletteEditBinding,
+    PaletteMovePin { up: bool },
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -928,6 +939,7 @@ impl KeyboardBridge {
             if let Some(s) = i.borrow_mut().as_mut() {
                 s.switcher = visible;
                 if visible {
+                    s.cancel_recording();
                     ime::cancel();
                     s.wheel_panes.hovered = None;
                 }
@@ -1000,6 +1012,7 @@ impl KeyboardBridge {
             if let Some(s) = input.borrow_mut().as_mut() {
                 s.picker = stage;
                 if stage.is_some() {
+                    s.cancel_recording();
                     ime::cancel();
                     s.local_held.extend(s.pressed.keys().map(|&vk| (vk, false)));
                     s.release_keys();
@@ -1269,6 +1282,17 @@ impl KeyboardBridge {
             ) == LRESULT(1)
         }
     }
+    pub fn find_preview_key_available(&self) -> bool {
+        let _native = self.scope.enter();
+        with_input(|input| {
+            input.borrow().as_ref().is_some_and(|state| {
+                state
+                    .find_binding(0x73, KeyModifiers::NONE, false)
+                    .is_none()
+            })
+        })
+    }
+
     pub fn has_target(&self) -> bool {
         let _native = self.scope.enter();
         with_input(|input| {
@@ -1824,6 +1848,16 @@ fn translated_key(
 }
 
 impl State {
+    fn find_binding(&self, vk: u32, mods: KeyModifiers, right_alt: bool) -> Option<Shortcut> {
+        self.keymap
+            .resolve_in_find(vk, mods, right_alt)
+            .map(Shortcut::from)
+            .or_else(|| {
+                (self.keymap.resolve(vk, mods, true, right_alt) == Some(Action::ToggleBookmark))
+                    .then_some(Shortcut::FindMark)
+            })
+    }
+
     fn is_read_only(&self) -> bool {
         self.read_only.as_ref().is_some_and(|locked| locked.get())
     }
@@ -1840,6 +1874,7 @@ impl State {
             keymap: Shortcuts::default()
                 .keymap()
                 .expect("unique default bindings"),
+            recorder: shortcut_recording::Recorder::default(),
             switcher_trigger: SwitchTrigger::Modifier(KeyModifiers::CTRL),
             selection: false,
             profile_editor: None,
@@ -1896,6 +1931,9 @@ impl State {
     }
 
     fn retarget(&mut self, target: Option<Target>) {
+        if target.is_some() {
+            self.cancel_recording();
+        }
         if !self
             .target
             .as_ref()
@@ -1939,6 +1977,7 @@ impl State {
             return false;
         }
         if visible {
+            self.cancel_recording();
             ime::cancel();
             self.release_keys();
             self.wheel_panes.hovered = None;
@@ -2122,6 +2161,9 @@ impl State {
             (None, Some(position)) => KeySlot::PrintableScan(position),
             (None, None) => KeySlot::Virtual(vk),
         };
+        if self.record_key(message, slot, vk) {
+            return true;
+        }
         // Bind a Find key to the pane that received its first press. Windows
         // can queue a translated character even after key-up or a focus change.
         if !self.find_keys.is_empty() {
@@ -2283,6 +2325,14 @@ impl State {
                             if !repeat {
                                 (self.shortcut)(Shortcut::SelectAll);
                             }
+                        } else if action == Some(Action::CopyOneLine) {
+                            // Select All can still be reading retained rows. Queue
+                            // this behind it just like the local copy-mode key.
+                            if !repeat {
+                                (self.shortcut)(Shortcut::CopyKey(
+                                    w11term::copy_mode::CopyKey::CopyOneLine,
+                                ));
+                            }
                         } else if let Some(key) = w11term::copy_mode::CopyKey::from_vk(vk, mods)
                             && (!repeat || key.repeats())
                         {
@@ -2356,6 +2406,11 @@ impl State {
                     {
                         Shortcut::PickerCopyAlert
                     }
+                    (PickerStage::Bookmarks, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyBookmark
+                    }
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
@@ -2383,6 +2438,9 @@ impl State {
                     }
                     (PickerStage::SftpFolders, 0x28) if modifiers() == KeyModifiers::ALT => {
                         Shortcut::PickerFolderShell(Some(Axis::Rows))
+                    }
+                    (PickerStage::Palette, 0x26 | 0x28) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PaletteMovePin { up: vk == 0x26 }
                     }
                     (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
                         Shortcut::PickerFollowLog
@@ -2609,6 +2667,9 @@ impl State {
                     (PickerStage::Palette, 0x75) if modifiers().is_empty() => {
                         Shortcut::PaletteToggleAvailable
                     }
+                    (PickerStage::Palette, 0x73) if modifiers().is_empty() => {
+                        Shortcut::PaletteEditBinding
+                    }
                     (PickerStage::CommandHistory, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Status)
                     }
@@ -2763,23 +2824,18 @@ impl State {
                 match (vk, mods) {
                     (0x0d, KeyModifiers::NONE) => Some(Shortcut::FindNext),
                     (0x0d, KeyModifiers::SHIFT) => Some(Shortcut::FindPrevious),
-                    (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList),
+                    (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList { preview: false }),
                     (0x1b, KeyModifiers::NONE) => Some(Shortcut::FindClose),
                     (0x43, mods)
                         if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && !right_alt =>
                     {
                         Some(Shortcut::FindCopy)
                     }
-                    _ => self
-                        .keymap
-                        .resolve_in_find(vk, mods, right_alt)
-                        .map(Shortcut::from)
-                        .or_else(|| {
-                            (self.keymap.resolve(vk, mods, true, right_alt)
-                                == Some(Action::ToggleBookmark))
-                            .then_some(Shortcut::FindMark)
-                        })
-                        .or(match (self.find_field_focused, vk, mods) {
+                    _ => self.find_binding(vk, mods, right_alt).or(
+                        match (self.find_field_focused, vk, mods) {
+                            (true, 0x73, KeyModifiers::NONE) => {
+                                Some(Shortcut::FindList { preview: true })
+                            }
                             (true, 0x26 | 0x28, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindHistory { older: vk == 0x26 })
                             }
@@ -2787,7 +2843,8 @@ impl State {
                                 Some(Shortcut::FindEdge { newest: vk == 0x28 })
                             }
                             _ => None,
-                        }),
+                        },
+                    ),
                 }
             } else if let Some(id) = self.profile_editor.filter(|_| self.target.is_none()) {
                 self.keymap
@@ -2845,7 +2902,7 @@ impl State {
                     Shortcut::Find
                         | Shortcut::FindMark
                         | Shortcut::FindCopy
-                        | Shortcut::FindList
+                        | Shortcut::FindList { .. }
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
                         | Shortcut::FindEdge { .. }
@@ -3360,6 +3417,7 @@ impl From<Action> for Shortcut {
             Action::InspectCommand => Self::CommandInView(InView::Open, None),
             Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
             Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
+            Action::CopyCommandMarkdownInView => Self::CommandInView(InView::CopyMarkdown, None),
             Action::LookupCommandInView => Self::CommandInView(InView::Manual, None),
             Action::SaveCommandOutputInView => Self::CommandInView(InView::SaveOutput, None),
             Action::ExplainCommandInView => Self::CommandInView(InView::Explain, None),
@@ -3380,6 +3438,8 @@ impl From<Action> for Shortcut {
             Action::KeyboardHints => Self::KeyboardHints,
             Action::CopyMode => Self::CopyMode,
             Action::SelectAll => Self::SelectAll,
+            Action::CopyOneLine => Self::CopyOneLine,
+            Action::PasteOneLine => Self::PasteOneLine,
             Action::ClearScrollback => Self::ClearScrollback,
             Action::NextTab => Self::NextTab,
             Action::PreviousTab => Self::PreviousTab,
@@ -3787,7 +3847,44 @@ mod tests {
         state.picker = Some(PickerStage::TextSearch);
         assert!(state.handle(&enter(WM_KEYDOWN, true)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
-        assert_eq!(*actions.borrow(), [Shortcut::FindList]);
+        assert_eq!(*actions.borrow(), [Shortcut::FindList { preview: false }]);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn f4_previews_find_once_and_yields_to_a_remapped_find_shortcut() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::FindList { preview: true }]);
+
+        state.picker = None;
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F4".parse().unwrap()))
+            .unwrap();
+        state.keymap = bindings.keymap().unwrap();
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::FindNext]);
         assert!(input.try_recv().is_err());
     }
 
@@ -4124,6 +4221,52 @@ mod tests {
     }
 
     #[test]
+    fn palette_pin_movement_only_consumes_fresh_ctrl_arrows_in_the_command_palette() {
+        let _keys = preserve_keyboard_state();
+        for (vk, scan, up) in [(0x26, 0x48, true), (0x28, 0x50, false)] {
+            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let seen = actions.clone();
+            let mut state = State::new(move |s| seen.borrow_mut().push(s));
+            let arrow = |msg, repeat| find_key(msg, vk, scan, repeat);
+            let mut keys = [0; 256];
+            keys[VK_CONTROL.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            state.picker = Some(PickerStage::Palette);
+            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(state.handle(&arrow(WM_KEYDOWN, true)));
+            state.picker = None;
+            assert!(state.handle(&arrow(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [Shortcut::PaletteMovePin { up }]);
+            state.picker = Some(PickerStage::Profiles);
+            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(state.handle(&arrow(WM_KEYUP, false)));
+            assert_eq!(
+                actions.take(),
+                [Shortcut::PickerMove(if up { -1 } else { 1 })]
+            );
+        }
+    }
+
+    #[test]
+    fn editing_a_palette_shortcut_keeps_a_held_f4_local_after_the_picker_closes() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        state.picker = Some(PickerStage::Palette);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = None;
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PaletteEditBinding]);
+        state.picker = Some(PickerStage::SavedCommands);
+        assert!(!state.handle(&f4(WM_KEYDOWN, false)));
+        assert!(!state.handle(&f4(WM_KEYUP, false)));
+    }
+
+    #[test]
     fn browsing_windows_tabs_profiles_and_sftp_paths_keeps_f4_repeats_and_release_local() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
@@ -4218,8 +4361,15 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Bookmarks);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::RunningCommands);
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
         assert!(!state.handle(&c(WM_KEYUP, false)));
         state.picker = Some(PickerStage::CommandHistory);
@@ -4242,6 +4392,7 @@ mod tests {
                 Shortcut::PickerCopyAlert,
                 Shortcut::PickerCopyCommand,
                 Shortcut::PickerCopyCommand,
+                Shortcut::PickerCopyBookmark,
             ]
         );
     }
@@ -4886,6 +5037,51 @@ mod tests {
         assert_eq!(
             *actions.borrow(),
             [Shortcut::MoveTabLeft, Shortcut::MoveTabRight]
+        );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_line_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut bindings = Shortcuts::default();
+        for (action, chord) in [
+            (Action::SelectAll, "F10"),
+            (Action::CopyOneLine, "F6"),
+            (Action::PasteOneLine, "F8"),
+        ] {
+            bindings.set(action, Some(chord.parse().unwrap())).unwrap();
+        }
+        let mut state = State {
+            keymap: bindings.keymap().unwrap(),
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        for vk in [0x75, 0x77, 0x79, 0x75, 0x77] {
+            for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+                assert!(state.handle(&MSG {
+                    message,
+                    wParam: WPARAM(vk),
+                    lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+                    ..Default::default()
+                }));
+            }
+        }
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::CopyOneLine,
+                Shortcut::PasteOneLine,
+                Shortcut::SelectAll,
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine)
+            ]
         );
         assert!(input.try_recv().is_err());
     }

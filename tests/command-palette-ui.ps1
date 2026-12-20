@@ -193,6 +193,12 @@ try {
         (Find-Element 'Pinned actions') -and (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
             (Find-Element $renameAction) -and (Find-Element $powerShellAction)
     }
+    $null = Search-Command $field 'is:recent !is:pinned powershell' $powerShellAction
+    $null = Wait-Until 'recent search excludes the pinned action' {
+        !(Find-Element $renameAction) -and !(Find-Element 'Recent actions')
+    }
+    $null = Search-Command $field 'is:pinned is:recent is:available rnmtb' $renameAction
+    $null = Wait-Until 'search can find a recently used pin' { Find-Element 'Unpin selected action' }
     Press-Key 13
     Cancel-TabRename $local
 
@@ -202,9 +208,24 @@ try {
     Press-Key 13
     $null = Wait-Until 'settings utility tab' { Find-Element 'Keyboard' }
     $field = Open-Palette 'Copy selection'
-    $disabled = Search-Command $field 'copy selection' 'Copy selection    Ctrl+Shift+C'
+    $disabled = Search-Command $field 'is:unavailable ^copy\ selection$' 'Copy selection    Ctrl+Shift+C'
     if ($disabled.Current.IsEnabled) { throw 'Settings has no terminal selection' }
-    $tab = Search-Command $field "^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
+    $null = Wait-Until 'fixed copy shortcut has no pencil' { !(Find-Element 'Edit shortcut') }
+    Press-Key 0x73 # F4 cannot edit a fixed command.
+    $field = Wait-PickerEditor 'Search commands' 'attempting to edit a fixed key'
+    $oneLine = Search-Command $field 'is:unassigned ^copy\ selection\ as\ one\ line$' 'Copy selection as one line'
+    if ($oneLine.Current.IsEnabled) { throw 'One-line copy requires a selection' }
+    Invoke-Button (Wait-Until 'edit disabled action without running it' { Find-Element 'Edit shortcut' })
+    $null = Wait-Until 'one-line copy editor' { Find-Element 'Shortcut for Copy selection as one line' }
+    Invoke-Button (Wait-Until 'cancel without assigning a key' { Find-Element 'Cancel' })
+    $field = Wait-PickerEditor 'Search commands' 'canceling a palette shortcut'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'is:unassigned ^copy\ selection\ as\ one\ line$') {
+        throw 'Cancel lost the disabled action search'
+    }
+    $null = Wait-Until 'cancel restores the same disabled command' {
+        (Find-Element 'Copy selection as one line') -and (Find-Element 'Edit shortcut')
+    }
+    $tab = Search-Command $field "is:customized ^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
     $shortcutId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-shortcut')
     $null = Wait-Until 'shortcut query highlights the native chord label' {
@@ -220,6 +241,65 @@ try {
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','after')
 
+    $field = Open-Palette 'Edit the pinned tab action'
+    $beforeEdit = 'is:unassigned rnmtb'
+    $null = Search-Command $field $beforeEdit $renameAction
+    $null = Wait-Until 'only filtered actions remain' { !(Find-Element 'Pinned actions') }
+    $null = Wait-Until 'pinned action can be remapped' {
+        (Find-Element $renameAction) -and (Find-Element 'Edit shortcut')
+    }
+    Press-Key 0x73 # F4 opens the editor, not the rename dialog.
+    $shortcut = Wait-Until 'rename shortcut editor' { Find-Element ("Shortcut for " + $renameAction) }
+    if ((Find-Element 'Tab name') -or (Find-Element 'Search commands')) { throw 'Editing ran the command or kept the palette open' }
+    $shortcut.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('F13')
+    Invoke-Button (Wait-Until 'save palette binding' {
+        $save = Find-Element 'Save shortcut'
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+    $field = Wait-PickerEditor 'Search commands' 'saving a shortcut from SSH'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $beforeEdit) {
+        throw 'Changing the binding also changed the search'
+    }
+    $renameAction += '    F13'
+    $null = Wait-Until 'the pinned shortcut updated and stayed selected outside the search' {
+        (Find-Element $renameAction) -and (Find-Element 'Unpin selected action') -and
+            (Find-Element 'The edited shortcut is outside this search. Change the search to hide it.')
+    }
+    Wait-Focus $remote
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:unassigned ^rename\ tab')
+    $null = Wait-Until 'renamed binding left the unassigned results' {
+        (Find-Element 'No matching commands') -and !(Find-Element $renameAction)
+    }
+    $null = Search-Command $field 'is:assigned is:customized rnmtb F13$' $renameAction
+    $null = Wait-Until 'customized result highlights the matching shortcut' {
+        $found = Find-Element $renameAction ([System.Windows.Automation.ControlType]::Button)
+        if ($found) { $found.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $shortcutId) }
+    }
+    $null = Search-Command $field '^terminal\ inspector' $inspectorOff
+    Invoke-Button (Wait-Until 'add another pin' { Find-Element 'Pin selected action' $button })
+    $field = Wait-PickerEditor 'Search commands' 'pinning the second action'
+    $null = Wait-Until 'a ranked search cannot reorder the pinned section' {
+        (Find-Element 'Unpin selected action') -and !(Find-Element 'Move pin up')
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $move = Wait-Until 'first pin can move down but not up' {
+        $up = Find-Element 'Move pin up' $button
+        $down = Find-Element 'Move pin down' $button
+        if ($up -and $down -and !$up.Current.IsEnabled -and $down.Current.IsEnabled) { $down }
+    }
+    Invoke-Button $move
+    $field = Wait-PickerEditor 'Search commands' 'moving the selected pin down'
+    $null = Wait-Until 'the same pin is selected at the end of the section' {
+        $up = Find-Element 'Move pin up' $button
+        $down = Find-Element 'Move pin down' $button
+        $first = Find-Element $inspectorOff $button
+        $last = Find-Element $renameAction $button
+        $up -and $down -and $up.Current.IsEnabled -and !$down.Current.IsEnabled -and
+            $first -and $last -and $first.Current.BoundingRectangle.Top -lt $last.Current.BoundingRectangle.Top
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'close palette after rebinding' { !(Find-Element 'Search commands') }
+
     $null = $app.CloseMainWindow()
     if (!$app.WaitForExit(5000)) { throw 'Palette fixture did not close for restart' }
     $app.Dispose()
@@ -230,14 +310,46 @@ try {
     $null = Control @('wait-for-text','--pane',"$restarted",'--timeout','15','PS ')
     Wait-PowerShellTerminal $restarted
     $field = Open-Palette 'Pinned actions after restart'
-    $null = Wait-Until 'the pin survives restart and is selected on open' {
-        (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')
+    $null = Wait-Until 'the reordered pins survive restart' {
+        $first = Find-Element $inspectorOff $button
+        $last = Find-Element $renameAction $button
+        (Find-Element 'Pinned actions') -and (Find-Element 'Unpin selected action') -and
+            $first -and $last -and $first.Current.BoundingRectangle.Top -lt $last.Current.BoundingRectangle.Top
     }
+    Invoke-Button (Wait-Until 'remove the first pin in its new position' { Find-Element 'Unpin selected action' $button })
+    $field = Wait-PickerEditor 'Search commands' 'removing the reordered inspector pin'
+    # Unpinning follows the inspector to its ordinary results page.
+    $null = Wait-Until 'selection follows the inspector out of the pinned section' {
+        (Find-Element $inspectorOff $button) -and (Find-Element 'Pin selected action' $button)
+    }
+    Press-Key 0x1b
+    Wait-PowerShellTerminal $restarted
+    $field = Open-Palette 'Check the remaining pin'
+    $null = Wait-Until 'the remaining pin has no reorder controls' {
+        (Find-Element 'Pinned actions') -and (Find-Element 'Unpin selected action' $button) -and
+            !(Find-Element 'Move pin up') -and !(Find-Element 'Move pin down') -and (Find-Element $renameAction $button)
+    }
+    $null = Search-Command $field 'is:pinned !is:recent is:customized F13$' $renameAction
+    $null = Wait-Until 'pin persists but recency does not' { !(Find-Element 'Pinned actions') }
+    Press-Key 0x73
+    $null = Wait-Until 'temporary shortcut settings tab' {
+        (Find-Element 'Settings' ([System.Windows.Automation.ControlType]::TabItem)) -and (Find-Element 'Back to commands')
+    }
+    Invoke-Button (Find-Element 'Back to commands' $button)
+    $field = Wait-PickerEditor 'Search commands' 'leaving a temporary Settings tab'
+    $null = Wait-Until 'temporary Settings closed and the pin is still selected' {
+        !(Find-Element 'Settings' ([System.Windows.Automation.ControlType]::TabItem)) -and (Find-Element 'Unpin selected action')
+    }
+    Wait-Focus $restarted
     Invoke-Button (Find-Element 'Unpin selected action' ([System.Windows.Automation.ControlType]::Button))
     $null = Wait-PickerEditor 'Search commands' 'unpinning the action'
-    $null = Wait-Until 'unpinning removes the pinned section without closing the palette' {
-        !(Find-Element 'Pinned actions') -and (Find-Element 'Search commands')
+    $null = Wait-Until 'the unpinned action leaves the filtered results' {
+        (Find-Element 'No matching commands') -and !(Find-Element $renameAction) -and (Find-Element 'Search commands')
     }
+    Press-Key 0x1b
+    Wait-PowerShellTerminal $restarted
+    Press-Key 0x7c # F13, restored on restart.
+    Cancel-TabRename $restarted
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {

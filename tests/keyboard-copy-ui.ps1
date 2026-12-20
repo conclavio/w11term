@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) { . (Join-Path $PSScriptRoot 'support/clipboard.ps1') }
+else { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'selection-clipboard.txt' }
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -112,6 +113,19 @@ try {
         Press-Key 0x1b
     }
     $null = Wait-Until 'block copy mode closed' { !(Copy-ModeOpen) }
+
+    # Copy the same column as arguments, omitting padding at the row joins.
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for a single-line column' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x4a,0x4c,0x4c,0x4c,0x4c,0x52,0x4a,0x4a,0x4c,0x4c) { Press-Key $key }
+    Wait-Selection $column 'column before copying as one line'
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Press-Key 0x4f # o
+    $null = Wait-Until 'one line of arguments without padded columns' {
+        if ($verifyClipboard) { return [FixtureClipboard]::ContainsNewText($before, '731 42 8') }
+        return (Read-ClipboardFixture) -ceq '731 42 8'
+    }
+    $null = Wait-Until 'one-line copy mode closed' { !(Copy-ModeOpen) }
     Post-Key 0x102 0x21 # explicit WM_CHAR proves that normal shell input resumed
     $null = Wait-Until 'SSH peer received following input' { (Get-Item -LiteralPath $Trace).Length -gt 0 }
 } finally {

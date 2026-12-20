@@ -10,12 +10,13 @@ $preview = 'OpenRouter request preview'
 $find = 'Find in scrollback'
 $second = 'warn second ' + (' ' * 6) + ' end'
 
-function Wait-MatchPreview([string]$Expected) {
+function Wait-MatchPreview([string]$Expected, [switch]$WithContext) {
+    $heading = if ($WithContext) { 'Review matches and nearby lines for secrets before sharing' } else { 'Review matching scrollback lines for secrets before sharing' }
     $null = Wait-Until 'only selected visible lines in the editable draft' {
         $field = Find-Element $preview $edit
         $field -and $field.Current.IsEnabled -and
             ($field.GetCurrentPattern($value).Current.Value -replace '\r\n?', [char]10) -ceq $Expected -and
-            (Find-Element 'Review matching scrollback lines for secrets before sharing') -and
+            (Find-Element $heading) -and
             !(Find-Element 'Send reviewed request' $button)
     }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review changed the clipboard' }
@@ -48,6 +49,20 @@ try {
     $null = Wait-Until 'three hits in two rows' { Find-Element '3 / 3' }
     Invoke-NativeMenuAction 'Find copy options' ('Explain all matching lines with OpenRouter' + [char]0x2026)
     Wait-MatchPreview ('warn first WARN' + [char]10 + $second)
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Wait-FindQuery 'WARN'
+    $context = 'With context (2 lines each side)'
+    $current = 'other private rows','other private rows',$second,'private-neighbor','find-ready' -join [char]10
+    Invoke-NativeMenuAction 'Find copy options' ('Explain current line with context' + [char]0x2026) -Submenu $context
+    Wait-MatchPreview $current -WithContext
+    Set-Field $preview 'edited draft only'
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Wait-FindQuery 'WARN'
+    $all = 'prior sample A','prior sample B','warn first WARN','other private rows','other private rows','--',$current -join [char]10
+    Invoke-NativeMenuAction 'Find copy options' ('Explain all matches with context' + [char]0x2026) -Submenu $context
+    Wait-MatchPreview $all -WithContext
     Click "Go to source pane $pane"
     Wait-Focus $pane
     Wait-FindQuery 'WARN'

@@ -3,7 +3,10 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'bookmark-clipboard'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","toggle_scrollback_bookmark":"F2","find_scrollback_bookmark":"F4","find_window_bookmarks":"F6","previous_bookmark":"F8","next_bookmark":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
@@ -64,6 +67,22 @@ function Bookmark-Button([string]$Prefix) {
         Select-Object -First 1
 }
 
+function Copy-BookmarkLine([string]$Expected, [string]$Editor, [string]$Query) {
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'previous contents')
+    Invoke-Button (Wait-Until 'enabled copy for selected bookmark' {
+        $button = Find-Element 'Copy bookmarked line'
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    $null = Wait-Until 'complete bookmarked line without labels, hidden characters or wrap breaks' {
+        (Find-Element 'Bookmarked line copied') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $Expected
+    }
+    $field = Wait-PickerEditor $Editor 'return to the bookmark search after copying'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $Query) {
+        throw 'Copy changed the bookmark search'
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -83,6 +102,7 @@ try {
     $null = Wait-Until 'only Alpha is marked before scrolling further' {
         (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
     }
+    Copy-BookmarkLine 'Deploy Alpha checkpoint' $picker ''
     Press-Key 27
     $null = Wait-Until 'Alpha stays in place after dismissing its preview' {
         !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
@@ -147,6 +167,8 @@ try {
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $field.GetCurrentPattern($value).SetValue('missing-marker')
     $null = Wait-Until 'empty bookmark search' { Find-Element 'No matching scrollback bookmarks' }
+    if (Bookmark-Button 'Copy bookmarked line') { throw 'Copy enabled with no bookmark' }
+    if (Bookmark-Button 'Bookmark copy options') { throw 'List copy enabled with no bookmarks' }
     $query = "^deploy 'alpha' | 'omega' back$"
     $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'alternatives and the position suffix keep both marked lines' {
@@ -196,8 +218,24 @@ try {
     $null = Wait-Until 'marked lines identify both source panes' {
         $rows = Buttons
         ($rows -like "Deploy Alpha checkpoint*Pane $pane *palette-ssh*") -and
+            ($rows -like "Deploy Omega checkpoint*Pane $pane *palette-ssh*") -and
             ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
     }
+    $omega = 'Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)
+    # A control request updates the app while the flyout is open. Its item
+    # and handler must survive a render unrelated to the search.
+    $action = Get-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines' -VisibleItem
+    Wait-Focus $local
+    Invoke-Button $action
+    $null = Wait-Until 'all three complete lines, with no labels, hidden text or pane metadata' {
+        if (!(Find-Element 'Listed lines copied')) { return $false }
+        $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -split "\r\n"
+        $copied.Count -eq 3 -and ($copied -ccontains 'Deploy Alpha checkpoint') -and
+            ($copied -ccontains $omega) -and ($copied -clike '*markZebra*') -and
+            !($copied -clike '*Palette PowerShell*')
+    }
+    Wait-Focus $local
+    $field = Wait-PickerEditor $windowPicker 'copy all leaves the picker active'
     $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
     $null = Wait-Until 'window search combines the line with the original profile name' {
         (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
@@ -220,6 +258,41 @@ try {
         ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
             ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
     }
+    Invoke-NativeMenuAction 'Bookmark copy options' 'Copy listed bookmarks as Markdown'
+    $null = Wait-Until 'the filtered Markdown contains the named SSH mark only' {
+        if (!(Find-Element 'Bookmarks copied as Markdown')) { return $false }
+        $md = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -replace '\r\n', [char]10
+        $md -ceq ("# Scrollback bookmarks`n`n## 1 " + [char]0xb7 + " Pane $pane " + [char]0xb7 +
+            " Rollout gate`n`n" + '```text' + "`n$omega`n" + '```' + "`n")
+    }
+    Wait-Focus $local
+    $null = Wait-PickerEditor $windowPicker 'filtered bookmark copy preserves search input'
+    $expected = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -replace '\r\n', [char]10
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'keep the clipboard')
+    $save = 'Save listed bookmarks as Markdown' + [char]0x2026
+    Invoke-NativeMenuAction 'Bookmark copy options' $save
+    $dialog = Wait-OwnedDialog 'Save scrollback bookmarks'
+    $suggestion = Get-ExportSuggestion $dialog 'scrollback-bookmarks.md'
+    $null = Wait-Until 'cancel the bookmark export' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancellation returns to bookmark search' { Find-Element 'Bookmark save canceled' }
+    $field = Wait-PickerEditor $windowPicker 'restore search after canceling'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy omega palette-ssh' -or
+        (Test-Path -LiteralPath (Join-Path $State $suggestion))) { throw 'Cancel changed the filter or created a file' }
+    Invoke-NativeMenuAction 'Bookmark copy options' $save
+    $dialog = Wait-OwnedDialog 'Save scrollback bookmarks'
+    $path = Join-Path $State 'rollout.md'
+    $null = Wait-Until 'choose a Markdown file' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'scrollback-bookmarks.md')
+    }
+    $null = Wait-Until 'confirm the bookmark export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'filtered bookmarks saved' { [IO.File]::Exists($path) -and (Find-Element 'Bookmarks saved') }
+    $field = Wait-PickerEditor $windowPicker 'restore search after saving'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy omega palette-ssh' -or
+        [IO.File]::ReadAllText($path) -cne $expected -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'keep the clipboard') {
+        throw 'Save changed the filter, included unrelated text or touched the clipboard'
+    }
+    Wait-Focus $local
     Invoke-Button (Find-Element 'Refresh bookmark search')
     $field = Wait-PickerEditor $windowPicker 'refresh all panes with the toolbar button'
     $null = Wait-Until 'window refresh keeps the query and label' {
@@ -254,6 +327,13 @@ try {
     $null = Wait-Until 'the name survives the new split and zoom' {
         ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*') -and !(Bookmark-Button 'Deploy Alpha')
     }
+    Copy-BookmarkLine ('Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)) $windowPicker '^rollout palette-ssh'
+    Wait-Focus $split
+    $null = Wait-Until 'copy leaves the source hidden behind the zoomed split' {
+        $states = (Control @('list')).sessions
+        ($states | Where-Object { $_.id -eq $pane -and !$_.visible })
+    }
+    $field = Wait-PickerEditor $windowPicker 'window bookmark search stays focused'
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
     $null = Wait-Until 'the hidden SSH split has its own matching mark' {
         Bookmark-Button 'Deploy Alpha checkpoint'
@@ -326,6 +406,29 @@ try {
     Wait-Focus $pane
     foreach ($c in 'after-bookmark'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-bookmark')
+
+    # The selected line comes from SSH, but a bookmark review has no implicit
+    # command target or pane capture. A clean fixture has no model credentials.
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'unchanged')
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'choose just the wrapped SSH mark for analysis'
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'filter before opening the review' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Invoke-NativeMenuAction 'Bookmark copy options' ('Review listed bookmarks in Analysis' + [char]0x2026)
+    $draft = "# Scrollback bookmarks`n`n## 1 " + [char]0xb7 + " Pane $pane`n`n" + '```text' + "`n$omega`n" + '```'
+    $null = Wait-Until 'editable bookmark review with no hidden text, filter, profile or other output' {
+        $editor = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        $editor -and $editor.Current.IsEnabled -and
+            ($editor.GetCurrentPattern($value).Current.Value.TrimEnd() -replace '\r\n?', [char]10) -ceq $draft -and
+            (Find-Element 'Review bookmark names and lines for secrets before sharing') -and
+            !(Find-Element $windowPicker)
+    }
+    if ((Find-Element "Go to source pane $pane") -or (Find-Element 'Send reviewed request') -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'unchanged') {
+        throw 'Review inherited a terminal, offered an unconfigured send or changed the clipboard'
+    }
 } finally {
     Close-FixtureApp $app
 }

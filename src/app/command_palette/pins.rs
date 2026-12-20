@@ -162,12 +162,16 @@ impl Row {
             CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
             CommandId::SelectAll(_) => "select_all",
-            CommandId::CopySelection(_) => "copy_selection",
+            CommandId::CopySelection(_, keyboard_copy::Format::Original) => "copy_selection",
+            CommandId::CopySelection(_, keyboard_copy::Format::OneLine) => {
+                "copy_selection_one_line"
+            }
             CommandId::SharedFolders(_) => "shared_folders",
             CommandId::LocalForward(_) => "local_forward",
             CommandId::RestartExited(_) => "restart_exited_pane",
-            CommandId::Clipboard(_, false) => "paste",
-            CommandId::Clipboard(_, true) => "paste_raw",
+            CommandId::Clipboard(_, clipboard_paste::Mode::Normal) => "paste",
+            CommandId::Clipboard(_, clipboard_paste::Mode::Raw) => "paste_raw",
+            CommandId::Clipboard(_, clipboard_paste::Mode::OneLine) => "paste_one_line",
             CommandId::ReopenClosedTab(_) => "reopen_closed_tab",
             CommandId::ReopenClosedPane(_) => "reopen_closed_pane",
             CommandId::RotateSplit(_) => "rotate_split",
@@ -270,6 +274,33 @@ impl PinnedActions {
         self.apply(Store::user().and_then(|store| store.set(entry, !pinned)));
     }
 
+    pub(in crate::app) fn move_pair(
+        &self,
+        results: &CommandResults,
+        selected: usize,
+        up: bool,
+    ) -> Option<[Entry; 2]> {
+        // Use the promoted section, not search ranks or the full on-disk list.
+        let pins = results.rows.get(..results.pinned_count)?;
+        let neighbor = selected.checked_add_signed(if up { -1 } else { 1 })?;
+        let resolve = |index: usize| {
+            let id = pins.get(index)?.pin_identity()?;
+            self.entries
+                .iter()
+                .find(|entry| entry.identity() == id)
+                .cloned()
+        };
+        Some([resolve(selected)?, resolve(neighbor)?])
+    }
+
+    pub(in crate::app) fn swap(&mut self, pair: &[Entry; 2]) {
+        let result = Store::user().and_then(|store| store.swap(&self.entries, pair));
+        if result.is_err() {
+            self.reload();
+        }
+        self.apply(result);
+    }
+
     pub(super) fn add_unavailable(&self, rows: &mut Vec<Row>) {
         for entry in &self.entries {
             if unique_match(rows, entry).is_none() {
@@ -281,6 +312,14 @@ impl PinnedActions {
                 });
             }
         }
+    }
+
+    pub(super) fn resolved(&self, rows: &[Row]) -> Vec<CommandId> {
+        self.entries
+            .iter()
+            .filter_map(|entry| unique_match(rows, entry))
+            .map(|index| rows[index].id.clone())
+            .collect()
     }
 
     pub(super) fn promote(&self, rows: &mut [Row]) -> usize {
@@ -326,6 +365,41 @@ mod tests {
             }],
             error: None,
         }
+    }
+
+    #[test]
+    fn only_the_visible_pinned_section_has_reorder_neighbors() {
+        let mut pins = pins();
+        let first = pins.entries[0].clone();
+        let hidden = Entry {
+            kind: Kind::Profile,
+            key: "Offline".into(),
+            label: "Offline".into(),
+        };
+        let last = Entry {
+            kind: Kind::Menu,
+            key: "Settings".into(),
+            label: "Settings".into(),
+        };
+        pins.entries.extend([hidden.clone(), last.clone()]);
+        let list = |query, available| {
+            CommandResults::window(
+                vec![settings(), rename(8)],
+                vec![],
+                query,
+                available,
+                &pins,
+                &RecentActions::default(),
+                None,
+            )
+        };
+        let all = list("", false);
+        assert_eq!(pins.move_pair(&all, 1, true), Some([hidden, first.clone()]));
+        let visible = list("", true);
+        assert_eq!(pins.move_pair(&visible, 0, true), None);
+        assert_eq!(pins.move_pair(&visible, 1, false), None);
+        assert_eq!(pins.move_pair(&visible, 0, false), Some([first, last]));
+        assert_eq!(pins.move_pair(&list("is:pinned", false), 0, false), None);
     }
 
     #[test]
@@ -514,22 +588,57 @@ mod tests {
             disabled.enabled = false;
             vec![rename(8), disabled, settings()]
         };
-        let all = CommandResults::window(rows(), "", false, &pins, &recent);
+        let all = CommandResults::window(rows(), vec![], "", false, &pins, &recent, None);
         assert_eq!((all.pinned_count, all.recent_count), (1, 1));
         assert!(matches!(all.rows[0].id, CommandId::UnavailablePin(_)));
 
         // Hiding the second candidate must not make the first an unambiguous pin.
-        let available = CommandResults::window(rows(), "", true, &pins, &recent);
+        let available = CommandResults::window(rows(), vec![], "", true, &pins, &recent, None);
         assert_eq!((available.pinned_count, available.recent_count), (0, 1));
         assert_eq!(available.rows[0].label, "Settings");
         assert_eq!(available.rows[1].id, rename(8).id);
         assert_eq!(available.rows.len(), 2);
 
-        let filtered =
-            CommandResults::window(rows(), "^rename rnm !unavailable", true, &pins, &recent);
+        let filtered = CommandResults::window(
+            rows(),
+            vec![],
+            "^rename rnm !unavailable",
+            true,
+            &pins,
+            &recent,
+            None,
+        );
         assert_eq!((filtered.pinned_count, filtered.recent_count), (0, 0));
         assert_eq!(filtered.rows.len(), 1);
         assert_eq!(filtered.rows[0].id, rename(8).id);
+    }
+
+    #[test]
+    fn filtered_pins_and_recents_resolve_on_the_full_command_list() {
+        let pins = pins();
+        let mut recent = RecentActions::default();
+        recent.record(&rename(1));
+        recent.record(&settings());
+        let results = |rows, query, available| {
+            CommandResults::window(rows, vec![], query, available, &pins, &recent, None)
+        };
+        let ambiguous = || vec![rename(2), rename(3), settings()];
+        let hidden = results(ambiguous(), "is:pinned is:unavailable", false);
+        assert_eq!(hidden.rows.len(), 1);
+        assert!(matches!(hidden.rows[0].id, CommandId::UnavailablePin(_)));
+        assert!(results(ambiguous(), "is:pinned", true).rows.is_empty());
+        let recent = results(ambiguous(), "is:recent", false);
+        assert_eq!(recent.rows.len(), 1);
+        assert_eq!(recent.rows[0].label, "Settings");
+        let both = results(
+            vec![rename(4), settings()],
+            "is:pinned is:recent is:available",
+            false,
+        );
+        assert_eq!(both.rows.len(), 1);
+        assert_eq!(both.rows[0].id, rename(4).id);
+        let other = results(vec![rename(4), settings()], "is:recent !is:pinned", false);
+        assert_eq!(other.rows[0].label, "Settings");
     }
 
     #[test]

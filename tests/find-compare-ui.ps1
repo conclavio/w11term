@@ -66,6 +66,32 @@ try {
     Click 'Close comparison'
     $null = Wait-Until 'back to PowerShell' { !(Find-Element 'Close comparison' $button) }
     Wait-FindQuery 'result='
+
+    $context = 'With context (2 lines each side)'
+    Invoke-NativeMenuAction 'Find copy options' 'Use matches and context as reference' -Submenu $context
+    $null = Wait-Until 'pinned the matching output with the PowerShell prompt' {
+        Find-Element ('1 / 1 ' + [char]0xb7 + ' Matches and context pinned')
+    }
+    Invoke-NativeMenuAction 'Find copy options' 'Compare matches and context' -Submenu $context
+    $null = Wait-Until 'identical PowerShell excerpts' { Find-Element 'The captured text is identical.' }
+    Click 'Close comparison'
+    $null = Wait-Until 'back to the PowerShell query' { !(Find-Element 'Close comparison' $button) }
+    Wait-FindQuery 'result='
+
+    $null = Control @('focus-pane','--pane',"$pane")
+    Wait-Focus $pane
+    Wait-FindQuery 'result='
+    Invoke-NativeMenuAction 'Find copy options' 'Compare matches and context' -Submenu $context
+    $null = Wait-Until 'both nearby excerpts, an omission marker and no concealed text' {
+        $text = Read-Differences
+        $text.Contains('result=ssh-before') -and $text.Contains('result=ssh-end') -and
+            $text.Contains('outside-filter') -and $text.Contains('--') -and
+            $text.Contains('result=local-after') -and $text.Contains('PS fixture') -and
+            !$text.Contains('hidden-field') -and !(Find-Element 'Refresh current pane' $button)
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'back to the SSH query' { !(Find-Element 'Close comparison' $button) }
+    Wait-FindQuery 'result='
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison changed the clipboard' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

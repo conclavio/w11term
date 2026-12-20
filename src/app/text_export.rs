@@ -23,7 +23,7 @@ pub(super) const SCROLLBACK_LABEL: &str = "Save scrollback as text…";
 pub(super) const COPY_PANE_IMAGE_LABEL: &str = "Copy pane as image";
 pub(super) const SAVE_PANE_IMAGE_LABEL: &str = "Save pane image…";
 pub(super) const COPY_VIEWPORT_LABEL: &str = "Copy visible pane text";
-pub(super) const COMMAND_OUTPUT_LABEL: &str = "Save output as text…";
+pub(super) const COMMAND_OUTPUT_LABEL: &str = "Save output…";
 pub(super) const GROUP_REPORT_LABEL: &str = "Save results…";
 pub(super) const GROUP_JSON_LABEL: &str = "Save results as JSON…";
 pub(super) const GROUP_SHOWN_REPORT_LABEL: &str = "Save shown results…";
@@ -75,6 +75,7 @@ pub enum Subject {
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
     MatchingLines(clipboard_paste::Origin, u64),
+    ScrollbackBookmarks,
     PaneImage(u64),
     PaneText(u64),
     PaneSelection(u64),
@@ -83,6 +84,7 @@ pub enum Subject {
     CommandOutput {
         pane: u64,
         command: u64,
+        offer_markdown: bool,
     },
     CommandOutputDiff {
         reference_pane: u64,
@@ -94,6 +96,12 @@ pub enum Subject {
     ScratchpadResults,
     ScratchpadDifferences,
     ScratchpadExcerpt,
+    OpenTerminalOutputs,
+    OpenTerminalDifferences,
+    DiagnosticTextDifferences,
+    OpenTerminalOutput,
+    OpenTerminalExcerpt,
+    OpenTerminalExcerpts,
     WindowCommandHistory,
     HostGroupResults {
         submission: u64,
@@ -195,6 +203,7 @@ impl Subject {
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
+            Self::ScrollbackBookmarks => "scrollback bookmarks".into(),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
             Self::PaneSelection(pane) => format!("selection from pane {pane}"),
@@ -206,6 +215,12 @@ impl Subject {
             Self::ScratchpadResults => "selected scratchpad results".into(),
             Self::ScratchpadDifferences => "scratchpad differences".into(),
             Self::ScratchpadExcerpt => "scratchpad excerpt".into(),
+            Self::OpenTerminalOutputs => "selected Open Terminal outputs".into(),
+            Self::OpenTerminalDifferences => "Open Terminal differences".into(),
+            Self::DiagnosticTextDifferences => "diagnostic text differences".into(),
+            Self::OpenTerminalOutput => "Open Terminal output".into(),
+            Self::OpenTerminalExcerpt => "Open Terminal excerpt".into(),
+            Self::OpenTerminalExcerpts => "kept Open Terminal excerpts".into(),
             Self::WindowCommandHistory => "command history results".into(),
             Self::HostGroupResults { format, shown, .. } => {
                 let scope = if shown { "shown " } else { "" };
@@ -334,16 +349,23 @@ impl Subject {
             Self::MatchingLines(origin, _) => {
                 file_picker::Purpose::MatchingLines(format!("pane-{}-matches.txt", origin.pane))
             }
+            Self::ScrollbackBookmarks => file_picker::Purpose::ScrollbackBookmarks,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
             Self::PaneReference => file_picker::Purpose::PaneReference,
-            Self::CommandMatches(pane, command) => file_picker::Purpose::CommandOutput(format!(
-                "pane-{pane}-command-{command}-matches.txt"
-            )),
-            Self::CommandOutput { pane, command } => {
-                file_picker::Purpose::CommandOutput(format!("pane-{pane}-command-{command}.txt"))
-            }
+            Self::CommandMatches(pane, command) => file_picker::Purpose::CommandOutput {
+                suggestion: format!("pane-{pane}-command-{command}-matches.txt"),
+                offer_markdown: false,
+            },
+            Self::CommandOutput {
+                pane,
+                command,
+                offer_markdown,
+            } => file_picker::Purpose::CommandOutput {
+                suggestion: format!("pane-{pane}-command-{command}.txt"),
+                offer_markdown,
+            },
             Self::CommandOutputDiff {
                 reference_pane,
                 reference,
@@ -356,6 +378,12 @@ impl Subject {
             Self::ScratchpadResults => file_picker::Purpose::ScratchpadResults,
             Self::ScratchpadDifferences => file_picker::Purpose::ScratchpadDifferences,
             Self::ScratchpadExcerpt => file_picker::Purpose::ScratchpadExcerpt,
+            Self::OpenTerminalOutputs => file_picker::Purpose::OpenTerminalOutputs,
+            Self::OpenTerminalDifferences => file_picker::Purpose::OpenTerminalDifferences,
+            Self::DiagnosticTextDifferences => file_picker::Purpose::DiagnosticTextDifferences,
+            Self::OpenTerminalOutput => file_picker::Purpose::OpenTerminalOutput,
+            Self::OpenTerminalExcerpt => file_picker::Purpose::OpenTerminalExcerpt,
+            Self::OpenTerminalExcerpts => file_picker::Purpose::OpenTerminalExcerpts,
             Self::WindowCommandHistory => file_picker::Purpose::WindowCommandHistory,
             Self::HostGroupResults {
                 submission,
@@ -723,6 +751,14 @@ impl TerminalApp {
                     self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
                 self.restore_find_after_export(subject, context);
+                if subject == Subject::ScrollbackBookmarks {
+                    let message = match &result {
+                        Ok(Some(_)) => "Bookmarks saved",
+                        Ok(None) => "Bookmark save canceled",
+                        Err(_) => "Could not save bookmarks.",
+                    };
+                    self.finish_bookmark_export(message, context);
+                }
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
                     pane,
@@ -856,18 +892,35 @@ impl TerminalApp {
     pub(super) fn export_command_output(
         &mut self,
         pane: u64,
-        command: u64,
-        text: &str,
+        entry: &Arc<wezterm_term::CompletedCommand>,
         context: &ComponentContext<Self>,
     ) {
-        if self.export.pending.is_some() {
+        use command_history::CopyPart;
+        if self.export.pending.is_some() || entry.output.is_err() {
             return;
         }
-        let subject = Subject::CommandOutput { pane, command };
-        let text = text.to_owned();
-        self.begin_text_export(
+        let subject = Subject::CommandOutput {
+            pane,
+            command: entry.id,
+            offer_markdown: CopyPart::Markdown.available(entry, false),
+        };
+        // Freeze the exact capture while the dialog is open. Format it on the
+        // worker only after the user chooses to include the command.
+        let entry = Arc::clone(entry);
+        self.begin_export(
             subject,
-            move |file| file.write_all(text.as_bytes()),
+            None,
+            move |file, selection| {
+                let part = if selection.command_markdown {
+                    CopyPart::Markdown
+                } else {
+                    CopyPart::Output
+                };
+                let text = part.text(&entry).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Missing command or output")
+                })?;
+                file.write_all(text.as_bytes())
+            },
             context,
         );
     }

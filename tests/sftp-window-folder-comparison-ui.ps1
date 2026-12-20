@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -16,13 +17,6 @@ $afterLabel = "$($after.user)@$($after.host):$($after.port)"
 $sourceFile = [IO.File]::ReadAllText((Join-Path $State 'source-file'))
 $currentFolder = [IO.File]::ReadAllText((Join-Path $State 'current-folder'))
 $compare = 'Compare with window folder reference' + [char]0x2026
-
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-}
 
 function Window-FolderAction([string]$Name) {
     Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Window folder reference')
@@ -117,6 +111,17 @@ try {
         $diff = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
         $diff.Contains('current from second host') -and !$diff.Contains('live reference after capture') -and
             !(Find-Element 'Next change' $button).Current.IsEnabled
+    }
+    Click ('Analyze' + [char]0x2026)
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('current from second host') -or !$copy.Contains('Added line 1 with context') -or
+        $copy -match 'live reference|config.txt|shell directory|127\.0\.0\.1') {
+        throw "Unexpected context in folder comparison review: $copy"
+    }
+    Click 'Go back in active view'
+    Wait-Focus $target
+    $null = Wait-Until 'the selected change survived the trip to Analysis' {
+        Find-Element "2 of 2 $dot Added line 1"
     }
     Click 'Back to comparison'
     Click 'Compare contents of config.txt'
@@ -356,7 +361,24 @@ try {
             (Find-Element 'Only in current folder  1')
     }
     Wait-SavedCheck
+    Click ('Analyze page' + [char]0x2026)
+    $copy = Read-AnalysisField 'Diagnostic text preview'
+    if (!$copy.Contains('config.txt') -or !$copy.Contains('different contents') -or
+        $copy -match 'stable.txt|shell directory|[a-fA-F0-9]{64}|127\.0\.0\.1' -or
+        (Find-Element 'Close saved report' $button) -or (Find-Element 'Send reviewed request' $button)) {
+        throw "Unexpected evidence from the saved report: $copy"
+    }
+    [IO.File]::WriteAllText($legacy, '{}')
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the captured report and digest filter without reopening the JSON' {
+        (Find-Element '1 paired file') -and (Find-Element 'This report was saved before matching-file rows were included.') -and
+            ((Get-NativeTextLabels) -like "*Current SHA-256  $($report.file_verifications[0].current_sha256)*")
+    }
     Click 'Close saved report'
+    $null = Wait-Until 'closing the restored report leaves the draft open' {
+        !(Find-Element 'Close saved report' $button) -and ((Read-AnalysisField 'Diagnostic text preview') -ceq $copy) -and
+            !(Find-Element 'Go back in active view' $button).Current.IsEnabled
+    }
 } catch {
     $failure = $_
     $reader = Open-PeerTraceReader (Join-Path $State 'offline-gui.log')

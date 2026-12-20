@@ -22,8 +22,8 @@ mod retained_rows;
 pub use retained_rows::RetainedRows;
 mod scrollback_view;
 pub use scrollback_view::{
-    BookmarkEntry, BookmarkKey, BookmarkScreen, BookmarkTarget, CommandContext, ScrollbackTarget,
-    ScrollbackView,
+    BookmarkEntry, BookmarkKey, BookmarkRevision, BookmarkScreen, BookmarkTarget, CommandContext,
+    ScrollbackTarget, ScrollbackView,
 };
 #[cfg(test)]
 mod program_status_tests;
@@ -33,8 +33,10 @@ mod scrollback_tests;
 mod sixel_tests;
 #[cfg(test)]
 mod vscode_shell_tests;
-pub(crate) use export::{MAX_TEXT as TEXT_EXPORT_LIMIT, export_text, retained_text_rows};
-pub use export::{comparison_viewport, export_viewport, viewport_text};
+pub use export::{
+    MAX_TEXT as TEXT_EXPORT_LIMIT, comparison_viewport, export_viewport, viewport_text,
+};
+pub(crate) use export::{export_text, retained_text_rows};
 pub use kitty::KeypadKey;
 
 pub type Rgba = [f32; 4];

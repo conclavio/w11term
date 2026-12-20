@@ -10,6 +10,8 @@ $real = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'githu
 $utf8 = [Text.UTF8Encoding]::new($false)
 $sentinel = 'existing clipboard ' + [Guid]::NewGuid().ToString('N')
 $label = 'Select all terminal text'
+$settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName copy_selection_one_line -NotePropertyValue 'F6'
 if ($real) {
     Remove-Item Env:W11TERM_TEST_COPY_FILE -ErrorAction SilentlyContinue
     . (Join-Path $PSScriptRoot 'support/clipboard.ps1')
@@ -19,10 +21,9 @@ if ($real) {
     # On a developer desktop, direct writes to the fixture and post keyboard
     # events only to w11term. The hosted run exercises the default physical chords.
     $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'private-clipboard.txt'
-    $settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
     $settings.shortcuts | Add-Member -NotePropertyName select_all -NotePropertyValue 'F10'
-    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 5), $utf8)
 }
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 5), $utf8)
 
 function Send-Chord([string]$Keys) {
     if (!$real -or [FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Physical chord requires the hosted fixture to own foreground' }
@@ -53,7 +54,7 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
     elseif ($real) { Send-Chord '^+a' }
     else { Press-Key 0x79 } # F10 rebound to the same shortcut.
     $dot = ' ' + [char]0xb7 + ' '
-    $name = "Copy mode$dot$Scope${dot}y/Enter copy${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
+    $name = "Copy mode$dot$Scope${dot}y/Enter copy${dot}o one line${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
     $null = Wait-Until "selection of $Scope" { Find-Element $name }
     $null = Wait-Until "UI Automation selection includes $Marker" {
         $doc = Find-Element "Terminal${dot}palette-ssh"
@@ -63,8 +64,12 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
         $selected.Contains($Marker)
     }
 }
-function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu) {
-    if ($Menu) {
+function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine,[switch]$Assigned) {
+    if ($Assigned) {
+        Press-Key 0x75 # F6, configured copy as one line
+    } elseif ($OneLine) {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as one line    F6' -Submenu 'Clipboard' -VisibleItem)
+    } elseif ($Menu) {
         Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection    Ctrl+Shift+C' -Submenu 'Clipboard' -VisibleItem)
     } elseif ($real) { Send-Chord '^+c' } else { Press-Key 0x59 } # y in copy mode
     $null = Wait-Until 'explicit Copy produced exactly the expected Unicode text' {
@@ -145,7 +150,18 @@ try {
     Assert-Uncopied $sequence
     Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
     Assert-Uncopied $sequence
-    Copy-Selection $sequence ([IO.File]::ReadAllText((Join-Path $State 'expected-primary.txt')))
+    $primaryText = [IO.File]::ReadAllText((Join-Path $State 'expected-primary.txt'))
+    Copy-Selection $sequence $primaryText
+    Wait-Focus $remote
+    $sequence = Set-Sentinel
+    Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
+    Assert-Uncopied $sequence
+    $joinedHistory = $primaryText.Replace([Environment]::NewLine, ' ')
+    Copy-Selection $sequence $joinedHistory -OneLine
+    Wait-Focus $remote
+    $sequence = Set-Sentinel
+    Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
+    Copy-Selection $sequence $joinedHistory -Assigned
     Wait-Focus $remote
     if ($real) { Send-Chord '^a' } else { Post-Key 0x102 1 } # translated Ctrl+A -> SOH
     $inputDir = [IO.File]::ReadAllText((Join-Path $State 'input-dir'))
@@ -167,7 +183,37 @@ try {
     $sequence = Set-Sentinel
     Start-Selection 'Alternate screen text selected' $alternateMarker -Palette
     Assert-Uncopied $sequence
-    Copy-Selection $sequence ([IO.File]::ReadAllText((Join-Path $State 'expected-alternate.txt'))) -Menu
+    $alternate = [IO.File]::ReadAllText((Join-Path $State 'expected-alternate.txt'))
+    Copy-Selection $sequence $alternate -Menu
+    Wait-Focus $remote
+
+    # Exercise a regular visible selection, independent of keyboard copy mode.
+    $lines = $alternate -split [Environment]::NewLine
+    $doc = Find-Element ("Terminal" + ' ' + [char]0xb7 + ' palette-ssh')
+    $provider = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    $document = $provider.DocumentRange
+    $first = $document.FindText($lines[0], $false, $false)
+    $last = $document.FindText($lines[1], $false, $false)
+    $endpoint = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $first.MoveEndpointByRange($endpoint, $last, $endpoint)
+    $first.Select()
+    $null = Wait-Until 'the first two alternate rows are selected' {
+        $range = @($provider.GetSelection())
+        $range.Count -eq 1 -and $range[0].GetText(-1).Contains($lines[1])
+    }
+    $joined = $lines[0] + ' ' + $lines[1]
+    $sequence = Set-Sentinel
+    Press-Key 0x75
+    $null = Wait-Until 'remapped copy joins the visible selection' {
+        if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
+        return (Read-ClipboardFixture) -ceq $joined
+    }
+    $sequence = Set-Sentinel
+    Run-Palette 'Copy selection as one line    F6'
+    $null = Wait-Until 'palette joined the selected rows' {
+        if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
+        return (Read-ClipboardFixture) -ceq $joined
+    }
     Send-RemoteBytes ([Text.Encoding]::ASCII.GetBytes(([char]27 + '[?1049l')))
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','LAST-RETAINED-SSH!')
     $null = Picker-Query 'Palette PowerShell'

@@ -420,7 +420,7 @@ pub enum CommandId {
     ),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
-    CopySelection(Option<clipboard_paste::Origin>),
+    CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     PaneColorScheme(u64, ColorScheme),
     SharedFolders(Option<u64>),
     LocalForward(Option<local_forwards::Origin>),
@@ -428,7 +428,7 @@ pub enum CommandId {
     StopSshAttempt(PendingPaneAttempt),
     RetrySshNow(PendingPaneRetry),
     DisconnectSsh(disconnect_ssh::Target),
-    Clipboard(Option<clipboard_paste::Origin>, bool),
+    Clipboard(Option<clipboard_paste::Origin>, clipboard_paste::Mode),
     CommandNotification(
         Option<clipboard_paste::Origin>,
         attention::CommandNotification,
@@ -490,6 +490,7 @@ pub enum CommandId {
     Shortcut(Shortcut),
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     pub id: CommandId,
     pub(super) label: String,
@@ -505,6 +506,32 @@ pub struct TabAddress {
     pub(super) address: String,
 }
 
+type BoundCommand = (CommandId, query::CommandBinding);
+
+#[derive(Default)]
+struct CommandInfo {
+    bindings: Vec<BoundCommand>,
+    pinned: Vec<CommandId>,
+    recent: Vec<CommandId>,
+}
+
+impl CommandInfo {
+    fn binding(&self, row: &Row) -> Option<query::CommandBinding> {
+        self.bindings
+            .iter()
+            .find_map(|(id, binding)| (*id == row.id).then_some(*binding))
+    }
+
+    fn state(&self, row: &Row) -> query::CommandState {
+        query::CommandState {
+            binding: self.binding(row),
+            pinned: self.pinned.contains(&row.id),
+            recent: row.enabled && self.recent.contains(&row.id),
+            available: row.enabled,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
@@ -515,8 +542,12 @@ pub(super) struct CommandResults {
     // Keep the best matching split separate from the stable tab command ID.
     tab_panes: BTreeMap<(u64, TabId), TabPanes>,
     draft_addresses: BTreeMap<(u64, TabId), String>,
+    // Track the final command identity, including its tab or pane target.
+    // Labels and assigned keys can change, and either can be shared or empty.
+    info: CommandInfo,
     pinned_count: usize,
     recent_count: usize,
+    pub(super) outside_search: bool,
 }
 
 impl From<Vec<Row>> for CommandResults {
@@ -529,6 +560,12 @@ impl From<Vec<Row>> for CommandResults {
 }
 
 impl CommandResults {
+    pub(super) fn binding_at(&self, index: usize) -> Option<KeyAction> {
+        self.info
+            .binding(self.rows.get(index)?)
+            .map(|binding| binding.action)
+    }
+
     pub(super) fn tab_address(&self, index: usize) -> Option<TabAddress> {
         let row = self.rows.get(index).filter(|row| row.enabled)?;
         let CommandId::FocusTab(window, group) = row.id else {
@@ -589,13 +626,39 @@ impl CommandResults {
 
     fn window(
         mut rows: Vec<Row>,
+        bindings: Vec<BoundCommand>,
         query: &str,
         available_only: bool,
         pins: &PinnedActions,
         recent: &RecentActions,
+        edited: Option<KeyAction>,
     ) -> Self {
         pins.add_unavailable(&mut rows);
-        let mut rows = filter_commands(rows, query);
+        let pattern = query::Query::commands(query);
+        let mut info = CommandInfo {
+            bindings,
+            ..Default::default()
+        };
+        // Resolve ambiguity before narrowing the list. A single visible result
+        // must never turn an unresolved pin into an executable action.
+        let filters = pattern.uses_command_filters();
+        if filters {
+            info.pinned = pins.resolved(&rows);
+            info.recent = recent.resolved(&rows);
+        }
+        // Keep a just-edited shortcut in reach even when the new chord no
+        // longer matches. Only use a row from the current, live catalog.
+        let keep = edited
+            .filter(|_| !query.trim().is_empty())
+            .and_then(|action| {
+                rows.iter()
+                    .find(|row| {
+                        (!available_only || row.enabled)
+                            && info.binding(row).is_some_and(|b| b.action == action)
+                    })
+                    .cloned()
+            });
+        let mut rows = rank_commands(rows, query, pattern, filters.then_some(&info));
         let (pinned_count, recent_count) = if query.trim().is_empty() {
             let pinned = pins.promote(&mut rows);
             let recent = recent.promote(&mut rows[pinned..]);
@@ -611,8 +674,17 @@ impl CommandResults {
         if available_only {
             rows.retain(|row| row.enabled);
         }
+        let mut outside_search = false;
+        if let Some(row) = keep
+            && !rows.iter().any(|other| other.id == row.id)
+        {
+            rows.insert(0, row);
+            outside_search = true;
+        }
         Self {
             rows,
+            info,
+            outside_search,
             pinned_count,
             recent_count,
             ..Self::default()
@@ -767,7 +839,15 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
 }
 
 fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
-    let pattern = query::Query::new(query);
+    rank_commands(rows, query, query::Query::new(query), None)
+}
+
+fn rank_commands(
+    rows: Vec<Row>,
+    query: &str,
+    pattern: query::Query,
+    info: Option<&CommandInfo>,
+) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = rows
         .into_iter()
@@ -777,10 +857,21 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
             let saved_name = row
                 .saved_item_name()
                 .map(|name| (name, name.to_lowercase()));
-            let rank = if let Some((name, folded)) = &saved_name {
-                pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
+            let fields = if let Some((name, folded)) = &saved_name {
+                [
+                    (*name, folded.as_str(), true),
+                    (row.label.as_str(), label.as_str(), true),
+                ]
             } else {
-                pattern.rank(&row.label, &label, &chord)?
+                [
+                    (row.label.as_str(), label.as_str(), true),
+                    ("", chord.as_str(), false),
+                ]
+            };
+            let rank = if let Some(info) = info {
+                pattern.rank_command(info.state(&row), fields)?
+            } else {
+                pattern.rank_fields(fields)?
             };
             let group = [
                 "new tab with ",
@@ -1225,7 +1316,7 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn command_rows(&self, query: &str) -> CommandResults {
+    pub(super) fn command_rows(&self, query: &str, edited: Option<KeyAction>) -> CommandResults {
         let can_edit_summon = self.can_edit_summon();
         let mut rows = vec![
             Row {
@@ -1405,7 +1496,10 @@ impl TerminalApp {
                 row.id = CommandId::BroadcastTyping(action.clone());
             }
             if let CommandId::Shortcut(shortcut @ (Shortcut::Paste | Shortcut::PasteRaw)) = row.id {
-                row.id = CommandId::Clipboard(origin, shortcut == Shortcut::PasteRaw);
+                row.id = CommandId::Clipboard(
+                    origin,
+                    clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw),
+                );
             }
             if let CommandId::Menu(label) = &row.id
                 && recordings::is_command(label)
@@ -1784,6 +1878,7 @@ impl TerminalApp {
                 enabled,
             });
         }
+        let mut bindings = Vec::with_capacity(BINDINGS.len());
         let appearance = self.appearance.read().unwrap();
         for binding in BINDINGS
             .iter()
@@ -1868,11 +1963,8 @@ impl TerminalApp {
                     rows.last_mut().unwrap()
                 }
             };
-            row.chord = appearance
-                .shortcuts
-                .get(binding)
-                .map(|chord| chord.to_string())
-                .unwrap_or_default();
+            let current = appearance.shortcuts.get(binding);
+            row.chord = current.map(|chord| chord.to_string()).unwrap_or_default();
             match shortcut {
                 Shortcut::CommandInView(operation, _) => {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
@@ -1967,6 +2059,13 @@ impl TerminalApp {
                 Shortcut::ClearScrollback => {
                     row.id = CommandId::ClearScrollback(pane);
                 }
+                Shortcut::CopyOneLine => {
+                    row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
+                    row.enabled = selection;
+                }
+                Shortcut::PasteOneLine => {
+                    row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
+                }
                 Shortcut::SelectAll => {
                     row.id = CommandId::SelectAll(origin);
                     row.enabled = self.copy_mode_target().is_some();
@@ -2044,6 +2143,13 @@ impl TerminalApp {
                 }
                 _ => {}
             }
+            bindings.push((
+                row.id.clone(),
+                query::CommandBinding {
+                    action: binding.action,
+                    current,
+                },
+            ));
         }
         for (shortcut, label, chord, enabled) in [
             (Shortcut::Copy, "Copy selection", "Ctrl+Shift+C", selection),
@@ -2063,7 +2169,7 @@ impl TerminalApp {
         ] {
             rows.push(Row {
                 id: if shortcut == Shortcut::Copy {
-                    CommandId::CopySelection(origin)
+                    CommandId::CopySelection(origin, keyboard_copy::Format::Original)
                 } else {
                     CommandId::Shortcut(shortcut)
                 },
@@ -2147,10 +2253,12 @@ impl TerminalApp {
         }
         CommandResults::window(
             rows,
+            bindings,
             query,
             self.palette_available_only,
             &self.pinned_palette_actions,
             &self.recent_palette_actions,
+            edited,
         )
     }
 
@@ -2375,9 +2483,7 @@ impl TerminalApp {
             CommandId::CopyCurrentDirectory(target) => {
                 directory_split::copy_message(target.as_ref())
             }
-            CommandId::Clipboard(origin, raw) => {
-                Message::Clipboard(clipboard_paste::Action::Start(origin, raw))
-            }
+            CommandId::Clipboard(origin, mode) => mode.start(origin),
             CommandId::SavedCommand(Some(origin), entry) => {
                 return self.insert_saved_command(origin, entry, ctx);
             }
@@ -2615,7 +2721,7 @@ impl TerminalApp {
             CommandId::OpenScrollbackBookmark(..) => unreachable!(),
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
-            CommandId::CopySelection(origin) => Message::CopySelection(origin),
+            CommandId::CopySelection(origin, format) => Message::CopySelection(origin, format),
             CommandId::CommandNotification(origin, rule, enabled) => {
                 attention::set_command_notification(origin, rule, enabled)
             }
@@ -3034,6 +3140,24 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Enter inserts the original. F2 fills placeholders. F3 opens a review on direct SSH.",
             ],
         ),
+        Search::Window => {
+            return guide_lines(
+                height,
+                "Command search syntax",
+                [
+                    "rnmtb matches Rename tab by letters in order.",
+                    "Use is:pinned or is:recent to find favorites and recent actions.",
+                    "With the search empty, Ctrl+Up or Ctrl+Down moves a pinned action.",
+                    "is:unavailable shows disabled commands when Available actions only is off.",
+                    "is:remappable lists actions you can edit with F4.",
+                    "Try is:unassigned or is:assigned. is:customized includes cleared shortcuts.",
+                    "'raw matches a literal substring. 'tab' matches a whole word.",
+                    "^open matches the start of a name. F8$ matches the end of a shortcut.",
+                    "!recent excludes a term. tab | pane matches either term.",
+                    r"Use \ to escape a space or operator, as in ^rename\ tab.",
+                ],
+            );
+        }
         _ => (
             "Command search syntax",
             [
@@ -3209,7 +3333,11 @@ pub(super) fn page_layout<'a>(
         ..
     } = *results;
     let action_status = match mode {
-        Search::Window => app.pinned_palette_actions.error.as_deref(),
+        Search::Window => app.pinned_palette_actions.error.as_deref().or_else(|| {
+            results.outside_search.then_some(
+                "The edited shortcut is outside this search. Change the search to hide it.",
+            )
+        }),
         Search::CommandHistory => app
             .picker
             .as_ref()
@@ -3384,18 +3512,39 @@ pub(super) fn view(
         View::empty()
     };
     let selection_action = if matches!(mode, Search::Bookmarks(_)) {
-        title_tools::button("Refresh bookmark search")
+        let offered = app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::bookmark_copy);
+        StackPanel::new()
             .grid_column(2)
-            .height(32.0)
-            .width(32.0)
-            .is_enabled(
+            .orientation(Orientation::Horizontal)
+            .children((
+                copy_selection_button(
+                    "Copy bookmarked line",
+                    "Copy full bookmarked line · Ctrl+Shift+C".into(),
+                    offered.is_some(),
+                    ctx.callback(move |_| {
+                        offered
+                            .clone()
+                            .map_or(Message::ControlIdle, Message::CopyBookmark)
+                    }),
+                ),
                 app.picker
                     .as_ref()
-                    .is_some_and(pane_picker::Picker::bookmark_search_ready),
-            )
-            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
-            .content(FontIcon::new().glyph("\u{e72c}"))
-            .tooltip_with(title_tools::below("Refresh bookmark search · F5"))
+                    .map_or_else(View::empty, |p| p.bookmark_copy_options(app, ctx)),
+                title_tools::button("Refresh bookmark search")
+                    .height(32.0)
+                    .width(32.0)
+                    .is_enabled(
+                        app.picker
+                            .as_ref()
+                            .is_some_and(pane_picker::Picker::bookmark_search_ready),
+                    )
+                    .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
+                    .content(FontIcon::new().glyph("\u{e72c}"))
+                    .tooltip_with(title_tools::below("Refresh bookmark search · F5")),
+            ))
     } else if mode == Search::CommandHistory {
         app.picker
             .as_ref()
@@ -3665,7 +3814,8 @@ pub(super) fn view(
     };
     let pattern = match mode {
         Search::SavedCommands(_) if command_text.is_some() => None,
-        Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
+        Search::Window => Some(query::Query::commands(query)),
+        Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
         Search::Profiles(_) => Some(query::Query::profiles(query)),
@@ -3783,8 +3933,12 @@ pub(super) fn view(
                 } else if let Some(name) = row.saved_item_name()
                     && let Some(prefix) = row.label.strip_suffix(name)
                 {
-                    let [name, mut label] =
-                        query.highlight_fields([(name, true), (&row.label, true)]);
+                    let fields = [(name, true), (row.label.as_str(), true)];
+                    let [name, mut label] = if mode == Search::Window {
+                        query.command_highlights(commands.info.state(row), fields)
+                    } else {
+                        query.highlight_fields(fields)
+                    };
                     label.extend(
                         name.into_iter()
                             .map(|range| (range.start + prefix.len())..(range.end + prefix.len())),
@@ -3792,6 +3946,11 @@ pub(super) fn view(
                     [label, Vec::new()]
                 } else if mode == Search::RecentAddresses {
                     query.highlight_fields([(&row.label, true), (&row.chord, true)])
+                } else if mode == Search::Window {
+                    query.command_highlights(
+                        commands.info.state(row),
+                        [(&row.label, true), (&row.chord, false)],
+                    )
                 } else {
                     query.highlights(&row.label, &row.chord)
                 }
@@ -4214,11 +4373,41 @@ pub(super) fn view(
             "Pin selected action"
         };
         app.picker.as_ref().map_or_else(View::empty, |picker| {
-            Button::new()
-                .automation_name(label)
-                .is_enabled(state.is_some())
-                .on_click(picker.palette_pin_callback(ctx))
-                .content(format!("{label}  Ctrl+Enter"))
+            let moving = pinned_count > 1 && selected < pinned_count;
+            let pin = if app.width < 430.0 {
+                let glyph = if state == Some(true) {
+                    "\u{e77a}"
+                } else {
+                    "\u{e718}"
+                };
+                title_tools::button(label)
+                    .is_enabled(state.is_some())
+                    .on_click(picker.palette_pin_callback(ctx))
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter")))
+            } else {
+                Button::new()
+                    .automation_name(label)
+                    .is_enabled(state.is_some())
+                    .on_click(picker.palette_pin_callback(ctx))
+                    .content(format!("{label}  Ctrl+Enter"))
+            };
+            let arrows = if moving {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(2.0)
+                    .children((
+                        picker.pin_move_button(app, true, ctx),
+                        picker.pin_move_button(app, false, ctx),
+                    ))
+            } else {
+                View::empty()
+            };
+            let edit = picker.binding_button(app, ctx);
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((pin, arrows, edit))
         })
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)
@@ -4352,6 +4541,129 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_offer_follows_the_final_action_through_sorting_and_filtering() {
+        let rename = CommandId::TabAction(Shortcut::RenameTab, Some(23));
+        let fixed = CommandId::Menu("Rename tab".into());
+        let make = |id, enabled| Row {
+            id,
+            label: "Rename tab".into(),
+            chord: String::new(),
+            enabled,
+        };
+        let mut results = CommandResults::window(
+            vec![make(rename.clone(), false), make(fixed, true)],
+            vec![(
+                rename,
+                query::CommandBinding {
+                    action: KeyAction::RenameTab,
+                    current: None,
+                },
+            )],
+            "rename",
+            false,
+            &PinnedActions::default(),
+            &RecentActions::default(),
+            None,
+        );
+        assert_eq!(results.binding_at(0), None);
+        assert_eq!(results.binding_at(1), Some(KeyAction::RenameTab));
+        results.rows[1].id = CommandId::TabAction(Shortcut::RenameTab, Some(24));
+        assert_eq!(results.binding_at(1), None);
+        assert_eq!(results.binding_at(2), None);
+    }
+
+    #[test]
+    fn returning_to_a_shortcut_does_not_arm_a_different_match_or_bypass_availability() {
+        let results = |query, available, edited| {
+            let rename = CommandId::TabAction(Shortcut::RenameTab, Some(42));
+            CommandResults::window(
+                vec![
+                    Row {
+                        id: CommandId::Menu("Other".into()),
+                        label: "Other".into(),
+                        chord: String::new(),
+                        enabled: true,
+                    },
+                    Row {
+                        id: rename.clone(),
+                        label: "Rename tab".into(),
+                        chord: String::new(),
+                        enabled: false,
+                    },
+                ],
+                vec![(
+                    rename,
+                    query::CommandBinding {
+                        action: KeyAction::RenameTab,
+                        current: None,
+                    },
+                )],
+                query,
+                available,
+                &PinnedActions::default(),
+                &RecentActions::default(),
+                edited,
+            )
+        };
+        let edit = Some(KeyAction::RenameTab);
+        let restored = results("other", false, edit);
+        assert!(restored.outside_search);
+        assert_eq!(restored.binding_at(0), edit);
+        assert!(!restored.rows[0].enabled);
+        assert_eq!(restored.rows[1].label, "Other");
+        for other in [results("other", false, None), results("other", true, edit)] {
+            assert!(!other.outside_search);
+            assert_eq!(other.rows.len(), 1);
+            assert_eq!(other.binding_at(0), None);
+        }
+        let included = results("rename", false, edit);
+        assert!(!included.outside_search);
+        assert_eq!(included.rows.len(), 1);
+        assert_eq!(included.binding_at(0), edit);
+    }
+
+    #[test]
+    fn palette_shortcut_filters_distinguish_disabled_bindings_and_fixed_actions() {
+        let copy = CommandId::CopySelection(None, keyboard_copy::Format::OneLine);
+        let make = |query, available| {
+            CommandResults::window(
+                vec![
+                    Row {
+                        id: copy.clone(),
+                        label: "Copy selection as one line".into(),
+                        chord: String::new(),
+                        enabled: false,
+                    },
+                    Row {
+                        id: CommandId::CopySelection(None, keyboard_copy::Format::Original),
+                        label: "Copy selection".into(),
+                        chord: "Ctrl+Shift+C".into(),
+                        enabled: true,
+                    },
+                ],
+                vec![(
+                    copy.clone(),
+                    query::CommandBinding {
+                        action: KeyAction::CopyOneLine,
+                        current: None,
+                    },
+                )],
+                query,
+                available,
+                &PinnedActions::default(),
+                &RecentActions::default(),
+                None,
+            )
+        };
+        let matches = make("is:unassigned copy", false);
+        assert_eq!(matches.rows.len(), 1);
+        assert_eq!(matches.binding_at(0), Some(KeyAction::CopyOneLine));
+        assert!(make("is:unassigned", true).rows.is_empty());
+        assert!(make("is:assigned", false).rows.is_empty());
+        assert_eq!(make("!is:remappable", false).rows.len(), 1);
+    }
 
     #[test]
     fn saved_command_operators_match_the_name_and_leave_the_command_text_intact() {
@@ -5045,6 +5357,31 @@ mod tests {
         assert_eq!(rows[0].id, CommandId::Shortcut(Shortcut::SelectAll));
         assert_eq!(rows[0].chord, "F10");
         assert_eq!(rows[0].label, KeyAction::SelectAll.binding().label);
+    }
+
+    #[test]
+    fn one_line_clipboard_menu_labels_resolve_with_and_without_chords() {
+        for action in [KeyAction::CopyOneLine, KeyAction::PasteOneLine] {
+            let label = action.binding().label;
+            for chord in ["", "F6"] {
+                let title = if chord.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label}    {chord}")
+                };
+                let mut rows = Vec::new();
+                menu_rows(
+                    vec![command_menu_item("one-line", title, false)],
+                    false,
+                    &mut rows,
+                );
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, CommandId::Shortcut(Shortcut::from(action)));
+                assert_eq!(rows[0].label, label);
+                assert_eq!(rows[0].chord, chord);
+                assert!(!rows[0].enabled);
+            }
+        }
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub enum Action {
     Verify(verify::Action),
     ArchiveDigests(digests::Action),
     Text(text::Action),
+    Analyze(Arc<()>, ReviewChoice),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -645,6 +646,54 @@ impl FileDrawer {
         {
             panel.cancel.cancel();
         }
+    }
+
+    pub(super) fn review_folder_report(
+        &mut self,
+        serial: u64,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        let panel = self.folder_report.as_mut()?;
+        if !self.open
+            || panel.serial != serial
+            || self.pending.is_some()
+            || self.picking.is_some()
+            || panel.reveal.checking()
+            || panel.digest_archive.is_some()
+        {
+            return None;
+        }
+        let result = if panel.verification.open {
+            panel
+                .verification
+                .text
+                .as_mut()?
+                .choose_analysis(revision, choice, current, available)?
+        } else {
+            let State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
+                return None;
+            };
+            panel.comparison.choose_analysis(
+                report,
+                &panel.verification.checks,
+                revision,
+                choice,
+                current,
+                available,
+            )?
+        };
+        // Closing the old ContentDialog can post a late Close. Give the
+        // resumed dialog a new serial before the tab switch.
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        panel.serial = self.dialog_serial;
+        self.analysis_return = self
+            .folder_report
+            .take()
+            .map(|panel| analysis::Snapshot::Folder(Box::new(panel)));
+        Some(result)
     }
 
     pub(super) fn close_folder_report(&mut self, serial: u64) {

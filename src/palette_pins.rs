@@ -165,6 +165,25 @@ impl Store {
         Ok(self.load()?.entries)
     }
 
+    /// Swap two visible pins while keeping hidden pins in their original slots.
+    /// The read and order check must happen under the same lock as the write.
+    pub fn swap(&self, expected: &[Entry], pair: &[Entry; 2]) -> Result<Vec<Entry>> {
+        let document = crate::stored_json::update(&self.path, LABEL, || {
+            let mut document = self.load()?;
+            ensure!(
+                document.entries == expected,
+                "Pins changed in another window. Check the new order and try again."
+            );
+            let index = |pin: &Entry| document.entries.iter().position(|entry| entry == pin);
+            let (Some(from), Some(to)) = (index(&pair[0]), index(&pair[1])) else {
+                anyhow::bail!("The selected pins are no longer available");
+            };
+            document.entries.swap(from, to);
+            Ok(document)
+        })?;
+        Ok(document.entries)
+    }
+
     pub fn set(&self, mut entry: Entry, pinned: bool) -> Result<Vec<Entry>> {
         ensure!(entry.valid(), "Invalid command palette pin");
         entry.normalize();
@@ -227,6 +246,28 @@ mod tests {
             std::slice::from_ref(&profile)
         );
         assert_eq!(other.list().unwrap(), [profile]);
+    }
+
+    #[test]
+    fn moving_visible_pins_preserves_hidden_slots_and_rejects_a_stale_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pins.json");
+        let first = Store { path: path.clone() };
+        let other = Store { path };
+        let menu = entry(Kind::Menu, "Settings", "Settings");
+        let hidden = entry(Kind::Profile, "Offline", "Offline");
+        let profile = entry(Kind::Profile, "Settings", "Settings");
+        first.set(menu.clone(), true).unwrap();
+        first.set(hidden.clone(), true).unwrap();
+        let original = first.set(profile.clone(), true).unwrap();
+        let pair = [menu.clone(), profile.clone()];
+        let moved = first.swap(&original, &pair).unwrap();
+        assert_eq!(moved, [profile.clone(), hidden.clone(), menu.clone()]);
+        assert!(other.swap(&original, &pair).is_err());
+        assert_eq!(other.list().unwrap(), moved);
+        other.set(menu, false).unwrap();
+        assert!(first.swap(&moved, &pair).is_err());
+        assert_eq!(first.list().unwrap(), [profile, hidden]);
     }
 
     #[test]

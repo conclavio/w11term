@@ -7,6 +7,7 @@ impl Comparison {
         generation: u64,
         serial: u64,
         picking: bool,
+        review: View,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let id = self.id;
@@ -37,6 +38,7 @@ impl Comparison {
                     !picking,
                     FileAction::DismissComparison(pane, generation, serial),
                 ),
+                review,
             ));
         let export = if self.compared_text().is_some() {
             let save = |label, kind| {
@@ -94,6 +96,56 @@ impl EntryPreview {
                 .on_click(context.callback(move |_| Message::Files(event.clone())))
                 .content(label)
         };
+        if let Some(target) = self.view.question {
+            let choose = |label, choice| {
+                action(
+                    label,
+                    label,
+                    true,
+                    FileAction::ReviewPreview(
+                        pane,
+                        generation,
+                        serial,
+                        self.view.revision.clone(),
+                        choice,
+                    ),
+                )
+            };
+            return analysis::choices(target, choose);
+        }
+        let analyze = |label| {
+            action(
+                label,
+                "Analyze…",
+                true,
+                FileAction::ReviewPreview(
+                    pane,
+                    generation,
+                    serial,
+                    self.view.revision.clone(),
+                    ReviewChoice::Ask,
+                ),
+            )
+        };
+        if let Some(comparison) = &self.comparison {
+            let review = if !self.saving_snapshot
+                && comparison
+                    .reviewable()
+                    .is_some_and(|s| s.can_analyze(&comparison.review))
+            {
+                analyze("Analyze displayed differences…")
+            } else {
+                View::empty()
+            };
+            return comparison.actions(
+                pane,
+                generation,
+                serial,
+                files.picking.is_some(),
+                review,
+                context,
+            );
+        }
         let edit = if files.editor.is_none() {
             action(
                 "Edit",
@@ -111,6 +163,16 @@ impl EntryPreview {
                 true,
                 FileAction::UseDotfilePreview(pane, generation, serial),
             )
+        } else {
+            View::empty()
+        };
+        let review = if self.analysis_text().is_some() {
+            let label = if self.current_matches().is_some() && !self.full_text {
+                "Review displayed lines in analysis…"
+            } else {
+                "Review full text in analysis…"
+            };
+            analyze(label)
         } else {
             View::empty()
         };
@@ -137,6 +199,7 @@ impl EntryPreview {
                         TransferPicker::ComparePreview(serial),
                     ),
                 ),
+                review,
             ))
     }
 

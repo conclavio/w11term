@@ -538,14 +538,19 @@ function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]
         $item = Find-Element $Name $menu
         throw "$_ Trigger enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen)"
     }
-    # Retry opening the flyout only. Invoking a command twice could open a
-    # second terminal or deliver the same input twice.
+    # Once invoked, retry only the visibility check. A closing menu may
+    # disappear from UI Automation between obtaining its HWND and reading it.
     Invoke-Button $action
     $null = Wait-Until "the $path flyout closes after '$Name'" {
-        foreach ($entry in @($Name, $Anchor) + $Submenu) {
-            if (Find-Element $entry $menu -Visible) { return $false }
+        try {
+            foreach ($entry in @($Name, $Anchor) + $Submenu) {
+                if (Find-Element $entry $menu -Visible) { return $false }
+            }
+            return $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            return $false
         }
-        return $true
     }
 }
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {

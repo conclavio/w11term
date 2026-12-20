@@ -17,6 +17,7 @@ pub(super) struct Preview {
     relative: String,
     result: Option<Result<Arc<Review>, String>>,
     state: comparison_view::State,
+    offer: analysis::Offer,
     saving: bool,
     status: Option<String>,
 }
@@ -29,6 +30,7 @@ impl Preview {
             relative: relative.into(),
             result: None,
             state: comparison_view::State::default(),
+            offer: analysis::Offer::default(),
             saving: false,
             status: None,
         }
@@ -42,6 +44,26 @@ impl Preview {
                 result
             });
         }
+    }
+
+    pub(super) fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.saving {
+            return None;
+        }
+        let review = self.result.as_ref()?.as_ref().ok()?;
+        let result = self
+            .offer
+            .choose(revision, choice, current, available, || {
+                review.analysis_text(&self.state)
+            })?;
+        self.state.renew_controls();
+        Some(result)
     }
 
     pub(super) fn dialog(
@@ -107,6 +129,17 @@ impl Preview {
                             save("Save full differences…", Format::TextReport),
                             save("Save reopenable comparison…", Format::Archive),
                         )),
+                    if !self.saving && review.can_analyze(&self.state) {
+                        self.offer.actions(
+                            "Analyze…",
+                            move |revision, choice| {
+                                message(super::Action::Analyze(revision, choice))
+                            },
+                            context,
+                        )
+                    } else {
+                        View::empty()
+                    },
                     self.status
                         .as_ref()
                         .map_or_else(View::empty, |status| label(status).into()),
@@ -284,8 +317,10 @@ impl FileDrawer {
             Action::Inspect(ticket, action)
                 if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
             {
-                if let Some(Ok(review)) = &preview.result {
-                    review.inspect(&mut preview.state, action);
+                if let Some(Ok(review)) = &preview.result
+                    && review.inspect(&mut preview.state, action)
+                {
+                    preview.offer.reset();
                 }
             }
             Action::Export(ticket, format)
@@ -295,6 +330,7 @@ impl FileDrawer {
                     return;
                 };
                 let owner = crate::input::window().map(|window| window.0 as usize);
+                preview.offer.reset();
                 preview.saving = true;
                 let options = preview.state.options;
                 preview.status = Some("Saving the comparison…".into());
@@ -335,5 +371,65 @@ impl FileDrawer {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewing_filtered_changes_parks_only_the_current_report_on_the_same_connection() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 12,
+            ..Default::default()
+        };
+        let serial = drawer.begin_folder_report(Kind::Comparison, "/private".into());
+        let panel = drawer.folder_report.as_mut().unwrap();
+        panel.verification.open = true;
+        let mut preview = Preview::new("service.ini");
+        let review = Review::new(
+            ComparisonArchive::new(
+                ("private windows path".into(), "old".into()),
+                ("private ssh path".into(), "new".into()),
+            )
+            .unwrap(),
+        );
+        preview.finish(Ok(review.clone()));
+        let stale = preview.offer.revision();
+        assert!(review.inspect(
+            &mut preview.state,
+            comparison_view::Action::Filter("new".into())
+        ));
+        preview.offer.reset();
+        let current = preview.offer.revision();
+        panel.verification.text = Some(preview);
+        assert!(
+            drawer
+                .review_folder_report(serial, &stale, ReviewChoice::Ask, None, true)
+                .is_none()
+        );
+        let (_, text) = drawer
+            .review_folder_report(serial, &current, ReviewChoice::Ask, None, true)
+            .unwrap();
+        assert!(text.contains("Added line 1") && text.contains("new"));
+        assert!(!text.contains("old") && !text.contains("private"));
+        assert!(!drawer.entry_dialog_open() && drawer.busy());
+        let visit = drawer.analysis_visit(3, 14).unwrap();
+        assert_ne!(drawer.analysis_visit(3, 15), Some(visit));
+        drawer.resume_analysis_snapshot(12, true);
+        assert!(drawer.analysis_visit(3, 14).is_none());
+        drawer.close_folder_report(serial);
+        let panel = drawer.folder_report.as_ref().unwrap();
+        let revision = panel.verification.text.as_ref().unwrap().offer.revision();
+        let another =
+            drawer.review_folder_report(panel.serial, &revision, ReviewChoice::Ask, None, true);
+        assert_eq!(another.unwrap().1, text);
+        assert_ne!(drawer.analysis_visit(3, 14).unwrap(), visit);
+        drawer.observe_connection(13);
+        drawer.resume_analysis_snapshot(13, true);
+        assert!(drawer.analysis_visit(3, 14).is_none());
+        assert!(!drawer.entry_dialog_open() && !drawer.busy());
     }
 }

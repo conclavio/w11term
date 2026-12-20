@@ -130,6 +130,100 @@ fn bookmark_search_reads_retained_rows_and_masks_concealed_cells() {
 }
 
 #[test]
+fn bookmark_line_includes_wrapped_text_but_excludes_other_rows_and_concealed_cells() {
+    let mut term = terminal(12);
+    term.advance_bytes("  0123456789abcd\x1b[8msecret\x1b[28m Ω end   ");
+    assert!(
+        frame(&term, 0)
+            .bookmark_target()
+            .unwrap()
+            .toggle(&mut term, 0)
+    );
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let mark = scope.list(&term, 0).unwrap().pop().unwrap();
+    assert_eq!(mark.key.row, 1);
+    let read = |term: &Terminal| scope.line_text(term, 0, mark.key, mark.observed);
+    assert_eq!(read(&term).unwrap(), "  0123456789abcd       Ω end");
+    term.advance_bytes("\r\nother\r\nnew tail");
+    assert_eq!(read(&term).unwrap(), "  0123456789abcd       Ω end");
+    assert!(scope.line_text(&term, 1, mark.key, mark.observed).is_err());
+    term.resize(TerminalSize { cols: 10, ..size() });
+    assert!(read(&term).is_err());
+}
+
+#[test]
+fn bookmark_line_rejects_a_partially_evicted_wrapped_line() {
+    let mut term = terminal(1);
+    term.advance_bytes("0123456789abcdefsuffix");
+    assert!(
+        frame(&term, 0)
+            .bookmark_target()
+            .unwrap()
+            .toggle(&mut term, 0)
+    );
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let mark = scope.list(&term, 0).unwrap().pop().unwrap();
+    term.advance_bytes("\r\nA\r\nB\r\nC");
+    assert!(scope.offset(&term, 0, mark.key).is_some());
+    assert!(scope.line_text(&term, 0, mark.key, mark.observed).is_err());
+    let fresh = scope.list(&term, 0).unwrap().pop().unwrap();
+    assert_eq!(
+        scope
+            .line_text(&term, 0, fresh.key, fresh.observed)
+            .unwrap(),
+        "suffix"
+    );
+}
+
+#[test]
+fn bookmark_line_refuses_rewrites_replacement_marks_and_invisible_only_text() {
+    let mut term = terminal(8);
+    term.advance_bytes("0123456789abcdefsuffix");
+    assert!(
+        frame(&term, 0)
+            .bookmark_target()
+            .unwrap()
+            .toggle(&mut term, 0)
+    );
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let mark = scope.list(&term, 0).unwrap().pop().unwrap();
+    // Only the first physical row changes, not the marked second row.
+    term.advance_bytes("\x1b[1;1Hchanged");
+    assert!(scope.line_text(&term, 0, mark.key, mark.observed).is_err());
+    let fresh = scope.list(&term, 0).unwrap().pop().unwrap();
+    assert_eq!(
+        scope
+            .line_text(&term, 0, fresh.key, fresh.observed)
+            .unwrap(),
+        "changed789abcdefsuffix"
+    );
+    term.advance_bytes("\x1b[2;1H");
+    let toggle = frame(&term, 0).bookmark_target().unwrap();
+    assert!(toggle.toggle(&mut term, 0));
+    assert!(toggle.toggle(&mut term, 0));
+    assert!(
+        scope
+            .line_text(&term, 0, fresh.key, fresh.observed)
+            .is_err()
+    );
+
+    let mut term = terminal(8);
+    term.advance_bytes("\x1b[8msecret");
+    assert!(
+        frame(&term, 0)
+            .bookmark_target()
+            .unwrap()
+            .toggle(&mut term, 0)
+    );
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let mark = scope.list(&term, 0).unwrap().pop().unwrap();
+    assert_eq!(
+        scope.line_text(&term, 0, mark.key, mark.observed),
+        Err("No visible text on this line.")
+    );
+}
+
+#[test]
 fn named_bookmarks_survive_joining_and_splitting_a_wrapped_line() {
     let mut term = terminal(8);
     term.resize(TerminalSize { cols: 8, ..size() });

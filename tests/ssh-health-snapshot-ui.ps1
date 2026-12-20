@@ -27,6 +27,16 @@ function Click-HealthSnapshot([string]$Name) {
     })
 }
 
+# Invoking the button queues a WinUI update. Collapsing the core chart also
+# moves the pressure controls, so obtain those controls only after the old
+# selector has left the automation tree and the collapsed header is mounted.
+function Close-TimelineCores {
+    Click-HealthSnapshot 'Hide CPU cores'
+    $null = Wait-Until 'the CPU core chart collapses before changing pressure stalls' {
+        (Find-Element 'Show CPU cores' $button) -and !(Find-Element 'Timeline CPU')
+    }
+}
+
 function Open-RecentHealthComparison([string]$Caption, [scriptblock]$Opened) {
     $search = @{ scroll = $null; sent = $false }
     $attempt = [Diagnostics.Stopwatch]::new()
@@ -732,17 +742,41 @@ try {
     $null = Wait-Until 'offline cores keep a gap even when the host has readings' {
         Find-Element ($coreChart + "3${dot}$gap${dot}Host 50%")
     }
-    Click-HealthSnapshot 'Hide CPU cores'
+    Close-TimelineCores
     Click-HealthSnapshot 'Show pressure stalls'
+    $null = Wait-Until 'the pressure chart and resource selector open' {
+        (Find-Element 'Hide pressure stalls' $button) -and (Find-Element 'Timeline pressure resource')
+    }
     $ioPlot = "Pressure interval history${dot}I/O${dot}"
-    $null = Wait-Until 'one CPU pressure series shares the time axis but takes less height' {
-        $total = Find-Element 'CPU and RAM interval history'
-        $psi = Find-Element "Pressure interval history${dot}CPU${dot}Some 0.01%"
-        if (!$total -or !$psi) { return $false }
-        $a = $total.Current.BoundingRectangle
-        $b = $psi.Current.BoundingRectangle
-        $b.Height -gt 0 -and $b.Height -lt $a.Height -and
-            [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+    $plots = @{ total = 'not found'; pressure = 'not found' }
+    try {
+        $null = Wait-Until 'one CPU pressure series shares the time axis but takes less height' {
+            try {
+                $total = Find-Element 'CPU and RAM interval history'
+                $psi = Find-Element "Pressure interval history${dot}CPU${dot}Some 0.01%"
+                if ($total) { $plots.total = $total.Current.BoundingRectangle }
+                if ($psi) { $plots.pressure = $psi.Current.BoundingRectangle }
+                if (!$total -or !$psi) { return $false }
+                $a = $plots.total
+                $b = $plots.pressure
+                # Focusing a core selector can scroll the first plot above the
+                # viewport. WinUI then reports Empty even after layout settles.
+                if ($a.IsEmpty -and !$b.IsEmpty) {
+                    $scroll = Find-NativeVerticalScroll $psi
+                    if ($scroll -and $scroll.Current.VerticalScrollPercent -gt 0) {
+                        $scroll.SetScrollPercent(-1, 0)
+                    }
+                    return $false
+                }
+                $a.Width -gt 0 -and $b.Width -gt 0 -and $b.Height -gt 0 -and $b.Height -lt $a.Height -and
+                    [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                return $false
+            }
+        }
+    } catch {
+        throw "$_ Last CPU and RAM bounds $($plots.total). Last CPU pressure bounds $($plots.pressure)."
     }
     Select-NativeComboItem 'Timeline pressure resource' 'I/O pressure' -Close
     $null = Wait-Until 'pressure keeps sub-percent precision and known zero' {
@@ -810,9 +844,11 @@ try {
             (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
             (Find-Element "Baseline${dot}$olderStamp")
     }
-    Click-HealthSnapshot 'Hide CPU cores'
+    Close-TimelineCores
     Click-HealthSnapshot 'Hide pressure stalls'
-    $null = Wait-Until 'the pressure chart closes' { Find-Element 'Show pressure stalls' $button }
+    $null = Wait-Until 'the pressure chart closes' {
+        (Find-Element 'Show pressure stalls' $button) -and !(Find-Element 'Timeline pressure resource')
+    }
     Select-NativeComboItem 'Timeline network interface' "eth1${dot}Interface index 25" -Close
     $drops = "Packet drops interval history${dot}RX 7${dot}TX 0"
     $null = Wait-Until 'the replacement link has no packet history from its namesake' {

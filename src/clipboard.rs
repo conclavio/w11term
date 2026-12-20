@@ -17,6 +17,30 @@ use windows::{
 
 /// Largest UTF-8 text payload accepted by the clipboard service.
 pub const MAX_TEXT: usize = 1024 * 1024;
+
+/// Unwrap copied text without interpreting quotes, backslashes or shell syntax.
+/// Keep any leading spaces on the first line (shell history may depend on them).
+pub fn join_lines(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
+    for (index, line) in text.split(['\r', '\n']).enumerate() {
+        let line = line.trim_end_matches([' ', '\t']);
+        let line = if index == 0 {
+            line
+        } else {
+            line.trim_start_matches([' ', '\t'])
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        // A tab at an interactive prompt can trigger completion.
+        joined.extend(line.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
+    }
+    joined
+}
+
 enum Request {
     Read(mpsc::SyncSender<Result<String>>),
     Write(String, Option<u32>, mpsc::SyncSender<Result<bool>>),
@@ -437,6 +461,17 @@ fn publish_native<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joining_a_column_skips_empty_rows_and_padding_but_preserves_cells() {
+        let block = "731\r\n42 \r\n   \r\n8  \r\n";
+        assert_eq!(join_lines(block), "731 42 8");
+        assert_eq!(
+            join_lines("one  two\n    three  four\r\n雪"),
+            "one  two three  four 雪"
+        );
+        assert_eq!(join_lines("\r\n \t\r\n"), "");
+    }
 
     #[test]
     fn pane_image_dib_preserves_row_order_and_channels() {

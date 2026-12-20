@@ -77,6 +77,7 @@ fn multiline_setting<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteWarning {
+    OneLine,
     MultiLine,
     Large,
     LargeMultiLine,

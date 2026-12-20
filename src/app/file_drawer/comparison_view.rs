@@ -226,12 +226,18 @@ impl State {
         true
     }
 
+    // The comparison itself survives a visit to Analysis. Old keyboard events
+    // and page buttons must still belong to the dialog that issued them.
+    pub(super) fn renew_controls(&mut self) {
+        self.id = next_comparison_id();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
         self.options.ignore_line_endings &= choices.can_ignore_endings();
         self.options.ignore_timestamps &= choices.without_timestamps.is_some();
         let old = self.filter.take();
-        self.id = next_comparison_id();
-        self.revision = self.revision.wrapping_add(1);
+        self.renew_controls();
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
             && !choices.original.with_endings.is_empty()
@@ -249,7 +255,103 @@ pub(super) struct Snapshots<'a> {
     pub wrap: bool,
 }
 
+/// The UI and Analysis use the same bounded page or single-side context.
+struct Displayed {
+    heading: Option<String>,
+    count: usize,
+    text: String,
+    wrap: bool,
+}
+
 impl Snapshots<'_> {
+    fn displayed(&self, diff: &FileChanges, position: ChangePosition) -> Displayed {
+        let side = |edit| match edit {
+            Edit::Removed => self.labels.0,
+            Edit::Added => self.labels.1,
+        };
+        let mut text = String::new();
+        let changes = diff.lines(self.before, self.after, position);
+        let wrap = self.wrap
+            || (position.is_context()
+                && changes
+                    .first()
+                    .is_some_and(|change| change.omitted_bytes > 0));
+        let heading = if position.is_context()
+            && let Some(change) = changes.first()
+        {
+            text = change.file_context(self.before, self.after);
+            Some(format!("{} line {}", side(change.edit), change.line))
+        } else {
+            for change in &changes {
+                let _ = writeln!(
+                    text,
+                    "{} line {} · {}",
+                    side(change.edit),
+                    change.line,
+                    change.text
+                );
+            }
+            None
+        };
+        Displayed {
+            heading,
+            text,
+            count: changes.len(),
+            wrap,
+        }
+    }
+
+    pub(super) fn can_analyze(&self, state: &State) -> bool {
+        state
+            .visible(self.difference)
+            .is_ok_and(|diff| state.position.valid(diff.len()))
+    }
+
+    pub(super) fn analysis_text(&self, state: &State) -> Option<String> {
+        self.analysis_with_heading(state, "File comparison")
+    }
+
+    pub(super) fn analysis_with_heading(
+        &self,
+        state: &State,
+        title: &'static str,
+    ) -> Option<String> {
+        let diff = state.visible(self.difference).ok()?;
+        let position = state.position;
+        if !position.valid(diff.len()) {
+            return None;
+        }
+        let page = self.displayed(diff, position);
+        let first = position.index() + 1;
+        let mut heading = if let Some(side) = page.heading {
+            format!(
+                "{title} · {side} with context · change {first} of {}",
+                diff.len()
+            )
+        } else {
+            format!(
+                "{title} · changes {first}–{} of {}",
+                position.index() + page.count,
+                diff.len()
+            )
+        };
+        if state.filter.is_some() {
+            heading.push_str(" · filtered");
+        }
+        if state.options.ignore_timestamps {
+            heading.push_str(" · timestamps ignored for alignment");
+        }
+        if state.options.ignore_line_endings {
+            heading.push_str(" · line endings ignored for alignment");
+        }
+        if diff.unaligned {
+            heading.push_str(" · sections too large to align");
+        }
+        heading.push('\n');
+        heading.push_str(&page.text);
+        Some(heading)
+    }
+
     pub(super) fn changes(
         &self,
         state: &State,
@@ -305,47 +407,22 @@ impl Snapshots<'_> {
                 )),
             ));
         }
-        let side = |edit| match edit {
-            Edit::Removed => self.labels.0,
-            Edit::Added => self.labels.1,
-        };
-        let mut text = String::new();
-        let changes = diff.lines(self.before, self.after, position);
-        let wrap = self.wrap
-            || (position.is_context()
-                && changes
-                    .first()
-                    .is_some_and(|change| change.omitted_bytes > 0));
-        if position.is_context()
-            && let Some(change) = changes.first()
-        {
+        let Displayed {
+            heading,
+            count: shown,
+            text,
+            wrap,
+        } = self.displayed(diff, position);
+        if let Some(heading) = heading {
             sections.push(KeyedView::new(
                 "context-heading",
-                change_navigation(
-                    format!("{} line {}", side(change.edit), change.line),
-                    position,
-                    diff.len(),
-                    go,
-                    context,
-                ),
+                change_navigation(heading, position, diff.len(), go, context),
             ));
-            text = change.file_context(self.before, self.after);
-        } else {
-            if position.previous().is_some() || position.next(diff.len()).is_some() {
-                sections.push(KeyedView::new(
-                    "pages",
-                    pages(position, diff.len(), changes.len(), go, context),
-                ));
-            }
-            for change in &changes {
-                let _ = writeln!(
-                    text,
-                    "{} line {} · {}",
-                    side(change.edit),
-                    change.line,
-                    change.text
-                );
-            }
+        } else if position.previous().is_some() || position.next(diff.len()).is_some() {
+            sections.push(KeyedView::new(
+                "pages",
+                pages(position, diff.len(), shown, go, context),
+            ));
         }
         let scroll = ScrollViewer::new()
             .max_height(350.0)
@@ -458,6 +535,90 @@ fn pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_uses_only_the_visible_page_or_single_side_including_clipping() {
+        let before = format!(
+            "private first\n{}{}hidden tail\nlast",
+            "old\n".repeat(255),
+            "x".repeat(2050)
+        );
+        let after = "";
+        let differences = Differences::new(&before, after);
+        let mut state = State::default();
+        let snapshots = Snapshots {
+            before: &before,
+            after,
+            labels: ("− Reference", "+ Current"),
+            difference: differences.selected(&state),
+            wrap: false,
+        };
+        let first = snapshots.analysis_text(&state).unwrap();
+        assert!(first.contains("changes 1–256 of 258") && first.contains("private first"));
+        assert!(!first.contains("hidden tail"));
+        state.position = ChangePosition::List(256);
+        let second = snapshots.analysis_text(&state).unwrap();
+        assert!(second.contains("− Reference line 257") && second.contains('…'));
+        assert!(!second.contains("private first") && !second.contains("hidden tail"));
+        state.position = ChangePosition::Context(256);
+        let context = snapshots.analysis_text(&state).unwrap();
+        assert!(context.contains("− Reference line 257 with context"));
+        assert!(context.contains("hidden tail") && context.contains("▶ 257"));
+        assert!(!context.contains("private first"));
+        state.position = ChangePosition::Context(258);
+        assert!(snapshots.analysis_text(&state).is_none());
+    }
+
+    #[test]
+    fn analysis_respects_alignment_and_does_not_export_queries_or_a_failed_filter() {
+        let before = "2026-11-01T10:42:00Z unchanged\r\nprivate\n";
+        let after = "2026-11-01T10:45:00Z unchanged\nvisible\n";
+        let differences = Differences::new(before, after);
+        let mut state = State::default();
+        assert!(state.update(
+            Action::IgnoreEndings(state.id, true),
+            &differences,
+            before,
+            after
+        ));
+        assert!(state.update(
+            Action::IgnoreTimestamps(state.id, true),
+            &differences,
+            before,
+            after
+        ));
+        let snapshots = Snapshots {
+            before,
+            after,
+            labels: ("− Remote", "+ Local"),
+            difference: differences.selected(&state),
+            wrap: false,
+        };
+        let text = snapshots.analysis_text(&state).unwrap();
+        assert!(
+            !text.contains("unchanged")
+                && text.contains("timestamps ignored")
+                && text.contains("line endings ignored")
+        );
+        assert!(state.update(
+            Action::Filter("VISIBLE".into()),
+            &differences,
+            before,
+            after
+        ));
+        let text = snapshots.analysis_text(&state).unwrap();
+        assert!(
+            text.contains("+ Local line 2")
+                && text.contains("visible")
+                && text.contains("filtered")
+        );
+        assert!(!text.contains("private") && !text.contains("VISIBLE"));
+        for query in ["absent", "\n"] {
+            assert!(state.update(Action::Filter(query.into()), &differences, before, after));
+            assert!(!snapshots.can_analyze(&state));
+            assert!(snapshots.analysis_text(&state).is_none());
+        }
+    }
 
     #[test]
     fn ending_switch_reindexes_filtered_changes_and_rejects_stale_events() {
@@ -579,8 +740,13 @@ mod tests {
         assert_eq!(state.position, ChangePosition::Context(2));
         assert!(step(&mut state, false));
         assert_eq!(state.position, ChangePosition::Context(1));
-        state.refreshed(&diff, before, after);
+        state.renew_controls();
         assert!(!step(&mut state, true));
+        assert_eq!(state.position, ChangePosition::Context(1));
+        let new_id = state.id;
+        assert!(state.update(Action::Step(new_id, true), &diff, before, after));
+        state.refreshed(&diff, before, after);
+        assert!(!state.update(Action::Step(new_id, true), &diff, before, after));
         assert_eq!(state.position, ChangePosition::FIRST);
     }
 

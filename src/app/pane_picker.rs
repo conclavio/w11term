@@ -6,7 +6,7 @@ use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{AutomaticAlerts, OutputTrigger, PaneWatches};
 use w11term::terminal::{FrameStore, Snapshot, visible_cell_text};
 mod bookmarks;
-pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
+pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
 mod here;
@@ -769,6 +769,7 @@ pub(super) struct Picker {
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
     recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
+    edited_shortcut: Option<KeyAction>,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     pub(super) profile_details: ProfileDetails,
@@ -827,6 +828,58 @@ impl Picker {
             )
             .content("Fuzzy search")
             .tooltip_with(title_tools::below("Fuzzy search · F6"))
+    }
+
+    fn selected_binding(&self) -> Option<KeyAction> {
+        if self.mode != Mode::Commands(Search::Window) || self.saved_values.is_some() {
+            return None;
+        }
+        self.commands.binding_at(self.selected)
+    }
+
+    pub(super) fn binding_button(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(action) = self.selected_binding() else {
+            return View::empty();
+        };
+        let launch = self.launch.clone();
+        let available = app.can_edit_binding(keyboard_settings::Target::Shortcut(action));
+        let hint = if available {
+            format!("Edit shortcut for {} · F4", action.binding().label)
+        } else {
+            "Finish the open Settings edit first".into()
+        };
+        title_tools::button("Edit shortcut")
+            .is_enabled(available)
+            .on_click(ctx.callback(move |_| Message::PaletteEditBinding(launch.clone(), action)))
+            .content(FontIcon::new().glyph("\u{e70f}"))
+            .tooltip_with(title_tools::below(hint))
+    }
+
+    pub(super) fn pin_move_button(
+        &self,
+        app: &TerminalApp,
+        up: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (label, hint, glyph) = if up {
+            ("Move pin up", "Move pin up · Ctrl+Up", "\u{e70e}")
+        } else {
+            ("Move pin down", "Move pin down · Ctrl+Down", "\u{e70d}")
+        };
+        let pair = app
+            .pinned_palette_actions
+            .move_pair(&self.commands, self.selected, up);
+        let launch = self.launch.clone();
+        let mut button = title_tools::button(label).is_enabled(pair.is_some());
+        if let Some(pair) = pair {
+            let pair = Arc::new(pair);
+            button = button.on_click(
+                ctx.callback(move |_| Message::PaletteMovePin(launch.clone(), up, pair.clone())),
+            );
+        }
+        button
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(hint))
     }
 
     pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
@@ -2163,7 +2216,15 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::WindowGroupRuns(scope)) => {
                 self.window_group_run_rows(scope, query, fuzzy)
             }
-            _ => return self.command_rows(query),
+            Mode::Commands(Search::Window) => {
+                let edited = self
+                    .picker
+                    .as_ref()
+                    .filter(|p| p.query == query)
+                    .and_then(|p| p.edited_shortcut);
+                return self.command_rows(query, edited);
+            }
+            _ => return self.command_rows(query, None),
         };
         rows.into()
     }
@@ -2332,6 +2393,85 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
+    pub(super) fn edit_palette_shortcut(
+        &mut self,
+        offered: Option<(&Arc<()>, KeyAction)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Some(action) = picker.selected_binding() else {
+            return;
+        };
+        if offered.is_some_and(|(launch, expected)| {
+            !Arc::ptr_eq(launch, &picker.launch) || action != expected
+        }) || !self.can_open_window_dialog()
+        {
+            return;
+        }
+        // Editing a binding does not execute the selected command. Its pane or
+        // connection may be unavailable and the action can still be remapped.
+        self.edit_binding_from_palette(action, picker.query.clone(), ctx);
+    }
+
+    pub(super) fn resume_shortcut_search(
+        &mut self,
+        query: String,
+        action: KeyAction,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.open_command_palette(ctx);
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if !query.is_empty() {
+            picker.query = query;
+            picker.edited_shortcut = Some(action);
+            self.refresh_open_commands();
+        }
+        let picker = self.picker.as_mut().unwrap();
+        if let Some(index) =
+            (0..picker.commands.rows.len()).find(|&i| picker.commands.binding_at(i) == Some(action))
+        {
+            picker.selected = index;
+            if !picker.commands.outside_search {
+                picker.edited_shortcut = None;
+            }
+        } else {
+            // A changed pane or availability filter may have removed the action.
+            // Never arm a replacement command for Enter.
+            self.close_picker(ctx);
+        }
+    }
+
+    pub(super) fn move_palette_pin(
+        &mut self,
+        up: bool,
+        offered: Option<(&Arc<()>, &[w11term::palette_pins::Entry; 2])>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.mode == Mode::Commands(Search::Window) && p.saved_values.is_none())
+        else {
+            return;
+        };
+        let Some(pair) =
+            self.pinned_palette_actions
+                .move_pair(&picker.commands, picker.selected, up)
+        else {
+            return;
+        };
+        if offered
+            .is_some_and(|(launch, shown)| !Arc::ptr_eq(launch, &picker.launch) || *shown != pair)
+        {
+            return;
+        }
+        self.pinned_palette_actions.swap(&pair);
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn toggle_palette_pin(
         &mut self,
         launch: Option<&Arc<()>>,
@@ -2370,6 +2510,7 @@ impl TerminalApp {
             })
         {
             self.palette_available_only = enabled;
+            self.picker.as_mut().unwrap().edited_shortcut = None;
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
         }
@@ -2845,6 +2986,7 @@ impl TerminalApp {
             reviewed_drafts: Vec::new(),
             recent_addresses: Ok(Vec::new()),
             commands,
+            edited_shortcut: None,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
             profile_details: ProfileDetails::Hidden,
@@ -3019,8 +3161,15 @@ impl TerminalApp {
             let rows = self.picker_command_rows(picker.mode, &query);
             let picker = self.picker.as_mut().unwrap();
             picker._scope_timer = timer;
+            if matches!(
+                picker.mode,
+                Mode::Commands(command_palette::Search::Bookmarks(_))
+            ) {
+                picker.bookmarks.reset_copy();
+            }
             picker.commands = rows;
             picker.query = query;
+            picker.edited_shortcut = None;
             picker.profile_action_status = None;
             picker.selected = 0;
             self.refresh_running_command_output(false);

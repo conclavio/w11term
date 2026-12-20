@@ -36,6 +36,10 @@ impl PageState {
                 "Review Open Terminal output",
                 "What can we learn from this Open Terminal output? Compare it with the previous evidence without assuming the same environment.",
             ),
+            Attachment::LocalText { .. } => (
+                "Review diagnostic text",
+                "How does this saved diagnostic text affect your assessment? Compare the evidence and flag differences in collection time or source.",
+            ),
             Attachment::Command(_) => (
                 "Review command result",
                 "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",
@@ -47,6 +51,10 @@ impl PageState {
             Attachment::Scrollback { .. } => (
                 "Review matching lines",
                 "How do these matching lines affect the diagnosis? Explain which details matter and where missing context limits the conclusion.",
+            ),
+            Attachment::ScrollbackContext { .. } => (
+                "Review matches and context",
+                "How do these matches and the surrounding lines affect the diagnosis? Identify evidence for each conclusion and any gaps.",
             ),
             Attachment::Selection { .. } => (
                 "Review selected text",
@@ -683,6 +691,12 @@ mod tests {
         for (attachment, label) in [
             (command, "Review command result"),
             (
+                Attachment::LocalText {
+                    local_text: "untrusted".into(),
+                },
+                "Review diagnostic text",
+            ),
+            (
                 Attachment::Viewport {
                     viewport: "untrusted".into(),
                 },
@@ -699,6 +713,12 @@ mod tests {
                     scrollback: "untrusted".into(),
                 },
                 "Review matching lines",
+            ),
+            (
+                Attachment::ScrollbackContext {
+                    scrollback_context: "untrusted".into(),
+                },
+                "Review matches and context",
             ),
             (
                 Attachment::LogEntry {

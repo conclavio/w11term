@@ -212,6 +212,12 @@ pub enum Command {
         screen: crate::terminal::BookmarkScreen,
         reply: tokio::sync::oneshot::Sender<Option<Vec<crate::terminal::BookmarkEntry>>>,
     },
+    ReadBookmarkLine {
+        screen: crate::terminal::BookmarkScreen,
+        key: crate::terminal::BookmarkKey,
+        observed: crate::terminal::BookmarkRevision,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
         key: crate::terminal::BookmarkKey,
@@ -265,6 +271,7 @@ pub enum Command {
     SearchReadLines {
         target: crate::search::LineTarget,
         request: crate::search::LineRequest,
+        with_context: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
     SearchPreview {
@@ -2062,6 +2069,12 @@ async fn run(
                         }
                         Ok(())
                     }
+                    Some(Command::ReadBookmarkLine { screen, key, observed, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(screen.line_text(&terminal, connection_generation, key, observed));
+                        }
+                        Ok(())
+                    }
                     Some(Command::EditScrollbackBookmark { screen, key, change, reply }) => {
                         let valid = screen.offset(&terminal, connection_generation, key).is_some();
                         if reply.send(valid).is_ok() && valid {
@@ -2138,9 +2151,9 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
-                    Some(Command::SearchReadLines { target, request, reply }) => {
+                    Some(Command::SearchReadLines { target, request, with_context, reply }) => {
                         if !reply.is_closed() {
-                            let result = search.matching_lines(&terminal, target, request, || reply.is_closed());
+                            let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());
                             let _ = reply.send(result);
                         }
                         Ok(())

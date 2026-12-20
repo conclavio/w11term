@@ -309,6 +309,7 @@ impl TerminalApp {
             }
             Page::OpenRouter(page) => page
                 .original_output_back(tab)
+                .or_else(|| page.file_review_back(self))
                 .or_else(|| {
                     page.back_source()
                         .filter(|&source| self.tabs.get(source).is_some())

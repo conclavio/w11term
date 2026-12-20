@@ -96,7 +96,7 @@ impl Picker {
 }
 
 impl TerminalApp {
-    pub(in crate::app) fn open_find_list(&mut self, ctx: &ComponentContext<Self>) {
+    pub(in crate::app) fn open_find_list(&mut self, preview: bool, ctx: &ComponentContext<Self>) {
         if self.picker.is_some() {
             return;
         }
@@ -132,6 +132,9 @@ impl TerminalApp {
                 });
                 (result.newest_window, selected)
             });
+        if preview && (tab.find.pending || selected.is_none()) {
+            return;
+        }
         self.start_picker(Mode::Text, ctx);
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -143,6 +146,7 @@ impl TerminalApp {
         self.edit_text_query(query, ctx);
         let state = &mut self.picker.as_mut().unwrap().text;
         state.initial_match = selected;
+        state.context_from = preview.then_some(ContextOrigin::Find);
         state.seeded = true;
     }
 
@@ -159,7 +163,7 @@ impl TerminalApp {
             return;
         };
         if picker.text.list.is_some() {
-            picker.text.show_context = false;
+            picker.text.context_from = None;
             self.cancel_picker(ctx);
             return;
         }
@@ -173,7 +177,7 @@ impl TerminalApp {
         {
             return;
         }
-        picker.text.show_context = false;
+        picker.text.context_from = None;
         picker.text.list = Some(MatchList::default());
         self.preview_text_at(index, ctx);
         self.focus_picker_input(0, ctx);

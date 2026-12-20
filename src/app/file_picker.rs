@@ -29,6 +29,9 @@ const LOG_BOOKMARK_GROUP: u32 = 0x4b11;
 const LOG_BOOKMARK_NAME: u32 = 0x4b12;
 
 pub(super) enum Purpose {
+    KeyboardShortcuts {
+        save: bool,
+    },
     UploadFiles,
     UploadFolder,
     CompareLocalFile,
@@ -66,6 +69,7 @@ pub(super) enum Purpose {
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
     PrivatePageMarkdown,
+    DiagnosticText,
     SavePrivatePageMarkdown(String),
     WorkspaceFile {
         save: bool,
@@ -115,16 +119,26 @@ pub(super) enum Purpose {
     SaveSearchResults,
     Scrollback,
     MatchingLines(String),
+    ScrollbackBookmarks,
     PaneText,
     PaneSelection,
     PaneReference,
     PaneImage,
-    CommandOutput(String),
+    CommandOutput {
+        suggestion: String,
+        offer_markdown: bool,
+    },
     CommandOutputDiff(String),
     CommandOutputArchive,
     ScratchpadResults,
     ScratchpadDifferences,
     ScratchpadExcerpt,
+    OpenTerminalOutputs,
+    OpenTerminalDifferences,
+    DiagnosticTextDifferences,
+    OpenTerminalOutput,
+    OpenTerminalExcerpt,
+    OpenTerminalExcerpts,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -314,6 +328,7 @@ pub(super) struct Selection {
     pub shortcut: WindowOptions,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
+    pub command_markdown: bool,
     pub include_log_bookmarks: bool,
     pub log_bookmark_name: Option<String>,
 }
@@ -530,6 +545,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RolloutReceipt { save: false, .. }
                 | Purpose::DotfileFragment(_)
                 | Purpose::PrivatePageMarkdown
+                | Purpose::DiagnosticText
+                | Purpose::KeyboardShortcuts { save: false }
                 | Purpose::WorkspaceFile { save: false }
                 | Purpose::ToolBundle(_)
                 | Purpose::ToolExecutable(_)
@@ -572,6 +589,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         );
         let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let command_formats = matches!(
+            purpose,
+            Purpose::CommandOutput {
+                offer_markdown: true,
+                ..
+            }
+        );
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let bookmark_line = match &purpose {
             Purpose::SshBookmarkedLogSnapshot(line) => Some(*line),
@@ -1382,6 +1406,28 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
+            Purpose::KeyboardShortcuts { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(if save {
+                    w!("Export keyboard shortcuts")
+                } else {
+                    w!("Import keyboard shortcuts")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Keyboard shortcuts (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    options |= FOS_NOTESTFILECREATE;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    generated = Some("w11term-shortcuts.json".into());
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
             Purpose::WorkspaceFile { save } => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(if save {
@@ -1427,6 +1473,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     | FOS_NOTESTFILECREATE
                     | FOS_NODEREFERENCELINKS;
                 options &= !FOS_OVERWRITEPROMPT;
+                None
+            }
+            Purpose::DiagnosticText => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open diagnostic text"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Diagnostic text"),
+                        pszSpec: w!("*.txt;*.log;*.json;*.md;*.strace;*.csv;*.out"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
                 None
             }
             Purpose::PrivatePageMarkdown => {
@@ -1893,16 +1955,23 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
             | Purpose::MatchingLines(_)
+            | Purpose::ScrollbackBookmarks
             | Purpose::PaneText
             | Purpose::PaneSelection
             | Purpose::PaneReference
             | Purpose::PaneImage
-            | Purpose::CommandOutput(_)
+            | Purpose::CommandOutput { .. }
             | Purpose::CommandOutputDiff(_)
             | Purpose::CommandOutputArchive
             | Purpose::ScratchpadResults
             | Purpose::ScratchpadDifferences
             | Purpose::ScratchpadExcerpt
+            | Purpose::OpenTerminalOutputs
+            | Purpose::OpenTerminalDifferences
+            | Purpose::DiagnosticTextDifferences
+            | Purpose::OpenTerminalOutput
+            | Purpose::OpenTerminalExcerpt
+            | Purpose::OpenTerminalExcerpts
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -1986,17 +2055,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::MatchingLines(suggestion) => {
                         (w!("Save matching lines"), suggestion.as_str(), w!("txt"))
                     }
+                    Purpose::ScrollbackBookmarks => (
+                        w!("Save scrollback bookmarks"),
+                        "scrollback-bookmarks.md",
+                        w!("md"),
+                    ),
                     Purpose::PaneSelection => {
                         (w!("Save selection as text"), "selection.txt", w!("txt"))
                     }
                     Purpose::PaneReference => {
                         (w!("Save pane text reference"), "reference.txt", w!("txt"))
                     }
-                    Purpose::CommandOutput(suggestion) => (
-                        w!("Save command output as text"),
-                        suggestion.as_str(),
-                        w!("txt"),
-                    ),
+                    Purpose::CommandOutput { suggestion, .. } => {
+                        (w!("Save command output"), suggestion.as_str(), w!("txt"))
+                    }
                     Purpose::ScratchpadResults => (
                         w!("Save selected scratchpad results"),
                         "scratchpad-results.txt",
@@ -2010,6 +2082,36 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::ScratchpadDifferences => (
                         w!("Save scratchpad differences"),
                         "scratchpad-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutputs => (
+                        w!("Save selected Open Terminal outputs"),
+                        "open-terminal-outputs.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalDifferences => (
+                        w!("Save Open Terminal differences"),
+                        "open-terminal-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::DiagnosticTextDifferences => (
+                        w!("Save diagnostic text differences"),
+                        "diagnostic-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutput => (
+                        w!("Save Open Terminal output"),
+                        "open-terminal-output.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpt => (
+                        w!("Save Open Terminal excerpt"),
+                        "open-terminal-excerpt.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpts => (
+                        w!("Save kept Open Terminal excerpts"),
+                        "open-terminal-excerpts.txt",
                         w!("txt"),
                     ),
                     Purpose::CommandOutputDiff(suggestion) => (
@@ -2360,6 +2462,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if matches!(
                     purpose,
                     Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::ScrollbackBookmarks
                         | Purpose::DockerUsageComparisonMarkdown
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
@@ -2424,6 +2527,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszName: w!("Linux triage comparison (*.w11triage)"),
                         pszSpec: w!("*.w11triage"),
                     }])?;
+                }
+                if command_formats {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Output only (*.txt)"),
+                            pszSpec: w!("*.txt"),
+                        },
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Command and output (*.md)"),
+                            pszSpec: w!("*.md"),
+                        },
+                    ])?;
+                    // Never inherit a previous choice to include command arguments.
+                    dialog.SetFileTypeIndex(1)?;
                 }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -2537,6 +2655,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         shortcut: WindowOptions::default(),
                         overwrite: false,
                         comparison_format: None,
+                        command_markdown: false,
                         include_log_bookmarks: false,
                         log_bookmark_name: None,
                     })
@@ -2566,6 +2685,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         } else {
             None
         };
+        let command_markdown = command_formats
+            && match dialog.GetFileTypeIndex()? {
+                1 => false,
+                2 => true,
+                index => anyhow::bail!("Unexpected command file type {index}"),
+            };
         let include_log_bookmarks = match bookmark_option {
             Some(controls) => controls
                 .GetCheckButtonState(INCLUDE_LOG_BOOKMARKS)?
@@ -2580,6 +2705,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .unwrap_or_default(),
             overwrite,
             comparison_format,
+            command_markdown,
             include_log_bookmarks,
             log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])

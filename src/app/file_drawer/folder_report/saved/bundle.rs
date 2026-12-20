@@ -26,6 +26,7 @@ enum State {
 
 pub(super) struct Panel {
     state: State,
+    offer: analysis::Offer,
     pub(super) report_open: bool,
 }
 
@@ -38,11 +39,29 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    pub(super) fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        let State::Open(bundle) = &self.state else {
+            return None;
+        };
+        if self.report_open {
+            return None;
+        }
+        self.offer.choose(revision, choice, current, available, || {
+            Some(deployment_review::evidence(bundle.evidence()))
+        })
+    }
+
     pub(super) fn summary(&self, ticket: u64, context: &ViewContext<TerminalApp>) -> Option<View> {
         match &self.state {
             State::Picking => None,
             State::Verifying(_) => Some(text("Verifying deployment evidence…")),
-            State::Open(bundle) => Some(summary(bundle.evidence(), ticket, context)),
+            State::Open(bundle) => Some(summary(bundle.evidence(), &self.offer, ticket, context)),
             State::Failed(error) => Some(text(format!(
                 "Could not open deployment evidence. {}",
                 safe_text(error)
@@ -70,8 +89,13 @@ fn outcome(status: Status) -> &'static str {
     }
 }
 
-fn summary(evidence: &DeploymentEvidence, ticket: u64, context: &ViewContext<TerminalApp>) -> View {
-    let rows = evidence.targets.iter().map(|target| {
+fn summary(
+    evidence: &DeploymentEvidence,
+    offer: &analysis::Offer,
+    ticket: u64,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let rows = evidence.targets.iter().enumerate().map(|(index, target)| {
         let pane = target.pane;
         let label = target
             .check
@@ -89,7 +113,7 @@ fn summary(evidence: &DeploymentEvidence, ticket: u64, context: &ViewContext<Ter
                 .children((
                     StackPanel::new().spacing(3.0).children((
                         text(format!("Pane {pane} · {label}")),
-                        text(address),
+                        text(format!("Target {} · {address}", index + 1)),
                         target.check.as_ref().map_or_else(View::empty, |check| {
                             text(format!("Changed paths  {}", check.changed_path_count))
                         }),
@@ -136,6 +160,13 @@ fn summary(evidence: &DeploymentEvidence, ticket: u64, context: &ViewContext<Ter
             .map_or_else(View::empty, |roster| text(safe_text(roster))),
         text(format!("Baseline  {reference}")),
         time.map_or_else(View::empty, |time| text(format!("Completed  {time}"))),
+        offer.actions(
+            "Analyze deployment…",
+            move |revision, choice| {
+                Message::SavedFolderComparison(SavedAction::Analyze(ticket, revision, choice))
+            },
+            context,
+        ),
         ScrollViewer::new()
             .max_height(330.0)
             .content(StackPanel::new().spacing(10.0).keyed_children(rows)),
@@ -176,6 +207,7 @@ impl TerminalApp {
         let ticket = panel.ticket;
         panel.bundle = Some(Panel {
             state: State::Picking,
+            offer: analysis::Offer::default(),
             report_open: false,
         });
         self.saved_folder_comparison = Some(panel);
@@ -291,6 +323,7 @@ impl TerminalApp {
                     return;
                 }
                 let opened = opened.clone();
+                bundle.offer.reset();
                 bundle.report_open = true;
                 panel.open_captured_report(move || opened.report(pane), context);
             }

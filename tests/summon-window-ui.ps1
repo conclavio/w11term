@@ -35,9 +35,13 @@ try {
     Run-Palette $setup
     $value = Read-Summon
     if ($value.Current.Value) { throw 'A new window claimed a shortcut automatically' }
-    Save-Summon 'Ctrl+Alt+Up'
+    $value.SetValue('Ctrl+Alt+Up')
     $null = Wait-Until 'local shortcut conflict' {
         Find-Element 'Ctrl+Alt+Up is already assigned to Focus above. Clear or change that shortcut first.'
+    }
+    $blocked = Wait-Until 'disabled save' { Find-Element 'Save shortcut' $button }
+    if ($blocked.Current.IsEnabled -or (Find-Element 'Reassign Ctrl+Alt+Up' $button)) {
+        throw 'The global shortcut editor offered to take a local key'
     }
     Run-Palette $setup
     $value = Read-Summon

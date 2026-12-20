@@ -21,6 +21,8 @@ use w11term::sftp::{
     normalize_sha256, validate_download_name,
 };
 
+pub(super) mod analysis;
+use analysis::ReviewChoice;
 mod ancestors;
 mod bookmarks;
 pub(super) mod comparison_archive;
@@ -288,6 +290,7 @@ pub enum FileAction {
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
+    ReviewPreview(u64, u64, u64, Arc<()>, ReviewChoice),
     Permissions(u64, u64, u64, preview::PermissionsAction),
     StartTextEditor(u64, u64, u64),
     RecentCopies(u64, u64, recent_copies::Action),
@@ -386,6 +389,7 @@ pub(super) struct FileDrawer {
     preview: Option<preview::EntryPreview>,
     text_reference: Option<preview::TextReference>,
     folder_report: Option<folder_report::Panel>,
+    analysis_return: Option<analysis::Snapshot>,
     folder_reference: Option<Arc<FolderInventory>>,
     editor: Option<editor::Editor>,
     recent_copies: Option<recent_copies::Panel>,
@@ -1717,6 +1721,7 @@ impl FileDrawer {
 
     pub(super) fn cancel_entry_dialog(&mut self) {
         self.recent_copies = None;
+        self.analysis_return = None;
         self.cancel_folder_report();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.is_open()) {
             editor.stash();
@@ -2769,7 +2774,7 @@ impl FileDrawer {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.awaiting_native_result() || self.pending.is_some()
+        self.awaiting_native_result() || self.pending.is_some() || self.analysis_return.is_some()
     }
 
     pub(super) fn can_reveal_path(&self) -> bool {
@@ -4164,7 +4169,8 @@ impl TerminalApp {
         Ok(())
     }
 
-    pub(super) fn cancel_inactive_entry_dialog(&mut self) {
+    pub(super) fn sync_file_dialogs(&mut self) {
+        self.resume_file_snapshot();
         let inactive = self
             .tabs
             .entries()
@@ -4188,6 +4194,23 @@ impl TerminalApp {
         {
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
+        }
+    }
+
+    fn resume_file_snapshot(&mut self) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let available = self.can_open_window_dialog();
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        {
+            tab.files.resume_analysis_snapshot(
+                tab.session.frames.load().connection_generation,
+                available,
+            );
         }
     }
 
@@ -4365,6 +4388,7 @@ impl TerminalApp {
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
+            | ReviewPreview(id, ..)
             | Permissions(id, ..)
             | StartTextEditor(id, ..)
             | RecentCopies(id, ..)
@@ -4408,6 +4432,17 @@ impl TerminalApp {
             .is_some_and(|drawer| drawer != super::ActiveDrawer::Files);
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
+        let review_generation = match &action {
+            ReviewPreview(_, generation, ..)
+            | FolderReport(_, generation, _, folder_report::Action::Analyze(..)) => {
+                Some(*generation)
+            }
+            _ => None,
+        };
+        let text_available = review_generation.is_some() && self.analysis_available();
+        let file_question = review_generation
+            .filter(|_| text_available)
+            .and_then(|generation| self.file_question(Some((pane, generation))));
         let selected_document = match &action {
             OpenFilePath(_, generation, view @ (DocumentView::File | DocumentView::Log))
                 if visible =>
@@ -4607,6 +4642,7 @@ impl TerminalApp {
         }
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
+        let mut text_review = None;
         let mut log_export = None;
         let mut log_review = None;
         let mut live_check = None;
@@ -5064,6 +5100,23 @@ impl TerminalApp {
                         }
                     }
                 }
+                ReviewPreview(_, generation, serial, revision, choice) => {
+                    if may_open_dialog
+                        && !covered
+                        && generation == files.generation
+                        && session.ssh_connection_at(generation).is_some()
+                    {
+                        text_review = files
+                            .take_text_review(
+                                serial,
+                                &revision,
+                                text_available,
+                                choice,
+                                file_question,
+                            )
+                            .map(|(target, text)| (generation, target, text));
+                    }
+                }
                 UseDotfilePreview(_, generation, serial) => {
                     if may_open_dialog
                         && generation == files.generation
@@ -5160,6 +5213,27 @@ impl TerminalApp {
                         files.folder_reference_digest_action(
                             pane, session, serial, action, context,
                         )?;
+                    }
+                }
+                FolderReport(
+                    _,
+                    generation,
+                    serial,
+                    folder_report::Action::Analyze(revision, choice),
+                ) => {
+                    if may_open_dialog
+                        && !covered
+                        && session.ssh_connection_at(generation).is_some()
+                    {
+                        text_review = files
+                            .review_folder_report(
+                                serial,
+                                &revision,
+                                choice,
+                                file_question,
+                                text_available,
+                            )
+                            .map(|(target, text)| (generation, target, text));
                     }
                 }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
@@ -6363,6 +6437,22 @@ impl TerminalApp {
                 text,
                 context,
             );
+        }
+        if let Some((generation, target, text)) = text_review {
+            let visit = self.tabs.get(id).and_then(|tab| match &tab.page {
+                super::Page::Terminal(tab) => tab.files.analysis_visit(id, pane),
+                _ => None,
+            });
+            if self.review_file_text(Some((pane, generation)), target, text, context)
+                && let Some(active) = self.tabs.active_id()
+                && let Some(super::Page::OpenRouter(page)) =
+                    self.tabs.get_mut(active).map(|tab| &mut tab.page)
+            {
+                page.file_return = visit.map(analysis::Return::Live);
+            } else if self.tabs.active_id() == Some(id) {
+                self.resume_file_snapshot();
+                self.connection_ui(id);
+            }
         }
         if let Some((generation, endpoint, capture)) = log_review {
             self.review_sftp_log((pane, generation), endpoint, capture, context);

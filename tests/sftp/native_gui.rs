@@ -383,6 +383,13 @@ fn native_explorer_menu_settings_match_the_offline_cli() {
 }
 
 #[test]
+#[ignore = "reviews a saved comparison from a standalone window without launching a shell"]
+fn native_saved_comparison_analyzes_just_the_visible_context_without_a_shell() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("saved-comparison-analysis-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "starts each saved diagnostics viewer without opening the configured startup profile"]
 fn native_saved_diagnostics_open_directly_without_terminal_panes() {
     let state = tempfile::tempdir().unwrap();
@@ -3928,7 +3935,10 @@ async fn native_workspace_file_opens_directly_into_import_review() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches bookmarked SSH history using the native Windows command palette and UIA"]
 async fn native_bookmark_search_reveals_the_selected_history_and_restores_input() {
-    let mut history = String::from("Deploy Alpha checkpoint\r\nDeploy Omega checkpoint\r\n");
+    let mut history = format!(
+        "Deploy Alpha checkpoint\r\nDeploy Omega checkpoint\x1b[8msecret\x1b[28m end {}\r\n",
+        "z".repeat(224)
+    );
     for row in 0..200 {
         history.push_str(&format!("deploy-log-{row:03}\r\n"));
     }
@@ -5009,7 +5019,7 @@ async fn native_find_from_selected_text_uses_a_literal_and_keeps_input_on_the_or
 #[ignore = "review selected SSH scrollback matches and return to Find without sending input"]
 async fn native_find_review_keeps_matching_lines_private_until_approval() {
     let history = format!(
-        "warn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
+        "prior sample A\r\nprior sample B\r\nwarn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
         "other private rows\r\n".repeat(80)
     );
     run_palette_fixture("find-analysis-ui.ps1", b"", Some(&history)).await;
@@ -5909,6 +5919,45 @@ async fn native_saved_ssh_host_group_reopens_profiles_after_restart() {
     drive_gui("saved-ssh-host-group-ui.ps1", state.path());
     for (_, opens, server) in peers {
         assert_eq!(opens.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews one host's captured deployment findings without reopening SSH or sending a request"]
+async fn native_ssh_group_reviews_captured_deployment_findings_in_analysis() {
+    let state = tempfile::tempdir().unwrap();
+    let mut peers = Vec::new();
+    let mut profiles = serde_json::Map::new();
+    for name in ["West", "East"] {
+        let (Source::Ssh(ssh), root, _, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        let directory = root.path().join("deployment");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("verify.txt"), name).unwrap();
+        if name == "East" {
+            for index in 0..66 {
+                fs::write(directory.join(format!("extra-{index:02}.txt")), b"extra").unwrap();
+            }
+        }
+        let trace = root.path().join("transfer-trace");
+        fs::write(&trace, []).unwrap();
+        fs::write(state.path().join(name), trace.to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((root, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({
+            "profiles": profiles,
+            "ssh_host_groups": { "Private fleet": ["West", "East"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-deployment-analysis-ui.ps1", state.path());
+    for (_, server) in peers {
         server.abort();
     }
 }
@@ -7879,6 +7928,45 @@ async fn native_stop_ssh_attempt_preserves_the_pane_and_rejects_stale_tokens() {
     assert_eq!(accepted.load(Ordering::Relaxed), 5);
     assert_eq!(channels.load(Ordering::Relaxed), 5);
     assert_eq!(fs::read(trace).unwrap(), b"before-retry/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens just the visible SFTP preview lines in the native diagnostic text editor"]
+async fn native_sftp_reviews_only_visible_context_without_rereading_the_file() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("private-log.txt");
+    let text = "hidden-start\nfirst\nsecond\nwarning 雪\nthird\nfourth\nhidden-end";
+    fs::write(&file, text).unwrap();
+    fs::write(
+        folder.join("second-reading.txt"),
+        "before\nsecond sample\nafter\nend\nprivate",
+    )
+    .unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-analysis-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read_to_string(file).unwrap(), text);
+    let transfers = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        transfers
+            .matches("OPEN /shell directory/private-log.txt")
+            .count(),
+        1
+    );
+    assert_eq!(
+        transfers
+            .matches("OPEN /shell directory/second-reading.txt")
+            .count(),
+        1
+    );
+    assert!(!transfers.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
 }
 
@@ -10332,9 +10420,12 @@ async fn native_shortcut_rebind_releases_previous_key_and_persists_after_restart
         String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(state.path().join("gui.log")).unwrap_or_default()
     );
-    // Only the released F7 reached SSH on each launch. Resize and focus
-    // chords were consumed locally, and the text went to PowerShell.
-    assert_eq!(fs::read(trace).unwrap(), b"\x1b[18~\x1b[18~");
+    // F7 reached SSH on each launch. The reset also releases F6 and F8.
+    // Resize and focus chords stayed local, and the text went to PowerShell.
+    assert_eq!(
+        fs::read(trace).unwrap(),
+        b"\x1b[18~\x1b[18~\x1b[17~\x1b[19~"
+    );
     assert_eq!(opens.load(Ordering::Relaxed), 2);
     server.abort();
 }
