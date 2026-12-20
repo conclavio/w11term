@@ -63,6 +63,8 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 
 Open **Tab menu → Clipboard** for **Paste**, **Paste as one line…**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
 
+Select several lines and choose **Copy selection as one line** in **Clipboard** or the command palette. In keyboard copy mode, press **o** with a selection. For example, select a column of PIDs with **r** and press **o** to put `731 42 8` on the clipboard. This uses the same spacing rules as [Paste as one line](#paste-confirmation-and-osc-52). Normal copy and copy-on-select keep their usual line breaks.
+
 ## Keyboard copy mode
 
 In **Keyboard copy mode**, press **s** to save the selection as text, **p** to pin it or **d** to compare it with the reference. These keys also work after **Select all terminal text**. Each action reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Saving accepts up to 32 MiB. Pinning and comparing accept up to 256 KiB per selection.

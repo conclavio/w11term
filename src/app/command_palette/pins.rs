@@ -162,7 +162,10 @@ impl Row {
             CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
             CommandId::SelectAll(_) => "select_all",
-            CommandId::CopySelection(_) => "copy_selection",
+            CommandId::CopySelection(_, keyboard_copy::Format::Original) => "copy_selection",
+            CommandId::CopySelection(_, keyboard_copy::Format::OneLine) => {
+                "copy_selection_one_line"
+            }
             CommandId::SharedFolders(_) => "shared_folders",
             CommandId::LocalForward(_) => "local_forward",
             CommandId::RestartExited(_) => "restart_exited_pane",

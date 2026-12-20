@@ -463,6 +463,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn joining_a_column_skips_empty_rows_and_padding_but_preserves_cells() {
+        let block = "731\r\n42 \r\n   \r\n8  \r\n";
+        assert_eq!(join_lines(block), "731 42 8");
+        assert_eq!(
+            join_lines("one  two\n    three  four\r\n雪"),
+            "one  two three  four 雪"
+        );
+        assert_eq!(join_lines("\r\n \t\r\n"), "");
+    }
+
+    #[test]
     fn pane_image_dib_preserves_row_order_and_channels() {
         let image =
             image::RgbaImage::from_raw(1, 2, vec![7, 23, 91, 255, 34, 56, 201, 255]).unwrap();

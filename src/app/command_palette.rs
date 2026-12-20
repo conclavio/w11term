@@ -420,7 +420,7 @@ pub enum CommandId {
     ),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
-    CopySelection(Option<clipboard_paste::Origin>),
+    CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     PaneColorScheme(u64, ColorScheme),
     SharedFolders(Option<u64>),
     LocalForward(Option<local_forwards::Origin>),
@@ -1412,6 +1412,9 @@ impl TerminalApp {
             } else if matches!(&row.id, CommandId::Menu(label) if label == clipboard_paste::ONE_LINE)
             {
                 row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
+            } else if matches!(&row.id, CommandId::Menu(label) if label == keyboard_copy::COPY_ONE_LINE)
+            {
+                row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
             }
             if let CommandId::Menu(label) = &row.id
                 && recordings::is_command(label)
@@ -2069,7 +2072,7 @@ impl TerminalApp {
         ] {
             rows.push(Row {
                 id: if shortcut == Shortcut::Copy {
-                    CommandId::CopySelection(origin)
+                    CommandId::CopySelection(origin, keyboard_copy::Format::Original)
                 } else {
                     CommandId::Shortcut(shortcut)
                 },
@@ -2619,7 +2622,7 @@ impl TerminalApp {
             CommandId::OpenScrollbackBookmark(..) => unreachable!(),
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
-            CommandId::CopySelection(origin) => Message::CopySelection(origin),
+            CommandId::CopySelection(origin, format) => Message::CopySelection(origin, format),
             CommandId::CommandNotification(origin, rule, enabled) => {
                 attention::set_command_notification(origin, rule, enabled)
             }

@@ -2220,7 +2220,7 @@ pub enum Message {
         Option<clipboard_paste::Origin>,
         Option<w11term::events::MatchWatch>,
     ),
-    CopySelection(Option<clipboard_paste::Origin>),
+    CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     SelectAllResult(
         TabId,
         u64,
@@ -3072,7 +3072,7 @@ impl TerminalApp {
         self.keyboard.set_selection(false);
         self.invalidator.invalidate();
     }
-    fn copy(&self) {
+    fn copy(&self, format: keyboard_copy::Format) {
         if let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -3088,7 +3088,7 @@ impl TerminalApp {
                     .trim_block_selection,
             );
             if !text.is_empty()
-                && let Err(e) = w11term::clipboard::write(&text)
+                && let Err(e) = format.write(&text)
             {
                 log::warn!("Copy: {e:#}");
             }
@@ -3411,7 +3411,7 @@ impl TerminalApp {
             self.keyboard.set_selection(selected);
         }
         if should_copy {
-            self.copy();
+            self.copy(keyboard_copy::Format::Original);
             if kind == MouseEventKind::Press
                 && button == MouseButton::Right
                 && !preferences.copy_on_select
@@ -5265,6 +5265,9 @@ impl TerminalApp {
             }),
             "Paste" => clipboard_paste::Mode::Normal.start(paste),
             clipboard_paste::ONE_LINE => clipboard_paste::Mode::OneLine.start(paste),
+            keyboard_copy::COPY_ONE_LINE => {
+                Message::CopySelection(paste, keyboard_copy::Format::OneLine)
+            }
             "Paste raw (no bracketed paste)" => clipboard_paste::Mode::Raw.start(paste),
             label if let Some((rule, enabled)) = attention::command_toggle(label) => {
                 attention::set_command_notification(paste, rule, enabled)
@@ -5325,7 +5328,9 @@ impl TerminalApp {
                     pane.map_or(Message::ControlIdle, Message::ClearScrollback)
                 }
                 Message::Shortcut(Shortcut::SelectAll) => Message::SelectAll(paste),
-                Message::Shortcut(Shortcut::Copy) => Message::CopySelection(paste),
+                Message::Shortcut(Shortcut::Copy) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::Original)
+                }
                 message => bind_tab_action(message, group),
             },
         });
@@ -9253,7 +9258,7 @@ impl Component for TerminalApp {
                         context,
                     );
                 }
-                Shortcut::Copy => self.copy(),
+                Shortcut::Copy => self.copy(keyboard_copy::Format::Original),
                 Shortcut::Paste => self.paste(false, context),
                 Shortcut::PasteRaw => self.paste(true, context),
                 Shortcut::ClearSelection => self.clear_selection(),
@@ -9574,12 +9579,12 @@ impl Component for TerminalApp {
                 }
             }
             Message::SelectAll(origin) => self.select_all(origin, context),
-            Message::CopySelection(origin) => {
+            Message::CopySelection(origin, format) => {
                 if origin.is_some() && self.paste_origin() == origin && self.active_selection() {
                     if self.copy_mode.borrow().is_some() {
-                        self.copy_key(w11term::copy_mode::CopyKey::Copy, context);
+                        self.copy_key(format.key(), context);
                     } else {
-                        self.copy();
+                        self.copy(format);
                     }
                 }
             }

@@ -124,6 +124,7 @@ impl TerminalApp {
             self.tabs.active().map(|tab| &tab.page),
             Some(Page::Terminal(live)) if !live.read_only.get()
         );
+        let can_copy = self.active_selection();
         MenuItem::submenu(
             "clipboard",
             "Clipboard",
@@ -132,10 +133,11 @@ impl TerminalApp {
                 command_menu_item("paste-line", ONE_LINE, can_paste),
                 command_menu_item("paste-raw", "Paste raw (no bracketed paste)", can_paste),
                 MenuItem::separator("clipboard-selection"),
+                command_menu_item("copy-selection", "Copy selection    Ctrl+Shift+C", can_copy),
                 command_menu_item(
-                    "copy-selection",
-                    "Copy selection    Ctrl+Shift+C",
-                    self.active_selection(),
+                    "copy-selection-line",
+                    keyboard_copy::COPY_ONE_LINE,
+                    can_copy,
                 ),
                 self.binding_menu_enabled(
                     "select-all",

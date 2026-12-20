@@ -53,7 +53,7 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
     elseif ($real) { Send-Chord '^+a' }
     else { Press-Key 0x79 } # F10 rebound to the same shortcut.
     $dot = ' ' + [char]0xb7 + ' '
-    $name = "Copy mode$dot$Scope${dot}y/Enter copy${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
+    $name = "Copy mode$dot$Scope${dot}y/Enter copy${dot}o one line${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
     $null = Wait-Until "selection of $Scope" { Find-Element $name }
     $null = Wait-Until "UI Automation selection includes $Marker" {
         $doc = Find-Element "Terminal${dot}palette-ssh"
@@ -63,8 +63,10 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
         $selected.Contains($Marker)
     }
 }
-function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu) {
-    if ($Menu) {
+function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine) {
+    if ($OneLine) {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as one line' -Submenu 'Clipboard' -VisibleItem)
+    } elseif ($Menu) {
         Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection    Ctrl+Shift+C' -Submenu 'Clipboard' -VisibleItem)
     } elseif ($real) { Send-Chord '^+c' } else { Press-Key 0x59 } # y in copy mode
     $null = Wait-Until 'explicit Copy produced exactly the expected Unicode text' {
@@ -145,7 +147,13 @@ try {
     Assert-Uncopied $sequence
     Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
     Assert-Uncopied $sequence
-    Copy-Selection $sequence ([IO.File]::ReadAllText((Join-Path $State 'expected-primary.txt')))
+    $primaryText = [IO.File]::ReadAllText((Join-Path $State 'expected-primary.txt'))
+    Copy-Selection $sequence $primaryText
+    Wait-Focus $remote
+    $sequence = Set-Sentinel
+    Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
+    Assert-Uncopied $sequence
+    Copy-Selection $sequence ($primaryText.Replace([Environment]::NewLine, ' ')) -OneLine
     Wait-Focus $remote
     if ($real) { Send-Chord '^a' } else { Post-Key 0x102 1 } # translated Ctrl+A -> SOH
     $inputDir = [IO.File]::ReadAllText((Join-Path $State 'input-dir'))
@@ -167,7 +175,31 @@ try {
     $sequence = Set-Sentinel
     Start-Selection 'Alternate screen text selected' $alternateMarker -Palette
     Assert-Uncopied $sequence
-    Copy-Selection $sequence ([IO.File]::ReadAllText((Join-Path $State 'expected-alternate.txt'))) -Menu
+    $alternate = [IO.File]::ReadAllText((Join-Path $State 'expected-alternate.txt'))
+    Copy-Selection $sequence $alternate -Menu
+    Wait-Focus $remote
+
+    # Exercise a regular visible selection, independent of keyboard copy mode.
+    $lines = $alternate -split [Environment]::NewLine
+    $doc = Find-Element ("Terminal" + ' ' + [char]0xb7 + ' palette-ssh')
+    $provider = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    $document = $provider.DocumentRange
+    $first = $document.FindText($lines[0], $false, $false)
+    $last = $document.FindText($lines[1], $false, $false)
+    $endpoint = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $first.MoveEndpointByRange($endpoint, $last, $endpoint)
+    $first.Select()
+    $null = Wait-Until 'the first two alternate rows are selected' {
+        $range = @($provider.GetSelection())
+        $range.Count -eq 1 -and $range[0].GetText(-1).Contains($lines[1])
+    }
+    $sequence = Set-Sentinel
+    Run-Palette 'Copy selection as one line'
+    $joined = $lines[0] + ' ' + $lines[1]
+    $null = Wait-Until 'palette joined the selected rows' {
+        if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
+        return (Read-ClipboardFixture) -ceq $joined
+    }
     Send-RemoteBytes ([Text.Encoding]::ASCII.GetBytes(([char]27 + '[?1049l')))
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','LAST-RETAINED-SSH!')
     $null = Picker-Query 'Palette PowerShell'
