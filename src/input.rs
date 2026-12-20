@@ -399,7 +399,7 @@ pub enum Shortcut {
     FindNext,
     FindMark,
     FindCopy,
-    FindList,
+    FindList { preview: bool },
     FindPrevious,
     FindEdge { newest: bool },
     FindHistory { older: bool },
@@ -1281,6 +1281,17 @@ impl KeyboardBridge {
             ) == LRESULT(1)
         }
     }
+    pub fn find_preview_key_available(&self) -> bool {
+        let _native = self.scope.enter();
+        with_input(|input| {
+            input.borrow().as_ref().is_some_and(|state| {
+                state
+                    .find_binding(0x73, KeyModifiers::NONE, false)
+                    .is_none()
+            })
+        })
+    }
+
     pub fn has_target(&self) -> bool {
         let _native = self.scope.enter();
         with_input(|input| {
@@ -1836,6 +1847,16 @@ fn translated_key(
 }
 
 impl State {
+    fn find_binding(&self, vk: u32, mods: KeyModifiers, right_alt: bool) -> Option<Shortcut> {
+        self.keymap
+            .resolve_in_find(vk, mods, right_alt)
+            .map(Shortcut::from)
+            .or_else(|| {
+                (self.keymap.resolve(vk, mods, true, right_alt) == Some(Action::ToggleBookmark))
+                    .then_some(Shortcut::FindMark)
+            })
+    }
+
     fn is_read_only(&self) -> bool {
         self.read_only.as_ref().is_some_and(|locked| locked.get())
     }
@@ -2797,23 +2818,18 @@ impl State {
                 match (vk, mods) {
                     (0x0d, KeyModifiers::NONE) => Some(Shortcut::FindNext),
                     (0x0d, KeyModifiers::SHIFT) => Some(Shortcut::FindPrevious),
-                    (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList),
+                    (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList { preview: false }),
                     (0x1b, KeyModifiers::NONE) => Some(Shortcut::FindClose),
                     (0x43, mods)
                         if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && !right_alt =>
                     {
                         Some(Shortcut::FindCopy)
                     }
-                    _ => self
-                        .keymap
-                        .resolve_in_find(vk, mods, right_alt)
-                        .map(Shortcut::from)
-                        .or_else(|| {
-                            (self.keymap.resolve(vk, mods, true, right_alt)
-                                == Some(Action::ToggleBookmark))
-                            .then_some(Shortcut::FindMark)
-                        })
-                        .or(match (self.find_field_focused, vk, mods) {
+                    _ => self.find_binding(vk, mods, right_alt).or(
+                        match (self.find_field_focused, vk, mods) {
+                            (true, 0x73, KeyModifiers::NONE) => {
+                                Some(Shortcut::FindList { preview: true })
+                            }
                             (true, 0x26 | 0x28, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindHistory { older: vk == 0x26 })
                             }
@@ -2821,7 +2837,8 @@ impl State {
                                 Some(Shortcut::FindEdge { newest: vk == 0x28 })
                             }
                             _ => None,
-                        }),
+                        },
+                    ),
                 }
             } else if let Some(id) = self.profile_editor.filter(|_| self.target.is_none()) {
                 self.keymap
@@ -2879,7 +2896,7 @@ impl State {
                     Shortcut::Find
                         | Shortcut::FindMark
                         | Shortcut::FindCopy
-                        | Shortcut::FindList
+                        | Shortcut::FindList { .. }
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
                         | Shortcut::FindEdge { .. }
@@ -3824,7 +3841,44 @@ mod tests {
         state.picker = Some(PickerStage::TextSearch);
         assert!(state.handle(&enter(WM_KEYDOWN, true)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
-        assert_eq!(*actions.borrow(), [Shortcut::FindList]);
+        assert_eq!(*actions.borrow(), [Shortcut::FindList { preview: false }]);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn f4_previews_find_once_and_yields_to_a_remapped_find_shortcut() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::FindList { preview: true }]);
+
+        state.picker = None;
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F4".parse().unwrap()))
+            .unwrap();
+        state.keymap = bindings.keymap().unwrap();
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::FindNext]);
         assert!(input.try_recv().is_err());
     }
 

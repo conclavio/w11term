@@ -320,13 +320,13 @@ impl TerminalApp {
         };
         if picker.text.task.is_some()
             || picker.text_selection().is_none()
-            || (size.is_some() && !picker.text.show_context)
+            || (size.is_some() && picker.text.context_from.is_none())
         {
             return;
         }
         picker.text.context_radius =
             size.unwrap_or_else(|| next_radius(picker.text.context_radius));
-        picker.text.show_context = true;
+        picker.text.context_from.get_or_insert(ContextOrigin::List);
         picker.text.copy_notice = None;
         self.focus_picker_input(0, ctx);
     }
@@ -339,7 +339,7 @@ impl TerminalApp {
             return;
         };
         if picker.text.task.is_none() && picker.text_selection().is_some() {
-            picker.text.show_context = true;
+            picker.text.context_from = Some(ContextOrigin::List);
             picker.text.copy_notice = None;
             self.focus_picker_input(0, ctx);
         }
@@ -351,12 +351,16 @@ impl TerminalApp {
     ) -> bool {
         if let Some(picker) = self.picker.as_mut()
             && picker.mode == Mode::Text
-            && picker.text.show_context
             && !picker.text.revealing
+            && let Some(origin) = picker.text.context_from.take()
         {
-            picker.text.show_context = false;
-            picker.text.copy_notice = None;
-            self.focus_picker_input(0, ctx);
+            if origin == ContextOrigin::Find && picker.text.scope == Scope::Pane {
+                // Direct F4 skipped the list. Return to the unchanged Find bar.
+                self.close_picker(ctx);
+            } else {
+                picker.text.copy_notice = None;
+                self.focus_picker_input(0, ctx);
+            }
             return true;
         }
         false

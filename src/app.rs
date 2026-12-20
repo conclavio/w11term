@@ -2834,10 +2834,11 @@ impl TerminalApp {
         let wrap_status = width < 602.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
-        let list_matches = frame
+        let matches = frame
             .search
             .as_ref()
-            .is_some_and(|result| tab.find.matches(result) && result.total > 1);
+            .filter(|result| tab.find.matches(result) && result.selected.is_some());
+        let preview = matches.is_some_and(|result| result.total == 1);
         let watch = tab.session.events.match_watch();
         let armed = watch.is_some_and(|watch| watch.armed());
         let watch_name = if armed {
@@ -2972,7 +2973,13 @@ impl TerminalApp {
                                         Message::FindOption(id, FindOption::WholeWord, v)
                                     }))
                                     .content("Whole word"),
-                                if list_matches {
+                                if matches.is_some() {
+                                    let hint = match (preview, self.keyboard.find_preview_key_available()) {
+                                        (true, true) => "Preview surrounding lines · F4",
+                                        (true, false) => "Preview surrounding lines",
+                                        (false, true) => "List matches in this pane · Ctrl+Enter\nPreview surrounding lines · F4",
+                                        (false, false) => "List matches in this pane · Ctrl+Enter",
+                                    };
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .padding(Thickness::new(5.0, 0.0, 5.0, 0.0))
@@ -2983,16 +2990,14 @@ impl TerminalApp {
                                         .automation_id("find-status")
                                         .automation_name(status.clone())
                                         .on_click(context.callback(move |_| {
-                                            Message::PaneFind(origin, Shortcut::FindList)
+                                            Message::PaneFind(origin, Shortcut::FindList { preview })
                                         }))
                                         .content(
                                             TextBlock::new()
                                                 .text(status)
                                                 .text_wrapping(TextWrapping::Wrap),
                                         )
-                                        .tooltip_with(title_tools::below(
-                                            "List matches in this pane · Ctrl+Enter",
-                                        ))
+                                        .tooltip_with(title_tools::below(hint))
                                 } else {
                                     TextBlock::new()
                                         .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
@@ -6571,7 +6576,7 @@ impl Component for TerminalApp {
                 Shortcut::Find
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
-                | Shortcut::FindList
+                | Shortcut::FindList { .. }
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindEdge { .. }
@@ -9252,7 +9257,7 @@ impl Component for TerminalApp {
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
-                Shortcut::FindList => self.open_find_list(context),
+                Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
                 Shortcut::FindEdge { newest } => {

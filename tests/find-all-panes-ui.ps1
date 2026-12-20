@@ -94,12 +94,12 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
-function Wait-ContextLines([string]$Pattern, [string]$Absent = '') {
+function Wait-ContextLines([string]$Pattern, [string]$Absent = '', [int]$Pane = $local) {
     $null = Wait-Until "selection context contains $Pattern" {
         $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
         $text -and $text -clike $Pattern -and (!$Absent -or !$text.Contains($Absent))
     }
-    Wait-Focus $local
+    Wait-Focus $Pane
     $null = Find-Edit 'Find in all panes'
 }
 function Open-MatchList {
@@ -378,6 +378,14 @@ try {
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '2 / 2'
+    # Direct F4 starts on the selected occurrence, even in newest-first order.
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' -Pane $remote
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
     Invoke-FindButton '2 / 2'
     Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-SshMatches 1 2
@@ -498,6 +506,16 @@ try {
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
+    Wait-LocalStatus '1 / 1'
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 0x73
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 1'
+    Invoke-FindButton '1 / 1'
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '1 / 1'
 
     Invoke-Button (Wait-Until 'expand this search from the Find bar' {

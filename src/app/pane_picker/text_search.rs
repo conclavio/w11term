@@ -418,6 +418,12 @@ impl RemoteReveal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ContextOrigin {
+    Find,
+    List,
+}
+
 pub(super) struct Results {
     instance: u64,
     epoch: u64,
@@ -426,7 +432,7 @@ pub(super) struct Results {
     address_origin: Option<Arc<address::Origin>>,
     initial_match: Option<usize>,
     newest_first: bool,
-    show_context: bool,
+    context_from: Option<ContextOrigin>,
     context_radius: u8,
     reopen_list: Option<u64>,
     range: Option<SearchRange>,
@@ -454,7 +460,7 @@ impl Default for Results {
             address_origin: None,
             initial_match: None,
             newest_first: false,
-            show_context: false,
+            context_from: None,
             context_radius: 2,
             reopen_list: None,
             range: None,
@@ -536,7 +542,7 @@ impl Results {
         let current = self
             .list
             .as_ref()
-            .filter(|_| !self.revealing && !self.show_context)
+            .filter(|_| !self.revealing && self.context_from.is_none())
             .map(|list| list.status(self.scope == Scope::Pane));
         let mut status = current.unwrap_or_else(|| self.status.clone());
         if self.newest_first {
@@ -593,7 +599,7 @@ impl Picker {
         let instance = self.text.instance;
         let selected = self.text_selection();
         let listing = self.text.list.is_some();
-        let previewing = self.text.show_context;
+        let previewing = self.text.context_from.is_some();
         let preview_label = if previewing {
             "Hide surrounding lines"
         } else {
@@ -1214,7 +1220,7 @@ impl TerminalApp {
             }
             Action::Edit(_, query) => {
                 if query != picker.query {
-                    picker.text.show_context = false;
+                    picker.text.context_from = None;
                     self.edit_text_query(query, ctx);
                 }
             }
@@ -1475,7 +1481,7 @@ impl TerminalApp {
                     comparison,
                 },
             ) => {
-                if !picker.text.show_context
+                if picker.text.context_from.is_none()
                     || picker.text.context_radius != radius
                     || picker.text.task.is_some()
                     || picker.text.revealing
@@ -1798,7 +1804,7 @@ impl TerminalApp {
 
     fn stale_text_result(&mut self, pane: u64) {
         let picker = self.picker.as_mut().unwrap();
-        picker.text.show_context = false;
+        picker.text.context_from = None;
         picker.text.list = None;
         picker.text.rows.retain(|row| row.pane != pane);
         picker.move_by(0);
