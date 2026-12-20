@@ -48,6 +48,28 @@ try {
         (Find-Element 'Send reviewed request' $button) -or (Control @('list')).sessions.Count -ne 0) {
         throw 'Expected only the edited evidence in a draft with no terminal'
     }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back restores the captured archive after it changed on disk' {
+        (Find-Element "2 of 2 $dot Added line 4") -and (Read-AnalysisField 'Filter changed lines') -ceq 'VALUE'
+    }
+    Click 'Previous change'
+    $null = Wait-Until 'the reopened comparison still navigates' { Find-Element "1 of 2 $dot Removed line 4" }
+    Click $analyze
+    Click ('Add to first question' + [char]0x2026)
+    $before = Read-AnalysisField 'Diagnostic text preview'
+    if (!$before.Contains('Removed line 4 with context') -or !$before.Contains('old value') -or
+        $before -cmatch 'new value|private-host|archive replaced|VALUE') {
+        throw "Unexpected text from the previous change '$before'"
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back from the editable copy returns to the first side' {
+        (Find-Element "1 of 2 $dot Removed line 4") -and (Find-Element $analyze $button)
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'closing the comparison keeps the editable copy' {
+        (Read-AnalysisField 'Diagnostic text preview') -ceq $before
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Back started a shell' }
 } finally {
     Close-FixtureApp $app
 }

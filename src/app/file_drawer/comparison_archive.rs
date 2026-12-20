@@ -11,6 +11,7 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
     Analyze(Arc<()>, ReviewChoice),
+    Resume(Arc<()>),
     Refresh(Arc<()>),
     Refreshed(Arc<()>, Result<Arc<Review>, String>),
     Pin(Arc<()>, Side),
@@ -407,6 +408,23 @@ impl Panel {
         self.question = None;
     }
 
+    pub(super) fn resume_message(&self) -> Message {
+        Message::SavedFileComparison(Action::Resume(self.ticket()))
+    }
+
+    fn prepare_return(&mut self) {
+        // A comparison over Analysis is a snapshot. Leave live capture and
+        // picker actions in their original pane, even if that pane survives.
+        if matches!(self.source, SourceKind::Pane(_) | SourceKind::Search(_)) {
+            self.source = SourceKind::Pane(None);
+        }
+        self.pinned = None;
+        self.status = None;
+        self.reset_review_choice();
+        self.state.renew_controls();
+        self.ticket = Arc::new(());
+    }
+
     fn choose_analysis(
         &mut self,
         revision: &Arc<()>,
@@ -746,7 +764,29 @@ impl TerminalApp {
                     return;
                 };
                 self.release_comparison(&panel);
-                self.review_file_text(None, target, text, context);
+                if self.review_file_text(None, target, text, context)
+                    && let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    panel.prepare_return();
+                    page.file_return = Some(analysis::Return::Comparison(Box::new(panel)));
+                } else {
+                    self.restore_comparison(panel);
+                }
+            }
+            Action::Resume(ticket) => {
+                if !matches!(self.toolbar_back(), Some(Message::SavedFileComparison(Action::Resume(current))) if Arc::ptr_eq(&ticket, &current))
+                {
+                    return;
+                }
+                if let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                    && let Some(analysis::Return::Comparison(panel)) = page.file_return.take()
+                {
+                    self.restore_comparison(*panel);
+                }
             }
             Action::Refresh(ticket) => {
                 let Some(panel) = self
@@ -888,6 +928,12 @@ impl TerminalApp {
         }
     }
 
+    fn restore_comparison(&mut self, panel: Panel) {
+        self.keyboard.set_modal(true);
+        self.keyboard.watch_search_field(panel.keyboard_field());
+        self.saved_file_comparison = Some(panel);
+    }
+
     fn release_comparison(&mut self, panel: &Panel) {
         self.diagnostic_control.cancel(&panel.ticket);
         self.keyboard.watch_search_field(None);
@@ -985,6 +1031,24 @@ mod tests {
         assert!(target.is_none());
         assert!(text.starts_with("Pane text comparison"));
         assert!(text.contains("Added line 2") && text.contains("changed"));
+        let ticket = panel.ticket();
+        let field = panel.keyboard_field().unwrap();
+        panel.prepare_return();
+        assert!(!Arc::ptr_eq(&ticket, &panel.ticket()));
+        assert_ne!(panel.keyboard_field().unwrap(), field);
+        assert!(
+            panel
+                .choose_analysis(&current, ReviewChoice::Ask, true, None)
+                .is_none()
+        );
+        let restored = panel.revision.clone();
+        assert_eq!(
+            panel
+                .choose_analysis(&restored, ReviewChoice::Ask, true, None)
+                .unwrap()
+                .1,
+            text
+        );
         for omitted in [
             "CHANGED",
             "old",

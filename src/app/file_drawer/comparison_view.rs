@@ -226,12 +226,18 @@ impl State {
         true
     }
 
+    // The comparison itself survives a visit to Analysis. Old keyboard events
+    // and page buttons must still belong to the dialog that issued them.
+    pub(super) fn renew_controls(&mut self) {
+        self.id = next_comparison_id();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
         self.options.ignore_line_endings &= choices.can_ignore_endings();
         self.options.ignore_timestamps &= choices.without_timestamps.is_some();
         let old = self.filter.take();
-        self.id = next_comparison_id();
-        self.revision = self.revision.wrapping_add(1);
+        self.renew_controls();
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
             && !choices.original.with_endings.is_empty()
@@ -734,8 +740,13 @@ mod tests {
         assert_eq!(state.position, ChangePosition::Context(2));
         assert!(step(&mut state, false));
         assert_eq!(state.position, ChangePosition::Context(1));
-        state.refreshed(&diff, before, after);
+        state.renew_controls();
         assert!(!step(&mut state, true));
+        assert_eq!(state.position, ChangePosition::Context(1));
+        let new_id = state.id;
+        assert!(state.update(Action::Step(new_id, true), &diff, before, after));
+        state.refreshed(&diff, before, after);
+        assert!(!state.update(Action::Step(new_id, true), &diff, before, after));
         assert_eq!(state.position, ChangePosition::FIRST);
     }
 

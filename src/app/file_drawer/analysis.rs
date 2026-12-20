@@ -5,6 +5,7 @@ use openrouter_assistance::QuoteTarget;
 // Navigation never links a conversation to an SSH session for command execution.
 pub(in crate::app) enum Return {
     Saved(Box<folder_report::saved::Panel>),
+    Comparison(Box<comparison_archive::Panel>),
     Live(LiveReview),
 }
 
@@ -61,6 +62,7 @@ impl Return {
     pub(in crate::app) fn back_message(&self, app: &TerminalApp) -> Option<Message> {
         match self {
             Self::Saved(report) => Some(report.resume_message()),
+            Self::Comparison(panel) => Some(panel.resume_message()),
             Self::Live(visit) => {
                 let Page::Terminal(tab) = &app.tabs.get(visit.tab)?.page else {
                     return None;

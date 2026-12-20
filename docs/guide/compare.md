@@ -42,6 +42,8 @@ Open a file or pane comparison with `w11term --open-file-comparison check.w11dif
 
 Choose **Analyze…** in a saved comparison, a pane text comparison or an SSH group file comparison to review the displayed changes. A standalone archive opens an editable draft in the same window without launching a shell. The draft uses **Removed** and **Added** in place of source names. You can attach it to an eligible conversation that has no linked pane or start a separate analysis.
 
+In Analysis, choose **Back** to reopen the comparison at the same change. The filter, comparison options and both captured texts stay intact, even if the archive changes on disk. Close the comparison to continue editing your draft. To capture fresh pane text, return to the original panes and compare them again.
+
 ## Compare folders
 
 To compare remote folders, open the first folder and go to **More folder actions → Compare folders**. Choose **Set folder as comparison reference…**, browse to the second folder, and choose **Compare folder with reference…** from the same menu. The report compares relative paths, entry types, and regular-file sizes and modification times. Entries with missing metadata and otherwise matching symbolic links appear under **Needs inspection**. Filter the complete result by change type and by a case-insensitive substring of the relative path. Use **Previous differences** and **Next differences** to browse the filtered results. The scan reads directory metadata and can see changes made while it runs. A stopped scan, an unreadable folder, or a scan that exceeds the limits leaves the previous reference in place. The reference lasts until you clear it, close the pane, or reconnect.

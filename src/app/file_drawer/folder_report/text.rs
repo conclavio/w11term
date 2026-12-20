@@ -57,9 +57,13 @@ impl Preview {
             return None;
         }
         let review = self.result.as_ref()?.as_ref().ok()?;
-        self.offer.choose(revision, choice, current, available, || {
-            review.analysis_text(&self.state)
-        })
+        let result = self
+            .offer
+            .choose(revision, choice, current, available, || {
+                review.analysis_text(&self.state)
+            })?;
+        self.state.renew_controls();
+        Some(result)
     }
 
     pub(super) fn dialog(

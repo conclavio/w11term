@@ -1223,6 +1223,9 @@ impl FileDrawer {
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         preview.serial = self.dialog_serial;
         preview.view.take();
+        if let Some(comparison) = &mut preview.comparison {
+            comparison.review.renew_controls();
+        }
         if let Some(markdown) = &mut preview.markdown {
             // A pending render will report back to the old dialog serial.
             markdown.parsing = false;
