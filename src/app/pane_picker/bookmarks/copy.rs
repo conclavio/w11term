@@ -53,6 +53,15 @@ pub struct BookmarkCopy {
     format: Format,
 }
 
+impl PartialEq for BookmarkCopy {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.epoch, &other.epoch)
+            && self.query == other.query
+            && self.format == other.format
+            && self.lines == other.lines
+    }
+}
+
 impl State {
     pub(in crate::app::pane_picker) fn reset_copy(&mut self) {
         self.epoch = Arc::new(());
@@ -101,39 +110,11 @@ impl Picker {
         can_save: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let offered = self.listed_bookmarks();
-        title_tools::button("Bookmark copy options")
-            .width(20.0)
-            .height(32.0)
-            .is_enabled(offered.is_some())
-            .content(
-                TextBlock::new()
-                    .text("▾")
-                    .tooltip_with(title_tools::below("Copy or save listed bookmarks")),
-            )
-            .menu(Menu::new(
-                [
-                    MenuItem::item("plain", PLAIN),
-                    MenuItem::item("markdown", MARKDOWN),
-                    if can_save {
-                        MenuItem::item("save", SAVE)
-                    } else {
-                        MenuItem::disabled("save", SAVE)
-                    },
-                ],
-                ctx.callback(move |label: String| {
-                    let Some(mut request) = offered.clone() else {
-                        return Message::ControlIdle;
-                    };
-                    request.format = match label.as_str() {
-                        PLAIN => Format::Listed,
-                        MARKDOWN => Format::Markdown,
-                        SAVE if can_save => Format::SaveMarkdown,
-                        _ => return Message::ControlIdle,
-                    };
-                    Message::CopyBookmark(Arc::new(request))
-                }),
-            ))
+        View::component::<BookmarkMenu>(MenuInput {
+            offered: self.listed_bookmarks(),
+            can_save,
+            sender: ctx.sender(),
+        })
     }
 
     pub(super) fn matches_copy(&self, request: &BookmarkCopy) -> bool {
@@ -152,6 +133,65 @@ impl Picker {
             .iter()
             .map(line)
             .eq(request.lines.iter().copied().map(Some))
+    }
+}
+
+// Replacing a native menu while it is open retires its click handler.
+// As in Find, only rebuild when the offered actions or their targets change.
+struct BookmarkMenu;
+
+#[derive(Clone)]
+struct MenuInput {
+    offered: Option<BookmarkCopy>,
+    can_save: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.can_save == other.can_save && self.offered == other.offered
+    }
+}
+
+impl Component for BookmarkMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let offered = input.offered.clone();
+        let can_save = input.can_save;
+        title_tools::button("Bookmark copy options")
+            .width(20.0)
+            .height(32.0)
+            .is_enabled(offered.is_some())
+            .content(
+                TextBlock::new()
+                    .text("▾")
+                    .tooltip_with(title_tools::below("Copy or save listed bookmarks")),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("plain", PLAIN),
+                    MenuItem::item("markdown", MARKDOWN),
+                    command_menu_item("save", SAVE, can_save),
+                ],
+                input.sender.callback(move |label: String| {
+                    let Some(mut request) = offered.clone() else {
+                        return Message::ControlIdle;
+                    };
+                    request.format = match label.as_str() {
+                        PLAIN => Format::Listed,
+                        MARKDOWN => Format::Markdown,
+                        SAVE if can_save => Format::SaveMarkdown,
+                        _ => return Message::ControlIdle,
+                    };
+                    Message::CopyBookmark(Arc::new(request))
+                }),
+            ))
     }
 }
 
@@ -412,6 +452,29 @@ mod tests {
         let limit = w11term::terminal::TEXT_EXPORT_LIMIT;
         assert_eq!(Format::SaveMarkdown.check_size(limit), Ok(()));
         assert_eq!(Format::SaveMarkdown.check_size(limit + 1), Err(FILE_LIMIT));
+    }
+
+    #[test]
+    fn menu_keeps_the_same_targets_across_renders_but_expires_on_refresh() {
+        let (fixture, _) = super::super::tests::fixture(5);
+        let make = |id| Line {
+            target: fixture.target,
+            key: BookmarkKey { id, row: 2 },
+        };
+        let original = BookmarkCopy {
+            epoch: Arc::new(()),
+            query: "rollout".into(),
+            lines: Arc::from([make(2), make(3)]),
+            format: Format::Listed,
+        };
+        let mut next = original.clone();
+        next.lines = Arc::from([make(2), make(3)]);
+        assert!(next == original);
+        next.lines = Arc::from([make(3), make(2)]);
+        assert!(next != original);
+        next.lines = original.lines.clone();
+        next.epoch = Arc::new(());
+        assert!(next != original);
     }
 
     #[tokio::test]
