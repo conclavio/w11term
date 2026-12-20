@@ -118,6 +118,14 @@ impl KeyboardPage {
             ));
             return;
         }
+        if let Some(status) = &self.file_status {
+            rows.push(KeyedView::new(
+                "shortcut-file-status",
+                TextBlock::new()
+                    .text(status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if let Some(error) = &self.error {
             rows.push(KeyedView::new(
                 "lookup-error",

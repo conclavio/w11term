@@ -29,6 +29,7 @@ const LOG_BOOKMARK_GROUP: u32 = 0x4b11;
 const LOG_BOOKMARK_NAME: u32 = 0x4b12;
 
 pub(super) enum Purpose {
+    ExportKeyboardShortcuts,
     UploadFiles,
     UploadFolder,
     CompareLocalFile,
@@ -1388,6 +1389,19 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = current.parent() {
                     local_folder(&dialog, folder);
                 }
+                None
+            }
+            Purpose::ExportKeyboardShortcuts => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Export keyboard shortcuts"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Keyboard shortcuts (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE;
+                options &= !FOS_OVERWRITEPROMPT;
+                generated = Some("w11term-shortcuts.json".into());
                 None
             }
             Purpose::WorkspaceFile { save } => {

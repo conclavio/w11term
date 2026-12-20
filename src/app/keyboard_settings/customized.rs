@@ -54,7 +54,7 @@ impl KeyboardPage {
         KeyedView::new(
             "customized",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
                     CheckBox::new()
@@ -66,9 +66,15 @@ impl KeyboardPage {
                             }),
                         )
                         .content(format!("Customized only ({count})")),
-                    Button::new()
+                    title_tools::button("Export keyboard shortcuts")
                         .grid_column(1)
-                        .is_enabled(count > 0)
+                        .is_enabled(self.file_ticket.is_none())
+                        .on_click(ctx.callback(|_| Message::KeyboardFile(transfer::Action::Export)))
+                        .content(FontIcon::new().glyph("\u{e74e}"))
+                        .tooltip_with(title_tools::below("Export keyboard shortcuts")),
+                    Button::new()
+                        .grid_column(2)
+                        .is_enabled(count > 0 && self.file_ticket.is_none())
                         .on_click(ctx.callback(|_| Message::Keyboard(Edit::ReviewReset)))
                         .content("Review reset…"),
                 )),

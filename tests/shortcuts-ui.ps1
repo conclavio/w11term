@@ -160,6 +160,33 @@ function Open-ResetPreview {
     }
 }
 
+function Test-ShortcutExport {
+    Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+    $portable = Join-Path $State 'keyboard backup.json'
+    Invoke-Button (Wait-Until 'export current shortcuts' { Find-Element 'Export keyboard shortcuts' })
+    $dialog = Wait-OwnedDialog 'Export keyboard shortcuts'
+    $null = Wait-Until 'timestamped shortcut export' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $portable, 'w11term-shortcuts.json')
+    }
+    $null = Wait-Until 'save shortcut export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'completed shortcut export' {
+        $prefix = 'Exported keyboard shortcuts to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [IO.File]::Exists($portable) -and
+                [FixtureDialog]::SameFile($portable, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+    $file = [IO.File]::ReadAllText($portable) | ConvertFrom-Json
+    if ($file.format -cne 'w11term-keyboard-shortcuts' -or $file.schema_version -ne 1 -or
+        $file.bindings.focus_right -cne 'F8' -or $file.bindings.resize_right -cne 'F9' -or
+        $file.bindings.focus_left -cne 'Ctrl+Alt+Left' -or $file.bindings.PSObject.Properties['summon_window'] -or
+        !$file.bindings.PSObject.Properties['copy_selection_one_line'] -or $null -ne $file.bindings.copy_selection_one_line) {
+        throw 'The shortcut backup did not capture the complete local layout'
+    }
+    if ((Shortcut-Search).Current.Value -cne '^f8$') { throw 'Export lost the active search' }
+}
+
 function Test-ShortcutReset {
     Open-KeyboardSettings
     $path = $env:W11TERM_SETTINGS_PATH
@@ -170,6 +197,7 @@ function Test-ShortcutReset {
     $null = Wait-Until 'one customized shortcut visible' {
         (Find-Element 'Edit Focus right') -and !(Find-Element 'Edit Resize left')
     }
+    Test-ShortcutExport
     Open-ResetPreview
     Invoke-Button (Wait-Until 'cancel reset' { Find-Element 'Cancel' })
     $null = Wait-CheckBox $toggle On

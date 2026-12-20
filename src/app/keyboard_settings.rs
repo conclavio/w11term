@@ -2,6 +2,7 @@ use super::*;
 mod customized;
 mod lookup;
 mod reset;
+pub(super) mod transfer;
 use settings_search::Query;
 use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
 
@@ -147,6 +148,8 @@ pub(super) struct KeyboardPage {
     filter: String,
     customized_only: bool,
     reset: Option<Arc<Shortcuts>>,
+    file_ticket: Option<Arc<()>>,
+    file_status: Option<String>,
     lookup: Option<lookup::Lookup>,
     draft: Option<(Target, String)>,
     recording: Option<Rc<crate::input::ShortcutRecording>>,
@@ -211,6 +214,7 @@ impl TerminalApp {
         self.tabs.entries().iter().all(|tab| match &tab.value.page {
             Page::Settings(Some(SettingsEditor::Keyboard(page))) => {
                 page.reset.is_none()
+                    && page.file_ticket.is_none()
                     && page
                         .draft
                         .as_ref()
@@ -254,6 +258,9 @@ impl TerminalApp {
         else {
             return;
         };
+        if matches!(page, Some(SettingsEditor::Keyboard(keys)) if keys.file_ticket.is_some()) {
+            return;
+        }
         match edit {
             // Direct palette entry must not carry an unrelated Settings
             // search into a newly opened keyboard list.

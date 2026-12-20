@@ -2166,6 +2166,7 @@ pub enum Message {
     SettingsMenu,
     EditSummon,
     Keyboard(keyboard_settings::Edit),
+    KeyboardFile(keyboard_settings::transfer::Action),
     Patterns(pattern_settings::Edit),
     SavedCommands(saved_commands::Edit),
     CommandReference(command_reference::Action),
@@ -2460,6 +2461,7 @@ impl TerminalApp {
     fn can_show_title_editor(&self) -> bool {
         !self.choosing_powershell_folder
             && !self.saving_profile_shortcut
+            && !self.keyboard_file_pending()
             && self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
             && self.saved_folder_comparison.is_none()
@@ -9390,6 +9392,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::Keyboard(edit) => self.edit_keyboard(edit),
+            Message::KeyboardFile(action) => self.keyboard_file(action, context),
             Message::Patterns(edit) => self.edit_patterns(edit),
             Message::SavedCommands(edit) => self.edit_saved_commands(edit),
             Message::CommandReference(action) => self.command_reference_action(action, context),
