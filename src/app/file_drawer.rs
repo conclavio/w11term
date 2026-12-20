@@ -389,7 +389,7 @@ pub(super) struct FileDrawer {
     preview: Option<preview::EntryPreview>,
     text_reference: Option<preview::TextReference>,
     folder_report: Option<folder_report::Panel>,
-    analysis_return: Option<Box<folder_report::Panel>>,
+    analysis_return: Option<analysis::Snapshot>,
     folder_reference: Option<Arc<FolderInventory>>,
     editor: Option<editor::Editor>,
     recent_copies: Option<recent_copies::Panel>,
@@ -1721,6 +1721,7 @@ impl FileDrawer {
 
     pub(super) fn cancel_entry_dialog(&mut self) {
         self.recent_copies = None;
+        self.analysis_return = None;
         self.cancel_folder_report();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.is_open()) {
             editor.stash();
@@ -4169,7 +4170,7 @@ impl TerminalApp {
     }
 
     pub(super) fn sync_file_dialogs(&mut self) {
-        self.resume_analysis_report();
+        self.resume_file_snapshot();
         let inactive = self
             .tabs
             .entries()
@@ -4196,7 +4197,7 @@ impl TerminalApp {
         }
     }
 
-    fn resume_analysis_report(&mut self) {
+    fn resume_file_snapshot(&mut self) {
         let Some(id) = self.tabs.active_id() else {
             return;
         };
@@ -4206,8 +4207,10 @@ impl TerminalApp {
             ..
         }) = self.tabs.get_mut(id)
         {
-            tab.files
-                .resume_folder_report(tab.session.frames.load().connection_generation, available);
+            tab.files.resume_analysis_snapshot(
+                tab.session.frames.load().connection_generation,
+                available,
+            );
         }
     }
 
@@ -6447,7 +6450,7 @@ impl TerminalApp {
             {
                 page.file_return = visit.map(analysis::Return::Live);
             } else if self.tabs.active_id() == Some(id) {
-                self.resume_analysis_report();
+                self.resume_file_snapshot();
                 self.connection_ui(id);
             }
         }

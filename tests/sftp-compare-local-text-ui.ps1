@@ -163,6 +163,17 @@ try {
             (Find-Element 'Send reviewed request' $button)) {
             throw "Only the edited comparison belongs in the draft, got '$draft'"
         }
+        Click 'Go back in active view'
+        Wait-Focus $pane.id
+        $null = Wait-Until 'the filtered diff returns even though the local file changed' {
+            $field = Find-Element 'Text differences'
+            if (!$field) { return }
+            $shown = $field.GetCurrentPattern($text).DocumentRange.GetText(-1)
+            $shown.Contains('from local') -and $shown -notmatch 'from server|changed after' -and
+                (Read-AnalysisField 'Filter changed lines') -ceq 'FROM LOCAL'
+        }
+        Click 'Return to preview'
+        Wait-RemotePreview
     } finally {
         [IO.File]::WriteAllBytes($changed, $changedBytes)
     }

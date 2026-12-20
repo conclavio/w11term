@@ -536,6 +536,10 @@ impl Drop for EntryPreview {
 }
 
 impl EntryPreview {
+    pub(super) fn target_is_current(&self, files: &FileDrawer) -> bool {
+        files.checked_target_path(&self.target).is_ok()
+    }
+
     fn selected_line(&self) -> Option<NonZeroUsize> {
         self.current_matches()
             .and_then(|hits| hits.lines.get(hits.selected))
@@ -1194,7 +1198,7 @@ impl FileDrawer {
         choice: ReviewChoice,
         question: Option<openrouter_assistance::QuoteTarget>,
     ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
-        if self.picking.is_some() {
+        if self.picking.is_some() || self.pending.is_some() {
             return None;
         }
         let (preview, _) = self.ready_preview(serial)?;
@@ -1213,7 +1217,19 @@ impl FileDrawer {
             }
         };
         let text = text.into_owned();
-        self.cancel_preview();
+        let mut preview = self.take_preview()?;
+        // The old dialog can still post Close or Find while Analysis opens.
+        // Keep the captured contents, but retire every callback from that view.
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        preview.serial = self.dialog_serial;
+        preview.view.take();
+        if let Some(markdown) = &mut preview.markdown {
+            // A pending render will report back to the old dialog serial.
+            markdown.parsing = false;
+            markdown.set_shown(false);
+        }
+        self.analysis_return = Some(analysis::Snapshot::Preview(Box::new(preview)));
+        self.cached.get_mut().take();
         Some((target, text))
     }
 
@@ -1994,9 +2010,10 @@ impl FileDrawer {
     }
 
     fn ready_preview(&self, serial: u64) -> Option<(&EntryPreview, &str)> {
-        let preview = self.preview.as_ref().filter(|p| {
-            p.serial == serial && self.open && self.checked_target_path(&p.target).is_ok()
-        })?;
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|p| p.serial == serial && self.open && p.target_is_current(self))?;
         let Contents::Ready(text) = &preview.content else {
             return None;
         };
@@ -2811,14 +2828,69 @@ mod tests {
                 .is_none()
         );
         let current = revision(&files);
+        let (_, text) = files
+            .take_text_review(serial, &current, true, ReviewChoice::Ask, None)
+            .unwrap();
         assert_eq!(
-            files
-                .take_text_review(serial, &current, true, ReviewChoice::Ask, None)
-                .unwrap()
-                .1,
+            text,
             format!("{}…\nbefore\nwarning 雪\nafter\nend", "a".repeat(160))
         );
-        assert!(files.preview.is_none());
+        assert!(!files.entry_dialog_open() && files.busy());
+        let visit = files.analysis_visit(1, 7).unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        files.close_preview(serial);
+        files.find_in_preview(serial, ":1".into());
+        let restored = files.preview.as_ref().unwrap();
+        assert_ne!(restored.serial, serial);
+        assert!(!Arc::ptr_eq(&current, &revision(&files)));
+        assert_eq!(restored.analysis_text().as_deref(), Some(text.as_str()));
+        let next = restored.serial;
+        assert!(
+            files
+                .take_text_review(next, &current, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let fresh = revision(&files);
+        assert_eq!(
+            files
+                .take_text_review(next, &fresh, true, ReviewChoice::Ask, None)
+                .unwrap()
+                .1,
+            text
+        );
+        assert_ne!(files.analysis_visit(1, 7).unwrap(), visit);
+        files.selected = None;
+        assert!(files.analysis_visit(1, 7).is_none());
+        files.resume_analysis_snapshot(files.generation, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
+    }
+
+    #[test]
+    fn reconnect_discards_parked_file_and_pending_markdown_cannot_stall_a_return() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "before"})));
+        let preview = files.preview.as_mut().unwrap();
+        let mut markdown = markdown::Preview::default();
+        markdown.parsing = true;
+        preview.markdown = Some(markdown);
+        let first = preview.view.revision.clone();
+        files
+            .take_text_review(serial, &first, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        let preview = files.preview.as_ref().unwrap();
+        assert!(!preview.markdown.as_ref().unwrap().parsing);
+        let next = preview.serial;
+        let revision = preview.view.revision.clone();
+        files
+            .take_text_review(next, &revision, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.observe_connection(3);
+        files.resume_analysis_snapshot(3, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
     }
 
     #[test]

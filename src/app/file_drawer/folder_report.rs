@@ -689,20 +689,11 @@ impl FileDrawer {
         // resumed dialog a new serial before the tab switch.
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         panel.serial = self.dialog_serial;
-        self.analysis_return = self.folder_report.take().map(Box::new);
+        self.analysis_return = self
+            .folder_report
+            .take()
+            .map(|panel| analysis::Snapshot::Folder(Box::new(panel)));
         Some(result)
-    }
-
-    pub(super) fn resume_folder_report(&mut self, generation: u64, available: bool) {
-        if let Some(panel) = self.analysis_return.take()
-            && available
-            && self.open
-            && generation == self.generation
-            && !self.busy()
-        {
-            self.folder_report = Some(*panel);
-            self.cached.get_mut().take();
-        }
     }
 
     pub(super) fn close_folder_report(&mut self, serial: u64) {
@@ -716,7 +707,6 @@ impl FileDrawer {
     }
 
     pub(super) fn cancel_folder_report(&mut self) {
-        self.analysis_return = None;
         if self.folder_report.take().is_some() {
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),

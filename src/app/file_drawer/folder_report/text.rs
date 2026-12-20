@@ -414,7 +414,7 @@ mod tests {
         assert!(!drawer.entry_dialog_open() && drawer.busy());
         let visit = drawer.analysis_visit(3, 14).unwrap();
         assert_ne!(drawer.analysis_visit(3, 15), Some(visit));
-        drawer.resume_folder_report(12, true);
+        drawer.resume_analysis_snapshot(12, true);
         assert!(drawer.analysis_visit(3, 14).is_none());
         drawer.close_folder_report(serial);
         let panel = drawer.folder_report.as_ref().unwrap();
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(another.unwrap().1, text);
         assert_ne!(drawer.analysis_visit(3, 14).unwrap(), visit);
         drawer.observe_connection(13);
-        drawer.resume_folder_report(13, true);
+        drawer.resume_analysis_snapshot(13, true);
         assert!(drawer.analysis_visit(3, 14).is_none());
         assert!(!drawer.entry_dialog_open() && !drawer.busy());
     }

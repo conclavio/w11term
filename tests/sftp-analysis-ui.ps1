@@ -53,9 +53,13 @@ try {
         (Find-Element 'Send reviewed request' $button)) {
         throw "Only the edited copy may reach the draft, got '$draft'"
     }
-    $null = Control @('focus-pane','--pane',"$remote")
+    Click 'Go back in active view'
     Wait-Focus $remote
-    if (!(Find-Element 'Close files' $button)) { Run-Palette 'Open files here' }
+    $null = Wait-Until 'Back restores the exact line and search in the first file' {
+        (Find-Element 'Source line 4') -and (Read-AnalysisField 'Find in preview') -ceq ':4'
+    }
+    Click 'Close preview'
+    $null = Wait-Until 'first preview closed' { !(Find-Element 'Close preview' $button) -and (Find-Element 'Close files' $button) }
     Click 'second-reading.txt'
     Invoke-SftpEntryAction $preview
     Click $full
@@ -87,6 +91,13 @@ try {
     $null = Wait-Until 'the original evidence survives adding and removing the second file' {
         (Read-AnalysisField 'OpenRouter request preview') -ceq $draft
     }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'reselecting the SSH pane restores the second file' {
+        (Find-Element 'Source line 2') -and (Read-AnalysisField 'Find in preview') -ceq ':2' -and !(Find-Element $attach $button)
+    }
+    Set-Field 'Find in preview' ':3'
+    $null = Wait-Until 'the restored preview responds to a new search' { Find-Element 'Source line 3' }
     $stillConnected = (Control @('list')).sessions | Where-Object id -eq $remote
     if ($stillConnected.connection_generation -ne $generation) { throw 'Analysis changed the SSH connection' }
 } finally {

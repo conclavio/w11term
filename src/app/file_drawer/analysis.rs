@@ -16,9 +16,39 @@ pub struct LiveReview {
     serial: u64,
 }
 
+pub(super) enum Snapshot {
+    Folder(Box<folder_report::Panel>),
+    Preview(Box<preview::EntryPreview>),
+}
+
+impl Snapshot {
+    fn current(&self, files: &FileDrawer) -> bool {
+        match self {
+            Self::Folder(_) => true,
+            Self::Preview(preview) => preview.target_is_current(files),
+        }
+    }
+}
+
 impl FileDrawer {
+    pub(super) fn resume_analysis_snapshot(&mut self, generation: u64, available: bool) {
+        if let Some(snapshot) = self.analysis_return.take()
+            && available
+            && self.open
+            && generation == self.generation
+            && !self.busy()
+            && snapshot.current(self)
+        {
+            match snapshot {
+                Snapshot::Folder(report) => self.folder_report = Some(*report),
+                Snapshot::Preview(preview) => self.preview = Some(*preview),
+            }
+            self.cached.get_mut().take();
+        }
+    }
+
     pub(super) fn analysis_visit(&self, tab: TabId, pane: u64) -> Option<LiveReview> {
-        (self.open && self.analysis_return.is_some()).then_some(LiveReview {
+        (self.open && self.analysis_return.as_ref()?.current(self)).then_some(LiveReview {
             tab,
             pane,
             generation: self.generation,
