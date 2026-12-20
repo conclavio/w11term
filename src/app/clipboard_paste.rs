@@ -37,6 +37,7 @@ impl Mode {
 pub enum Action {
     Start(Option<Origin>, Mode),
     Reply(Ticket, Result<Option<PendingPaste>, String>),
+    Join(Ticket, bool),
     Closed(Ticket, ContentDialogResult),
 }
 
@@ -342,7 +343,7 @@ impl TerminalApp {
     pub(super) fn clipboard_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let ticket = match &action {
             Action::Start(origin, mode) => return self.paste_from(*origin, *mode, None, ctx),
-            Action::Reply(t, _) | Action::Closed(t, _) => *t,
+            Action::Reply(t, _) | Action::Join(t, _) | Action::Closed(t, _) => *t,
         };
         if self.clipboard.ticket != Some(ticket) {
             return;
@@ -354,6 +355,11 @@ impl TerminalApp {
         let sender = tab.session.input.clone();
         match action {
             Action::Start(..) => unreachable!("handled before worker replies"),
+            Action::Join(_, checked) => {
+                if let Some(pending) = self.clipboard.dialog.as_mut() {
+                    pending.set_joined(checked);
+                }
+            }
             Action::Reply(_, Ok(Some(p)))
                 if p.connection() == ticket.origin.connection
                     && self.paste_window_is_foreground() =>
@@ -403,6 +409,17 @@ impl TerminalApp {
             source_label(&tab.source),
             ticket.origin.pane
         );
+        let join = if pending.can_toggle_join() {
+            CheckBox::new()
+                .automation_name("Join as one line")
+                .is_checked(pending.warning == PasteWarning::OneLine)
+                .on_is_checked_changed(
+                    ctx.callback(move |checked| Message::Clipboard(Action::Join(ticket, checked))),
+                )
+                .content("Join as one line")
+        } else {
+            View::empty()
+        };
         let preview = pending.preview();
         let lines = if preview.lines == 1 { "line" } else { "lines" };
         let bytes = if preview.bytes == 1 { "byte" } else { "bytes" };
@@ -448,6 +465,7 @@ impl TerminalApp {
                         TextBlock::new()
                             .text(reason)
                             .text_wrapping(TextWrapping::Wrap),
+                        join,
                         TextBlock::new().text("Clipboard preview"),
                         TextBlock::new().text(summary),
                         ScrollViewer::new().max_height(200.0).content(

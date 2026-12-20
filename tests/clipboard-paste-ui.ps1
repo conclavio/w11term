@@ -136,6 +136,13 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
         throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$foreground Root=$root Focus=$focus Fixture=$window Expected bytes=$($expected.Count)"
     }
 }
+function Toggle-Join {
+    $join = Wait-Until 'option to join the original clipboard lines' {
+        Find-Element 'Join as one line' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+    }
+    $join.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+}
+
 function Wait-ClipboardPreview([string]$Display, [int]$Lines, [int]$Bytes) {
     $type = [System.Windows.Automation.ControlType]::Text
     $lineWord = if ($Lines -eq 1) { 'line' } else { 'lines' }
@@ -263,6 +270,11 @@ try {
     Wait-Prompt 'Paste' 'multiple lines'
     Wait-ClipboardPreview $prepared 2 $preparedBytes
     Set-FixtureClipboard 'discard-replacement'
+    Toggle-Join
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview "two lines $snow" 1 $preparedBytes
+    Toggle-Join
+    Wait-Prompt 'Paste' 'multiple lines'
     Wait-ClipboardPreview $prepared 2 $preparedBytes
     Click 'Paste'
     Wait-NoPrompt
@@ -296,6 +308,7 @@ try {
     Set-FixtureClipboard $excerptText
     Start-Paste 'Raw'
     Wait-Prompt 'Paste raw' 'multiple lines'
+    if (Find-Element 'Join as one line') { throw 'Raw paste cannot offer a text transformation' }
     Wait-ClipboardPreview "discard-begin`ntwo`nthree" 7 $excerptBytes
     Wait-ClipboardPreview "five`nsix`nend" 7 $excerptBytes
     $null = Wait-Until 'explicit omission label between the excerpts' {
@@ -379,6 +392,20 @@ try {
     Start-Paste 'Normal'
     Wait-Prompt 'Paste' 'multiple lines'
     Click 'Cancel'
+    Wait-TerminalInput
+
+    # The toggle uses the original offer, even after the clipboard changes.
+    Set-FixtureClipboard ("printf" + $crlf + "  '$snow'")
+    Start-Paste 'Normal'
+    Wait-Prompt 'Paste' 'multiple lines'
+    Set-FixtureClipboard 'discard-replacement'
+    Toggle-Join
+    Wait-Prompt 'Paste one line' 'one line'
+    $line = "printf '$snow'"
+    Wait-ClipboardPreview $line 1 ($utf8.GetByteCount($line))
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~' + $line + $esc + '[201~')
     Wait-TerminalInput
 
     # A reconnect may close the dialog immediately or invalidate its ticket

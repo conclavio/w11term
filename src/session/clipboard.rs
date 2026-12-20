@@ -39,11 +39,41 @@ pub enum ClipboardPaste {
     Confirm(PendingPaste),
 }
 
+#[derive(Debug)]
+struct PasteVersion {
+    text: String,
+    preview: PastePreview,
+    warning: PasteWarning,
+}
+
+impl PasteVersion {
+    fn joined(input: &str) -> Result<Self, String> {
+        let text = crate::clipboard::join_lines(input);
+        if text.is_empty() {
+            return Err("The clipboard has no text to paste as one line.".into());
+        }
+        if text
+            .chars()
+            .any(crate::diagnostic_text::approval_requires_escape)
+        {
+            return Err(
+                "Paste as one line cannot include control characters or hidden formatting.".into(),
+            );
+        }
+        Ok(Self {
+            preview: PastePreview::render(&text, 4096, str::to_owned),
+            text,
+            warning: PasteWarning::OneLine,
+        })
+    }
+}
+
 // No Clone: the confirmation consumes the exact payload that was offered.
 #[derive(Debug)]
 pub struct PendingPaste {
     text: String,
     preview: PastePreview,
+    other: Option<Box<PasteVersion>>,
     raw: bool,
     connection: u64,
     origin: Arc<()>,
@@ -61,6 +91,22 @@ impl PendingPaste {
 
     pub fn preview(&self) -> &PastePreview {
         &self.preview
+    }
+
+    pub fn can_toggle_join(&self) -> bool {
+        self.other.is_some()
+    }
+
+    /// Switch both the bytes and their review together. No clipboard read or
+    /// new request can change the pane, connection, or negotiated paste mode.
+    pub fn set_joined(&mut self, joined: bool) {
+        if (self.warning == PasteWarning::OneLine) != joined
+            && let Some(other) = self.other.as_mut()
+        {
+            std::mem::swap(&mut self.text, &mut other.text);
+            std::mem::swap(&mut self.preview, &mut other.preview);
+            std::mem::swap(&mut self.warning, &mut other.warning);
+        }
     }
 }
 
@@ -198,30 +244,20 @@ impl ClipboardPaste {
                 Ok(Decision::Send { text, raw: false })
             }
             Self::OneLine { text, .. } => {
-                let text = crate::clipboard::join_lines(&text);
-                if text.is_empty() {
-                    return Err("The clipboard has no text to paste as one line.".into());
-                }
-                if text
-                    .chars()
-                    .any(crate::diagnostic_text::approval_requires_escape)
-                {
-                    return Err(
-                        "Paste as one line cannot include control characters or hidden formatting."
-                            .into(),
-                    );
-                }
-                // Always review the transformation. Show ordinary commands in
-                // full, including literal backslashes. Bound very large previews.
-                let preview = PastePreview::render(&text, 4096, str::to_owned);
-                Ok(Decision::Confirm(PendingPaste {
-                    preview,
+                let PasteVersion {
                     text,
+                    preview,
+                    warning,
+                } = PasteVersion::joined(&text)?;
+                Ok(Decision::Confirm(PendingPaste {
+                    text,
+                    preview,
+                    warning,
+                    other: None,
                     raw: false,
                     connection,
                     origin: origin.clone(),
                     bracketed,
-                    warning: PasteWarning::OneLine,
                 }))
             }
             Self::New {
@@ -233,15 +269,26 @@ impl ClipboardPaste {
                 let (prepared, warning) = preferences.clipboard_paste(&text, raw, bracketed);
                 text.truncate(prepared.len());
                 Ok(match warning {
-                    Some(warning) => Decision::Confirm(PendingPaste {
-                        preview: PastePreview::new(&text),
-                        text,
-                        raw,
-                        connection,
-                        origin: origin.clone(),
-                        bracketed,
-                        warning,
-                    }),
+                    Some(warning) => {
+                        let other = if !raw
+                            && warning != PasteWarning::ControlCharacters
+                            && text.contains(['\r', '\n'])
+                        {
+                            PasteVersion::joined(&text).ok().map(Box::new)
+                        } else {
+                            None
+                        };
+                        Decision::Confirm(PendingPaste {
+                            preview: PastePreview::new(&text),
+                            text,
+                            warning,
+                            other,
+                            raw,
+                            connection,
+                            origin: origin.clone(),
+                            bracketed,
+                        })
+                    }
                     None => Decision::Send { text, raw },
                 })
             }
@@ -372,6 +419,63 @@ mod tests {
     }
 
     #[test]
+    fn switching_the_review_keeps_the_original_offer_and_uses_the_selected_bytes() {
+        let pane = Arc::new(());
+        for joined in [true, false] {
+            let mut pending = offer(&pane, false);
+            assert!(pending.can_toggle_join());
+            pending.set_joined(true);
+            pending.set_joined(true);
+            assert_eq!(pending.warning, PasteWarning::OneLine);
+            assert_eq!(pending.preview().text, "one two");
+            pending.set_joined(joined);
+            if !joined {
+                assert_eq!(pending.warning, PasteWarning::MultiLine);
+                assert_eq!(pending.preview().lines, 2);
+            }
+            let expected = if joined { "one two" } else { "one\r\ntwo" };
+            assert!(
+                matches!(ClipboardPaste::Confirm(pending).evaluate(&pane, 4, false).unwrap(),
+                Decision::Send { text, raw: false } if text == expected)
+            );
+        }
+        let mut stale = offer(&pane, false);
+        stale.set_joined(true);
+        assert!(
+            ClipboardPaste::Confirm(stale)
+                .evaluate(&pane, 4, true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn raw_and_unsafe_multiline_pastes_never_offer_a_join() {
+        let pane = Arc::new(());
+        let mut raw = offer(&pane, true);
+        assert!(!raw.can_toggle_join());
+        raw.set_joined(true);
+        assert!(
+            matches!(ClipboardPaste::Confirm(raw).evaluate(&pane, 4, false).unwrap(),
+            Decision::Send { text, raw: true } if text == "one\r\ntwo \r\n")
+        );
+        for text in ["a\n\u{202e}b", "a\n\x1b[201~b", "\n\t "] {
+            let request = ClipboardPaste::New {
+                text: text.into(),
+                raw: false,
+                connection: 4,
+                preferences: Interaction {
+                    trim_paste: false,
+                    ..Interaction::default()
+                },
+            };
+            let Decision::Confirm(pending) = request.evaluate(&pane, 4, false).unwrap() else {
+                panic!("the original needs confirmation")
+            };
+            assert!(!pending.can_toggle_join());
+        }
+    }
+
+    #[test]
     fn one_line_requires_review_and_keeps_shell_text_literal() {
         let pane = Arc::new(());
         for bracketed in [false, true] {
@@ -384,6 +488,7 @@ mod tests {
                 panic!("the joined text must be reviewed")
             };
             let expected = "  rg  'two  words' C:\\src 雪 --files";
+            assert!(!pending.can_toggle_join());
             assert_eq!(pending.warning, PasteWarning::OneLine);
             assert_eq!(pending.preview().text, expected);
             assert_eq!(pending.preview().lines, 1);

@@ -136,6 +136,8 @@ Under **Settings → Multiline paste warning**, **Automatic** asks before sendin
 
 **Confirm paste** shows the prepared text after any trimming and before terminal paste encoding. The dialog shows line and UTF-8 byte counts, displays control characters as escapes, and marks any content omitted from the preview.
 
+For a normal multiline paste, select **Join as one line** to review the combined command. Clear it to restore the original preview. Both choices use the same captured text, even if you copy something else while the dialog is open. The option is hidden for empty results, control characters, and hidden formatting. Check the command before pasting. Raw paste always keeps its original bytes.
+
 Choose **Paste as one line…** in **Clipboard** or the command palette to review a wrapped command before pasting. This action always asks for confirmation, even when warnings are off. It skips blank lines, joins lines with one space, removes spaces and tabs at joins and at the end, and converts remaining tabs to spaces. Leading spaces on the first line stay intact. Quotes and backslashes stay literal, so check any shell continuations. Control characters and hidden formatting are rejected. The preview shows the joined line in full through 4,096 UTF-8 bytes and marks omissions for longer text. **Paste one line** respects bracketed paste and never adds Enter.
 
 Remote programs can set the local Windows clipboard with **OSC 52**, without a forwarded control pipe. For example, on the SSH host:
