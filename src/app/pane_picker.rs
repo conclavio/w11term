@@ -829,6 +829,31 @@ impl Picker {
             .tooltip_with(title_tools::below("Fuzzy search · F6"))
     }
 
+    fn selected_binding(&self) -> Option<KeyAction> {
+        if self.mode != Mode::Commands(Search::Window) || self.saved_values.is_some() {
+            return None;
+        }
+        self.commands.binding_at(self.selected)
+    }
+
+    pub(super) fn binding_button(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(action) = self.selected_binding() else {
+            return View::empty();
+        };
+        let launch = self.launch.clone();
+        let available = app.can_edit_binding(keyboard_settings::Target::Shortcut(action));
+        let hint = if available {
+            format!("Edit shortcut for {} · F4", action.binding().label)
+        } else {
+            "Finish the open Settings edit first".into()
+        };
+        title_tools::button("Edit shortcut")
+            .is_enabled(available)
+            .on_click(ctx.callback(move |_| Message::PaletteEditBinding(launch.clone(), action)))
+            .content(FontIcon::new().glyph("\u{e70f}"))
+            .tooltip_with(title_tools::below(hint))
+    }
+
     pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
         self.palette_pin
             .get_or_init(|| {
@@ -2330,6 +2355,26 @@ impl TerminalApp {
         }
         self.refresh_open_commands();
         self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn edit_palette_shortcut(
+        &mut self,
+        offered: Option<(&Arc<()>, KeyAction)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Some(action) = picker.selected_binding() else {
+            return;
+        };
+        if offered.is_some_and(|(launch, expected)| {
+            !Arc::ptr_eq(launch, &picker.launch) || action != expected
+        }) || !self.can_open_window_dialog()
+        {
+            return;
+        }
+        // Editing a binding does not execute the selected command. Its pane or
+        // connection may be unavailable and the action can still be remapped.
+        self.open_binding_editor(keyboard_settings::Target::Shortcut(action), ctx);
     }
 
     pub(super) fn toggle_palette_pin(

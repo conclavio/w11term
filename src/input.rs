@@ -482,6 +482,7 @@ pub enum Shortcut {
     PickerSaveHistory,
     PickerToggleFuzzy,
     PaletteToggleAvailable,
+    PaletteEditBinding,
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -2633,6 +2634,9 @@ impl State {
                     (PickerStage::Palette, 0x75) if modifiers().is_empty() => {
                         Shortcut::PaletteToggleAvailable
                     }
+                    (PickerStage::Palette, 0x73) if modifiers().is_empty() => {
+                        Shortcut::PaletteEditBinding
+                    }
                     (PickerStage::CommandHistory, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Status)
                     }
@@ -4147,6 +4151,25 @@ mod tests {
         assert!(state.handle(&f3(WM_KEYDOWN, true)));
         assert!(state.handle(&f3(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::PickerMatchingProfiles]);
+    }
+
+    #[test]
+    fn editing_a_palette_shortcut_keeps_a_held_f4_local_after_the_picker_closes() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        state.picker = Some(PickerStage::Palette);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = None;
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PaletteEditBinding]);
+        state.picker = Some(PickerStage::SavedCommands);
+        assert!(!state.handle(&f4(WM_KEYDOWN, false)));
+        assert!(!state.handle(&f4(WM_KEYUP, false)));
     }
 
     #[test]

@@ -209,29 +209,42 @@ pub enum Edit {
     Cancel,
 }
 
+impl KeyboardPage {
+    fn can_select(&self, target: Target) -> bool {
+        self.review.is_none()
+            && self.file_ticket.is_none()
+            && self.recording.is_none()
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|(current, _)| *current == target)
+    }
+}
+
 impl TerminalApp {
-    pub(super) fn can_edit_summon(&self) -> bool {
+    pub(super) fn can_edit_binding(&self, target: Target) -> bool {
         self.tabs.entries().iter().all(|tab| match &tab.value.page {
-            Page::Settings(Some(SettingsEditor::Keyboard(page))) => {
-                page.review.is_none()
-                    && page.file_ticket.is_none()
-                    && page
-                        .draft
-                        .as_ref()
-                        .is_none_or(|(target, _)| *target == Target::Summon)
-            }
+            Page::Settings(Some(SettingsEditor::Keyboard(page))) => page.can_select(target),
             Page::Settings(Some(_)) => false,
             _ => true,
         })
     }
 
+    pub(super) fn can_edit_summon(&self) -> bool {
+        self.can_edit_binding(Target::Summon)
+    }
+
     pub(super) fn edit_summon(&mut self, context: &ComponentContext<Self>) {
-        if !self.can_edit_summon() {
+        self.open_binding_editor(Target::Summon, context);
+    }
+
+    pub(super) fn open_binding_editor(&mut self, target: Target, context: &ComponentContext<Self>) {
+        if !self.can_edit_binding(target) {
             return;
         }
         self.refresh_profiles();
         self.show_settings(context);
-        self.edit_keyboard(Edit::Select(Target::Summon));
+        self.edit_keyboard(Edit::Select(target));
     }
 
     pub(super) fn apply_launch_shortcut(&mut self) {
@@ -264,7 +277,7 @@ impl TerminalApp {
         match edit {
             // Direct palette entry must not carry an unrelated Settings
             // search into a newly opened keyboard list.
-            Edit::Select(Target::Summon) if page.is_none() => {
+            Edit::Select(_) if page.is_none() => {
                 *page = Some(SettingsEditor::Keyboard(KeyboardPage::default()));
             }
             Edit::Show if page.is_none() => {
@@ -666,6 +679,23 @@ mod tests {
         assert_eq!(free.owner, None);
         assert!(free.notice().is_none());
         free.confirm("f7", &keys, global).unwrap();
+    }
+
+    #[test]
+    fn direct_entry_resumes_only_the_same_draft_and_respects_pending_reviews() {
+        let target = Target::Shortcut(Action::RenameTab);
+        let mut page = KeyboardPage::default();
+        assert!(page.can_select(target));
+        page.draft = Some((target, "Ctrl+".into()));
+        assert!(page.can_select(target));
+        assert!(!page.can_select(Target::Shortcut(Action::RenamePane)));
+        assert!(!page.can_select(Target::Summon));
+        page.draft = None;
+        page.file_ticket = Some(Arc::new(()));
+        assert!(!page.can_select(target));
+        page.file_ticket = None;
+        page.review = Some(Arc::new(review::Review::defaults(Shortcuts::default())));
+        assert!(!page.can_select(target));
     }
 
     #[test]

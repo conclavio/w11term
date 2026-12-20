@@ -515,6 +515,9 @@ pub(super) struct CommandResults {
     // Keep the best matching split separate from the stable tab command ID.
     tab_panes: BTreeMap<(u64, TabId), TabPanes>,
     draft_addresses: BTreeMap<(u64, TabId), String>,
+    // Track the final command identity, including its tab or pane target.
+    // Labels and assigned keys can change, and either can be shared or empty.
+    bindings: Vec<(CommandId, KeyAction)>,
     pinned_count: usize,
     recent_count: usize,
 }
@@ -529,6 +532,13 @@ impl From<Vec<Row>> for CommandResults {
 }
 
 impl CommandResults {
+    pub(super) fn binding_at(&self, index: usize) -> Option<KeyAction> {
+        let row = self.rows.get(index)?;
+        self.bindings
+            .iter()
+            .find_map(|(id, action)| (*id == row.id).then_some(*action))
+    }
+
     pub(super) fn tab_address(&self, index: usize) -> Option<TabAddress> {
         let row = self.rows.get(index).filter(|row| row.enabled)?;
         let CommandId::FocusTab(window, group) = row.id else {
@@ -1787,6 +1797,7 @@ impl TerminalApp {
                 enabled,
             });
         }
+        let mut bindings = Vec::with_capacity(BINDINGS.len());
         let appearance = self.appearance.read().unwrap();
         for binding in BINDINGS
             .iter()
@@ -2054,6 +2065,7 @@ impl TerminalApp {
                 }
                 _ => {}
             }
+            bindings.push((row.id.clone(), binding.action));
         }
         for (shortcut, label, chord, enabled) in [
             (Shortcut::Copy, "Copy selection", "Ctrl+Shift+C", selection),
@@ -2155,13 +2167,15 @@ impl TerminalApp {
                 }));
             }
         }
-        CommandResults::window(
+        let mut results = CommandResults::window(
             rows,
             query,
             self.palette_available_only,
             &self.pinned_palette_actions,
             &self.recent_palette_actions,
-        )
+        );
+        results.bindings = bindings;
+        results
     }
 
     pub(super) fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
@@ -4222,11 +4236,16 @@ pub(super) fn view(
             "Pin selected action"
         };
         app.picker.as_ref().map_or_else(View::empty, |picker| {
-            Button::new()
+            let pin = Button::new()
                 .automation_name(label)
                 .is_enabled(state.is_some())
                 .on_click(picker.palette_pin_callback(ctx))
-                .content(format!("{label}  Ctrl+Enter"))
+                .content(format!("{label}  Ctrl+Enter"));
+            let edit = picker.binding_button(app, ctx);
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((pin, edit))
         })
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)
@@ -4360,6 +4379,31 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_offer_follows_the_final_action_through_sorting_and_filtering() {
+        let rename = CommandId::TabAction(Shortcut::RenameTab, Some(23));
+        let fixed = CommandId::Menu("Rename tab".into());
+        let make = |id, enabled| Row {
+            id,
+            label: "Rename tab".into(),
+            chord: String::new(),
+            enabled,
+        };
+        let mut results = CommandResults::window(
+            vec![make(rename.clone(), false), make(fixed, true)],
+            "rename",
+            false,
+            &PinnedActions::default(),
+            &RecentActions::default(),
+        );
+        results.bindings = vec![(rename, KeyAction::RenameTab)];
+        assert_eq!(results.binding_at(0), None);
+        assert_eq!(results.binding_at(1), Some(KeyAction::RenameTab));
+        results.rows[1].id = CommandId::TabAction(Shortcut::RenameTab, Some(24));
+        assert_eq!(results.binding_at(1), None);
+        assert_eq!(results.binding_at(2), None);
+    }
 
     #[test]
     fn saved_command_operators_match_the_name_and_leave_the_command_text_intact() {

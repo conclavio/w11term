@@ -202,8 +202,18 @@ try {
     Press-Key 13
     $null = Wait-Until 'settings utility tab' { Find-Element 'Keyboard' }
     $field = Open-Palette 'Copy selection'
-    $disabled = Search-Command $field 'copy selection' 'Copy selection    Ctrl+Shift+C'
+    $disabled = Search-Command $field '^copy\ selection$' 'Copy selection    Ctrl+Shift+C'
     if ($disabled.Current.IsEnabled) { throw 'Settings has no terminal selection' }
+    $null = Wait-Until 'fixed copy shortcut has no pencil' { !(Find-Element 'Edit shortcut') }
+    Press-Key 0x73 # F4 cannot edit a fixed command.
+    $field = Wait-PickerEditor 'Search commands' 'attempting to edit a fixed key'
+    $oneLine = Search-Command $field '^copy\ selection\ as\ one\ line$' 'Copy selection as one line'
+    if ($oneLine.Current.IsEnabled) { throw 'One-line copy requires a selection' }
+    Invoke-Button (Wait-Until 'edit disabled action without running it' { Find-Element 'Edit shortcut' })
+    $null = Wait-Until 'one-line copy editor' { Find-Element 'Shortcut for Copy selection as one line' }
+    Invoke-Button (Wait-Until 'cancel without assigning a key' { Find-Element 'Cancel' })
+    $null = Wait-Until 'shortcut list after cancel' { Find-Element 'Edit Copy selection as one line' }
+    $field = Open-Palette 'Select tab 1'
     $tab = Search-Command $field "^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
     $shortcutId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-shortcut')
@@ -219,6 +229,25 @@ try {
     }
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','after')
+
+    $field = Open-Palette 'Edit the pinned tab action'
+    $null = Wait-Until 'pinned action can be remapped' {
+        (Find-Element $renameAction) -and (Find-Element 'Edit shortcut')
+    }
+    Press-Key 0x73 # F4 opens the editor, not the rename dialog.
+    $shortcut = Wait-Until 'rename shortcut editor' { Find-Element ("Shortcut for " + $renameAction) }
+    if ((Find-Element 'Tab name') -or (Find-Element 'Search commands')) { throw 'Editing ran the command or kept the palette open' }
+    $shortcut.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('F13')
+    Invoke-Button (Wait-Until 'save palette binding' {
+        $save = Find-Element 'Save shortcut'
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+    $null = Wait-Until 'return to shortcut settings' { Find-Element ('Edit ' + $renameAction) }
+    $renameAction += '    F13'
+    $field = Open-Palette 'Check updated pin'
+    $null = Wait-Until 'the pinned shortcut updated immediately' { Find-Element $renameAction }
+    Press-Key 0x1b
+    $null = Wait-Until 'close palette after rebinding' { !(Find-Element 'Search commands') }
 
     $null = $app.CloseMainWindow()
     if (!$app.WaitForExit(5000)) { throw 'Palette fixture did not close for restart' }
@@ -238,6 +267,10 @@ try {
     $null = Wait-Until 'unpinning removes the pinned section without closing the palette' {
         !(Find-Element 'Pinned actions') -and (Find-Element 'Search commands')
     }
+    Press-Key 0x1b
+    Wait-PowerShellTerminal $restarted
+    Press-Key 0x7c # F13, restored on restart.
+    Cancel-TabRename $restarted
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {

@@ -1997,6 +1997,7 @@ pub enum Message {
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
+    PaletteEditBinding(Arc<()>, KeyAction),
     PickerProfilePin(Arc<()>, command_palette::CommandId, bool),
     PickerTestProfile(Arc<()>, command_palette::CommandId),
     PickerDestination(
@@ -7428,6 +7429,9 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PaletteEditBinding(launch, action) => {
+                self.edit_palette_shortcut(Some((&launch, action)), context)
+            }
             Message::PickerTestProfile(launch, id) => {
                 self.test_picker_profile(Some((&launch, &id)), context)
             }
@@ -9026,6 +9030,7 @@ impl Component for TerminalApp {
                     self.change_profile_destination(None, context)
                 }
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
+                Shortcut::PaletteEditBinding => self.edit_palette_shortcut(None, context),
                 Shortcut::PickerReopenSeparately => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
                     {
