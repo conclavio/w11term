@@ -32,6 +32,7 @@ pub const SIDES: [&str; 2] = ["Before", "After"];
 pub enum Scope {
     #[default]
     Summary,
+    Overview,
     Disks,
     Interfaces,
     Cpus,
@@ -39,8 +40,9 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const CHOICES: [(&'static str, Self); 5] = [
+    pub const CHOICES: [(&'static str, Self); 6] = [
         ("Summary changes", Self::Summary),
+        ("All checks and findings", Self::Overview),
         ("Disk devices", Self::Disks),
         ("Network interfaces", Self::Interfaces),
         ("Logical CPUs", Self::Cpus),
@@ -50,6 +52,7 @@ impl Scope {
     pub fn list_label(self) -> &'static str {
         match self {
             Self::Summary => "Triage report changes",
+            Self::Overview => "Triage checks and findings",
             Self::Disks => "Disk measurements",
             Self::Interfaces => "Interface measurements",
             Self::Cpus => "Logical CPU measurements",
@@ -60,6 +63,7 @@ impl Scope {
     pub fn empty_message(self) -> &'static str {
         match self {
             Self::Summary => "No changes in check coverage or reported observations.",
+            Self::Overview => "No checks or findings in these reports.",
             Self::Disks => "No iostat device measurements were recognized.",
             Self::Interfaces => "No sar interface measurements were recognized.",
             Self::Cpus => "No mpstat logical CPU measurements were recognized.",
@@ -69,6 +73,10 @@ impl Scope {
 
     fn is_summary(&self) -> bool {
         *self == Self::Summary
+    }
+
+    pub fn includes_checks(self) -> bool {
+        matches!(self, Self::Summary | Self::Overview)
     }
 }
 
@@ -83,6 +91,8 @@ pub struct Change {
     pub probe: usize,
     kind: Kind,
     pub delta: Option<TriageDelta>,
+    /// Whether this row survives the Changes only filter.
+    pub changed: bool,
 }
 
 #[derive(Serialize)]
@@ -161,7 +171,7 @@ impl Comparison {
         let stdout_lines = (0..before.target.probes.len())
             .map(|_| Default::default())
             .collect();
-        if !scope.is_summary() {
+        if !scope.includes_checks() {
             let changes = if scope == Scope::Processes {
                 processes::changes([before, after], same_target)
             } else {
@@ -178,12 +188,14 @@ impl Comparison {
         }
         let mut changes = Vec::new();
         for probe in 0..before.target.probes.len() {
-            let recipe_changed = !same_recipe([before, after], probe);
-            if recipe_changed || check_status(before, probe) != check_status(after, probe) {
+            let changed = !same_recipe([before, after], probe)
+                || check_status(before, probe) != check_status(after, probe);
+            if changed || scope == Scope::Overview {
                 changes.push(Change {
                     probe,
                     kind: Kind::Check,
                     delta: None,
+                    changed,
                 });
             }
         }
@@ -204,11 +216,14 @@ impl Comparison {
                             .all(|report| check_complete(report, probe))
                 })
                 .and_then(|finding| finding.delta_from(first, same_target));
-            if second.is_none_or(|second| first.value != second.value) || delta.is_some() {
+            let changed =
+                second.is_none_or(|second| first.value != second.value) || delta.is_some();
+            if changed || scope == Scope::Overview {
                 changes.push(Change {
                     probe,
                     kind: Kind::Finding([Some(index), peer]),
                     delta,
+                    changed,
                 });
             }
         }
@@ -223,8 +238,18 @@ impl Comparison {
                     probe,
                     kind: Kind::Finding([None, Some(index)]),
                     delta: None,
+                    changed: true,
                 });
             }
+        }
+        if scope == Scope::Overview {
+            // Keep every Summary index stable across the two views. Follow the
+            // changes with matching findings, then matching check statuses.
+            changes.sort_by_key(|row| match (row.changed, &row.kind) {
+                (true, _) => 0,
+                (false, Kind::Check) => 2,
+                _ => 1,
+            });
         }
         Self {
             reports,

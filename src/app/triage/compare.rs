@@ -220,8 +220,10 @@ impl Comparison {
 
     pub(super) fn set_scope(&mut self, revision: &Arc<TriageComparison>, scope: Scope) {
         if Arc::ptr_eq(&self.model, revision) && self.model.scope() != scope {
+            if !self.model.scope().includes_checks() || !scope.includes_checks() {
+                self.selected = None;
+            }
             self.model = Arc::new(self.model.with_scope(scope));
-            self.selected = None;
             self.refresh_visible();
         }
     }
@@ -442,7 +444,7 @@ impl Comparison {
                         probe.id,
                         clip(text, 512),
                     );
-                } else if self.model.scope() != Scope::Summary
+                } else if !self.model.scope().includes_checks()
                     || !self.model.observation_pairs(change, 1 - side).is_empty()
                 {
                     // A missing resource has no source line. A general excerpt here
@@ -663,6 +665,8 @@ impl Comparison {
                         let mut title = self.model.title(change);
                         if let Some(delta) = change.delta {
                             let _ = write!(title, " · {delta}");
+                        } else if self.model.scope() == Scope::Overview && !change.changed {
+                            let _ = write!(title, " · Both {}", self.model.value(change, 0));
                         }
                         KeyedView::new(
                             index.to_string(),

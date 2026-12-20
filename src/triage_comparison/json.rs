@@ -61,6 +61,7 @@ impl Comparison {
                 };
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
+                    changed: (self.scope == Scope::Overview).then_some(change.changed),
                     kind: match &change.kind {
                         Kind::Check => "check",
                         Kind::Finding(_) | Kind::Named(_) | Kind::Process(_) => "observation",
@@ -170,6 +171,8 @@ struct Source<'a> {
 struct ChangeReport<'a> {
     probe_id: &'a str,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     disk: Option<DiskDetails<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
