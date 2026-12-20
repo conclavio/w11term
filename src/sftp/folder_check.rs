@@ -129,6 +129,72 @@ pub struct CheckResult<'a> {
     pub required_sha256: BTreeMap<&'a str, RequiredSha256>,
 }
 
+/// A finding stays structured until its destination is known. Source values
+/// belong in the local report and never in a shared analysis excerpt.
+pub enum Finding {
+    Coverage,
+    Source {
+        subject: &'static str,
+        missing: bool,
+        values: String,
+    },
+    Path {
+        reason: &'static str,
+        relative: String,
+    },
+}
+
+impl Finding {
+    fn path(reason: &'static str, relative: &str) -> Self {
+        Self::Path {
+            reason,
+            relative: relative.into(),
+        }
+    }
+
+    fn source(issue: &SourceIssue<'_>) -> Self {
+        let subject = match (issue.side, issue.field) {
+            ("reference", "path") => "Reference folder",
+            ("reference", _) => "Reference SSH destination",
+            (_, "path") => "Current folder",
+            _ => "Current SSH destination",
+        };
+        let recorded = issue.recorded.as_deref().unwrap_or("missing");
+        Self::Source {
+            subject,
+            missing: issue.recorded.is_none(),
+            values: format!("Expected {} · Recorded {recorded}", issue.expected),
+        }
+    }
+
+    pub fn line(&self) -> String {
+        match self {
+            Self::Coverage => "The policy extends beyond the saved report’s scope.".into(),
+            Self::Source {
+                subject, values, ..
+            } => format!("{subject} · {values}"),
+            Self::Path { reason, relative } => format!("{reason} · {relative}"),
+        }
+    }
+
+    pub fn analysis_line(&self) -> String {
+        match self {
+            Self::Coverage => self.line(),
+            Self::Source {
+                subject, missing, ..
+            } => {
+                let detail = if *missing {
+                    "was not recorded"
+                } else {
+                    "differs from policy"
+                };
+                format!("{subject} {detail} (values omitted)")
+            }
+            Self::Path { reason, relative } => format!("{reason} · {relative:?}"),
+        }
+    }
+}
+
 impl CheckResult<'_> {
     pub fn summary_line(&self) -> String {
         format!(
@@ -138,25 +204,12 @@ impl CheckResult<'_> {
     }
 
     pub fn finding_lines(&self) -> impl Iterator<Item = String> + '_ {
-        let coverage = (!self.scope_covered)
-            .then(|| "The policy extends beyond the saved report’s scope.".into());
-        let sources = self.source_issues.iter().map(|issue| {
-            let source = if issue.side == "reference" {
-                "Reference"
-            } else {
-                "Current"
-            };
-            let field = if issue.field == "path" {
-                "folder"
-            } else {
-                "SSH destination"
-            };
-            let recorded = issue.recorded.as_deref().unwrap_or("missing");
-            format!(
-                "{source} {field} · Expected {} · Recorded {recorded}",
-                issue.expected
-            )
-        });
+        self.findings().map(|finding| finding.line())
+    }
+
+    pub fn findings(&self) -> impl Iterator<Item = Finding> + '_ {
+        let coverage = (!self.scope_covered).then_some(Finding::Coverage);
+        let sources = self.source_issues.iter().map(Finding::source);
         let failed_hashes = self.required_sha256.iter().filter_map(|(path, result)| {
             let outcome = match result {
                 RequiredSha256::Mismatch => "SHA-256 differs",
@@ -164,7 +217,7 @@ impl CheckResult<'_> {
                 RequiredSha256::Missing => "No recorded SHA-256 check",
                 RequiredSha256::Match => return None,
             };
-            Some(format!("{outcome} · {path}"))
+            Some(Finding::path(outcome, path))
         });
         coverage
             .into_iter()
@@ -173,23 +226,23 @@ impl CheckResult<'_> {
             .chain(
                 self.unobserved_path_prefixes
                     .iter()
-                    .map(|path| format!("No recorded paths under · {path}")),
+                    .map(|path| Finding::path("No recorded paths under", path)),
             )
             .chain(
                 self.needs_inspection_paths
                     .iter()
-                    .map(|path| format!("Needs inspection · {path}")),
+                    .map(|path| Finding::path("Needs inspection", path)),
             )
             .chain(
                 self.changed_paths
                     .iter()
-                    .map(|change| format!("Changed path · {}", change.path)),
+                    .map(|change| Finding::path("Changed path", change.path)),
             )
             .chain(
                 self.required_sha256
                     .iter()
                     .filter(|(_, result)| **result == RequiredSha256::Match)
-                    .map(|(path, _)| format!("SHA-256 matches · {path}")),
+                    .map(|(path, _)| Finding::path("SHA-256 matches", path)),
             )
     }
 }
@@ -358,4 +411,46 @@ fn check_sources<'a>(
         }
     }
     issues
+}
+
+#[cfg(test)]
+mod finding_tests {
+    use super::*;
+
+    #[test]
+    fn analysis_identifies_source_issues_without_either_value() {
+        let mut issue = SourceIssue {
+            side: "reference",
+            field: "ssh_destination",
+            expected: "private@host",
+            recorded: Some("other@host · Recorded example".into()),
+        };
+        let finding = Finding::source(&issue);
+        assert_eq!(
+            finding.line(),
+            "Reference SSH destination · Expected private@host · Recorded other@host · Recorded example"
+        );
+        assert_eq!(
+            finding.analysis_line(),
+            "Reference SSH destination differs from policy (values omitted)"
+        );
+        issue.side = "current";
+        issue.recorded = None;
+        assert_eq!(
+            Finding::source(&issue).analysis_line(),
+            "Current SSH destination was not recorded (values omitted)"
+        );
+        issue.field = "path";
+        issue.expected = "/private";
+        issue.recorded = Some("/other".into());
+        assert_eq!(
+            Finding::source(&issue).analysis_line(),
+            "Current folder differs from policy (values omitted)"
+        );
+        let path = Finding::path("Changed path", "nested/line\nsecond");
+        assert_eq!(
+            path.analysis_line(),
+            r#"Changed path · "nested/line\nsecond""#
+        );
+    }
 }

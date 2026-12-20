@@ -359,6 +359,33 @@ try {
         (Find-Element '1 paired file') -and ((Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json') -and
             (Find-Element ('Save deployment evidence' + [char]0x2026) $button)
     }
+    Click 'Show policy findings'
+    $reviewFindings = 'Analyze findings' + [char]0x2026
+    $attach = 'Add to first question' + [char]0x2026
+    Click $reviewFindings
+    $null = Wait-Until 'offer the existing folder question' { Find-Element $attach $button }
+    Click 'Back to folder comparison'
+    Click 'Show policy findings'
+    $null = Wait-Until 'leaving the findings retires the earlier destination' {
+        (Find-Element $reviewFindings $button) -and !(Find-Element $attach $button)
+    }
+    Click $reviewFindings
+    Click $attach
+    $findings = Read-AnalysisField 'Diagnostic text preview'
+    if (!$findings.Contains('Policy exceeded') -or !$findings.Contains('Limit 1') -or
+        !$findings.Contains('SHA-256 differs') -or !$findings.Contains('config.txt') -or
+        $findings.Contains($destination) -or $findings -match 'edited deployment policy|shell directory|127\.0\.0\.1|[a-fA-F0-9]{64}') {
+        throw "Unexpected policy review: $findings"
+    }
+    Click 'Use as evidence'
+    $null = Wait-Until 'the policy findings are staged as a separate unsent attachment' {
+        (Find-Element 'Remove diagnostic text' $button) -and !(Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField 'OpenRouter request preview').Contains('Policy exceeded')
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back reopens policy findings' {
+        (Find-Element 'Back to folder comparison' $button) -and ((Get-NativeTextLabels) -like 'SHA-256 differs*config.txt')
+    }
     Click 'Close deployment check'
     $null = Wait-Until 'close the live policy result' { !(Find-Element 'Close deployment check' $button) }
     $null = Control @('focus-pane','--pane',"$current")

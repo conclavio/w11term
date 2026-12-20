@@ -173,7 +173,6 @@ impl Panel {
                 .is_none_or(deployment_compare::Panel::can_leave_report)
             && self.editor.is_none()
             && self.policy.ready()
-            && !self.policy.showing_findings()
     }
 
     fn report_view(
@@ -263,7 +262,8 @@ impl Panel {
         } else {
             match self.report.as_ref() {
                 Some(Ok(_)) if self.policy.showing_findings() => {
-                    self.policy.findings(self.ticket, context)
+                    self.policy
+                        .findings(self.ticket, self.can_analyze_report(), context)
                 }
                 Some(Ok(report)) => self.report_view(report, context),
                 Some(Err(error)) => TextBlock::new()
@@ -393,14 +393,21 @@ impl TerminalApp {
                 let Some(Ok(report)) = &panel.report else {
                     return;
                 };
-                let Some((target, text)) = panel.browser.choose_analysis(
-                    &report.comparison,
-                    &report.checks,
-                    &revision,
-                    choice,
-                    current,
-                    available,
-                ) else {
+                let result = if panel.policy.showing_findings() {
+                    panel
+                        .policy
+                        .choose_analysis(&revision, choice, current, available)
+                } else {
+                    panel.browser.choose_analysis(
+                        &report.comparison,
+                        &report.checks,
+                        &revision,
+                        choice,
+                        current,
+                        available,
+                    )
+                };
+                let Some((target, text)) = result else {
                     return;
                 };
                 let Some(panel) = self.saved_folder_comparison.take() else {
