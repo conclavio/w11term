@@ -37,6 +37,7 @@ pub enum ClipboardPaste {
         prompt: crate::events::PromptToken,
     },
     Confirm(PendingPaste),
+    ConfirmEdited(PendingPaste, String),
 }
 
 #[derive(Debug)]
@@ -91,6 +92,55 @@ impl PendingPaste {
 
     pub fn preview(&self) -> &PastePreview {
         &self.preview
+    }
+
+    pub fn editable_line(&self) -> Option<&str> {
+        (!self.raw
+            && self.warning == PasteWarning::OneLine
+            && self.preview.omitted_bytes == 0
+            && ClipboardPaste::reviewable_line(&self.text))
+        .then_some(&self.text)
+    }
+
+    pub fn edit_error(text: &str) -> Option<&'static str> {
+        if text.len() > 4096 {
+            Some("Shorten the line to 4,096 UTF-8 bytes or fewer.")
+        } else if text.trim().is_empty() {
+            Some("Enter text to paste.")
+        } else if !ClipboardPaste::reviewable_line(text) {
+            Some("Remove line breaks, tabs, control characters, or hidden formatting.")
+        } else {
+            None
+        }
+    }
+
+    fn confirm(
+        self,
+        origin: &Arc<()>,
+        bracketed: bool,
+        edit: Option<String>,
+    ) -> Result<Decision, String> {
+        if !Arc::ptr_eq(&self.origin, origin) {
+            return Err("The pane that requested this paste has closed.".into());
+        }
+        if !self.raw && self.bracketed != bracketed {
+            return Err("The application changed paste mode. Paste again to review it.".into());
+        }
+        let text = if let Some(text) = edit {
+            if self.editable_line().is_none() {
+                return Err("This paste is no longer editable.".into());
+            }
+            if let Some(error) = Self::edit_error(&text) {
+                return Err(error.into());
+            }
+            text
+        } else {
+            self.text
+        };
+        Ok(Decision::Send {
+            text,
+            raw: self.raw,
+        })
     }
 
     pub fn can_toggle_join(&self) -> bool {
@@ -214,7 +264,7 @@ impl ClipboardPaste {
             | Self::InsertHistory { connection, .. }
             | Self::RecallHistory { connection, .. } => *connection,
             Self::InsertReviewed { prompt, .. } => prompt.connection,
-            Self::Confirm(pending) => pending.connection,
+            Self::Confirm(pending) | Self::ConfirmEdited(pending, _) => pending.connection,
         };
         if expected != connection {
             return Err("The pane reconnected. Paste again to use the new connection.".into());
@@ -292,20 +342,8 @@ impl ClipboardPaste {
                     None => Decision::Send { text, raw },
                 })
             }
-            Self::Confirm(pending) => {
-                if !Arc::ptr_eq(&pending.origin, origin) {
-                    return Err("The pane that requested this paste has closed.".into());
-                }
-                if !pending.raw && pending.bracketed != bracketed {
-                    return Err(
-                        "The application changed paste mode. Paste again to review it.".into(),
-                    );
-                }
-                Ok(Decision::Send {
-                    text: pending.text,
-                    raw: pending.raw,
-                })
-            }
+            Self::Confirm(pending) => pending.confirm(origin, bracketed, None),
+            Self::ConfirmEdited(pending, text) => pending.confirm(origin, bracketed, Some(text)),
         }
     }
 }
@@ -472,6 +510,54 @@ mod tests {
                 panic!("the original needs confirmation")
             };
             assert!(!pending.can_toggle_join());
+        }
+    }
+
+    #[test]
+    fn only_complete_safe_single_line_offers_accept_edits_and_keep_their_origin() {
+        let pane = Arc::new(());
+        let request = |text: &str| {
+            let Decision::Confirm(pending) = joined(&pane, "echo\n  old", true).unwrap() else {
+                panic!("expected review")
+            };
+            assert_eq!(pending.editable_line(), Some("echo old"));
+            ClipboardPaste::ConfirmEdited(pending, text.into())
+        };
+        let changed = "  echo '雪' \\  ";
+        assert!(matches!(request(changed).evaluate(&pane, 7, true).unwrap(),
+            Decision::Send { text, raw: false } if text == changed));
+        assert!(request("ok").evaluate(&pane, 8, true).is_err());
+        assert!(request("ok").evaluate(&Arc::new(()), 7, true).is_err());
+        assert!(request("ok").evaluate(&pane, 7, false).is_err());
+        for text in [
+            " ",
+            "one\rtwo",
+            "a\nb",
+            "a\tb",
+            "a\x1b[201~",
+            "a\u{200b}b",
+            "a\u{202e}b",
+        ] {
+            assert!(request(text).evaluate(&pane, 7, true).is_err());
+        }
+        let limit = "é".repeat(2048);
+        assert!(request(&limit).evaluate(&pane, 7, true).is_ok());
+        assert!(request(&(limit + "!")).evaluate(&pane, 7, true).is_err());
+        let Decision::Confirm(long) = joined(&pane, &"a".repeat(4097), true).unwrap() else {
+            panic!("expected partial preview")
+        };
+        assert!(long.editable_line().is_none());
+        assert!(
+            ClipboardPaste::ConfirmEdited(long, "short".into())
+                .evaluate(&pane, 7, true)
+                .is_err()
+        );
+        for raw in [true, false] {
+            assert!(
+                ClipboardPaste::ConfirmEdited(offer(&pane, raw), "edit".into())
+                    .evaluate(&pane, 4, false)
+                    .is_err()
+            );
         }
     }
 

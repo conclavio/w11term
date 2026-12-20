@@ -136,6 +136,26 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
         throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$foreground Root=$root Focus=$focus Fixture=$window Expected bytes=$($expected.Count)"
     }
 }
+function Wait-LineEditor([string]$Expected) {
+    return Wait-Until 'focused one-line paste text with the full draft' {
+        try {
+            $field = Find-Element 'One-line paste text' ([System.Windows.Automation.ControlType]::Edit) -Visible
+            if (!$field -or !$field.Current.HasKeyboardFocus) { return }
+            $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($value.Current.Value -ceq $Expected) { $value }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+function Wait-EditedLine([string]$Text) {
+    $status = "$($utf8.GetByteCount($Text)) / 4,096 UTF-8 bytes"
+    $null = Wait-Until 'validated draft with updated UTF-8 count' {
+        $accept = Find-Element 'Paste edited line' $button
+        $accept -and $accept.Current.IsEnabled -and (Find-Element $status -Visible)
+    }
+}
+
 function Toggle-Join {
     $join = Wait-Until 'option to join the original clipboard lines' {
         Find-Element 'Join as one line' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
@@ -290,6 +310,12 @@ try {
     Wait-Prompt 'Paste one line' 'one line'
     Wait-ClipboardPreview $joined 1 ($utf8.GetByteCount($joined))
     Set-FixtureClipboard 'discard-replacement'
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor $joined
+    $value.SetValue('discard-example')
+    Wait-EditedLine 'discard-example'
+    Click 'Restore joined text'
+    Wait-ClipboardPreview $joined 1 ($utf8.GetByteCount($joined))
     Click 'Paste one line'
     Wait-NoPrompt
     Expect-Bytes $joined
@@ -309,6 +335,7 @@ try {
     Start-Paste 'Raw'
     Wait-Prompt 'Paste raw' 'multiple lines'
     if (Find-Element 'Join as one line') { throw 'Raw paste cannot offer a text transformation' }
+    if (Find-Element 'Edit one-line paste') { throw 'Raw paste cannot offer an editor' }
     Wait-ClipboardPreview "discard-begin`ntwo`nthree" 7 $excerptBytes
     Wait-ClipboardPreview "five`nsix`nend" 7 $excerptBytes
     $null = Wait-Until 'explicit omission label between the excerpts' {
@@ -403,9 +430,24 @@ try {
     Wait-Prompt 'Paste one line' 'one line'
     $line = "printf '$snow'"
     Wait-ClipboardPreview $line 1 ($utf8.GetByteCount($line))
-    Click 'Paste one line'
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor $line
+    $value.SetValue("discard-first" + $crlf + 'second')
+    $null = Wait-Until 'a line break disables paste and explains why' {
+        $accept = Find-Element 'Paste edited line' $button
+        $accept -and !$accept.Current.IsEnabled -and (Find-Element 'Remove line breaks, tabs, control characters, or hidden formatting.')
+    }
+    $edited = "  printf 'new $snow'  "
+    $value.SetValue($edited)
+    Wait-EditedLine $edited
+    Toggle-Join
+    Wait-Prompt 'Paste' 'multiple lines'
+    Toggle-Join
+    $null = Wait-LineEditor $edited
+    Wait-EditedLine $edited
+    Click 'Paste edited line'
     Wait-NoPrompt
-    Expect-Bytes ($esc + '[200~' + $line + $esc + '[201~')
+    Expect-Bytes ($esc + '[200~' + $edited + $esc + '[201~')
     Wait-TerminalInput
 
     # A reconnect may close the dialog immediately or invalidate its ticket
@@ -454,6 +496,10 @@ try {
     Set-FixtureClipboard ("discard-one" + $crlf + 'line')
     Run-Palette $oneLine
     Wait-Prompt 'Paste one line' 'one line'
+    Click 'Edit one-line paste'
+    $value = Wait-LineEditor 'discard-one line'
+    $value.SetValue('discard-edited')
+    Wait-EditedLine 'discard-edited'
     Click 'Cancel'
     Wait-TerminalInput
     $unprompted = $atLimit + $crlf + 'disabled'
