@@ -59,6 +59,23 @@ Select **Customized only** to see saved actions whose current keys differ from t
 
 Use **Export keyboard shortcuts** (the save icon beside **Review reset…**) to back up this window’s local bindings. The suggested filename is `w11term-shortcuts-YYMMDD_HHMM.json`. Choose a new name if the destination exists. The file includes all recognized actions, even those hidden by a filter. Unassigned actions have a `null` key. Profiles, credentials, other preferences and the temporary global shortcut stay out of the file.
 
+Choose **Import keyboard shortcuts** (the folder icon) to open a backup. Review **Current** and **Imported** side by side, then choose **Apply shortcuts** to use the changes in this window and future launches. **Cancel** keeps your bindings and filter. The review holds a snapshot of the file. To pick up edits to the file, cancel and open it again. If another window saved different shortcuts, select **Reload shortcuts** and import again.
+
+You can also share just a few bindings. Save a UTF-8 JSON file up to 128 KiB using the action IDs in an export. Omitted actions keep their keys. To move a key, include both its old and new actions and either clear or reassign the old one. This example assigns `F8` to **Focus right** and clears **Focus left**.
+
+```json
+{
+  "format": "w11term-keyboard-shortcuts",
+  "schema_version": 1,
+  "bindings": {
+    "focus_right": "F8",
+    "focus_left": null
+  }
+}
+```
+
+The review rejects unknown or repeated actions, invalid keys and conflicting assignments. If an imported key conflicts with **Summon this window**, change or clear the summon shortcut first.
+
 **Review reset…** shows every customized action with its current and default keys, including changes hidden by the search. **Restore defaults** applies the whole list together in this window and saves it for future launches. **Cancel** leaves your bindings and search intact. If another window changed the saved shortcuts, choose **Reload shortcuts** and review the updated list. If a default conflicts with **Summon this window**, change or clear the summon shortcut first.
 
 If another action uses the key, the editor names it as you type. For example, **Reassign F7** moves `F7` to the action you’re editing and leaves its previous owner unassigned. **Cancel** keeps both bindings. Restoring a default that’s in use also asks you to reassign it. To resolve a conflict with **Summon this window**, clear or change the existing shortcut first. The global shortcut belongs to the current window.

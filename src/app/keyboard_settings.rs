@@ -1,7 +1,7 @@
 use super::*;
 mod customized;
 mod lookup;
-mod reset;
+mod review;
 pub(super) mod transfer;
 use settings_search::Query;
 use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
@@ -147,7 +147,7 @@ impl Assignment {
 pub(super) struct KeyboardPage {
     filter: String,
     customized_only: bool,
-    reset: Option<Arc<Shortcuts>>,
+    review: Option<Arc<review::Review>>,
     file_ticket: Option<Arc<()>>,
     file_status: Option<String>,
     lookup: Option<lookup::Lookup>,
@@ -194,8 +194,8 @@ pub enum Edit {
     Filter(Option<Chord>, String),
     CustomizedOnly(bool),
     ReviewReset,
-    ConfirmReset(Arc<Shortcuts>),
-    ReloadShortcuts(Arc<Shortcuts>),
+    ConfirmShortcuts(Arc<review::Review>),
+    ReloadShortcuts(Arc<review::Review>),
     ResetLookup,
     Assign(Target, Chord),
     Select(Target),
@@ -213,7 +213,7 @@ impl TerminalApp {
     pub(super) fn can_edit_summon(&self) -> bool {
         self.tabs.entries().iter().all(|tab| match &tab.value.page {
             Page::Settings(Some(SettingsEditor::Keyboard(page))) => {
-                page.reset.is_none()
+                page.review.is_none()
                     && page.file_ticket.is_none()
                     && page
                         .draft
@@ -295,14 +295,14 @@ impl TerminalApp {
         {
             return;
         }
-        if page.reset.is_some() {
-            let result = page.reset_action(edit, self.keyboard.summon_chord());
+        if page.review.is_some() {
+            let result = page.review_action(edit, self.keyboard.summon_chord());
             match result {
                 Ok(Some((keys, keymap))) => {
                     self.keyboard.set_shortcuts(keymap);
                     self.appearance.write().unwrap().shortcuts = keys;
                     self.appearance_error = None;
-                    page.reset = None;
+                    page.review = None;
                     page.error = None;
                 }
                 Ok(None) => {}
@@ -321,12 +321,13 @@ impl TerminalApp {
                     && page.lookup.is_none()
                     && !customized::changes(&appearance.shortcuts).is_empty()
                 {
-                    page.reset = Some(Arc::new(appearance.shortcuts));
+                    page.review = Some(Arc::new(review::Review::defaults(appearance.shortcuts)));
+                    page.file_status = None;
                     page.error = None;
                 }
                 return;
             }
-            Edit::ConfirmReset(_) | Edit::ReloadShortcuts(_) => return,
+            Edit::ConfirmShortcuts(_) | Edit::ReloadShortcuts(_) => return,
             Edit::CustomizedOnly(checked) => {
                 if page.draft.is_none() && page.lookup.is_none() {
                     page.customized_only = checked;
@@ -479,8 +480,8 @@ pub(super) fn keyboard_view(
     show_search_help: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    if let Some(review) = &page.reset {
-        return reset::view(review, summon, page.error.as_deref(), ctx);
+    if let Some(review) = &page.review {
+        return review::view(review, summon, page.error.as_deref(), ctx);
     }
     let back_to_search = page.lookup.is_some() && page.draft.is_none() && page.recording.is_none();
     let mut rows = vec![

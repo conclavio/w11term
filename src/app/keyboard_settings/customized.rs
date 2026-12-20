@@ -1,11 +1,11 @@
-//! Compare effective assignments with the defaults in this build.
+//! Compare effective assignments for the customized list and bulk reviews.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Change {
     pub(super) action: Action,
     current: Option<Chord>,
-    default: Option<Chord>,
+    proposed: Option<Chord>,
 }
 
 impl Change {
@@ -14,8 +14,8 @@ impl Change {
             .map_or_else(|| "Unassigned".into(), String::from)
     }
 
-    pub(super) fn default_label(self) -> String {
-        self.default
+    pub(super) fn proposed_label(self) -> String {
+        self.proposed
             .map_or_else(|| "Unassigned".into(), String::from)
     }
 
@@ -23,23 +23,27 @@ impl Change {
         query.shortcut(
             self.action.binding().label,
             &self.current_label(),
-            &self.default_label(),
+            &self.proposed_label(),
         )
     }
 }
 
 pub(super) fn changes(shortcuts: &Shortcuts) -> Vec<Change> {
+    between(shortcuts, &Shortcuts::default())
+}
+
+pub(super) fn between(shortcuts: &Shortcuts, target: &Shortcuts) -> Vec<Change> {
     // An override made in an older version can displace another action's
     // new default even when there is no explicit entry for that action.
     BINDINGS
         .iter()
         .filter_map(|binding| {
             let current = shortcuts.get(binding);
-            let default = binding.default_chord();
-            (current != default).then_some(Change {
+            let proposed = target.get(binding);
+            (current != proposed).then_some(Change {
                 action: binding.action,
                 current,
-                default,
+                proposed,
             })
         })
         .collect()
@@ -54,7 +58,12 @@ impl KeyboardPage {
         KeyedView::new(
             "customized",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .columns([
+                    GridLength::STAR,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .column_spacing(8.0)
                 .children((
                     CheckBox::new()
@@ -72,8 +81,14 @@ impl KeyboardPage {
                         .on_click(ctx.callback(|_| Message::KeyboardFile(transfer::Action::Export)))
                         .content(FontIcon::new().glyph("\u{e74e}"))
                         .tooltip_with(title_tools::below("Export keyboard shortcuts")),
-                    Button::new()
+                    title_tools::button("Import keyboard shortcuts")
                         .grid_column(2)
+                        .is_enabled(self.file_ticket.is_none())
+                        .on_click(ctx.callback(|_| Message::KeyboardFile(transfer::Action::Import)))
+                        .content(FontIcon::new().glyph("\u{e8e5}"))
+                        .tooltip_with(title_tools::below("Import keyboard shortcuts")),
+                    Button::new()
+                        .grid_column(3)
                         .is_enabled(count > 0 && self.file_ticket.is_none())
                         .on_click(ctx.callback(|_| Message::Keyboard(Edit::ReviewReset)))
                         .content("Review reset…"),
@@ -97,10 +112,10 @@ mod tests {
         assert_eq!(changed.len(), 2);
         assert_eq!(changed[0].action, Action::FocusRight);
         assert_eq!(changed[0].current_label(), "Unassigned");
-        assert_eq!(changed[0].default_label(), "Ctrl+Alt+Right");
+        assert_eq!(changed[0].proposed_label(), "Ctrl+Alt+Right");
         assert_eq!(changed[1].action, Action::CopyOneLine);
         assert_eq!(changed[1].current_label(), "Ctrl+Alt+Right");
-        assert_eq!(changed[1].default_label(), "Unassigned");
+        assert_eq!(changed[1].proposed_label(), "Unassigned");
         keys.reassign(key, Action::CopyOneLine, Action::FocusRight)
             .unwrap();
         assert!(changes(&keys).is_empty());

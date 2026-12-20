@@ -3,7 +3,13 @@ use std::path::PathBuf;
 
 pub enum Action {
     Export,
-    Finished(TabId, Arc<()>, Result<Option<PathBuf>, String>),
+    Import,
+    Finished(TabId, Arc<()>, Result<Option<Outcome>, String>),
+}
+
+pub enum Outcome {
+    Export(PathBuf),
+    Import(review::Review),
 }
 
 impl TerminalApp {
@@ -36,9 +42,17 @@ impl TerminalApp {
             page.file_ticket = None;
             page.file_status = None;
             match result {
-                Ok(Some(path)) => {
+                Ok(Some(Outcome::Export(path))) => {
                     page.file_status =
                         Some(format!("Exported keyboard shortcuts to {}", path.display()))
+                }
+                Ok(Some(Outcome::Import(review))) => {
+                    if review.changes().is_empty() {
+                        page.file_status =
+                            Some("The imported shortcuts already match this window.".into());
+                    } else {
+                        page.review = Some(Arc::new(review));
+                    }
                 }
                 Ok(None) => (),
                 Err(error) => page.error = Some(error),
@@ -61,7 +75,7 @@ impl TerminalApp {
         };
         if page.draft.is_some()
             || page.lookup.is_some()
-            || page.reset.is_some()
+            || page.review.is_some()
             || page.recording.is_some()
         {
             return;
@@ -70,11 +84,19 @@ impl TerminalApp {
         let ticket = Arc::new(());
         page.file_ticket = Some(ticket.clone());
         page.error = None;
-        page.file_status = Some("Choosing where to save keyboard shortcuts…".into());
+        let save = matches!(action, Action::Export);
+        page.file_status = Some(
+            if save {
+                "Choosing where to save keyboard shortcuts…"
+            } else {
+                "Choosing keyboard shortcuts to review…"
+            }
+            .into(),
+        );
         let rejected = Message::KeyboardFile(Action::Finished(
             id,
             ticket.clone(),
-            Err("Could not start keyboard shortcut export. Try again.".into()),
+            Err("Could not open the keyboard shortcuts dialog. Try again.".into()),
         ));
         context.spawn_background_with_rejection(
             move |scope| {
@@ -83,15 +105,22 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let Some(file) =
-                        file_picker::pick(owner, file_picker::Purpose::ExportKeyboardShortcuts)?
+                        file_picker::pick(owner, file_picker::Purpose::KeyboardShortcuts { save })?
                     else {
                         return Ok(None);
                     };
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    keys.export_file(&file.path)?;
-                    Ok(Some(file.path))
+                    if save {
+                        keys.export_file(&file.path)?;
+                        Ok(Some(Outcome::Export(file.path)))
+                    } else {
+                        let proposed = keys.preview_import(&file.path)?;
+                        Ok(Some(Outcome::Import(review::Review::import(
+                            keys, proposed, file.path,
+                        ))))
+                    }
                 })();
                 Message::KeyboardFile(Action::Finished(
                     id,

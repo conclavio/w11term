@@ -169,11 +169,19 @@ impl Appearance {
         self.write_changes(path, updated, original.as_deref())
     }
 
-    /// Compare every effective binding under the same lock used for the write.
-    /// Edits to unrelated settings in other windows survive a reviewed reset.
     pub fn reset_shortcuts(
         path: &Path,
         reviewed: &crate::shortcuts::Shortcuts,
+    ) -> Result<crate::shortcuts::Shortcuts> {
+        Self::apply_shortcuts(path, reviewed, &crate::shortcuts::Shortcuts::default())
+    }
+
+    /// Compare every effective binding under the same lock used for the write.
+    /// Preserve unrelated settings and unknown actions edited in other windows.
+    pub fn apply_shortcuts(
+        path: &Path,
+        reviewed: &crate::shortcuts::Shortcuts,
+        proposed: &crate::shortcuts::Shortcuts,
     ) -> Result<crate::shortcuts::Shortcuts> {
         let _lock = lock_settings(path, wait_before_retry)?;
         let original = read_settings(path)?;
@@ -189,7 +197,7 @@ impl Appearance {
             "Saved shortcuts changed. Reload shortcuts and review the changes again."
         );
         let mut updated = current.clone();
-        updated.shortcuts.restore_defaults();
+        updated.shortcuts = current.shortcuts.with_layout(proposed)?;
         current.write_changes(path, &updated, original.as_deref())?;
         Ok(updated.shortcuts)
     }
@@ -630,6 +638,28 @@ mod tests {
         document["shortcuts"] = json!({"future_action": "control+alt+F22"});
         assert_eq!(
             serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
+            document
+        );
+    }
+
+    #[test]
+    fn reviewed_import_preserves_other_edits_but_refuses_stale_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let before = Appearance::default().shortcuts;
+        let proposed = serde_json::from_value(json!({"focus_left": "F8"})).unwrap();
+        let mut document =
+            json!({"future": true, "shortcuts": {"future_action": "control+alt+F20"}});
+        std::fs::write(&path, document.to_string()).unwrap();
+        Appearance::apply_shortcuts(&path, &before, &proposed).unwrap();
+        document["shortcuts"]["focus_left"] = json!("F8");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            document
+        );
+        assert!(Appearance::apply_shortcuts(&path, &before, &before).is_err());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap(),
             document
         );
     }

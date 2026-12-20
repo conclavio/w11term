@@ -187,6 +187,53 @@ function Test-ShortcutExport {
     if ((Shortcut-Search).Current.Value -cne '^f8$') { throw 'Export lost the active search' }
 }
 
+function Open-ShortcutImport {
+    $portable = Join-Path $State 'keyboard backup.json'
+    Invoke-Button (Wait-Until 'import keyboard shortcuts' { Find-Element 'Import keyboard shortcuts' })
+    $dialog = Wait-OwnedDialog 'Import keyboard shortcuts'
+    Enter-OpenDialogPath $dialog $portable
+    $null = Wait-Until 'open shortcut backup' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'review the complete layout despite the F8 filter' {
+        (Find-Element 'Import 3 shortcuts?') -and (Find-Element 'Imported') -and
+            (Find-Element 'Focus right') -and (Find-Element 'Ctrl+Alt+Right') -and
+            (Find-Element 'F8') -and (Find-Element 'F9') -and (Find-Element 'F10')
+    }
+}
+
+function Test-ShortcutImport {
+    $path = $env:W11TERM_SETTINGS_PATH
+    $original = [IO.File]::ReadAllText($path)
+    Open-ShortcutImport
+    Invoke-Button (Wait-Until 'cancel import' { Find-Element 'Cancel' })
+    $null = Wait-Until 'cancelled shortcut review' { Find-Element 'All saved keyboard shortcuts use their defaults.' }
+    if ((Shortcut-Search).Current.Value -cne '^f8$' -or [IO.File]::ReadAllText($path) -cne $original) {
+        throw 'Cancel changed the keyboard filter or settings'
+    }
+
+    Open-ShortcutImport
+    # A change on disk after the preview must never replace the reviewed keys.
+    [IO.File]::WriteAllText((Join-Path $State 'keyboard backup.json'), '{}')
+    Invoke-Button (Wait-Until 'apply reviewed keys' { Find-Element 'Apply shortcuts' })
+    $null = Wait-Until 'F8 found again after import' { Find-Element 'Edit Focus right' }
+    $keys = (Get-Content -Raw -LiteralPath $path | ConvertFrom-Json).shortcuts
+    if ($keys.focus_right -cne 'F8' -or $keys.resize_left -cne 'F10' -or
+        $keys.resize_right -cne 'F9' -or $keys.future_action -cne 'F19') {
+        throw 'The saved layout differed from the reviewed changes'
+    }
+
+    Invoke-Button (Wait-Until 'back after import' { Find-Element 'Back to settings' })
+    Picker-Query 'fixture-ssh'
+    Press-Key 13
+    Wait-Focus $remote
+    Press-Key 0x77 # Imported F8 must take effect without restarting.
+    Wait-Focus $local
+
+    Open-KeyboardSettings
+    Open-ResetPreview
+    Invoke-Button (Wait-Until 'release the imported shortcuts' { Find-Element 'Restore defaults' })
+    $null = Wait-Until 'defaults restored after import' { Find-Element 'Edit Focus right' }
+}
+
 function Test-ShortcutReset {
     Open-KeyboardSettings
     $path = $env:W11TERM_SETTINGS_PATH
@@ -224,6 +271,7 @@ function Test-ShortcutReset {
     if ($keys.focus_right -or $keys.resize_left -or $keys.resize_right -or $keys.future_action -cne 'F19') {
         throw 'Reset did not preserve exactly the future binding'
     }
+    Test-ShortcutImport
     Invoke-Button (Wait-Until 'back after reset' { Find-Element 'Back to settings' })
     Picker-Query 'fixture-ssh'
     Press-Key 13

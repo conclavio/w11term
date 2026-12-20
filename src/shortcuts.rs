@@ -1138,18 +1138,26 @@ impl Shortcuts {
         self.set(action, action.binding().default)
     }
 
-    /// Remove all changed overrides together, including swapped keys. Leave
-    /// entries for unknown actions and explicitly saved defaults untouched.
-    pub(crate) fn restore_defaults(&mut self) {
+    /// Replace recognized keys together, so a swap never creates an intermediate
+    /// collision. Keep unknown settings and explicitly saved defaults intact.
+    pub(crate) fn with_layout(&self, layout: &Self) -> Result<Self> {
+        layout.keymap()?;
+        let mut updated = self.clone();
         for binding in BINDINGS {
-            if self
-                .0
-                .get(binding.id)
-                .is_some_and(|saved| *saved != binding.default)
-            {
-                self.0.remove(binding.id);
+            let next = layout.get(binding);
+            if self.get(binding) != next {
+                updated.write(binding.action, next);
             }
         }
+        // Moving a key can uncover a previously displaced default. Keep it
+        // unassigned if that is what the user reviewed.
+        for binding in BINDINGS {
+            if layout.get(binding).is_none() && updated.get(binding).is_some() {
+                updated.write(binding.action, None);
+            }
+        }
+        updated.keymap()?;
+        Ok(updated)
     }
 
     pub fn keymap(&self) -> Result<KeyMap> {

@@ -191,7 +191,7 @@ impl KeyboardPage {
                         Target::Shortcut(change.action),
                         change.current_label(),
                         None,
-                        Some(change.default_label()),
+                        Some(change.proposed_label()),
                         ctx,
                     ));
                 }
