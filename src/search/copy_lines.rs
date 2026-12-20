@@ -51,6 +51,7 @@ impl Search {
         term: &Terminal,
         target: LineTarget,
         request: LineRequest,
+        with_context: bool,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, &'static str> {
         if self.line_target(term) != Some(target) || cancelled() {
@@ -112,9 +113,32 @@ impl Search {
         if !complete || cancelled() {
             return Err(STALE);
         }
-        let rows = ranges
-            .into_iter()
-            .flat_map(|range| screen.physical_lines().skip(range.start).take(range.len()));
+        // Resolve full logical lines before adding neighbors. A match that falls
+        // inside another match's context must still extend its own window.
+        if with_context {
+            for range in &mut ranges {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                for _ in 0..2 {
+                    if range.start > 0 {
+                        range.start = super::context::logical_line(term, range.start - 1).start;
+                    }
+                    if range.end < screen.scrollback_rows() {
+                        range.end = super::context::logical_line(term, range.end).end;
+                    }
+                }
+            }
+            // In screen order these ranges can overlap or touch. Keep each
+            // source line once, even when several hits share a neighborhood.
+            ranges.dedup_by(|next, previous| {
+                if next.start > previous.end {
+                    return false;
+                }
+                previous.end = previous.end.max(next.end);
+                true
+            });
+        }
         let (limit, error) = match request {
             LineRequest::SaveAll => (
                 crate::terminal::TEXT_EXPORT_LIMIT,
@@ -133,15 +157,36 @@ impl Search {
                 "Matching lines exceed 1 MiB. Save them to a file instead.",
             ),
         };
-        let text = plain_text(
-            rows.take_while(|_| !cancelled())
-                .map(|line| (line, 0..cols)),
-            cols,
-            TextShape::Linear,
-            TextVisibility::Visible,
-            limit,
-            error,
-        )?;
+        let read = |ranges: &[std::ops::Range<usize>], remaining| {
+            let rows = ranges
+                .iter()
+                .flat_map(|range| screen.physical_lines().skip(range.start).take(range.len()));
+            plain_text(
+                rows.take_while(|_| !cancelled())
+                    .map(|line| (line, 0..cols)),
+                cols,
+                TextShape::Linear,
+                TextVisibility::Visible,
+                remaining,
+                error,
+            )
+        };
+        let text = if with_context && ranges.len() > 1 {
+            const GAP: &str = "\r\n--\r\n";
+            let mut output = read(&ranges[..1], limit)?;
+            for range in &ranges[1..] {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                let remaining = (limit - output.len()).checked_sub(GAP.len()).ok_or(error)?;
+                let block = read(std::slice::from_ref(range), remaining)?;
+                output.push_str(GAP);
+                output.push_str(&block);
+            }
+            output
+        } else {
+            read(&ranges, limit)?
+        };
         if cancelled() {
             return Err(STALE);
         }
@@ -158,6 +203,81 @@ mod tests {
     use crate::search::{LIMIT, MAX_REGEX_LINE_BYTES, tests::screen};
 
     #[test]
+    fn context_counts_logical_lines_and_merges_windows_without_leaking_distant_rows() {
+        let text = [
+            "omit before",
+            "long wrapped neighbor",
+            "",
+            "hit hit",
+            "middle",
+            "second hit",
+            "after",
+            "last",
+            "omit this",
+            "omit too",
+            "before",
+            "a\x1b[8mhide\x1b[28mb",
+            "end hit",
+            "雪",
+        ]
+        .join("\r\n");
+        let term = screen(10, 4, &text);
+        let mut search = Search::default();
+        search.configure("hit".into(), false, &term, 0);
+        search.jump_to_edge(false, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        let read = |request| {
+            search
+                .matching_lines(&term, target, request, true, || false)
+                .unwrap()
+        };
+        assert_eq!(
+            read(LineRequest::CopyCurrent),
+            "long wrapped neighbor\r\n\r\nhit hit\r\nmiddle\r\nsecond hit"
+        );
+        for request in [LineRequest::CopyAll, LineRequest::SaveAll] {
+            assert_eq!(
+                read(request),
+                "long wrapped neighbor\r\n\r\nhit hit\r\nmiddle\r\nsecond hit\r\nafter\r\nlast\r\n--\r\nbefore\r\na    b\r\nend hit\r\n雪"
+            );
+        }
+        assert_eq!(search.line_target(&term), Some(target));
+        assert_eq!(
+            search
+                .matching_lines(&term, target, LineRequest::CopyAll, false, || false)
+                .unwrap(),
+            "hit hit\r\nsecond hit\r\nend hit"
+        );
+    }
+
+    #[test]
+    fn context_joins_touching_windows_and_keeps_stale_and_cancel_guards() {
+        let mut term = screen(12, 3, "hit\r\n1\r\n2\r\n3\r\n4\r\nhit");
+        let mut search = Search::default();
+        search.configure_with_mode("^hit".into(), true, true, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        assert_eq!(
+            search
+                .matching_lines(&term, target, LineRequest::SaveAll, true, || false)
+                .unwrap(),
+            "hit\r\n1\r\n2\r\n3\r\n4\r\nhit"
+        );
+        let count = std::cell::Cell::new(0);
+        assert_eq!(
+            search.matching_lines(&term, target, LineRequest::CopyAll, true, || {
+                count.set(count.get() + 1);
+                count.get() >= 5
+            }),
+            Err(STALE)
+        );
+        term.advance_bytes("more");
+        assert_eq!(
+            search.matching_lines(&term, target, LineRequest::CopyCurrent, true, || false),
+            Err(STALE)
+        );
+    }
+
+    #[test]
     fn matching_lines_join_soft_wraps_and_keep_separate_identical_records() {
         let term = screen(
             8,
@@ -170,19 +290,19 @@ mod tests {
         let target = search.line_target(&term).unwrap();
         assert_eq!(
             search
-                .matching_lines(&term, target, LineRequest::CopyAll, || false)
+                .matching_lines(&term, target, LineRequest::CopyAll, false, || false)
                 .unwrap(),
             "  A雪 error error here\r\nERRor!\r\nERRor!"
         );
         search.navigate(1, &term, 0);
         assert_eq!(
-            search.matching_lines(&term, target, LineRequest::CopyCurrent, || false),
+            search.matching_lines(&term, target, LineRequest::CopyCurrent, false, || false),
             Err(STALE)
         );
         let next = search.line_target(&term).unwrap();
         assert_eq!(
             search
-                .matching_lines(&term, next, LineRequest::CopyCurrent, || false)
+                .matching_lines(&term, next, LineRequest::CopyCurrent, false, || false)
                 .unwrap(),
             "  A雪 error error here"
         );
@@ -200,7 +320,7 @@ mod tests {
         let target = search.line_target(&term).unwrap();
         assert_eq!(
             search
-                .matching_lines(&term, target, LineRequest::ReviewCurrent, || false)
+                .matching_lines(&term, target, LineRequest::ReviewCurrent, false, || false)
                 .unwrap(),
             "warn        雪"
         );
@@ -211,7 +331,7 @@ mod tests {
         ] {
             assert_eq!(
                 search
-                    .matching_lines(&term, target, request, || false)
+                    .matching_lines(&term, target, request, false, || false)
                     .unwrap(),
                 "WARN one WARN\r\nwarn        雪"
             );
@@ -224,7 +344,7 @@ mod tests {
             LineRequest::CompareAll,
         ] {
             assert_eq!(
-                search.matching_lines(&term, target, request, || false),
+                search.matching_lines(&term, target, request, false, || false),
                 Err(STALE)
             );
         }
@@ -238,19 +358,19 @@ mod tests {
         let target = search.line_target(&term).unwrap();
         assert_eq!(
             search
-                .matching_lines(&term, target, LineRequest::CopyAll, || false)
+                .matching_lines(&term, target, LineRequest::CopyAll, false, || false)
                 .unwrap(),
             "id:       404"
         );
         search.open = false;
         assert_eq!(
-            search.matching_lines(&term, target, LineRequest::CopyCurrent, || false),
+            search.matching_lines(&term, target, LineRequest::CopyCurrent, false, || false),
             Err(STALE)
         );
         search.open = true;
         term.advance_bytes("\x1b[Hnew text");
         assert_eq!(
-            search.matching_lines(&term, target, LineRequest::CopyAll, || false),
+            search.matching_lines(&term, target, LineRequest::CopyAll, false, || false),
             Err(STALE)
         );
     }
@@ -276,9 +396,15 @@ mod tests {
                 ] {
                     assert_eq!(
                         search
-                            .matching_lines(&term, target, request, || false)
+                            .matching_lines(&term, target, request, false, || false)
                             .unwrap(),
                         expected
+                    );
+                    assert_eq!(
+                        search
+                            .matching_lines(&term, target, request, true, || false)
+                            .unwrap(),
+                        text
                     );
                     assert_eq!(search.line_target(&term), Some(target));
                 }
@@ -306,13 +432,13 @@ mod tests {
             LineRequest::CompareAll,
         ] {
             assert_eq!(
-                search.matching_lines(&term, target, request, || false),
+                search.matching_lines(&term, target, request, false, || false),
                 Err(PARTIAL)
             );
         }
         assert_eq!(
             search
-                .matching_lines(&term, target, LineRequest::CopyCurrent, || false)
+                .matching_lines(&term, target, LineRequest::CopyCurrent, false, || false)
                 .unwrap(),
             "first x"
         );
@@ -335,7 +461,7 @@ mod tests {
         for request in [LineRequest::PinAll, LineRequest::CompareAll] {
             assert!(
                 search
-                    .matching_lines(&term, target, request, || false)
+                    .matching_lines(&term, target, request, false, || false)
                     .unwrap_err()
                     .contains("256 KiB")
             );
@@ -343,21 +469,21 @@ mod tests {
         for request in [LineRequest::CopyAll, LineRequest::ReviewAll] {
             assert!(
                 search
-                    .matching_lines(&term, target, request, || false)
+                    .matching_lines(&term, target, request, false, || false)
                     .unwrap_err()
                     .contains("1 MiB")
             );
         }
         assert_eq!(
             search
-                .matching_lines(&term, target, LineRequest::SaveAll, || false)
+                .matching_lines(&term, target, LineRequest::SaveAll, false, || false)
                 .unwrap(),
             text
         );
         let count = std::cell::Cell::new(0);
         assert!(
             search
-                .matching_lines(&term, target, LineRequest::SaveAll, || {
+                .matching_lines(&term, target, LineRequest::SaveAll, false, || {
                     count.set(count.get() + 1);
                     count.get() > 100
                 })

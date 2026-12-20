@@ -18,7 +18,7 @@ pub enum Delivery {
 }
 
 pub enum Action {
-    Request(Offer, LineRequest),
+    Request(Offer, LineRequest, bool),
     Ready(Offer, Delivery, u64, Result<String, &'static str>),
 }
 
@@ -49,6 +49,9 @@ impl Component for LineMenu {
         const LINE: &str = "Copy current line";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
+        const LINE_CONTEXT: &str = "Copy current line with context";
+        const ALL_CONTEXT: &str = "Copy all matches with context";
+        const SAVE_CONTEXT: &str = "Save all matches with context…";
         const REVIEW: &str = "Explain current line with OpenRouter…";
         const REVIEW_ALL: &str = "Explain all matching lines with OpenRouter…";
         const ATTACH: &str = "Current line";
@@ -62,6 +65,15 @@ impl Component for LineMenu {
                 "comparison",
                 "Compare matching lines",
                 pane_text::excerpt_items(offer.and_then(|o| o.reference)),
+            ),
+            MenuItem::submenu(
+                "context",
+                "With context (2 lines each side)",
+                [
+                    MenuItem::item("line-context", LINE_CONTEXT),
+                    MenuItem::item("all-context", ALL_CONTEXT),
+                    MenuItem::item("save-context", SAVE_CONTEXT),
+                ],
             ),
             MenuItem::separator("analysis"),
             MenuItem::item("review", REVIEW),
@@ -90,14 +102,17 @@ impl Component for LineMenu {
                     let Some(mut offer) = offer else {
                         return Message::ControlIdle;
                     };
-                    let request = match label.as_str() {
-                        LINE => LineRequest::CopyCurrent,
-                        ALL => LineRequest::CopyAll,
-                        SAVE => LineRequest::SaveAll,
-                        pane_text::PIN_EXCERPT => LineRequest::PinAll,
-                        pane_text::COMPARE_EXCERPT => LineRequest::CompareAll,
-                        REVIEW | ATTACH => LineRequest::ReviewCurrent,
-                        REVIEW_ALL | ATTACH_ALL => LineRequest::ReviewAll,
+                    let (request, with_context) = match label.as_str() {
+                        LINE => (LineRequest::CopyCurrent, false),
+                        ALL => (LineRequest::CopyAll, false),
+                        SAVE => (LineRequest::SaveAll, false),
+                        LINE_CONTEXT => (LineRequest::CopyCurrent, true),
+                        ALL_CONTEXT => (LineRequest::CopyAll, true),
+                        SAVE_CONTEXT => (LineRequest::SaveAll, true),
+                        pane_text::PIN_EXCERPT => (LineRequest::PinAll, false),
+                        pane_text::COMPARE_EXCERPT => (LineRequest::CompareAll, false),
+                        REVIEW | ATTACH => (LineRequest::ReviewCurrent, false),
+                        REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
                         _ => return Message::ControlIdle,
                     };
                     if matches!(label.as_str(), ATTACH | ATTACH_ALL) {
@@ -107,7 +122,7 @@ impl Component for LineMenu {
                     } else {
                         offer.follow_up = None;
                     }
-                    Message::CopyFindLines(Action::Request(offer, request))
+                    Message::CopyFindLines(Action::Request(offer, request, with_context))
                 }),
             ))
     }
@@ -116,7 +131,7 @@ impl Component for LineMenu {
 impl TerminalApp {
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
-            Action::Request(offer, _) | Action::Ready(offer, ..) => *offer,
+            Action::Request(offer, ..) | Action::Ready(offer, ..) => *offer,
         };
         if self.picker.is_some() || self.paste_origin() != Some(offer.origin) {
             return;
@@ -128,14 +143,14 @@ impl TerminalApp {
         // may have become active while collecting a large set of matches.
         let review_blocked = matches!(
             action,
-            Action::Request(_, LineRequest::ReviewCurrent | LineRequest::ReviewAll)
+            Action::Request(_, LineRequest::ReviewCurrent | LineRequest::ReviewAll, _)
                 | Action::Ready(_, Delivery::Review, ..)
         ) && !self.can_start_analysis();
         let follow_up_changed =
             offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
         let comparison_blocked = matches!(
             action,
-            Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll)
+            Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
                 | Action::Ready(_, Delivery::Excerpt(_), ..)
         ) && (!self.can_open_window_dialog()
             || self.export.pending.is_some()
@@ -169,10 +184,10 @@ impl TerminalApp {
             _ if review_blocked || comparison_blocked => {
                 "Finish the active review or dialog first."
             }
-            Action::Request(_, LineRequest::SaveAll) if self.export.pending.is_some() => {
+            Action::Request(_, LineRequest::SaveAll, _) if self.export.pending.is_some() => {
                 "Another export is in progress"
             }
-            Action::Request(_, request) => {
+            Action::Request(_, request, with_context) => {
                 tab.find.copy_serial += 1;
                 let serial = tab.find.copy_serial;
                 let (reply, rx) = tokio::sync::oneshot::channel();
@@ -182,11 +197,18 @@ impl TerminalApp {
                     .send(Command::SearchReadLines {
                         target: offer.target,
                         request,
+                        with_context,
                         reply,
                     })
                     .is_ok()
                 {
                     let delivery = match request {
+                        LineRequest::CopyCurrent if with_context => {
+                            Delivery::Clipboard("Line and context copied")
+                        }
+                        LineRequest::CopyAll if with_context => {
+                            Delivery::Clipboard("Matches and context copied")
+                        }
                         LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
                         LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
                         LineRequest::PinAll => Delivery::Excerpt(pane_text::ExcerptAction::Pin),

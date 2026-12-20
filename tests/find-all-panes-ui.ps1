@@ -408,6 +408,17 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'The full current SSH line was not copied'
     }
+    $contextMenu = 'With context (2 lines each side)'
+    $crlf = [string][char]13 + [char]10
+    $north = 'SSH history row 10','SSH history row 11','ssh-first Fleet.Target north','SSH history row 13','SSH history row 14' -join $crlf
+    $south = 'SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south','SSH history row 106','SSH history row 107' -join $crlf
+    $both = $north + $crlf + '--' + $crlf + $south
+    Invoke-NativeMenuAction 'Find copy options' 'Copy current line with context' -Submenu $contextMenu
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line and context copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $south) { throw 'Wrong current context' }
+    Invoke-NativeMenuAction 'Find copy options' 'Copy all matches with context' -Submenu $contextMenu
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches and context copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $both) { throw 'Wrong combined search context' }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeMenuAction 'Find copy options' 'Copy all matching lines'
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matching lines copied')
@@ -432,6 +443,20 @@ try {
     if ([IO.File]::ReadAllText($saved) -cne $expectedLines -or
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
         throw 'Saving a filtered log changed the clipboard or included unrelated lines'
+    }
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    $contextPath = Join-Path $State 'search-context.txt'
+    Invoke-NativeMenuAction 'Find copy options' ('Save all matches with context' + [char]0x2026) -Submenu $contextMenu
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'set a different filename for matching lines and context' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $contextPath, "pane-$remote-matches.txt")
+    }
+    $null = Wait-Until 'save nearby SSH lines' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'matching lines and their neighbors saved' { [IO.File]::Exists($contextPath) }
+    if ([IO.File]::ReadAllText($contextPath) -cne $both -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
+        throw 'Saving context changed the clipboard or captured different rows'
     }
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex

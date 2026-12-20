@@ -265,6 +265,7 @@ pub enum Command {
     SearchReadLines {
         target: crate::search::LineTarget,
         request: crate::search::LineRequest,
+        with_context: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
     SearchPreview {
@@ -2138,9 +2139,9 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
-                    Some(Command::SearchReadLines { target, request, reply }) => {
+                    Some(Command::SearchReadLines { target, request, with_context, reply }) => {
                         if !reply.is_closed() {
-                            let result = search.matching_lines(&terminal, target, request, || reply.is_closed());
+                            let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());
                             let _ = reply.send(result);
                         }
                         Ok(())
