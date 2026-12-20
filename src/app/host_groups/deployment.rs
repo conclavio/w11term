@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::file_drawer::analysis;
 use crate::app::file_drawer::folder_report::saved::deployment_compare::CapturedComparison;
 use std::{num::NonZeroU64, path::PathBuf};
 use w11term::{
@@ -15,6 +16,7 @@ use w11term::{
 
 mod evidence;
 mod findings;
+pub(in crate::app) use findings::DeploymentVisit;
 mod preflight;
 pub(in crate::app) use preflight::verification_details;
 
@@ -88,6 +90,8 @@ pub enum Action {
     Cancel(u64),
     Finished(u64, Result<Completed, String>),
     ShowFindings(u64, NonZeroU64),
+    AnalyzeFindings(u64, Arc<()>, analysis::ReviewChoice),
+    ResumeFindings(Arc<()>),
     BackToResults(u64),
     OpenEvidence(u64, NonZeroU64),
     OpenArchive(u64),
@@ -212,6 +216,7 @@ struct Review {
     preflight: preflight::State,
     result: Option<Completed>,
     finding_pane: Option<NonZeroU64>,
+    analysis: analysis::Offer,
     feedback: Option<String>,
 }
 
@@ -230,6 +235,7 @@ impl Review {
             preflight: preflight::State::default(),
             result: None,
             finding_pane: None,
+            analysis: analysis::Offer::default(),
             feedback: None,
         }
     }
@@ -281,6 +287,7 @@ impl Review {
     fn clear_result(&mut self) {
         self.result = None;
         self.finding_pane = None;
+        self.analysis.reset();
         self.feedback = None;
     }
 
@@ -322,12 +329,7 @@ impl Review {
     }
 
     fn row(&self, pane: NonZeroU64) -> Option<&SftpDeploymentTarget> {
-        self.result
-            .as_ref()?
-            .batch
-            .targets
-            .iter()
-            .find(|row| row.pane == pane)
+        self.result.as_ref()?.row(pane)
     }
 
     fn hosts(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
@@ -377,6 +379,10 @@ impl Review {
 }
 
 impl Completed {
+    fn row(&self, pane: NonZeroU64) -> Option<&SftpDeploymentTarget> {
+        self.batch.targets.iter().find(|row| row.pane == pane)
+    }
+
     fn evidence_actions(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         let archive = match self.archive.as_ref() {
             Some(Ok(_)) => Button::new()
@@ -466,7 +472,15 @@ impl State {
             && let Some(result) = &review.result
             && let Some(member) = review.members.iter().find(|member| member.pane == pane)
             && let Some(row) = review.row(pane)
-            && let Some(view) = findings::view(id, revision, &result.batch.policy, member, row, ctx)
+            && let Some(view) = findings::view(
+                id,
+                revision,
+                &result.batch.policy,
+                member,
+                row,
+                &review.analysis,
+                ctx,
+            )
         {
             return Some(view);
         }
@@ -744,7 +758,19 @@ impl TerminalApp {
                         .and_then(|row| row.check.as_ref())
                         .is_some_and(|check| check.findings.is_some())
                 {
+                    review.analysis.reset();
                     review.finding_pane = Some(pane);
+                }
+            }
+            Action::AnalyzeFindings(revision, ticket, choice) => {
+                self.analyze_deployment_findings(id, revision, &ticket, choice, ctx);
+            }
+            Action::ResumeFindings(ticket) => {
+                if matches!(self.toolbar_back(), Some(Message::HostGroup(super::Action::Deployment(tab, Action::ResumeFindings(current)))) if tab == id && Arc::ptr_eq(&ticket, &current))
+                    && self.tabs.select(id)
+                {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
                 }
             }
             Action::BackToResults(revision) => {
@@ -752,6 +778,7 @@ impl TerminalApp {
                     .host_group_mut(id)
                     .and_then(|page| page.deployment.review_mut(revision))
                 {
+                    review.analysis.reset();
                     review.finding_pane = None;
                 }
             }

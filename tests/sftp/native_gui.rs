@@ -5921,6 +5921,45 @@ async fn native_saved_ssh_host_group_reopens_profiles_after_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews one host's captured deployment findings without reopening SSH or sending a request"]
+async fn native_ssh_group_reviews_captured_deployment_findings_in_analysis() {
+    let state = tempfile::tempdir().unwrap();
+    let mut peers = Vec::new();
+    let mut profiles = serde_json::Map::new();
+    for name in ["West", "East"] {
+        let (Source::Ssh(ssh), root, _, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        let directory = root.path().join("deployment");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("verify.txt"), name).unwrap();
+        if name == "East" {
+            for index in 0..66 {
+                fs::write(directory.join(format!("extra-{index:02}.txt")), b"extra").unwrap();
+            }
+        }
+        let trace = root.path().join("transfer-trace");
+        fs::write(&trace, []).unwrap();
+        fs::write(state.path().join(name), trace.to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((root, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({
+            "profiles": profiles,
+            "ssh_host_groups": { "Private fleet": ["West", "East"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-deployment-analysis-ui.ps1", state.path());
+    for (_, server) in peers {
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens saved SSH groups in the background with the real CLI and WinUI"]
 async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
     let state = tempfile::tempdir().unwrap();

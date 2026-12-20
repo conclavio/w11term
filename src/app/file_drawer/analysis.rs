@@ -7,6 +7,7 @@ pub(in crate::app) enum Return {
     Saved(Box<folder_report::saved::Panel>),
     Comparison(Box<comparison_archive::Panel>),
     Live(LiveReview),
+    Deployment(host_groups::DeploymentVisit),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ impl Return {
         match self {
             Self::Saved(report) => Some(report.resume_message()),
             Self::Comparison(panel) => Some(panel.resume_message()),
+            Self::Deployment(visit) => visit.back_message(app),
             Self::Live(visit) => {
                 let Page::Terminal(tab) = &app.tabs.get(visit.tab)?.page else {
                     return None;
@@ -163,23 +165,22 @@ pub(super) fn choices(
 // Bind the destination chooser to the page or context that opened it.
 // Retiring the revision also rejects clicks queued by a replaced view.
 #[derive(Default)]
-pub(super) struct Offer {
+pub(in crate::app) struct Offer {
     revision: Arc<()>,
     question: Option<QuoteTarget>,
     notice: Option<&'static str>,
 }
 
 impl Offer {
-    #[cfg(test)]
-    pub(super) fn revision(&self) -> Arc<()> {
+    pub(in crate::app) fn revision(&self) -> Arc<()> {
         self.revision.clone()
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(in crate::app) fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub(super) fn choose(
+    pub(in crate::app) fn choose(
         &mut self,
         revision: &Arc<()>,
         choice: ReviewChoice,
@@ -202,7 +203,7 @@ impl Offer {
         }
     }
 
-    pub(super) fn actions(
+    pub(in crate::app) fn actions(
         &self,
         label: &'static str,
         message: impl Fn(Arc<()>, ReviewChoice) -> Message + Copy + 'static,
