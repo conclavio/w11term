@@ -19,6 +19,8 @@ Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**,
 
 To change a shortcut, highlight a remappable action and press **F4** or select the pencil beside **Pin selected action**. This opens its [keyboard editor](controls.md#remap-pane-shortcuts) without running the command. You can assign a key even when the action is unavailable in the current pane. If another Settings edit is open, finish or cancel it first. Reopening the same shortcut keeps your draft.
 
+Search `is:remappable` for actions with a keyboard editor. Narrow that list with `is:assigned` or `is:unassigned`. Try `is:unassigned pane` to find pane actions that could use a key. Use `is:customized` to see changes from the defaults, including keys you cleared. These filters use the active window’s bindings. **Available actions only** still applies. Prefix a filter with an apostrophe to search for the literal text.
+
 Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
 
 Press **Page Up** or **Page Down** to move through a full page of results in the command palette, its dedicated pickers, the pane picker, or **Find in all panes**. The page size follows the current window and the space used by help or previews. The search box keeps keyboard focus.

@@ -207,14 +207,14 @@ try {
     $null = Wait-Until 'fixed copy shortcut has no pencil' { !(Find-Element 'Edit shortcut') }
     Press-Key 0x73 # F4 cannot edit a fixed command.
     $field = Wait-PickerEditor 'Search commands' 'attempting to edit a fixed key'
-    $oneLine = Search-Command $field '^copy\ selection\ as\ one\ line$' 'Copy selection as one line'
+    $oneLine = Search-Command $field 'is:unassigned ^copy\ selection\ as\ one\ line$' 'Copy selection as one line'
     if ($oneLine.Current.IsEnabled) { throw 'One-line copy requires a selection' }
     Invoke-Button (Wait-Until 'edit disabled action without running it' { Find-Element 'Edit shortcut' })
     $null = Wait-Until 'one-line copy editor' { Find-Element 'Shortcut for Copy selection as one line' }
     Invoke-Button (Wait-Until 'cancel without assigning a key' { Find-Element 'Cancel' })
     $null = Wait-Until 'shortcut list after cancel' { Find-Element 'Edit Copy selection as one line' }
     $field = Open-Palette 'Select tab 1'
-    $tab = Search-Command $field "^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
+    $tab = Search-Command $field "is:customized ^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
     $shortcutId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-shortcut')
     $null = Wait-Until 'shortcut query highlights the native chord label' {
@@ -246,6 +246,15 @@ try {
     $renameAction += '    F13'
     $field = Open-Palette 'Check updated pin'
     $null = Wait-Until 'the pinned shortcut updated immediately' { Find-Element $renameAction }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:unassigned ^rename\ tab')
+    $null = Wait-Until 'renamed binding left the unassigned results' {
+        (Find-Element 'No matching commands') -and !(Find-Element $renameAction)
+    }
+    $null = Search-Command $field 'is:assigned is:customized rnmtb F13$' $renameAction
+    $null = Wait-Until 'customized result highlights the matching shortcut' {
+        $found = Find-Element $renameAction ([System.Windows.Automation.ControlType]::Button)
+        if ($found) { $found.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $shortcutId) }
+    }
     Press-Key 0x1b
     $null = Wait-Until 'close palette after rebinding' { !(Find-Element 'Search commands') }
 

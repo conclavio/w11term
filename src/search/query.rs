@@ -4,10 +4,12 @@ use self::fuzzy::Label;
 use std::{cmp::Reverse, ops::Range};
 
 mod alert;
+mod command;
 mod fuzzy;
 mod profile;
 mod tab;
 mod workspace;
+pub use command::CommandBinding;
 pub use profile::ProfileState;
 pub use tab::TabState;
 pub use workspace::WorkspaceState;
@@ -15,6 +17,7 @@ pub use workspace::WorkspaceState;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Syntax {
     Text,
+    Commands,
     Runs,
     Tabs,
     Alerts,
@@ -25,6 +28,7 @@ enum Syntax {
 #[derive(Clone, Copy)]
 enum Subject<'a> {
     Run(u64),
+    Binding(CommandBinding),
     Tab(TabState),
     Alert(&'a crate::events::Notice),
     Profile(ProfileState<'a>),
@@ -69,6 +73,7 @@ enum MatchMode {
     Suffix,
     Whole,
     RunId(u64),
+    Binding(command::Filter),
     Tab(tab::Filter),
     Alert(alert::Filter),
     Profile(profile::Filter),
@@ -384,7 +389,11 @@ impl Term {
         }
         if matches!(
             syntax,
-            Syntax::Tabs | Syntax::Alerts | Syntax::Profiles | Syntax::Workspaces
+            Syntax::Commands
+                | Syntax::Tabs
+                | Syntax::Alerts
+                | Syntax::Profiles
+                | Syntax::Workspaces
         ) && token.contains(&(':', false))
             && !token.iter().any(|(_, escaped)| *escaped)
         {
@@ -399,6 +408,7 @@ impl Term {
                 };
             }
             let mode = match syntax {
+                Syntax::Commands => command::Filter::parse(&text).map(MatchMode::Binding),
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
                 Syntax::Profiles => profile::Filter::parse(&text).map(MatchMode::Profile),
@@ -455,6 +465,11 @@ impl Term {
     ) -> Option<Match> {
         if let MatchMode::RunId(id) = self.mode {
             return (matches!(subject,Some(Subject::Run(run)) if run == id) != self.excluded)
+                .then_some(Match::Constraint);
+        }
+        if let MatchMode::Binding(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Binding(binding)) if filter.matches(binding))
+                != self.excluded)
                 .then_some(Match::Constraint);
         }
         if let MatchMode::Tab(filter) = self.mode {
@@ -521,6 +536,7 @@ impl MatchMode {
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
             Self::RunId(_)
+            | Self::Binding(_)
             | Self::Tab(_)
             | Self::Workspace(_)
             | Self::Alert(_)

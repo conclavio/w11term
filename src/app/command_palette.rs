@@ -505,6 +505,14 @@ pub struct TabAddress {
     pub(super) address: String,
 }
 
+type BoundCommand = (CommandId, query::CommandBinding);
+
+fn binding_for(bindings: &[BoundCommand], row: &Row) -> Option<query::CommandBinding> {
+    bindings
+        .iter()
+        .find_map(|(id, binding)| (*id == row.id).then_some(*binding))
+}
+
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
@@ -517,7 +525,7 @@ pub(super) struct CommandResults {
     draft_addresses: BTreeMap<(u64, TabId), String>,
     // Track the final command identity, including its tab or pane target.
     // Labels and assigned keys can change, and either can be shared or empty.
-    bindings: Vec<(CommandId, KeyAction)>,
+    bindings: Vec<BoundCommand>,
     pinned_count: usize,
     recent_count: usize,
 }
@@ -533,10 +541,7 @@ impl From<Vec<Row>> for CommandResults {
 
 impl CommandResults {
     pub(super) fn binding_at(&self, index: usize) -> Option<KeyAction> {
-        let row = self.rows.get(index)?;
-        self.bindings
-            .iter()
-            .find_map(|(id, action)| (*id == row.id).then_some(*action))
+        binding_for(&self.bindings, self.rows.get(index)?).map(|binding| binding.action)
     }
 
     pub(super) fn tab_address(&self, index: usize) -> Option<TabAddress> {
@@ -599,13 +604,14 @@ impl CommandResults {
 
     fn window(
         mut rows: Vec<Row>,
+        bindings: Vec<BoundCommand>,
         query: &str,
         available_only: bool,
         pins: &PinnedActions,
         recent: &RecentActions,
     ) -> Self {
         pins.add_unavailable(&mut rows);
-        let mut rows = filter_commands(rows, query);
+        let mut rows = rank_commands(rows, query, Some(&bindings));
         let (pinned_count, recent_count) = if query.trim().is_empty() {
             let pinned = pins.promote(&mut rows);
             let recent = recent.promote(&mut rows[pinned..]);
@@ -623,6 +629,7 @@ impl CommandResults {
         }
         Self {
             rows,
+            bindings,
             pinned_count,
             recent_count,
             ..Self::default()
@@ -777,7 +784,17 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
 }
 
 fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
-    let pattern = query::Query::new(query);
+    rank_commands(rows, query, None)
+}
+
+fn rank_commands(rows: Vec<Row>, query: &str, bindings: Option<&[BoundCommand]>) -> Vec<Row> {
+    let pattern = if bindings.is_some() {
+        query::Query::commands(query)
+    } else {
+        query::Query::new(query)
+    };
+    // Ordinary typing does not need to look up each command's key assignment.
+    let bindings = bindings.filter(|_| pattern.uses_binding_filters());
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = rows
         .into_iter()
@@ -789,6 +806,8 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
                 .map(|name| (name, name.to_lowercase()));
             let rank = if let Some((name, folded)) = &saved_name {
                 pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
+            } else if let Some(bindings) = bindings {
+                pattern.rank_command(binding_for(bindings, &row), &row.label, &label, &chord)?
             } else {
                 pattern.rank(&row.label, &label, &chord)?
             };
@@ -1882,11 +1901,8 @@ impl TerminalApp {
                     rows.last_mut().unwrap()
                 }
             };
-            row.chord = appearance
-                .shortcuts
-                .get(binding)
-                .map(|chord| chord.to_string())
-                .unwrap_or_default();
+            let current = appearance.shortcuts.get(binding);
+            row.chord = current.map(|chord| chord.to_string()).unwrap_or_default();
             match shortcut {
                 Shortcut::CommandInView(operation, _) => {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
@@ -2065,7 +2081,13 @@ impl TerminalApp {
                 }
                 _ => {}
             }
-            bindings.push((row.id.clone(), binding.action));
+            bindings.push((
+                row.id.clone(),
+                query::CommandBinding {
+                    action: binding.action,
+                    current,
+                },
+            ));
         }
         for (shortcut, label, chord, enabled) in [
             (Shortcut::Copy, "Copy selection", "Ctrl+Shift+C", selection),
@@ -2167,15 +2189,14 @@ impl TerminalApp {
                 }));
             }
         }
-        let mut results = CommandResults::window(
+        CommandResults::window(
             rows,
+            bindings,
             query,
             self.palette_available_only,
             &self.pinned_palette_actions,
             &self.recent_palette_actions,
-        );
-        results.bindings = bindings;
-        results
+        )
     }
 
     pub(super) fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
@@ -3056,6 +3077,21 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Enter inserts the original. F2 fills placeholders. F3 opens a review on direct SSH.",
             ],
         ),
+        Search::Window => {
+            return guide_lines(
+                height,
+                "Command search syntax",
+                [
+                    "rnmtb matches Rename tab by letters in order.",
+                    "is:remappable lists actions you can edit with F4.",
+                    "Try is:unassigned or is:assigned. is:customized includes cleared shortcuts.",
+                    "'raw matches a literal substring. 'tab' matches a whole word.",
+                    "^open matches the start of a name. F8$ matches the end of a shortcut.",
+                    "!recent excludes a term. tab | pane matches either term.",
+                    r"Use \ to escape a space or operator, as in ^rename\ tab.",
+                ],
+            );
+        }
         _ => (
             "Command search syntax",
             [
@@ -3687,7 +3723,8 @@ pub(super) fn view(
     };
     let pattern = match mode {
         Search::SavedCommands(_) if command_text.is_some() => None,
-        Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
+        Search::Window => Some(query::Query::commands(query)),
+        Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
         Search::Profiles(_) => Some(query::Query::profiles(query)),
@@ -3814,6 +3851,12 @@ pub(super) fn view(
                     [label, Vec::new()]
                 } else if mode == Search::RecentAddresses {
                     query.highlight_fields([(&row.label, true), (&row.chord, true)])
+                } else if mode == Search::Window {
+                    query.command_highlights(
+                        binding_for(&commands.bindings, row),
+                        &row.label,
+                        &row.chord,
+                    )
                 } else {
                     query.highlights(&row.label, &row.chord)
                 }
@@ -4392,17 +4435,63 @@ mod tests {
         };
         let mut results = CommandResults::window(
             vec![make(rename.clone(), false), make(fixed, true)],
+            vec![(
+                rename,
+                query::CommandBinding {
+                    action: KeyAction::RenameTab,
+                    current: None,
+                },
+            )],
             "rename",
             false,
             &PinnedActions::default(),
             &RecentActions::default(),
         );
-        results.bindings = vec![(rename, KeyAction::RenameTab)];
         assert_eq!(results.binding_at(0), None);
         assert_eq!(results.binding_at(1), Some(KeyAction::RenameTab));
         results.rows[1].id = CommandId::TabAction(Shortcut::RenameTab, Some(24));
         assert_eq!(results.binding_at(1), None);
         assert_eq!(results.binding_at(2), None);
+    }
+
+    #[test]
+    fn palette_shortcut_filters_distinguish_disabled_bindings_and_fixed_actions() {
+        let copy = CommandId::CopySelection(None, keyboard_copy::Format::OneLine);
+        let make = |query, available| {
+            CommandResults::window(
+                vec![
+                    Row {
+                        id: copy.clone(),
+                        label: "Copy selection as one line".into(),
+                        chord: String::new(),
+                        enabled: false,
+                    },
+                    Row {
+                        id: CommandId::CopySelection(None, keyboard_copy::Format::Original),
+                        label: "Copy selection".into(),
+                        chord: "Ctrl+Shift+C".into(),
+                        enabled: true,
+                    },
+                ],
+                vec![(
+                    copy.clone(),
+                    query::CommandBinding {
+                        action: KeyAction::CopyOneLine,
+                        current: None,
+                    },
+                )],
+                query,
+                available,
+                &PinnedActions::default(),
+                &RecentActions::default(),
+            )
+        };
+        let matches = make("is:unassigned copy", false);
+        assert_eq!(matches.rows.len(), 1);
+        assert_eq!(matches.binding_at(0), Some(KeyAction::CopyOneLine));
+        assert!(make("is:unassigned", true).rows.is_empty());
+        assert!(make("is:assigned", false).rows.is_empty());
+        assert_eq!(make("!is:remappable", false).rows.len(), 1);
     }
 
     #[test]
