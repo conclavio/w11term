@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'bookmark-clipboard'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -166,6 +168,7 @@ try {
     $field.GetCurrentPattern($value).SetValue('missing-marker')
     $null = Wait-Until 'empty bookmark search' { Find-Element 'No matching scrollback bookmarks' }
     if (Bookmark-Button 'Copy bookmarked line') { throw 'Copy enabled with no bookmark' }
+    if (Bookmark-Button 'Bookmark copy options') { throw 'List copy enabled with no bookmarks' }
     $query = "^deploy 'alpha' | 'omega' back$"
     $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'alternatives and the position suffix keep both marked lines' {
@@ -217,6 +220,17 @@ try {
         ($rows -like "Deploy Alpha checkpoint*Pane $pane *palette-ssh*") -and
             ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
     }
+    $omega = 'Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)
+    Invoke-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines'
+    $null = Wait-Until 'all three complete lines, with no labels, hidden text or pane metadata' {
+        if (!(Find-Element 'Listed lines copied')) { return $false }
+        $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -split "\r\n"
+        $copied.Count -eq 3 -and ($copied -ccontains 'Deploy Alpha checkpoint') -and
+            ($copied -ccontains $omega) -and ($copied -clike '*markZebra*') -and
+            !($copied -clike '*Palette PowerShell*')
+    }
+    Wait-Focus $local
+    $field = Wait-PickerEditor $windowPicker 'copy all leaves the picker active'
     $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
     $null = Wait-Until 'window search combines the line with the original profile name' {
         (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
@@ -239,6 +253,41 @@ try {
         ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
             ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
     }
+    Invoke-NativeMenuAction 'Bookmark copy options' 'Copy listed bookmarks as Markdown'
+    $null = Wait-Until 'the filtered Markdown contains the named SSH mark only' {
+        if (!(Find-Element 'Bookmarks copied as Markdown')) { return $false }
+        $md = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -replace '\r\n', [char]10
+        $md -ceq ("# Scrollback bookmarks`n`n## 1 " + [char]0xb7 + " Pane $pane " + [char]0xb7 +
+            " Rollout gate`n`n" + '```text' + "`n$omega`n" + '```' + "`n")
+    }
+    Wait-Focus $local
+    $null = Wait-PickerEditor $windowPicker 'filtered bookmark copy preserves search input'
+    $expected = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -replace '\r\n', [char]10
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'keep the clipboard')
+    $save = 'Save listed bookmarks as Markdown' + [char]0x2026
+    Invoke-NativeMenuAction 'Bookmark copy options' $save
+    $dialog = Wait-OwnedDialog 'Save scrollback bookmarks'
+    $suggestion = Get-ExportSuggestion $dialog 'scrollback-bookmarks.md'
+    $null = Wait-Until 'cancel the bookmark export' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancellation returns to bookmark search' { Find-Element 'Bookmark save canceled' }
+    $field = Wait-PickerEditor $windowPicker 'restore search after canceling'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy omega palette-ssh' -or
+        (Test-Path -LiteralPath (Join-Path $State $suggestion))) { throw 'Cancel changed the filter or created a file' }
+    Invoke-NativeMenuAction 'Bookmark copy options' $save
+    $dialog = Wait-OwnedDialog 'Save scrollback bookmarks'
+    $path = Join-Path $State 'rollout.md'
+    $null = Wait-Until 'choose a Markdown file' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'scrollback-bookmarks.md')
+    }
+    $null = Wait-Until 'confirm the bookmark export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'filtered bookmarks saved' { [IO.File]::Exists($path) -and (Find-Element 'Bookmarks saved') }
+    $field = Wait-PickerEditor $windowPicker 'restore search after saving'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy omega palette-ssh' -or
+        [IO.File]::ReadAllText($path) -cne $expected -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'keep the clipboard') {
+        throw 'Save changed the filter, included unrelated text or touched the clipboard'
+    }
+    Wait-Focus $local
     Invoke-Button (Find-Element 'Refresh bookmark search')
     $field = Wait-PickerEditor $windowPicker 'refresh all panes with the toolbar button'
     $null = Wait-Until 'window refresh keeps the query and label' {

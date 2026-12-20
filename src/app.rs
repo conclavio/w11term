@@ -7492,7 +7492,9 @@ impl Component for TerminalApp {
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
             Message::CopyBookmark(request) => self.copy_bookmark_line(request, context),
-            Message::BookmarkCopied(request, result) => self.bookmark_copied(request, result),
+            Message::BookmarkCopied(request, result) => {
+                self.bookmark_copied(request, result, context)
+            }
             Message::BookmarkLabel(action) => self.bookmark_label(action, context),
             Message::BookmarkRevealed(target, accepted) => {
                 self.bookmark_revealed(target, accepted, context)

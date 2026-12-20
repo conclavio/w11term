@@ -1,46 +1,228 @@
 use super::*;
+use w11term::diagnostic_text::approval_reply_text;
 
-pub struct BookmarkCopy {
-    launch: Arc<()>,
+const UNAVAILABLE: &str = "Cannot read every bookmark. Press F5 to refresh.";
+const LIMIT: &str = "Bookmarks exceed the 1 MiB clipboard limit. Narrow the search.";
+const PLAIN: &str = "Copy all listed lines";
+const MARKDOWN: &str = "Copy listed bookmarks as Markdown";
+const SAVE: &str = "Save listed bookmarks as Markdown…";
+const FILE_LIMIT: &str = "Bookmarks exceed the 32 MiB file limit. Narrow the search.";
+
+#[derive(Clone, Copy, PartialEq)]
+struct Line {
     target: Target,
     key: BookmarkKey,
-    observed: w11term::terminal::BookmarkRevision,
+}
+
+fn line(row: &Row) -> Option<Line> {
+    let CommandId::OpenScrollbackBookmark(origin, screen, key) = row.id else {
+        return None;
+    };
+    row.enabled.then_some(Line {
+        target: Target { origin, screen },
+        key,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Current,
+    Listed,
+    Markdown,
+    SaveMarkdown,
+}
+
+impl Format {
+    fn check_size(self, bytes: usize) -> Result<(), &'static str> {
+        if self == Self::SaveMarkdown {
+            if bytes > w11term::terminal::TEXT_EXPORT_LIMIT {
+                return Err(FILE_LIMIT);
+            }
+        } else if bytes > w11term::clipboard::MAX_TEXT {
+            return Err(LIMIT);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct BookmarkCopy {
+    epoch: Arc<()>,
+    query: String,
+    lines: Arc<[Line]>,
+    format: Format,
+}
+
+impl State {
+    pub(in crate::app::pane_picker) fn reset_copy(&mut self) {
+        self.epoch = Arc::new(());
+        self.copy = None;
+        self.copied = None;
+    }
 }
 
 impl Picker {
-    fn selected_bookmark(
-        &self,
-    ) -> Option<(Target, BookmarkKey, w11term::terminal::BookmarkRevision)> {
+    pub(in crate::app) fn bookmark_copy(&self) -> Option<Arc<BookmarkCopy>> {
         if !self.bookmark_search_ready() {
             return None;
         }
-        let row = self
-            .commands
-            .rows
-            .get(self.selected)
-            .filter(|r| r.enabled)?;
-        let CommandId::OpenScrollbackBookmark(origin, screen, key) = row.id else {
-            return None;
-        };
-        let target = Target { origin, screen };
-        let entry = self.bookmarks.report.as_ref()?.entry(target, key)?;
-        Some((target, key, entry.observed))
-    }
-
-    pub(in crate::app) fn bookmark_copy(&self) -> Option<Arc<BookmarkCopy>> {
-        let (target, key, observed) = self.selected_bookmark()?;
+        let selected = line(self.commands.rows.get(self.selected)?)?;
         Some(Arc::new(BookmarkCopy {
-            launch: self.launch.clone(),
-            target,
-            key,
-            observed,
+            epoch: self.bookmarks.epoch.clone(),
+            query: self.query.clone(),
+            lines: Arc::from([selected]),
+            format: Format::Current,
         }))
     }
 
-    pub(super) fn matches_copy(&self, request: &BookmarkCopy) -> bool {
-        Arc::ptr_eq(&self.launch, &request.launch)
-            && self.selected_bookmark() == Some((request.target, request.key, request.observed))
+    fn listed_bookmarks(&self) -> Option<BookmarkCopy> {
+        if !self.bookmark_search_ready()
+            || self.bookmarks.report.as_ref()?.incomplete
+            || self.commands.rows.is_empty()
+        {
+            return None;
+        }
+        Some(BookmarkCopy {
+            epoch: self.bookmarks.epoch.clone(),
+            query: self.query.clone(),
+            lines: self
+                .commands
+                .rows
+                .iter()
+                .map(line)
+                .collect::<Option<Vec<_>>>()?
+                .into(),
+            format: Format::Listed,
+        })
     }
+
+    pub(in crate::app) fn bookmark_copy_options(
+        &self,
+        can_save: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let offered = self.listed_bookmarks();
+        title_tools::button("Bookmark copy options")
+            .width(20.0)
+            .height(32.0)
+            .is_enabled(offered.is_some())
+            .content(
+                TextBlock::new()
+                    .text("▾")
+                    .tooltip_with(title_tools::below("Copy or save listed bookmarks")),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("plain", PLAIN),
+                    MenuItem::item("markdown", MARKDOWN),
+                    if can_save {
+                        MenuItem::item("save", SAVE)
+                    } else {
+                        MenuItem::disabled("save", SAVE)
+                    },
+                ],
+                ctx.callback(move |label: String| {
+                    let Some(mut request) = offered.clone() else {
+                        return Message::ControlIdle;
+                    };
+                    request.format = match label.as_str() {
+                        PLAIN => Format::Listed,
+                        MARKDOWN => Format::Markdown,
+                        SAVE if can_save => Format::SaveMarkdown,
+                        _ => return Message::ControlIdle,
+                    };
+                    Message::CopyBookmark(Arc::new(request))
+                }),
+            ))
+    }
+
+    pub(super) fn matches_copy(&self, request: &BookmarkCopy) -> bool {
+        if !self.bookmark_search_ready()
+            || !Arc::ptr_eq(&self.bookmarks.epoch, &request.epoch)
+            || self.query != request.query
+        {
+            return false;
+        }
+        if request.format == Format::Current {
+            return self.commands.rows.get(self.selected).and_then(line)
+                == request.lines.first().copied();
+        }
+        self.commands
+            .rows
+            .iter()
+            .map(line)
+            .eq(request.lines.iter().copied().map(Some))
+    }
+}
+
+struct Source {
+    line: Line,
+    observed: w11term::terminal::BookmarkRevision,
+    label: Option<String>,
+    input: mpsc::UnboundedSender<Command>,
+}
+
+fn append_line(
+    output: &mut String,
+    format: Format,
+    index: usize,
+    pane: u64,
+    label: Option<&str>,
+    text: &str,
+) -> Result<(), &'static str> {
+    if matches!(format, Format::Markdown | Format::SaveMarkdown) {
+        if index == 0 {
+            output.push_str("# Scrollback bookmarks\n");
+        }
+        output.push_str(&format!("\n## {} · Pane {pane}", index + 1));
+        if let Some(label) = label {
+            output.push_str(" · ");
+            // Keep names literal even if a user pasted Markdown into a label.
+            for c in approval_reply_text(label).chars() {
+                if c.is_ascii_punctuation() {
+                    output.push('\\');
+                }
+                output.push(if c.is_control() { ' ' } else { c });
+            }
+        }
+        output.push_str("\n\n");
+        command_history::markdown_block(output, text);
+    } else {
+        if index != 0 {
+            output.push_str("\r\n");
+        }
+        output.push_str(text);
+    }
+    format.check_size(output.len())
+}
+
+// One outstanding request keeps memory bounded even for a large window.
+// The source order here is the picker order across all pages.
+async fn collect_lines(sources: Vec<Source>, format: Format) -> Result<String, &'static str> {
+    let mut output = String::new();
+    for (index, source) in sources.into_iter().enumerate() {
+        let Line { target, key } = source.line;
+        let (reply, receiver) = oneshot::channel();
+        source
+            .input
+            .send(Command::ReadBookmarkLine {
+                screen: target.screen,
+                key,
+                observed: source.observed,
+                reply,
+            })
+            .map_err(|_| UNAVAILABLE)?;
+        let text = receiver.await.map_err(|_| UNAVAILABLE)??;
+        append_line(
+            &mut output,
+            format,
+            index,
+            target.origin.pane,
+            source.label.as_deref(),
+            &text,
+        )?;
+    }
+    Ok(output)
 }
 
 impl TerminalApp {
@@ -55,29 +237,41 @@ impl TerminalApp {
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
             return;
         };
-        let Some((_, live, _)) = self.bookmark_frame(scope, request.target) else {
-            return;
-        };
-        let (reply, receiver) = oneshot::channel();
-        let _ = live.session.input.send(Command::ReadBookmarkLine {
-            screen: request.target.screen,
-            key: request.key,
-            observed: request.observed,
-            reply,
-        });
+        let sources = request
+            .lines
+            .iter()
+            .map(|&line| {
+                let entry = picker
+                    .bookmarks
+                    .report
+                    .as_ref()?
+                    .entry(line.target, line.key)?;
+                let (_, live, _) = self.bookmark_frame(scope, line.target)?;
+                Some(Source {
+                    line,
+                    observed: entry.observed,
+                    label: entry.label.clone(),
+                    input: live.session.input.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>();
+        let (stop, cancelled) = oneshot::channel();
         let state = &mut self.picker.as_mut().unwrap().bookmarks;
-        state.copy = Some(request.clone());
+        state.copy = Some((request.clone(), stop));
         state.copied = None;
-        let unavailable = Err("Cannot read this bookmark. Press F5 to refresh.");
-        let rejected = Message::BookmarkCopied(request.clone(), unavailable.clone());
+        let rejected = Message::BookmarkCopied(request.clone(), Err(UNAVAILABLE));
         ctx.spawn_background_with_rejection(
             move |_| {
                 let text = text_search::wait_for_query(
-                    async move { tokio::time::timeout(TIMEOUT, receiver).await.ok()?.ok() },
-                    None,
+                    async {
+                        tokio::time::timeout(TIMEOUT, collect_lines(sources?, request.format))
+                            .await
+                            .ok()
+                    },
+                    Some(cancelled),
                 )
                 .flatten()
-                .unwrap_or(unavailable);
+                .unwrap_or(Err(UNAVAILABLE));
                 Message::BookmarkCopied(request, text)
             },
             rejected,
@@ -89,12 +283,13 @@ impl TerminalApp {
         &mut self,
         request: Arc<BookmarkCopy>,
         result: Result<String, &'static str>,
+        ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = self.picker.as_ref().filter(|p| {
             p.bookmarks
                 .copy
                 .as_ref()
-                .is_some_and(|pending| Arc::ptr_eq(pending, &request))
+                .is_some_and(|(pending, _)| Arc::ptr_eq(pending, &request))
                 && p.matches_copy(&request)
         }) else {
             return;
@@ -102,23 +297,150 @@ impl TerminalApp {
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
             return;
         };
-        let Some((_, _, frame)) = self.bookmark_frame(scope, request.target) else {
-            return;
-        };
-        if frame
-            .scrollback_bookmarks
-            .binary_search(&request.key.row)
-            .is_err()
-        {
-            return;
-        }
+        let valid = request.lines.iter().all(|line| {
+            self.bookmark_frame(scope, line.target)
+                .is_some_and(|(_, _, frame)| {
+                    frame
+                        .scrollback_bookmarks
+                        .binary_search(&line.key.row)
+                        .is_ok()
+                })
+        });
         let status = match result {
             Err(error) => error,
-            Ok(text) if w11term::clipboard::write(&text).is_ok() => "Bookmarked line copied",
-            Ok(_) => "Could not copy bookmarked line.",
+            Ok(_) if !valid => UNAVAILABLE,
+            Ok(text) if request.format == Format::SaveMarkdown => {
+                if self.export.pending.is_some() {
+                    "Another export is in progress. Try again when it finishes."
+                } else {
+                    self.begin_text_export(
+                        text_export::Subject::ScrollbackBookmarks,
+                        move |file| std::io::Write::write_all(file, text.as_bytes()),
+                        ctx,
+                    );
+                    "Saving bookmarks…"
+                }
+            }
+            Ok(text) => match w11term::clipboard::write(&text) {
+                Err(_) => "Could not copy bookmarked text.",
+                Ok(_) if request.format == Format::Current => "Bookmarked line copied",
+                Ok(_) if request.format == Format::Listed => "Listed lines copied",
+                Ok(_) => "Bookmarks copied as Markdown",
+            },
         };
         let state = &mut self.picker.as_mut().unwrap().bookmarks;
         state.copy = None;
         state.copied = Some((request, status));
+    }
+
+    pub(in crate::app) fn finish_bookmark_export(
+        &mut self,
+        message: &'static str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Some((request, _)) = picker.bookmarks.copied.as_ref() else {
+            return;
+        };
+        if request.format == Format::SaveMarkdown && picker.matches_copy(request) {
+            picker.bookmarks.copied = Some((request.clone(), message));
+            self.focus_picker_input(0, ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    #[test]
+    fn markdown_keeps_names_and_pane_ids_literal_and_fences_untrusted_output() {
+        let mut out = String::new();
+        append_line(
+            &mut out,
+            Format::Markdown,
+            0,
+            8,
+            Some("[note](https://example.test)"),
+            "  test\n```\n![image](file:x)",
+        )
+        .unwrap();
+        append_line(&mut out, Format::Markdown, 1, 2, None, "Ω").unwrap();
+        assert!(out.starts_with("# Scrollback bookmarks\n\n## 1 · Pane 8 · \\[note\\]"));
+        assert!(out.ends_with("## 2 · Pane 2\n\n```text\nΩ\n```\n"));
+        let mut blocks = 0;
+        for event in Parser::new(&out) {
+            match event {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                    panic!("active Markdown in bookmark")
+                }
+                Event::Start(Tag::CodeBlock(_)) => blocks += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(blocks, 2);
+    }
+
+    #[test]
+    fn clipboard_budget_includes_line_endings_and_markdown() {
+        let large = "x".repeat(w11term::clipboard::MAX_TEXT - 3);
+        let mut plain = String::new();
+        append_line(&mut plain, Format::Listed, 0, 4, Some("omit"), &large).unwrap();
+        append_line(&mut plain, Format::Listed, 1, 9, None, "x").unwrap();
+        assert_eq!(plain, format!("{large}\r\nx"));
+        assert_eq!(
+            append_line(&mut plain, Format::Listed, 2, 4, None, "x"),
+            Err(LIMIT)
+        );
+        assert_eq!(
+            append_line(&mut String::new(), Format::Markdown, 0, 4, None, &large),
+            Err(LIMIT)
+        );
+    }
+
+    #[test]
+    fn markdown_file_accepts_a_larger_selection_than_the_clipboard() {
+        let mut output = String::new();
+        let text = "z".repeat(w11term::clipboard::MAX_TEXT / 2);
+        for i in 0..2 {
+            append_line(&mut output, Format::SaveMarkdown, i, 4, None, &text).unwrap();
+        }
+        assert_eq!(Format::Markdown.check_size(output.len()), Err(LIMIT));
+        let limit = w11term::terminal::TEXT_EXPORT_LIMIT;
+        assert_eq!(Format::SaveMarkdown.check_size(limit), Ok(()));
+        assert_eq!(Format::SaveMarkdown.check_size(limit + 1), Err(FILE_LIMIT));
+    }
+
+    #[tokio::test]
+    async fn a_stale_second_bookmark_discards_the_first_result() {
+        let (request, mut rx) = super::super::tests::fixture(5);
+        let sources = [8, 3].map(|id| Source {
+            line: Line {
+                target: request.target,
+                key: BookmarkKey { id, row: 2 },
+            },
+            input: request.input.clone(),
+            observed: Default::default(),
+            label: None,
+        });
+        let task = tokio::spawn(collect_lines(sources.into(), Format::Listed));
+        for (id, result) in [(8, Ok("first".into())), (3, Err("changed"))] {
+            let Some(Command::ReadBookmarkLine {
+                key,
+                observed,
+                reply,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!()
+            };
+            assert_eq!(key.id, id);
+            assert_eq!(observed, Default::default());
+            reply.send(result).unwrap();
+        }
+        assert_eq!(task.await.unwrap(), Err("changed"));
     }
 }

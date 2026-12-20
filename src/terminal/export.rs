@@ -2,7 +2,7 @@ use crate::interaction::{TextShape, TextVisibility, plain_text};
 use crate::terminal::Snapshot;
 use wezterm_term::TerminalState;
 
-pub(crate) const MAX_TEXT: usize = 32 * 1024 * 1024;
+pub const MAX_TEXT: usize = 32 * 1024 * 1024;
 const TOO_LARGE: &str = "Scrollback exceeds the 32 MiB text export limit";
 
 pub(crate) fn retained_text_rows(

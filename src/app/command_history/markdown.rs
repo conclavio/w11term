@@ -25,7 +25,7 @@ pub(super) fn transcript(entry: &CompletedCommand) -> Option<String> {
     Some(result)
 }
 
-fn block(result: &mut String, text: &str) {
+pub(in crate::app) fn block(result: &mut String, text: &str) {
     // A terminal can itself print Markdown. Never let it close a block or
     // introduce an image, link, or heading outside the capture.
     let text = approval_reply_text(text)

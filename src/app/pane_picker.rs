@@ -3161,6 +3161,12 @@ impl TerminalApp {
             let rows = self.picker_command_rows(picker.mode, &query);
             let picker = self.picker.as_mut().unwrap();
             picker._scope_timer = timer;
+            if matches!(
+                picker.mode,
+                Mode::Commands(command_palette::Search::Bookmarks(_))
+            ) {
+                picker.bookmarks.reset_copy();
+            }
             picker.commands = rows;
             picker.query = query;
             picker.edited_shortcut = None;

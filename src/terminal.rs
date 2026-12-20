@@ -33,8 +33,10 @@ mod scrollback_tests;
 mod sixel_tests;
 #[cfg(test)]
 mod vscode_shell_tests;
-pub(crate) use export::{MAX_TEXT as TEXT_EXPORT_LIMIT, export_text, retained_text_rows};
-pub use export::{comparison_viewport, export_viewport, viewport_text};
+pub use export::{
+    MAX_TEXT as TEXT_EXPORT_LIMIT, comparison_viewport, export_viewport, viewport_text,
+};
+pub(crate) use export::{export_text, retained_text_rows};
 pub use kitty::KeypadKey;
 
 pub type Rgba = [f32; 4];

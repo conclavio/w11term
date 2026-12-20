@@ -119,6 +119,7 @@ pub(super) enum Purpose {
     SaveSearchResults,
     Scrollback,
     MatchingLines(String),
+    ScrollbackBookmarks,
     PaneText,
     PaneSelection,
     PaneReference,
@@ -1954,6 +1955,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
             | Purpose::MatchingLines(_)
+            | Purpose::ScrollbackBookmarks
             | Purpose::PaneText
             | Purpose::PaneSelection
             | Purpose::PaneReference
@@ -2053,6 +2055,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::MatchingLines(suggestion) => {
                         (w!("Save matching lines"), suggestion.as_str(), w!("txt"))
                     }
+                    Purpose::ScrollbackBookmarks => (
+                        w!("Save scrollback bookmarks"),
+                        "scrollback-bookmarks.md",
+                        w!("md"),
+                    ),
                     Purpose::PaneSelection => {
                         (w!("Save selection as text"), "selection.txt", w!("txt"))
                     }
@@ -2455,6 +2462,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if matches!(
                     purpose,
                     Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::ScrollbackBookmarks
                         | Purpose::DockerUsageComparisonMarkdown
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison

@@ -19,7 +19,8 @@ pub(super) struct State {
     status: Option<&'static str>,
     pub(super) revealing: bool,
     editor: Option<labels::Editor>,
-    copy: Option<Arc<BookmarkCopy>>,
+    epoch: Arc<()>,
+    copy: Option<(Arc<BookmarkCopy>, oneshot::Sender<()>)>,
     copied: Option<(Arc<BookmarkCopy>, &'static str)>,
 }
 
@@ -243,8 +244,7 @@ impl TerminalApp {
 
     fn read_bookmarks(&mut self, requests: Vec<Request>, ctx: &ComponentContext<Self>) {
         let picker = self.picker.as_mut().unwrap();
-        picker.bookmarks.copy = None;
-        picker.bookmarks.copied = None;
+        picker.bookmarks.reset_copy();
         if requests.is_empty() {
             picker.bookmarks.report = Some(BookmarkReport::default());
             picker.bookmarks.status = None;
@@ -459,7 +459,7 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    fn fixture(pane: u64) -> (Request, mpsc::UnboundedReceiver<Command>) {
+    pub(super) fn fixture(pane: u64) -> (Request, mpsc::UnboundedReceiver<Command>) {
         let (tx, _) = mpsc::unbounded_channel();
         let terminal = w11term::terminal::create(
             TerminalSize {

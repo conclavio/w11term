@@ -75,6 +75,7 @@ pub enum Subject {
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
     MatchingLines(clipboard_paste::Origin, u64),
+    ScrollbackBookmarks,
     PaneImage(u64),
     PaneText(u64),
     PaneSelection(u64),
@@ -202,6 +203,7 @@ impl Subject {
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
+            Self::ScrollbackBookmarks => "scrollback bookmarks".into(),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
             Self::PaneSelection(pane) => format!("selection from pane {pane}"),
@@ -347,6 +349,7 @@ impl Subject {
             Self::MatchingLines(origin, _) => {
                 file_picker::Purpose::MatchingLines(format!("pane-{}-matches.txt", origin.pane))
             }
+            Self::ScrollbackBookmarks => file_picker::Purpose::ScrollbackBookmarks,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
@@ -748,6 +751,14 @@ impl TerminalApp {
                     self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
                 self.restore_find_after_export(subject, context);
+                if subject == Subject::ScrollbackBookmarks {
+                    let message = match &result {
+                        Ok(Some(_)) => "Bookmarks saved",
+                        Ok(None) => "Bookmark save canceled",
+                        Err(_) => "Could not save bookmarks.",
+                    };
+                    self.finish_bookmark_export(message, context);
+                }
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
                     pane,

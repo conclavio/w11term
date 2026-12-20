@@ -13,6 +13,7 @@ mod browser;
 mod compare;
 pub(super) mod filters;
 mod markdown;
+pub(super) use markdown::block as markdown_block;
 mod matching_lines;
 pub(super) mod navigation;
 pub(super) mod pages;

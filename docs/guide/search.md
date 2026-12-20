@@ -148,6 +148,12 @@ Give a marked line a name in either search with **F2** or the pencil button. Pre
 
 In either bookmark search, select a result and press **Ctrl+Shift+C** or choose **Copy bookmarked line**. This copies the whole retained line, joining soft wraps and leaving out the bookmark name and pane details. Concealed cells become spaces. You can copy from a background pane without switching to it. If the marked text changed, press **F5** to refresh. Blank lines and lines over 1 MiB leave the clipboard alone.
 
+To collect several checkpoints, filter the bookmark list and open the arrow beside Copy. **Copy all listed lines** copies the retained lines in result order across all pages. **Copy listed bookmarks as Markdown** adds pane numbers and any names you gave the bookmarks. The search expression, pane titles and connection details stay out of the headings. Each mark contributes one line, even if two marks now share a line after resizing. Check the content for sensitive information before sharing.
+
+Choose **Save listed bookmarks as Markdown…** from the same menu for a local file up to 32 MiB. The Save dialog suggests a timestamped name such as `scrollback-bookmarks-261220_0930.md`. Saving and canceling both keep the filter and leave your clipboard alone.
+
+Refresh with **F5** if some panes were unavailable. Both list actions require a complete search. If any line is blank, has changed, was discarded or exceeds 1 MiB, the entire operation stops. Clipboard copies also have a combined 1 MiB limit.
+
 Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmark**, **Previous bookmark**, **Next bookmark**, **Find scrollback bookmark**, **Find bookmarks across panes**, **Previous failed command** and **Next failed command**. These start unassigned. Window-wide search also works from a utility tab. The other shortcuts apply to the focused terminal. Holding the toggle key changes the bookmark once.
 
 ## Save or clear scrollback
