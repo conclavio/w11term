@@ -25,7 +25,7 @@ For scripts, `w11term-cli save-text --pane ID --viewport shown.txt` saves the sa
 
 To compare terminal output without shell integration, bring the first block of text into view and run **Use visible pane text as reference** from the command palette. In another pane or later in the same pane, run **Compare visible pane text with reference**. Both captures use the text visible at the time you run each command, including any scrolled-back rows. Hidden text marked with SGR 8 is omitted. Each side can contain up to 256 KiB of UTF-8 text.
 
-To leave unrelated lines out of a comparison, open [Find in scrollback](search.md) and choose **Compare matching lines** from the arrow beside Copy. You can also compare those lines with an existing reference from a selection, pane or file.
+To leave unrelated lines out of a comparison, open [Find in scrollback](search.md) and choose **Compare matching lines** from the arrow beside Copy. Choose **With context (2 lines each side)** to include nearby output. Either choice works with an existing reference from a selection, pane or file.
 
 The reference stays in this window until you replace it, run **Clear pane text reference**, or close the window. Viewing the diff leaves the clipboard and both shells untouched. You can search changed lines, save a text report, or save both complete snapshots in a `.w11diff` and reopen it with **Open saved file comparison…**. Treat saved comparisons as sensitive when your terminal displays private data.
 

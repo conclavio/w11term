@@ -445,6 +445,38 @@ mod tests {
     }
 
     #[test]
+    fn context_and_gap_marker_count_toward_the_comparison_limit() {
+        // 256 rows of 1022 bytes plus CRLFs fit with two bytes to spare.
+        // A single omitted row between the two groups adds four more bytes.
+        let mut term = screen(1024, 257, "");
+        let row = |prefix: &str| {
+            let text = format!("{prefix} {}", "a".repeat(1018));
+            wezterm_term::Line::from_text(&text, &Default::default(), 1, None)
+        };
+        let hit = row("hit");
+        let gap = row("gap");
+        for index in 0..257 {
+            *term.screen_mut().line_mut(index) = if (126..=130).contains(&index) {
+                gap.clone()
+            } else {
+                hit.clone()
+            };
+        }
+        let mut search = Search::default();
+        search.configure("hit".into(), true, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        let read =
+            |request, context| search.matching_lines(&term, target, request, context, || false);
+        let text = read(LineRequest::CopyAll, true).unwrap();
+        assert_eq!(text.len(), crate::sftp::TEXT_PREVIEW_MAX_BYTES + 2);
+        assert_eq!(text.matches("\r\n--\r\n").count(), 1);
+        for request in [LineRequest::PinAll, LineRequest::CompareAll] {
+            assert!(read(request, false).is_ok());
+            assert!(read(request, true).unwrap_err().contains("256 KiB"));
+        }
+    }
+
+    #[test]
     fn file_export_has_its_own_budget_and_never_returns_a_cancelled_prefix() {
         let row = format!("hit {}", "a".repeat(1020));
         let text = vec![row.as_str(); 1024].join("\r\n");

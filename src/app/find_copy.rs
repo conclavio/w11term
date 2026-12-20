@@ -13,8 +13,13 @@ pub struct Offer {
 
 pub enum Delivery {
     Clipboard(&'static str),
-    Review { with_context: bool },
-    Excerpt(pane_text::ExcerptAction),
+    Review {
+        with_context: bool,
+    },
+    Excerpt {
+        operation: pane_text::ExcerptAction,
+        with_context: bool,
+    },
 }
 
 pub enum Action {
@@ -52,6 +57,8 @@ impl Component for LineMenu {
         const LINE_CONTEXT: &str = "Copy current line with context";
         const ALL_CONTEXT: &str = "Copy all matches with context";
         const SAVE_CONTEXT: &str = "Save all matches with context…";
+        const PIN_CONTEXT: &str = "Use matches and context as reference";
+        const COMPARE_CONTEXT: &str = "Compare matches and context";
         const REVIEW: &str = "Explain current line with OpenRouter…";
         const REVIEW_ALL: &str = "Explain all matching lines with OpenRouter…";
         const REVIEW_CONTEXT: &str = "Explain current line with context…";
@@ -61,6 +68,9 @@ impl Component for LineMenu {
         const ATTACH_CONTEXT: &str = "Current line with context";
         const ATTACH_ALL_CONTEXT: &str = "All matches with context";
         let offer = input.offer;
+        let reference = offer.and_then(|o| o.reference);
+        let [pin_context, compare_context] =
+            pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
         let mut items = vec![
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
@@ -68,7 +78,7 @@ impl Component for LineMenu {
             MenuItem::submenu(
                 "comparison",
                 "Compare matching lines",
-                pane_text::excerpt_items(offer.and_then(|o| o.reference)),
+                pane_text::excerpt_items(reference),
             ),
             MenuItem::submenu(
                 "context",
@@ -77,6 +87,9 @@ impl Component for LineMenu {
                     MenuItem::item("line-context", LINE_CONTEXT),
                     MenuItem::item("all-context", ALL_CONTEXT),
                     MenuItem::item("save-context", SAVE_CONTEXT),
+                    MenuItem::separator("compare-separator"),
+                    pin_context,
+                    compare_context,
                     MenuItem::separator("review-separator"),
                     MenuItem::item("review-context", REVIEW_CONTEXT),
                     MenuItem::item("review-all-context", REVIEW_ALL_CONTEXT),
@@ -120,6 +133,8 @@ impl Component for LineMenu {
                         SAVE_CONTEXT => (LineRequest::SaveAll, true),
                         pane_text::PIN_EXCERPT => (LineRequest::PinAll, false),
                         pane_text::COMPARE_EXCERPT => (LineRequest::CompareAll, false),
+                        PIN_CONTEXT => (LineRequest::PinAll, true),
+                        COMPARE_CONTEXT => (LineRequest::CompareAll, true),
                         REVIEW | ATTACH => (LineRequest::ReviewCurrent, false),
                         REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
                         REVIEW_CONTEXT | ATTACH_CONTEXT => (LineRequest::ReviewCurrent, true),
@@ -165,7 +180,7 @@ impl TerminalApp {
         let comparison_blocked = matches!(
             action,
             Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
-                | Action::Ready(_, Delivery::Excerpt(_), ..)
+                | Action::Ready(_, Delivery::Excerpt { .. }, ..)
         ) && (!self.can_open_window_dialog()
             || self.export.pending.is_some()
             || self.switcher.is_some());
@@ -225,10 +240,14 @@ impl TerminalApp {
                         }
                         LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
                         LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
-                        LineRequest::PinAll => Delivery::Excerpt(pane_text::ExcerptAction::Pin),
-                        LineRequest::CompareAll => {
-                            Delivery::Excerpt(pane_text::ExcerptAction::Compare)
-                        }
+                        LineRequest::PinAll => Delivery::Excerpt {
+                            operation: pane_text::ExcerptAction::Pin,
+                            with_context,
+                        },
+                        LineRequest::CompareAll => Delivery::Excerpt {
+                            operation: pane_text::ExcerptAction::Compare,
+                            with_context,
+                        },
                         LineRequest::ReviewCurrent | LineRequest::ReviewAll => {
                             Delivery::Review { with_context }
                         }
@@ -255,11 +274,22 @@ impl TerminalApp {
                 "Pane closed"
             }
             Action::Ready(_, _, _, Err(reason)) => reason,
-            Action::Ready(_, Delivery::Excerpt(operation), _, Ok(text)) => {
-                let label = format!(
-                    "Matching lines · {}",
-                    pane_text::pane_label(offer.origin.pane, &active.label)
-                );
+            Action::Ready(
+                _,
+                Delivery::Excerpt {
+                    operation,
+                    with_context,
+                },
+                _,
+                Ok(text),
+            ) => {
+                let (scope, notice) = if with_context {
+                    ("Matches and context", "Matches and context pinned")
+                } else {
+                    ("Matching lines", "Matching lines pinned")
+                };
+                let pane = pane_text::pane_label(offer.origin.pane, &active.label);
+                let label = format!("{scope} · {pane}");
                 match self
                     .pane_text
                     .apply_excerpt(offer.reference, operation, label, text)
@@ -267,7 +297,7 @@ impl TerminalApp {
                     Err(reason) => reason,
                     Ok(pane_text::ExcerptResult::Pinned(status)) => {
                         self.export.status = Some(status);
-                        "Matching lines pinned"
+                        notice
                     }
                     Ok(pane_text::ExcerptResult::Compare(read)) => {
                         tab.find.copy_notice = None;

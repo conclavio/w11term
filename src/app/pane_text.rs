@@ -88,16 +88,24 @@ pub(super) const PIN_EXCERPT: &str = "Use as pane text reference";
 pub(super) const COMPARE_EXCERPT: &str = "Compare with pane text reference";
 
 pub(super) fn excerpt_items(target: Option<ReferenceTarget>) -> [MenuItem; 2] {
+    named_excerpt_items(target, PIN_EXCERPT, COMPARE_EXCERPT)
+}
+
+pub(super) fn named_excerpt_items(
+    target: Option<ReferenceTarget>,
+    pin: &'static str,
+    compare: &'static str,
+) -> [MenuItem; 2] {
     [
         if target.is_some() {
-            MenuItem::item("pin", PIN_EXCERPT)
+            MenuItem::item(pin, pin)
         } else {
-            MenuItem::disabled("pin", PIN_EXCERPT)
+            MenuItem::disabled(pin, pin)
         },
         if target.is_some_and(|t| t.pinned) {
-            MenuItem::item("compare", COMPARE_EXCERPT)
+            MenuItem::item(compare, compare)
         } else {
-            MenuItem::disabled("compare", COMPARE_EXCERPT)
+            MenuItem::disabled(compare, compare)
         },
     ]
 }

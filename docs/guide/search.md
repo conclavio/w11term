@@ -118,6 +118,8 @@ For a log error with useful details nearby, open **With context (2 lines each si
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.
 
+To compare the output around an error, choose **With context (2 lines each side) → Use matches and context as reference** in the first pane. Search the second pane and choose **Compare matches and context** in the same submenu. Each side includes nearby lines only when you ask for them. Context and gap markers count toward the 256 KiB limit. Pinning replaces the current pane text reference and leaves the clipboard alone.
+
 Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
 
 In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
