@@ -12,7 +12,7 @@ $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15","save_command_output_in_view":"F16"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15","save_command_output_in_view":"F16","copy_command_markdown_in_view":"F17"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -118,6 +118,20 @@ function Confirm-CommandInView([string]$Name, [string]$ExitStatus, [string]$Row)
     $button = [System.Windows.Automation.ControlType]::Button
     $selected = "Selected, $Name " + [char]0xb7 + " $ExitStatus"
     $null = Wait-Until "command history selects $selected" { Find-Element $selected $button }
+    $format = Wait-Until 'the transcript copy option' { Find-Element 'Copy command and output as Markdown' $button }
+    if ($Name -ceq 'report --all') {
+        Invoke-Button $format
+        $null = Wait-Until 'copy the selected history entry without leaving history' {
+            (Find-Element 'Copied Markdown') -and
+                ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $markdown
+        }
+        Invoke-Button (Find-Element 'Copy output' $button)
+        $null = Wait-Until 'plain output stays independent of Markdown' {
+            ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $expected
+        }
+    } elseif ($format.Current.IsEnabled) {
+        throw 'A capture without a shell command offered a transcript'
+    }
     Invoke-Button (Wait-Until 'return from the selected command' { Find-Element 'Return to pane' $button })
     Wait-Focus $ssh
     $null = Wait-Until "return preserves $Row" { (Top-Of-Ssh) -ceq $Row }
@@ -156,6 +170,20 @@ try {
     Press-Key 0x7d # F14 copies the command reported by the shell.
     $null = Wait-Until 'copy the visible command line' {
         (Read-ClipboardFixture) -ceq 'report --all'
+    }
+    $markdown = @('**Command**','','```text','report --all','```','','**Output** (exit 0)','','```text','line 060 succeeded','','end of output','```','') -join [char]10
+    Press-Key 0x80 # F17, optional Markdown shortcut.
+    $null = Wait-Until 'copy the command in view together with status and full output' {
+        ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $markdown -and (Top-Of-Ssh) -ceq 'line 060 succeeded'
+    }
+    Press-Key 0x7d
+    $null = Wait-Until 'copy command alone again' { (Read-ClipboardFixture) -ceq 'report --all' }
+    $transcript = 'Copy command and output in view as Markdown'
+    $field = Open-Palette $transcript
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($transcript)
+    Invoke-PaletteResult "$transcript    F17"
+    $null = Wait-Until 'the palette copies the same capture' {
+        ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $markdown
     }
     $field = Open-Palette 'Copy command output in view'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Copy command output in view')

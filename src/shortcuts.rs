@@ -101,6 +101,7 @@ pub enum Action {
     InspectCommand,
     CopyCommandInView,
     CopyCommandOutputInView,
+    CopyCommandMarkdownInView,
     LookupCommandInView,
     SaveCommandOutputInView,
     ExplainCommandInView,
@@ -649,6 +650,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CopyCommandMarkdownInView,
+        "copy_command_markdown_in_view",
+        "Copy command and output in view as Markdown",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         ExplainCommandInView,
         "explain_command_in_view",
         "Explain command in view with OpenRouter",
@@ -895,6 +903,7 @@ impl Action {
                 | InspectCommand
                 | CopyCommandInView
                 | CopyCommandOutputInView
+                | CopyCommandMarkdownInView
                 | LookupCommandInView
                 | SaveCommandOutputInView
                 | ExplainCommandInView
@@ -1336,6 +1345,7 @@ mod tests {
             InspectCommand,
             CopyCommandInView,
             CopyCommandOutputInView,
+            CopyCommandMarkdownInView,
             LookupCommandInView,
             SaveCommandOutputInView,
             ExplainCommandInView,

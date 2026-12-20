@@ -187,12 +187,14 @@ impl Picker {
         let output = entry
             .as_ref()
             .and_then(|entry| CopyPart::Output.nonempty_text(entry));
-        let options = selected.zip(output).map(|((target, hit), text)| {
-            let line = hit
-                .map(|hit| hit.range)
-                .filter(|range| command_history::navigation::single_line_hit(text, range));
-            (target, line)
-        });
+        let options = selected
+            .zip(output.as_deref())
+            .map(|((target, hit), text)| {
+                let line = hit
+                    .map(|hit| hit.range)
+                    .filter(|range| command_history::navigation::single_line_hit(text, range));
+                (target, line)
+            });
         let copy = command_palette::copy_selection_button(
             "Copy selected command",
             if enabled {
@@ -216,6 +218,7 @@ impl Picker {
                 copy_menu::view(
                     self.launch.clone(),
                     options,
+                    enabled,
                     app.export.pending.is_none(),
                     ctx.sender(),
                 ),
@@ -718,9 +721,10 @@ impl TerminalApp {
                     return;
                 };
                 let notice = match part.nonempty_text(&command) {
-                    Some(text) if w11term::clipboard::write(text).is_ok() => match part {
+                    Some(text) if w11term::clipboard::write(&text).is_ok() => match part {
                         CopyPart::Command => "Copied command",
                         CopyPart::Output => "Copied output",
+                        CopyPart::Markdown => "Copied Markdown",
                         CopyPart::MatchingLine { .. } => "Copied matching line",
                     },
                     Some(_) => "Could not copy selection",
@@ -744,7 +748,7 @@ impl TerminalApp {
                     return;
                 };
                 if let Some(text) = CopyPart::Output.nonempty_text(&command) {
-                    self.export_command_output(target.pane, target.link.id, text, ctx);
+                    self.export_command_output(target.pane, target.link.id, &text, ctx);
                 }
             }
             Action::Insert(launch, target)

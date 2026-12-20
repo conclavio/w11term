@@ -1,6 +1,6 @@
 use super::*;
 use regex::{Regex, RegexBuilder};
-use std::{cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
+use std::{borrow::Cow, cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 use w11term::saved_commands::{Entry, valid_command_text};
@@ -12,6 +12,7 @@ pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
 pub(super) mod filters;
+mod markdown;
 mod matching_lines;
 pub(super) mod navigation;
 pub(super) mod pages;
@@ -306,6 +307,7 @@ pub(super) enum DirectoryNavigation {
 pub enum CopyPart {
     Command,
     Output,
+    Markdown,
     MatchingLine { start: usize, end: usize },
 }
 
@@ -315,6 +317,7 @@ impl InView {
             Self::Open | Self::Manual | Self::Explain | Self::SaveOutput | Self::Collect => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
+            Self::CopyMarkdown => Some(CopyPart::Markdown),
         }
     }
 
@@ -334,24 +337,38 @@ impl InView {
             }
             _ => {}
         }
-        if let Some(part) = self.copy_part() {
-            part.nonempty_text(entry)?;
+        if let Some(part) = self.copy_part()
+            && !part.available(entry, false)
+        {
+            return None;
         }
         Some(link)
     }
 }
 
 impl CopyPart {
-    pub(super) fn nonempty_text(self, entry: &CompletedCommand) -> Option<&str> {
+    fn available(self, entry: &CompletedCommand, allow_empty: bool) -> bool {
+        // Rendering is deferred until copy, including for every palette refresh.
+        match self {
+            Self::Markdown => markdown::parts(entry).is_some(),
+            _ => self
+                .text(entry)
+                .is_some_and(|text| allow_empty || !text.is_empty()),
+        }
+    }
+
+    pub(super) fn nonempty_text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
         self.text(entry).filter(|text| !text.is_empty())
     }
 
-    fn text(self, entry: &CompletedCommand) -> Option<&str> {
+    fn text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
         match self {
-            Self::Command => entry.command.as_deref(),
-            Self::Output => entry.output.as_ref().ok().map(String::as_str),
+            Self::Command => entry.command.as_deref().map(Cow::Borrowed),
+            Self::Output => entry.output.as_deref().ok().map(Cow::Borrowed),
+            Self::Markdown => markdown::transcript(entry).map(Cow::Owned),
             Self::MatchingLine { start, end } => {
                 navigation::matching_line(entry.output.as_deref().ok()?, start..end)
+                    .map(Cow::Borrowed)
             }
         }
     }
@@ -1486,13 +1503,13 @@ impl TerminalApp {
                             Some("The command in view changed or has no captured output.".into());
                     }
                 } else if let Some(part) = operation.copy_part() {
-                    let name = if operation == InView::CopyCommand {
-                        "command"
-                    } else {
-                        "output"
+                    let name = match part {
+                        CopyPart::Command => "command",
+                        CopyPart::Markdown => "Markdown",
+                        _ => "output",
                     };
                     self.export.status = Some(match part.nonempty_text(entry) {
-                        Some(text) => match w11term::clipboard::write(text) {
+                        Some(text) => match w11term::clipboard::write(&text) {
                             Ok(()) => format!("Copied {name} from capture {}", link.id),
                             Err(error) => format!("Could not copy {name}. {error:#}"),
                         },
@@ -1752,10 +1769,11 @@ impl TerminalApp {
                     {
                         return;
                     }
-                    page.feedback = match w11term::clipboard::write(text) {
+                    page.feedback = match w11term::clipboard::write(&text) {
                         Ok(()) => match part {
                             CopyPart::Command => "Copied command".into(),
                             CopyPart::Output => "Copied output".into(),
+                            CopyPart::Markdown => "Copied Markdown".into(),
                             CopyPart::MatchingLine { .. } => "Copied matching line".into(),
                         },
                         Err(error) => format!("Could not copy to clipboard · {error}"),
@@ -1765,7 +1783,7 @@ impl TerminalApp {
             HistoryAction::ExportOutput(target) => {
                 if page.selected == Some(target)
                     && let Some(output) = selected_command(&frame, Some(target))
-                        .and_then(|entry| CopyPart::Output.text(entry))
+                        .and_then(|entry| entry.output.as_deref().ok())
                 {
                     self.export_command_output(pane, target.1, output, ctx);
                 }
@@ -2145,18 +2163,27 @@ impl TerminalApp {
         };
         let copy_button = |label: &'static str, part: CopyPart| {
             let id = selected
-                .filter(|entry| part.text(entry).is_some())
+                .filter(|entry| part.available(entry, true))
                 .map(|entry| entry.id);
-            Button::new()
-                .is_enabled(id.is_some())
-                .on_click(ctx.callback(move |_| {
-                    action(HistoryAction::Copy(
-                        generation,
-                        id.unwrap_or_default(),
-                        part,
-                    ))
-                }))
-                .content(label)
+            let copy = ctx.callback(move |_| {
+                action(HistoryAction::Copy(
+                    generation,
+                    id.unwrap_or_default(),
+                    part,
+                ))
+            });
+            if matches!(part, CopyPart::Markdown) {
+                title_tools::button(label)
+                    .is_enabled(id.is_some())
+                    .on_click(copy)
+                    .content(TextBlock::new().text("M↓"))
+                    .tooltip_with(title_tools::below(label))
+            } else {
+                Button::new()
+                    .is_enabled(id.is_some())
+                    .on_click(copy)
+                    .content(label)
+            }
         };
         let single_line_target = page
             .selected
@@ -2450,6 +2477,7 @@ impl TerminalApp {
                             .content("Refresh history"),
                         copy_button("Copy command", CopyPart::Command),
                         copy_button("Copy output", CopyPart::Output),
+                        copy_button("Copy command and output as Markdown", CopyPart::Markdown),
                         Button::new()
                             .on_click(ctx.callback(move |_| action(HistoryAction::Return)))
                             .content("Return to pane"),
@@ -2981,11 +3009,11 @@ mod tests {
         entry.command = Some("  report --all".into());
         entry.output = Ok("first\n\n  second \n".into());
         assert_eq!(
-            CopyPart::Command.nonempty_text(&entry),
+            CopyPart::Command.nonempty_text(&entry).as_deref(),
             Some("  report --all")
         );
         assert_eq!(
-            CopyPart::Output.nonempty_text(&entry),
+            CopyPart::Output.nonempty_text(&entry).as_deref(),
             Some("first\n\n  second \n")
         );
         entry.output = Err("Unavailable");
@@ -3008,8 +3036,14 @@ mod tests {
         assert!(command_text_matches(&entry, "[ångström]"));
         assert!(!command_text_matches(&entry, "archived"));
         assert!(!command_text_matches(&entry, ".*"));
-        assert_eq!(CopyPart::Command.text(&entry), Some(command.as_str()));
-        assert_eq!(CopyPart::Output.text(&entry), Some("archived result\r\n"));
+        assert_eq!(
+            CopyPart::Command.text(&entry).as_deref(),
+            Some(command.as_str())
+        );
+        assert_eq!(
+            CopyPart::Output.text(&entry).as_deref(),
+            Some("archived result\r\n")
+        );
         entry.command = None;
         assert!(command_text_matches(&entry, ""));
         assert!(!command_text_matches(&entry, "9"));
