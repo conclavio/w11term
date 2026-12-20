@@ -29,6 +29,52 @@ function Record-Shortcut([uint32]$Key) {
     $null = Wait-Until 'recording stopped' { Find-Element 'Record shortcut' }
 }
 
+function Find-ByKey([uint32]$Key) {
+    Invoke-Button (Wait-Until 'find by key' { Find-Element 'Find by key' })
+    $null = Wait-Until 'shortcut lookup listening' { Find-Element 'Stop listening' }
+    Press-Key $Key
+    $null = Wait-Until 'lookup finished' { Find-Element 'Find by key' }
+}
+
+function Shortcut-Search {
+    $field = Wait-Until 'keyboard search' { Find-Element 'Search keyboard shortcuts' }
+    return $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
+function Test-ShortcutLookup {
+    $original = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+    (Shortcut-Search).SetValue('focus right')
+    $null = Wait-Until 'typed shortcut filter' { (Find-Element 'Edit Focus right') -and !(Find-Element 'Edit Resize right') }
+    Find-ByKey 0x1b
+    if ((Shortcut-Search).Current.Value -cne 'focus right') { throw 'Escape discarded the search' }
+    Find-ByKey 0x78 # F9, assigned to Resize right
+    $null = Wait-Until 'only the F9 action' { (Find-Element 'Edit Resize right') -and !(Find-Element 'Edit Focus right') }
+    Find-ByKey 0x7a # F11, reserved
+    $null = Wait-Until 'F11 is unavailable' { Find-Element 'F11 is already used by Windows or a terminal editing command.' }
+    Find-ByKey 0x76
+    $null = Wait-Until 'unused F7' { Find-Element 'F7 is unassigned. Choose an action to preview the change.' }
+    if (Find-Element 'Assign F7 to Summon this window') { throw 'An unsuitable global shortcut was offered' }
+    (Shortcut-Search).SetValue('one line')
+    $assign = Wait-Until 'filtered assignment list' {
+        if (!(Find-Element 'Assign F7 to Focus right')) { Find-Element 'Assign F7 to Copy selection as one line' }
+    }
+    Invoke-Button $assign
+    $field = Wait-Until 'prefilled F7' { Find-Element 'Shortcut for Copy selection as one line' }
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'F7') {
+        throw 'Lookup failed to prefill the draft'
+    }
+    if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $original) { throw 'Lookup changed a binding without saving' }
+    Invoke-Button (Wait-Until 'assign F7 to copy' {
+        $save = Find-Element 'Save shortcut'
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+    $null = Wait-Until 'lookup reflects the newly assigned key' { Find-Element 'Edit Copy selection as one line' }
+    Invoke-Button (Wait-Until 'exit key lookup' { Find-Element 'Back to search' })
+    if ((Shortcut-Search).Current.Value -cne 'focus right') { throw 'Returning from lookup discarded the original query' }
+    (Shortcut-Search).SetValue('')
+    $null = Wait-Until 'unfiltered list' { Find-Element 'Edit Resize right' }
+}
+
 function Test-ShortcutConflict {
     # Taking a default disables its previous action. Restoring that default
     # must preview the reverse transfer before changing either binding.
@@ -44,11 +90,8 @@ function Test-ShortcutConflict {
     Invoke-Button $restore
     $value = Edit-Shortcut 'Copy selection as one line'
     if ($value.Current.Value) { throw 'Restoring the default left copy assigned' }
-    $value.SetValue('F7')
-    Invoke-Button (Wait-Until 'assign F7 to copy' {
-        $save = Find-Element 'Save shortcut'
-        if ($save -and $save.Current.IsEnabled) { $save }
-    })
+    Invoke-Button (Wait-Until 'close the unassigned action' { Find-Element 'Cancel' })
+    Test-ShortcutLookup
     $value = Edit-Shortcut 'Focus right'
     $original = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
     Record-Shortcut 0x1b

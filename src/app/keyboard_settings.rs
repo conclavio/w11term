@@ -1,4 +1,5 @@
 use super::*;
+mod lookup;
 use settings_search::Query;
 use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
 
@@ -142,6 +143,7 @@ impl Assignment {
 #[derive(Default)]
 pub(super) struct KeyboardPage {
     filter: String,
+    lookup: Option<lookup::Lookup>,
     draft: Option<(Target, String)>,
     recording: Option<Rc<crate::input::ShortcutRecording>>,
     error: Option<String>,
@@ -160,6 +162,10 @@ impl KeyboardPage {
         };
         self.recording = None;
         let Some((_, text)) = &mut self.draft else {
+            if let Recorded::Key(label) = result {
+                self.lookup = Some(lookup::Lookup::new(label));
+                self.error = None;
+            }
             return;
         };
         match result {
@@ -178,10 +184,12 @@ impl KeyboardPage {
 pub enum Edit {
     Show,
     Back,
-    Filter(String),
+    Filter(Option<Chord>, String),
+    ResetLookup,
+    Assign(Target, Chord),
     Select(Target),
     Text(Target, String),
-    Record(Target),
+    Record(Option<Target>),
     StopRecording,
     Recorded,
     Save(Assignment),
@@ -269,14 +277,28 @@ impl TerminalApp {
         {
             return;
         }
-        if let Edit::Filter(filter) = edit {
-            if page.draft.is_none() {
-                page.filter = filter;
-            }
+        if let Edit::Filter(chord, filter) = edit {
+            page.filter_list(chord, filter);
             return;
         }
         let mut appearance = self.appearance.read().unwrap().clone();
         let action = match edit {
+            Edit::ResetLookup => {
+                if page.draft.is_none() {
+                    page.lookup = None;
+                    page.error = None;
+                }
+                return;
+            }
+            Edit::Assign(action, chord) => {
+                page.choose_action(
+                    action,
+                    chord,
+                    &appearance.shortcuts,
+                    self.keyboard.summon_chord(),
+                );
+                return;
+            }
             Edit::Select(action) => {
                 // Reopening the editor from the palette resumes the existing
                 // draft, including an invalid key and its validation message.
@@ -293,11 +315,7 @@ impl TerminalApp {
                 return;
             }
             Edit::Record(target) => {
-                if page
-                    .draft
-                    .as_ref()
-                    .is_some_and(|(action, _)| *action == target)
-                {
+                if page.draft.as_ref().map(|(action, _)| *action) == target {
                     page.recording = self.keyboard.record_shortcut();
                     if page.recording.is_none() {
                         page.error = Some(
@@ -332,7 +350,7 @@ impl TerminalApp {
             }
             Edit::Save(assignment) => assignment.target,
             Edit::Clear(action) | Edit::Default(action) => action,
-            Edit::Show | Edit::Back | Edit::Filter(_) => unreachable!(),
+            Edit::Show | Edit::Back | Edit::Filter(..) => unreachable!(),
         };
         let Some((current, input)) = &page.draft else {
             return;
@@ -411,14 +429,25 @@ pub(super) fn keyboard_view(
     show_search_help: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let back_to_search = page.lookup.is_some() && page.draft.is_none() && page.recording.is_none();
     let mut rows = vec![
         KeyedView::new(
             "back",
             Button::new()
-                .on_click(ctx.callback(|_| Message::Keyboard(Edit::Back)))
-                .content("Back to settings"),
+                .on_click(ctx.callback(move |_| {
+                    Message::Keyboard(if back_to_search {
+                        Edit::ResetLookup
+                    } else {
+                        Edit::Back
+                    })
+                }))
+                .content(if back_to_search {
+                    "Back to search"
+                } else {
+                    "Back to settings"
+                }),
         ),
-        KeyedView::new("heading", TextBlock::new().text("Keyboard").font_size(26.0)),
+        page.heading(ctx),
     ];
     if let Some((action, input)) = &page.draft {
         let action = *action;
@@ -483,7 +512,7 @@ pub(super) fn keyboard_view(
                             .on_click(ctx.callback(move |_| Message::Keyboard(if recording {
                                 Edit::StopRecording
                             } else {
-                                Edit::Record(action)
+                                Edit::Record(Some(action))
                             })))
                             .content(if recording { "Stop recording" } else { "Record shortcut" }),
                     )),
@@ -514,7 +543,9 @@ pub(super) fn keyboard_view(
                     }),
             ),
         ]);
-        if let Some(notice) = assignment.and_then(Assignment::notice) {
+        if let Some(notice) = assignment
+            .and_then(|change| change.notice().or_else(|| page.replacement_notice(change)))
+        {
             rows.push(KeyedView::new(
                 "reassignment",
                 TextBlock::new()
@@ -537,57 +568,7 @@ pub(super) fn keyboard_view(
             ));
         }
     } else {
-        let query = Query::new(&page.filter);
-        rows.push(KeyedView::new(
-            "filter",
-            settings_search::search_with_help(
-                TextBox::new()
-                    .automation_name("Search keyboard shortcuts")
-                    .placeholder_text("Search by action or shortcut")
-                    .text(&page.filter)
-                    .on_text_changed(
-                        ctx.callback(|filter| Message::Keyboard(Edit::Filter(filter))),
-                    ),
-                show_search_help,
-                None,
-                ctx,
-            ),
-        ));
-        let first_result = rows.len();
-        for action in Target::all() {
-            let current = action.caption(shortcuts, summon);
-            if !action.matches(&query, &current) {
-                continue;
-            }
-            rows.push(KeyedView::new(
-                action.id(),
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-                    .column_spacing(16.0)
-                    .children((
-                        TextBlock::new()
-                            .text(action.label())
-                            .vertical_alignment(VerticalAlignment::Center),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .text(current)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new()
-                            .grid_column(2)
-                            .automation_name(format!("Edit {}", action.label()))
-                            .on_click(
-                                ctx.callback(move |_| Message::Keyboard(Edit::Select(action))),
-                            )
-                            .content("Edit…"),
-                    )),
-            ));
-        }
-        if rows.len() == first_result {
-            rows.push(KeyedView::new(
-                "no-results",
-                TextBlock::new().text("No keyboard shortcuts match this search."),
-            ));
-        }
+        page.list_shortcuts(&mut rows, shortcuts, summon, show_search_help, ctx);
     }
     ScrollViewer::new().content(
         StackPanel::new()
