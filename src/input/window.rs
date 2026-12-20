@@ -131,6 +131,8 @@ pub(super) fn activated(focused: bool) {
             && let Some(state) = input.as_mut()
         {
             if !focused {
+                state.cancel_recording();
+                state.recorder.reset_held();
                 state.release_keys();
                 state.local_held.clear();
                 state.swallowed.clear();

@@ -143,14 +143,47 @@ impl Assignment {
 pub(super) struct KeyboardPage {
     filter: String,
     draft: Option<(Target, String)>,
+    recording: Option<Rc<crate::input::ShortcutRecording>>,
     error: Option<String>,
 }
+
+impl KeyboardPage {
+    pub(super) fn deactivate(&mut self) {
+        self.recording = None;
+    }
+
+    fn apply_recording(&mut self) {
+        use crate::input::Recorded;
+
+        let Some(result) = self.recording.as_ref().and_then(|editor| editor.take()) else {
+            return;
+        };
+        self.recording = None;
+        let Some((_, text)) = &mut self.draft else {
+            return;
+        };
+        match result {
+            Recorded::Cancel => {}
+            Recorded::Key(Ok(label)) => {
+                *text = label;
+                self.error = None;
+            }
+            Recorded::Key(Err(error)) => {
+                self.error = Some(format!("{error} The field is unchanged."))
+            }
+        }
+    }
+}
+
 pub enum Edit {
     Show,
     Back,
     Filter(String),
     Select(Target),
     Text(Target, String),
+    Record(Target),
+    StopRecording,
+    Recorded,
     Save(Assignment),
     Clear(Target),
     Default(Target),
@@ -231,6 +264,11 @@ impl TerminalApp {
         let Some(SettingsEditor::Keyboard(page)) = page.as_mut() else {
             return;
         };
+        if page.recording.is_some()
+            && !matches!(edit, Edit::Recorded | Edit::StopRecording | Edit::Cancel)
+        {
+            return;
+        }
         if let Edit::Filter(filter) = edit {
             if page.draft.is_none() {
                 page.filter = filter;
@@ -254,6 +292,29 @@ impl TerminalApp {
                 page.error = None;
                 return;
             }
+            Edit::Record(target) => {
+                if page
+                    .draft
+                    .as_ref()
+                    .is_some_and(|(action, _)| *action == target)
+                {
+                    page.recording = self.keyboard.record_shortcut();
+                    if page.recording.is_none() {
+                        page.error = Some(
+                            "Close the open dialog or menu before recording a shortcut.".into(),
+                        );
+                    }
+                }
+                return;
+            }
+            Edit::StopRecording => {
+                page.recording = None;
+                return;
+            }
+            Edit::Recorded => {
+                page.apply_recording();
+                return;
+            }
             Edit::Text(action, value) => {
                 if let Some((current, text)) = &mut page.draft
                     && *current == action
@@ -264,6 +325,7 @@ impl TerminalApp {
                 return;
             }
             Edit::Cancel => {
+                page.recording = None;
                 page.draft = None;
                 page.error = None;
                 return;
@@ -361,8 +423,14 @@ pub(super) fn keyboard_view(
     if let Some((action, input)) = &page.draft {
         let action = *action;
         let label = action.label();
+        let recording = page.recording.is_some();
         let preview = Assignment::preview(action, input, shortcuts, summon);
-        let assignment = preview.as_ref().ok().copied().flatten();
+        let assignment = preview
+            .as_ref()
+            .ok()
+            .copied()
+            .flatten()
+            .filter(|_| !recording);
         let save = match assignment {
             Some(change) => {
                 let (key, caption) = if change.owner.is_some() {
@@ -387,21 +455,38 @@ pub(super) fn keyboard_view(
             KeyedView::new(
                 "guide",
                 TextBlock::new()
-                    .text(match action {
+                    .text(if recording {
+                        "Press a shortcut now. Esc cancels recording and keeps the current entry."
+                    } else {
+                        match action {
                         Target::Summon => "Choose a system-wide shortcut such as Ctrl+Alt+F8. Press it to bring this window forward or minimize it. The shortcut expires when this window closes.",
                         Target::Shortcut(_) => "Enter a shortcut such as Ctrl+Alt+Right or F8.",
+                        }
                     })
                     .text_wrapping(TextWrapping::Wrap),
             ),
             KeyedView::new(
                 "input",
-                TextBox::new()
-                    .automation_name(format!("Shortcut for {label}"))
-                    .width(320.0)
-                    .text(input)
-                    .on_text_changed(
-                        ctx.callback(move |text| Message::Keyboard(Edit::Text(action, text))),
-                    ),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name(format!("Shortcut for {label}"))
+                            .is_enabled(!recording)
+                            .text(input)
+                            .on_text_changed(
+                                ctx.callback(move |text| Message::Keyboard(Edit::Text(action, text))),
+                            ),
+                        Button::new()
+                            .grid_column(1)
+                            .on_click(ctx.callback(move |_| Message::Keyboard(if recording {
+                                Edit::StopRecording
+                            } else {
+                                Edit::Record(action)
+                            })))
+                            .content(if recording { "Stop recording" } else { "Record shortcut" }),
+                    )),
             ),
             KeyedView::new(
                 "buttons",
@@ -412,11 +497,13 @@ pub(super) fn keyboard_view(
                         let mut buttons = vec![
                             save,
                             KeyedView::new("clear", Button::new()
+                                .is_enabled(!recording)
                                 .on_click(ctx.callback(move |_| Message::Keyboard(Edit::Clear(action))))
                                 .content("Clear shortcut")),
                         ];
                         if action != Target::Summon {
                             buttons.push(KeyedView::new("default", Button::new()
+                                .is_enabled(!recording)
                                 .on_click(ctx.callback(move |_| Message::Keyboard(Edit::Default(action))))
                                 .content("Restore default")));
                         }
@@ -435,10 +522,11 @@ pub(super) fn keyboard_view(
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
-        if let Some(error) = page
-            .error
-            .clone()
-            .or_else(|| preview.err().map(|e| e.to_string()))
+        if !recording
+            && let Some(error) = page
+                .error
+                .clone()
+                .or_else(|| preview.err().map(|e| e.to_string()))
         {
             rows.push(KeyedView::new(
                 "error",

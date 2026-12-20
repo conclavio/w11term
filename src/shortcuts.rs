@@ -1021,6 +1021,24 @@ impl FromStr for Chord {
     }
 }
 impl Chord {
+    /// Describe a recorded Windows key even if the editor will flag it as reserved.
+    /// Unsupported keys must never reach Display or lose a modifier in translation.
+    pub fn recorded_text(key: u32, mods: Mods, right_alt: bool) -> Result<String> {
+        ensure!(
+            !right_alt,
+            "Right Alt is reserved for typing. Use Left Alt for shortcuts."
+        );
+        ensure!(
+            (mods - (Mods::CTRL | Mods::ALT | Mods::SHIFT)).is_empty(),
+            "Use Ctrl, Alt or Shift as shortcut modifiers."
+        );
+        ensure!(
+            matches!(key, 0x30..=0x39 | 0x41..=0x5a | 0x70..=0x87)
+                || KEY_NAMES.iter().any(|(vk, _)| *vk == key),
+            "That key cannot be assigned. Try a letter, digit, function key or navigation key."
+        );
+        Ok(Self { key, mods }.to_string())
+    }
     /// Apply the same stricter rules to global shortcuts from Settings and launch arguments.
     pub fn validate_summon(self) -> Result<Self> {
         ensure!(
@@ -1165,6 +1183,30 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_uses_the_same_labels_as_manual_shortcut_entry() {
+        for chord in BINDINGS.iter().filter_map(|binding| binding.default) {
+            let label = Chord::recorded_text(chord.key, chord.mods, false).unwrap();
+            assert_eq!(label.parse::<Chord>().unwrap(), chord);
+        }
+        for (vk, label) in KEY_NAMES {
+            assert_eq!(
+                Chord::recorded_text(*vk, CTRL_ALT, false).unwrap(),
+                format!("Ctrl+Alt+{label}")
+            );
+        }
+        assert_eq!(
+            Chord::recorded_text(0x87, Mods::NONE, false).unwrap(),
+            "F24"
+        );
+        let reserved = Chord::recorded_text(0x56, Mods::CTRL, false).unwrap();
+        assert_eq!(reserved, "Ctrl+V");
+        assert!(reserved.parse::<Chord>().is_err());
+        assert!(Chord::recorded_text(0x41, CTRL_ALT, true).is_err());
+        assert!(Chord::recorded_text(0x41, Mods::SUPER, false).is_err());
+        assert!(Chord::recorded_text(0xe7, Mods::CTRL, false).is_err());
+    }
 
     #[test]
     fn window_presentation_actions_have_optional_window_shortcuts() {

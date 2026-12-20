@@ -11,6 +11,8 @@ use w11term::{
     terminal::{FrameStore, KeyDetails, KeypadKey},
 };
 use wezterm_term::{KeyCode, KeyModifiers};
+mod shortcut_recording;
+pub(crate) use shortcut_recording::{Recorded, ShortcutRecording};
 mod drawer_focus;
 pub(crate) mod ime;
 use windows::Win32::{
@@ -111,6 +113,7 @@ struct State {
     surrogate: Option<u16>,
     preferences: Interaction,
     keymap: KeyMap,
+    recorder: shortcut_recording::Recorder,
     switcher_trigger: SwitchTrigger,
     selection: bool,
     profile_editor: Option<u64>,
@@ -314,6 +317,7 @@ pub enum Shortcut {
     SetDropDownHeight(w11term::options::DropDownHeight),
     DropDownAutoHide,
     AppActivation(bool),
+    RecordingReady,
     ToggleTabSidebar,
     ExpandSidebarTabs(bool),
     TabSidebarWidth(TabSidebarWidth),
@@ -930,6 +934,7 @@ impl KeyboardBridge {
             if let Some(s) = i.borrow_mut().as_mut() {
                 s.switcher = visible;
                 if visible {
+                    s.cancel_recording();
                     ime::cancel();
                     s.wheel_panes.hovered = None;
                 }
@@ -1002,6 +1007,7 @@ impl KeyboardBridge {
             if let Some(s) = input.borrow_mut().as_mut() {
                 s.picker = stage;
                 if stage.is_some() {
+                    s.cancel_recording();
                     ime::cancel();
                     s.local_held.extend(s.pressed.keys().map(|&vk| (vk, false)));
                     s.release_keys();
@@ -1842,6 +1848,7 @@ impl State {
             keymap: Shortcuts::default()
                 .keymap()
                 .expect("unique default bindings"),
+            recorder: shortcut_recording::Recorder::default(),
             switcher_trigger: SwitchTrigger::Modifier(KeyModifiers::CTRL),
             selection: false,
             profile_editor: None,
@@ -1898,6 +1905,9 @@ impl State {
     }
 
     fn retarget(&mut self, target: Option<Target>) {
+        if target.is_some() {
+            self.cancel_recording();
+        }
         if !self
             .target
             .as_ref()
@@ -1941,6 +1951,7 @@ impl State {
             return false;
         }
         if visible {
+            self.cancel_recording();
             ime::cancel();
             self.release_keys();
             self.wheel_panes.hovered = None;
@@ -2124,6 +2135,9 @@ impl State {
             (None, Some(position)) => KeySlot::PrintableScan(position),
             (None, None) => KeySlot::Virtual(vk),
         };
+        if self.record_key(message, slot, vk) {
+            return true;
+        }
         // Bind a Find key to the pane that received its first press. Windows
         // can queue a translated character even after key-up or a focus change.
         if !self.find_keys.is_empty() {

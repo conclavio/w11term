@@ -4124,6 +4124,7 @@ impl TerminalApp {
                 }
                 Page::HostGroup(group) => group.deactivated(),
                 Page::QuickConnect(draft) => draft.deactivate(),
+                Page::Settings(Some(SettingsEditor::Keyboard(page))) => page.deactivate(),
                 _ => {}
             }
         }
@@ -9152,6 +9153,7 @@ impl Component for TerminalApp {
                     Message::Workspace(workspace_view::WorkspaceAction::Show),
                     context,
                 ),
+                Shortcut::RecordingReady => self.edit_keyboard(keyboard_settings::Edit::Recorded),
                 Shortcut::AppActivation(active) => {
                     let pending = self.windows.borrow_mut().app_activation(active);
                     if pending {

@@ -14,6 +14,21 @@ function Edit-Shortcut([string]$Label) {
     return $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
 
+function Start-ShortcutRecording {
+    Invoke-Button (Wait-Until 'record shortcut' { Find-Element 'Record shortcut' })
+    $null = Wait-Until 'recording keys in the editor' { Find-Element 'Stop recording' }
+    foreach ($label in 'Save shortcut','Clear shortcut','Restore default') {
+        $button = Find-Element $label
+        if (!$button -or $button.Current.IsEnabled) { throw "Expected $label to be disabled while recording" }
+    }
+}
+
+function Record-Shortcut([uint32]$Key) {
+    Start-ShortcutRecording
+    Press-Key $Key
+    $null = Wait-Until 'recording stopped' { Find-Element 'Record shortcut' }
+}
+
 function Test-ShortcutConflict {
     # Taking a default disables its previous action. Restoring that default
     # must preview the reverse transfer before changing either binding.
@@ -36,12 +51,19 @@ function Test-ShortcutConflict {
     })
     $value = Edit-Shortcut 'Focus right'
     $original = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+    Record-Shortcut 0x1b
+    if ($value.Current.Value -cne 'Ctrl+Alt+Right') { throw 'Escape changed the binding' }
+    Record-Shortcut 0x7a
+    $null = Wait-Until 'reserved F11 recorded without switching to fullscreen' {
+        Find-Element 'F11 is already used by Windows or a terminal editing command.'
+    }
+    if ($value.Current.Value -cne 'F11') { throw 'The recorder did not populate the field' }
     $value.SetValue('Ctrl+V')
     $null = Wait-Until 'reserved key explanation' {
         Find-Element 'Ctrl+V is already used by Windows or a terminal editing command.'
     }
     if ((Find-Element 'Save shortcut').Current.IsEnabled) { throw 'Reserved key allowed' }
-    $value.SetValue('F7')
+    Record-Shortcut 0x76
     $null = Wait-Until 'both sides of the change' {
         Find-Element 'Copy selection as one line will become unassigned. Focus right will change from Ctrl+Alt+Right to F7.'
     }
@@ -59,7 +81,7 @@ function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
     $caption = if ($Reassign) { "Reassign $After" } else { 'Save shortcut' }
     $value = Edit-Shortcut 'Focus right'
     if ($value.Current.Value -ne $Before) { throw "Expected $Before in Focus right, found $($value.Current.Value)" }
-    $value.SetValue($After)
+    if ($Reassign) { Record-Shortcut 0x76 } else { Record-Shortcut 0x77 }
     $save = Wait-Until "editor to recognize $After" {
         $button = Find-Element $caption
         if ($button -and $button.Current.IsEnabled -and $value.Current.Value -eq $After) { return $button }
