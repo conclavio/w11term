@@ -855,6 +855,33 @@ impl Picker {
             .tooltip_with(title_tools::below(hint))
     }
 
+    pub(super) fn pin_move_button(
+        &self,
+        app: &TerminalApp,
+        up: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (label, hint, glyph) = if up {
+            ("Move pin up", "Move pin up · Ctrl+Up", "\u{e70e}")
+        } else {
+            ("Move pin down", "Move pin down · Ctrl+Down", "\u{e70d}")
+        };
+        let pair = app
+            .pinned_palette_actions
+            .move_pair(&self.commands, self.selected, up);
+        let launch = self.launch.clone();
+        let mut button = title_tools::button(label).is_enabled(pair.is_some());
+        if let Some(pair) = pair {
+            let pair = Arc::new(pair);
+            button = button.on_click(
+                ctx.callback(move |_| Message::PaletteMovePin(launch.clone(), up, pair.clone())),
+            );
+        }
+        button
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(hint))
+    }
+
     pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
         self.palette_pin
             .get_or_init(|| {
@@ -2414,6 +2441,35 @@ impl TerminalApp {
             // Never arm a replacement command for Enter.
             self.close_picker(ctx);
         }
+    }
+
+    pub(super) fn move_palette_pin(
+        &mut self,
+        up: bool,
+        offered: Option<(&Arc<()>, &[w11term::palette_pins::Entry; 2])>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.mode == Mode::Commands(Search::Window) && p.saved_values.is_none())
+        else {
+            return;
+        };
+        let Some(pair) =
+            self.pinned_palette_actions
+                .move_pair(&picker.commands, picker.selected, up)
+        else {
+            return;
+        };
+        if offered
+            .is_some_and(|(launch, shown)| !Arc::ptr_eq(launch, &picker.launch) || *shown != pair)
+        {
+            return;
+        }
+        self.pinned_palette_actions.swap(&pair);
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
     }
 
     pub(super) fn toggle_palette_pin(

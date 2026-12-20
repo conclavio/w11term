@@ -17,6 +17,8 @@ Check **Available actions only** or press **F6** in the command palette to hide 
 
 Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**, to keep it in **Pinned actions** above recents. Pins are shared across windows and survive app restarts. Press the same shortcut or choose **Unpin selected action** to remove a pin.
 
+With the search empty, select a pin and use **Ctrl+Up** or **Ctrl+Down**, or the arrow buttons, to move it. The pin stays selected. If **Available actions only** hides some pins, they keep their places. Reopen the palette in another window to see the new order there.
+
 Search `is:pinned` to find a pin or `is:recent` to find an action you used in this window. A recently used pin matches both. Try `is:recent !is:pinned` to find actions you might want to pin. Use `is:available` or `is:unavailable` to check what can run here. To clean up old pins, turn off **Available actions only**, search `is:pinned is:unavailable`, and press **Ctrl+Enter** on a pin to remove it.
 
 To change a shortcut, highlight a remappable action and press **F4** or select the pencil beside **Pin selected action**. This opens its [keyboard editor](controls.md#remap-pane-shortcuts) without running the command. You can assign a key even when the action is unavailable in the current pane. If another Settings edit is open, finish or cancel it first. Reopening the same shortcut keeps your draft.

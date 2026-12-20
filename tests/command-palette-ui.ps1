@@ -275,6 +275,28 @@ try {
         $found = Find-Element $renameAction ([System.Windows.Automation.ControlType]::Button)
         if ($found) { $found.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $shortcutId) }
     }
+    $null = Search-Command $field '^terminal\ inspector' $inspectorOff
+    Invoke-Button (Wait-Until 'add another pin' { Find-Element 'Pin selected action' $button })
+    $field = Wait-PickerEditor 'Search commands' 'pinning the second action'
+    $null = Wait-Until 'a ranked search cannot reorder the pinned section' {
+        (Find-Element 'Unpin selected action') -and !(Find-Element 'Move pin up')
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $move = Wait-Until 'first pin can move down but not up' {
+        $up = Find-Element 'Move pin up' $button
+        $down = Find-Element 'Move pin down' $button
+        if ($up -and $down -and !$up.Current.IsEnabled -and $down.Current.IsEnabled) { $down }
+    }
+    Invoke-Button $move
+    $field = Wait-PickerEditor 'Search commands' 'moving the selected pin down'
+    $null = Wait-Until 'the same pin is selected at the end of the section' {
+        $up = Find-Element 'Move pin up' $button
+        $down = Find-Element 'Move pin down' $button
+        $first = Find-Element $inspectorOff $button
+        $last = Find-Element $renameAction $button
+        $up -and $down -and $up.Current.IsEnabled -and !$down.Current.IsEnabled -and
+            $first -and $last -and $first.Current.BoundingRectangle.Top -lt $last.Current.BoundingRectangle.Top
+    }
     Press-Key 0x1b
     $null = Wait-Until 'close palette after rebinding' { !(Find-Element 'Search commands') }
 
@@ -288,8 +310,24 @@ try {
     $null = Control @('wait-for-text','--pane',"$restarted",'--timeout','15','PS ')
     Wait-PowerShellTerminal $restarted
     $field = Open-Palette 'Pinned actions after restart'
-    $null = Wait-Until 'the pin survives restart and is selected on open' {
-        (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')
+    $null = Wait-Until 'the reordered pins survive restart' {
+        $first = Find-Element $inspectorOff $button
+        $last = Find-Element $renameAction $button
+        (Find-Element 'Pinned actions') -and (Find-Element 'Unpin selected action') -and
+            $first -and $last -and $first.Current.BoundingRectangle.Top -lt $last.Current.BoundingRectangle.Top
+    }
+    Invoke-Button (Wait-Until 'remove the first pin in its new position' { Find-Element 'Unpin selected action' $button })
+    $field = Wait-PickerEditor 'Search commands' 'removing the reordered inspector pin'
+    # Unpinning follows the inspector to its ordinary results page.
+    $null = Wait-Until 'selection follows the inspector out of the pinned section' {
+        (Find-Element $inspectorOff $button) -and (Find-Element 'Pin selected action' $button)
+    }
+    Press-Key 0x1b
+    Wait-PowerShellTerminal $restarted
+    $field = Open-Palette 'Check the remaining pin'
+    $null = Wait-Until 'the remaining pin has no reorder controls' {
+        (Find-Element 'Pinned actions') -and (Find-Element 'Unpin selected action' $button) -and
+            !(Find-Element 'Move pin up') -and !(Find-Element 'Move pin down') -and (Find-Element $renameAction $button)
     }
     $null = Search-Command $field 'is:pinned !is:recent is:customized F13$' $renameAction
     $null = Wait-Until 'pin persists but recency does not' { !(Find-Element 'Pinned actions') }

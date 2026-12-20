@@ -483,6 +483,7 @@ pub enum Shortcut {
     PickerToggleFuzzy,
     PaletteToggleAvailable,
     PaletteEditBinding,
+    PaletteMovePin { up: bool },
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -2409,6 +2410,9 @@ impl State {
                     (PickerStage::SftpFolders, 0x28) if modifiers() == KeyModifiers::ALT => {
                         Shortcut::PickerFolderShell(Some(Axis::Rows))
                     }
+                    (PickerStage::Palette, 0x26 | 0x28) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PaletteMovePin { up: vk == 0x26 }
+                    }
                     (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
                         Shortcut::PickerFollowLog
                     }
@@ -4151,6 +4155,33 @@ mod tests {
         assert!(state.handle(&f3(WM_KEYDOWN, true)));
         assert!(state.handle(&f3(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::PickerMatchingProfiles]);
+    }
+
+    #[test]
+    fn palette_pin_movement_only_consumes_fresh_ctrl_arrows_in_the_command_palette() {
+        let _keys = preserve_keyboard_state();
+        for (vk, scan, up) in [(0x26, 0x48, true), (0x28, 0x50, false)] {
+            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let seen = actions.clone();
+            let mut state = State::new(move |s| seen.borrow_mut().push(s));
+            let arrow = |msg, repeat| find_key(msg, vk, scan, repeat);
+            let mut keys = [0; 256];
+            keys[VK_CONTROL.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            state.picker = Some(PickerStage::Palette);
+            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(state.handle(&arrow(WM_KEYDOWN, true)));
+            state.picker = None;
+            assert!(state.handle(&arrow(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [Shortcut::PaletteMovePin { up }]);
+            state.picker = Some(PickerStage::Profiles);
+            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(state.handle(&arrow(WM_KEYUP, false)));
+            assert_eq!(
+                actions.take(),
+                [Shortcut::PickerMove(if up { -1 } else { 1 })]
+            );
+        }
     }
 
     #[test]

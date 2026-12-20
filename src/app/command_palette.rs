@@ -3147,6 +3147,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 [
                     "rnmtb matches Rename tab by letters in order.",
                     "Use is:pinned or is:recent to find favorites and recent actions.",
+                    "With the search empty, Ctrl+Up or Ctrl+Down moves a pinned action.",
                     "is:unavailable shows disabled commands when Available actions only is off.",
                     "is:remappable lists actions you can edit with F4.",
                     "Try is:unassigned or is:assigned. is:customized includes cleared shortcuts.",
@@ -4351,16 +4352,41 @@ pub(super) fn view(
             "Pin selected action"
         };
         app.picker.as_ref().map_or_else(View::empty, |picker| {
-            let pin = Button::new()
-                .automation_name(label)
-                .is_enabled(state.is_some())
-                .on_click(picker.palette_pin_callback(ctx))
-                .content(format!("{label}  Ctrl+Enter"));
+            let moving = pinned_count > 1 && selected < pinned_count;
+            let pin = if app.width < 430.0 {
+                let glyph = if state == Some(true) {
+                    "\u{e77a}"
+                } else {
+                    "\u{e718}"
+                };
+                title_tools::button(label)
+                    .is_enabled(state.is_some())
+                    .on_click(picker.palette_pin_callback(ctx))
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter")))
+            } else {
+                Button::new()
+                    .automation_name(label)
+                    .is_enabled(state.is_some())
+                    .on_click(picker.palette_pin_callback(ctx))
+                    .content(format!("{label}  Ctrl+Enter"))
+            };
+            let arrows = if moving {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(2.0)
+                    .children((
+                        picker.pin_move_button(app, true, ctx),
+                        picker.pin_move_button(app, false, ctx),
+                    ))
+            } else {
+                View::empty()
+            };
             let edit = picker.binding_button(app, ctx);
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children((pin, edit))
+                .children((pin, arrows, edit))
         })
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)

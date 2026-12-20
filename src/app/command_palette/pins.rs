@@ -274,6 +274,33 @@ impl PinnedActions {
         self.apply(Store::user().and_then(|store| store.set(entry, !pinned)));
     }
 
+    pub(in crate::app) fn move_pair(
+        &self,
+        results: &CommandResults,
+        selected: usize,
+        up: bool,
+    ) -> Option<[Entry; 2]> {
+        // Use the promoted section, not search ranks or the full on-disk list.
+        let pins = results.rows.get(..results.pinned_count)?;
+        let neighbor = selected.checked_add_signed(if up { -1 } else { 1 })?;
+        let resolve = |index: usize| {
+            let id = pins.get(index)?.pin_identity()?;
+            self.entries
+                .iter()
+                .find(|entry| entry.identity() == id)
+                .cloned()
+        };
+        Some([resolve(selected)?, resolve(neighbor)?])
+    }
+
+    pub(in crate::app) fn swap(&mut self, pair: &[Entry; 2]) {
+        let result = Store::user().and_then(|store| store.swap(&self.entries, pair));
+        if result.is_err() {
+            self.reload();
+        }
+        self.apply(result);
+    }
+
     pub(super) fn add_unavailable(&self, rows: &mut Vec<Row>) {
         for entry in &self.entries {
             if unique_match(rows, entry).is_none() {
@@ -338,6 +365,41 @@ mod tests {
             }],
             error: None,
         }
+    }
+
+    #[test]
+    fn only_the_visible_pinned_section_has_reorder_neighbors() {
+        let mut pins = pins();
+        let first = pins.entries[0].clone();
+        let hidden = Entry {
+            kind: Kind::Profile,
+            key: "Offline".into(),
+            label: "Offline".into(),
+        };
+        let last = Entry {
+            kind: Kind::Menu,
+            key: "Settings".into(),
+            label: "Settings".into(),
+        };
+        pins.entries.extend([hidden.clone(), last.clone()]);
+        let list = |query, available| {
+            CommandResults::window(
+                vec![settings(), rename(8)],
+                vec![],
+                query,
+                available,
+                &pins,
+                &RecentActions::default(),
+                None,
+            )
+        };
+        let all = list("", false);
+        assert_eq!(pins.move_pair(&all, 1, true), Some([hidden, first.clone()]));
+        let visible = list("", true);
+        assert_eq!(pins.move_pair(&visible, 0, true), None);
+        assert_eq!(pins.move_pair(&visible, 1, false), None);
+        assert_eq!(pins.move_pair(&visible, 0, false), Some([first, last]));
+        assert_eq!(pins.move_pair(&list("is:pinned", false), 0, false), None);
     }
 
     #[test]
