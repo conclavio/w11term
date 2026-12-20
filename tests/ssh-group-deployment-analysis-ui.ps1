@@ -33,6 +33,15 @@ function Get-DeploymentTrace {
     }
 }
 
+function Save-TestEvidence([string]$Path) {
+    $argsForCheck = @('check-sftp-deployments','--settings',$settings,'--window',$owner,
+        '--tab',"$($opened.tab_id)",'--evidence-bundle',$Path)
+    $result = & $Cli --pid $app.Id @argsForCheck | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$result.ok -or $result.result.evidence_bundle -cne $Path) {
+        throw "Could not capture deployment evidence in $Path"
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -51,6 +60,10 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot save deployment policy' }
     $null = & $Cli save-sftp-deployment-settings --reference-file $baseline --policy $policy --current-root /deployment --timeout 30 --output-file $settings
     if ($LASTEXITCODE) { throw 'Cannot save deployment settings' }
+    $before = Join-Path $State 'private before.zip'
+    $after = Join-Path $State 'private after.zip'
+    $pair = Join-Path $State 'private comparison.w11deployment'
+    Save-TestEvidence $before
 
     $tab = Wait-Until 'roster tab' { Find-Element $group.label ([System.Windows.Automation.ControlType]::TabItem) }
     $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -148,8 +161,59 @@ try {
         (Find-Element "$westLabel$($dot)Policy exceeded") -and (Find-Element "Analyze results$ellipsis" $button)
     }
     if (((Get-DeploymentTrace) -join '|') -cne $updatedReads) { throw 'Returning to the second run re-read files' }
+    Save-TestEvidence $after
+    $packed = & $Cli compare-sftp-deployment-evidence $before $after --format archive --output-file $pair --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$packed.ok -or $packed.result.path -cne $pair) { throw 'Expected a regression' }
+
+    # Review the archived comparison with no connected sessions or original file.
+    Close-FixtureApp $app
+    $app = $null
+    $openPair = @('--profiles',('"' + $profiles + '"'),'--open-deployment-comparison',('"' + $pair + '"'))
+    $app = Start-Process -FilePath $Gui -ArgumentList $openPair -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'comparison.log')
+    $window = Wait-InputWindow
+    $compare = "Analyze comparison$ellipsis"
+    $null = Wait-Until 'regression in the standalone viewer' {
+        (Find-Element "Regressed$dot$($west.address)") -and (Find-Element $compare $button)
+    }
+    [IO.File]::WriteAllText($pair, 'archive replaced')
+    Click $compare
+    $copy = Read-AnalysisField $preview
+    if (!$copy.Contains("Regression gate  Regressed$($dot)Verified pairs  2$($dot)Regressions  1") -or
+        !$copy.Contains('Changes only') -or $copy -notmatch 'Target [12] . Regressed' -or
+        !$copy.Contains("Before$($dot)Passed$($dot)Changed paths 0") -or
+        !$copy.Contains("After$($dot)Policy exceeded") -or !$copy.Contains('Report verified') -or
+        $copy -match 'Unchanged|127\.0\.0\.1|Private|West|East|/deployment|verify.txt|pane|\.zip') {
+        throw "Unexpected deployment comparison '$copy'"
+    }
+    Set-Field $preview 'Reviewed regression'
+    Click 'Use as evidence'
+    $draft = Read-AnalysisField $request
+    if (!$draft.EndsWith('Reviewed regression') -or $draft.Contains('Regression gate')) { throw "Unexpected draft '$draft'" }
+    Click 'Go back in active view'
+    $changesOnly = Wait-Until 'return to the filtered comparison' {
+        if ((Find-Element "Regressed$dot$($west.address)") -and !(Find-Element "Unchanged$dot$($east.address)")) {
+            Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+        }
+    }
+    Click $compare
+    $null = Wait-Until 'choose where to add the filtered results' { Find-Element "Add to first question$ellipsis" $button }
+    $changesOnly.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'changing the filter retires the old choice' {
+        (Find-Element "Unchanged$dot$($east.address)") -and !(Find-Element "Add to first question$ellipsis" $button)
+    }
+    Click $compare
+    Click "Add to first question$ellipsis"
+    $copy = Read-AnalysisField $preview
+    if (!$copy.Contains('All targets') -or !$copy.Contains('Unchanged') -or !$copy.Contains('Regressed')) {
+        throw "Expected both targets in '$copy'"
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back preserves the all-targets filter' { Find-Element "Unchanged$dot$($east.address)" }
+    if (@((Control @('list')).sessions).Count) { throw 'Comparison review opened a terminal' }
+    Click 'Close deployment comparison'
+    if ((Read-AnalysisField $preview) -cne $copy) { throw 'Comparison review lost the pending edit' }
 } catch {
     throw "$($_.Exception.Message) at $($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

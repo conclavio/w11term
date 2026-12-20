@@ -175,6 +175,40 @@ impl Panel {
             && self.policy.ready()
     }
 
+    fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.diagnostic_ticket.is_some() {
+            return None;
+        }
+        if let Some(comparison) = &mut self.deployment_comparison
+            && !comparison.report_open
+        {
+            return comparison.choose_analysis(revision, choice, current, available);
+        }
+        if !self.can_analyze_report() {
+            return None;
+        }
+        let report = self.report.as_ref()?.as_ref().ok()?;
+        if self.policy.showing_findings() {
+            self.policy
+                .choose_analysis(revision, choice, current, available)
+        } else {
+            self.browser.choose_analysis(
+                &report.comparison,
+                &report.checks,
+                revision,
+                choice,
+                current,
+                available,
+            )
+        }
+    }
+
     fn report_view(
         &self,
         report: &FolderComparisonReport,
@@ -383,31 +417,12 @@ impl TerminalApp {
             Action::Analyze(ticket, revision, choice) => {
                 let current = self.file_question(None);
                 let available = self.analysis_available();
-                let Some(panel) = self
+                let Some((target, text)) = self
                     .saved_folder_comparison
                     .as_mut()
-                    .filter(|panel| panel.ticket == ticket && panel.can_analyze_report())
+                    .filter(|panel| panel.ticket == ticket)
+                    .and_then(|panel| panel.choose_analysis(&revision, choice, current, available))
                 else {
-                    return;
-                };
-                let Some(Ok(report)) = &panel.report else {
-                    return;
-                };
-                let result = if panel.policy.showing_findings() {
-                    panel
-                        .policy
-                        .choose_analysis(&revision, choice, current, available)
-                } else {
-                    panel.browser.choose_analysis(
-                        &report.comparison,
-                        &report.checks,
-                        &revision,
-                        choice,
-                        current,
-                        available,
-                    )
-                };
-                let Some((target, text)) = result else {
                     return;
                 };
                 let Some(panel) = self.saved_folder_comparison.take() else {

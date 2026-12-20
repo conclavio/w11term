@@ -90,6 +90,8 @@ For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bun
 
 Choose **Compare deployment evidence…** in the command palette to review two saved ZIPs side by side and open either run's captured reports. Scripts can run the same comparison with `compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP --changes-only --format text`. The comparison pairs exact SSH destinations and folders across pane IDs and checks that the baseline and policy match before classifying regressions or recoveries. [Compare saved deployment runs](../control/deployment.md#compare-saved-deployment-runs)
 
+Choose **Analyze comparison…** to review the displayed targets and their before and after outcomes. **Changes only** hides unchanged targets in both the viewer and the editable copy. The regression gate always covers both full runs. Target numbers stay the same as you change the filter. The copy omits SSH destinations, paths, pane IDs, policy names, archive names and error details. Use **Back** to reopen the captured comparison with its filter intact.
+
 Add `--require-no-regressions` in scripts to require complete paired evidence and stop a rollout on a newly exceeded policy. The app shows the same result, and the CLI still writes the comparison report when the gate fails. [Deployment regression gate](../control/deployment.md#compare-saved-deployment-runs)
 
 Use **Save comparison bundle…** to share both deployment runs as one `.w11deployment` file. Open it from the command palette or with the CLI to review the captured reports after the original ZIPs have moved. [Portable deployment comparisons](../control/deployment.md#share-a-deployment-comparison-bundle)
