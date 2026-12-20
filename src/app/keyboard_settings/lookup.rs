@@ -193,7 +193,10 @@ impl KeyboardPage {
                     } else {
                         "No customized shortcuts match this search."
                     };
-                    rows.push(KeyedView::new("no-customized", TextBlock::new().text(message)));
+                    rows.push(KeyedView::new(
+                        "no-customized",
+                        TextBlock::new().text(message),
+                    ));
                 }
                 return;
             }
@@ -229,12 +232,19 @@ fn action_row(
         ),
         None => (format!("Edit {}", action.label()), "Edit…".to_owned()),
     };
-    let label = TextBlock::new().text(action.label()).text_wrapping(TextWrapping::Wrap);
+    let label = TextBlock::new()
+        .text(action.label())
+        .text_wrapping(TextWrapping::Wrap);
     let details: View = match default {
-        Some(key) => StackPanel::new().vertical_alignment(VerticalAlignment::Center).children((
-            label,
-            TextBlock::new().text(format!("Default  {key}")).font_size(12.0).opacity(0.78),
-        )),
+        Some(key) => StackPanel::new()
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((
+                label,
+                TextBlock::new()
+                    .text(format!("Default  {key}"))
+                    .font_size(12.0)
+                    .opacity(0.78),
+            )),
         None => label.vertical_alignment(VerticalAlignment::Center).into(),
     };
     KeyedView::new(
