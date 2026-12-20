@@ -6,6 +6,7 @@ use w11term::{
 
 mod bundle;
 pub(in crate::app) mod deployment_compare;
+mod deployment_review;
 mod editor;
 mod live;
 mod policy;
@@ -189,6 +190,11 @@ impl Panel {
             && !comparison.report_open
         {
             return comparison.choose_analysis(revision, choice, current, available);
+        }
+        if let Some(bundle) = &mut self.bundle
+            && !bundle.report_open
+        {
+            return bundle.choose_analysis(revision, choice, current, available);
         }
         if !self.can_analyze_report() {
             return None;

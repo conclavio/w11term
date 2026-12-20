@@ -212,6 +212,65 @@ try {
     if (@((Control @('list')).sessions).Count) { throw 'Comparison review opened a terminal' }
     Click 'Close deployment comparison'
     if ((Read-AnalysisField $preview) -cne $copy) { throw 'Comparison review lost the pending edit' }
+
+    # Start with the original ZIP. The saved summary can be reviewed on its
+    # own and supplemented with a selected report after returning to the ZIP.
+    Close-FixtureApp $app
+    $app = $null
+    $openZip = @('--profiles',('"' + $profiles + '"'),'--open-deployment-evidence',('"' + $before + '"'))
+    $app = Start-Process -FilePath $Gui -ArgumentList $openZip -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'evidence.log')
+    $window = Wait-InputWindow
+    $summary = "Analyze deployment$ellipsis"
+    $report = "Open deployment report for pane $($east.pane_id)"
+    $null = Wait-Until 'saved targets in roster order' {
+        (Find-Element "Target 1$dot$($west.address)$dot/deployment") -and
+        (Find-Element "Target 2$dot$($east.address)$dot/deployment") -and (Find-Element $summary $button)
+    }
+    Click $summary
+    $copy = Read-AnalysisField $preview
+    if (!$copy.Contains("Saved SSH deployment$($dot)Policy exceeded") -or
+        !$copy.Contains("1 passed$($dot)1 exceeded policy") -or
+        !$copy.Contains("Target 1$($dot)Passed$($dot)Changed paths 0$($dot)Report verified") -or
+        !$copy.Contains("Target 2$($dot)Policy exceeded") -or
+        $copy -match '127\.0\.0\.1|Private|East|West|/deployment|verify.txt|extra-|pane|\.zip') {
+        throw "Unexpected saved evidence '$copy'"
+    }
+    Set-Field $preview 'Reviewed saved deployment'
+    Click 'Use as evidence'
+    $overview = Read-AnalysisField $request
+    if (!$overview.EndsWith('Reviewed saved deployment')) { throw 'Lost the edited overview' }
+    Click 'Go back in active view'
+    Click $summary
+    $add = "Add to first question$ellipsis"
+    $null = Wait-Until 'the ZIP can add to the same draft' { Find-Element $add $button }
+    Click $report
+    $null = Wait-Until 'opening the target clears the overview choices' {
+        (Find-Element 'Show policy findings' $button) -and !(Find-Element $add $button)
+    }
+    Click 'Show policy findings'
+    Click $analyze
+    Click $add
+    $detail = Read-AnalysisField $preview
+    if (!$detail.Contains('SHA-256 differs') -or !$detail.Contains('verify.txt') -or $detail.Contains('Saved SSH deployment')) {
+        throw "Expected the chosen report in '$detail'"
+    }
+    Click 'Use as evidence'
+    $null = Wait-Until 'the selected report is the editable attachment' {
+        $attached = Read-AnalysisField $request
+        (Find-Element 'Remove diagnostic text' $button) -and $attached.Contains('verify.txt') -and
+            !$attached.Contains('Reviewed saved deployment') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Edit original text'
+    $null = Wait-Until 'the edited overview is intact beside the staged target report' {
+        ((Read-AnalysisField $request) -ceq $overview) -and (Find-Element 'Remove diagnostic text' $button) -and
+            (Find-Element 'Edit excerpt' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Go back in active view'
+    Click 'Back to deployment evidence'
+    $null = Wait-Until 'return to the verified ZIP without a pending choice' {
+        (Find-Element $summary $button) -and (Find-Element $report $button) -and !(Find-Element $add $button)
+    }
+    if (@((Control @('list')).sessions).Count) { throw 'Offline evidence review opened a terminal' }
 } catch {
     throw "$($_.Exception.Message) at $($_.ScriptStackTrace)"
 } finally {

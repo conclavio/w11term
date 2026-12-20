@@ -3342,6 +3342,8 @@ impl PageState {
                                 "Edit triage report"
                             } else if self.task == Some(Task::LogEntry) {
                                 "Edit log excerpt"
+                            } else if self.task == Some(Task::LocalText) {
+                                "Edit original text"
                             } else {
                                 "Edit terminal text"
                             }),

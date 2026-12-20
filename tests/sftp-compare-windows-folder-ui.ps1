@@ -160,7 +160,7 @@ try {
         (Find-Element 'Remove diagnostic text' $button) -and $attached.Contains('nested/config.txt') -and
             !$attached.Contains('edited change') -and !(Find-Element 'Send reviewed request' $button)
     }
-    Click 'Edit terminal text'
+    Click 'Edit original text'
     $null = Wait-Until 'the original evidence remains in the same unsent question' {
         ((Read-AnalysisField 'OpenRouter request preview') -ceq $draft) -and
             (Find-Element 'Remove diagnostic text' $button) -and !(Find-Element 'Send reviewed request' $button)

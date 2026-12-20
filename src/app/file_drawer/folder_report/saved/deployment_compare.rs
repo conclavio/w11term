@@ -6,12 +6,10 @@ use w11term::{
     sftp::{
         TransferCancel,
         deployment_evidence::compare::{
-            Change, Observation, OpenedComparison, Run, Side, archive, status_label,
+            Observation, OpenedComparison, Run, Side, archive, status_label,
         },
     },
 };
-
-mod excerpt;
 
 #[derive(Clone)]
 pub enum Action {
@@ -133,7 +131,10 @@ impl Panel {
             return None;
         }
         self.offer.choose(revision, choice, current, available, || {
-            Some(excerpt::text(&source.opened.comparison, self.changes_only))
+            Some(deployment_review::comparison(
+                &source.opened.comparison,
+                self.changes_only,
+            ))
         })
     }
 
@@ -152,7 +153,7 @@ impl Panel {
         let comparison = &source.opened.comparison;
         let mut rows = Vec::new();
         for (index, row) in comparison.rows.iter().enumerate() {
-            if !excerpt::visible(row.change, self.changes_only) {
+            if !deployment_review::visible(row.change, self.changes_only) {
                 continue;
             }
             rows.push(KeyedView::new(
