@@ -294,7 +294,7 @@ impl TerminalApp {
 }
 
 impl BookmarkReport {
-    fn entry(&self, target: Target, key: BookmarkKey) -> Option<&BookmarkEntry> {
+    pub(super) fn entry(&self, target: Target, key: BookmarkKey) -> Option<&BookmarkEntry> {
         self.panes
             .iter()
             .find(|(t, _)| *t == target)?

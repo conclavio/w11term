@@ -6,7 +6,7 @@ use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{AutomaticAlerts, OutputTrigger, PaneWatches};
 use w11term::terminal::{FrameStore, Snapshot, visible_cell_text};
 mod bookmarks;
-pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
+pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
 mod here;

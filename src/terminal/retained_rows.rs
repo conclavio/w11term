@@ -5,7 +5,7 @@ use wezterm_term::Terminal;
 
 // Match the native accessible document’s text budget. Oversized rows still
 // support exact revision checks without hashing arbitrarily large cell text.
-const TEXT_BUDGET: usize = 8 * 1024 * 1024;
+pub(super) const TEXT_BUDGET: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct RowRevision {
@@ -14,7 +14,7 @@ struct RowRevision {
     text_geometry: Option<u64>,
 }
 
-fn text_geometry(line: &Line, cols: usize, budget: &mut usize) -> Option<u64> {
+pub(super) fn text_geometry(line: &Line, cols: usize, budget: &mut usize) -> Option<u64> {
     let mut hash = DefaultHasher::new();
     let (enabled, hint) = line.bidi_info();
     enabled.hash(&mut hash);

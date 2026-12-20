@@ -22,8 +22,8 @@ mod retained_rows;
 pub use retained_rows::RetainedRows;
 mod scrollback_view;
 pub use scrollback_view::{
-    BookmarkEntry, BookmarkKey, BookmarkScreen, BookmarkTarget, CommandContext, ScrollbackTarget,
-    ScrollbackView,
+    BookmarkEntry, BookmarkKey, BookmarkRevision, BookmarkScreen, BookmarkTarget, CommandContext,
+    ScrollbackTarget, ScrollbackView,
 };
 #[cfg(test)]
 mod program_status_tests;

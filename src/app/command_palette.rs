@@ -3512,18 +3512,36 @@ pub(super) fn view(
         View::empty()
     };
     let selection_action = if matches!(mode, Search::Bookmarks(_)) {
-        title_tools::button("Refresh bookmark search")
+        let offered = app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::bookmark_copy);
+        StackPanel::new()
             .grid_column(2)
-            .height(32.0)
-            .width(32.0)
-            .is_enabled(
-                app.picker
-                    .as_ref()
-                    .is_some_and(pane_picker::Picker::bookmark_search_ready),
-            )
-            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
-            .content(FontIcon::new().glyph("\u{e72c}"))
-            .tooltip_with(title_tools::below("Refresh bookmark search · F5"))
+            .orientation(Orientation::Horizontal)
+            .children((
+                copy_selection_button(
+                    "Copy bookmarked line",
+                    "Copy full bookmarked line · Ctrl+Shift+C".into(),
+                    offered.is_some(),
+                    ctx.callback(move |_| {
+                        offered
+                            .clone()
+                            .map_or(Message::ControlIdle, Message::CopyBookmark)
+                    }),
+                ),
+                title_tools::button("Refresh bookmark search")
+                    .height(32.0)
+                    .width(32.0)
+                    .is_enabled(
+                        app.picker
+                            .as_ref()
+                            .is_some_and(pane_picker::Picker::bookmark_search_ready),
+                    )
+                    .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
+                    .content(FontIcon::new().glyph("\u{e72c}"))
+                    .tooltip_with(title_tools::below("Refresh bookmark search · F5")),
+            ))
     } else if mode == Search::CommandHistory {
         app.picker
             .as_ref()

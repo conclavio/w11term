@@ -100,9 +100,35 @@ pub struct BookmarkKey {
     pub id: u64,
 }
 
+/// A line can move into history or be repainted without its contents changing.
+/// Keep a bounded digest of its rows, never a second copy of the screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BookmarkRevision {
+    first: isize,
+    rows: usize,
+    seqno: usize,
+    geometry: Option<u64>,
+}
+
+fn bookmark_geometry(
+    term: &Terminal,
+    range: std::ops::Range<usize>,
+    budget: &mut usize,
+) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let screen = term.screen();
+    let mut hash = DefaultHasher::new();
+    for line in screen.physical_lines().skip(range.start).take(range.len()) {
+        line.last_cell_was_wrapped().hash(&mut hash);
+        super::retained_rows::text_geometry(line, screen.physical_cols, budget)?.hash(&mut hash);
+    }
+    Some(hash.finish())
+}
+
 #[derive(Debug)]
 pub struct BookmarkEntry {
     pub key: BookmarkKey,
+    pub observed: BookmarkRevision,
     pub label: Option<String>,
     pub excerpt: String,
 }
@@ -122,20 +148,80 @@ impl BookmarkScreen {
         }
         let screen = term.screen();
         let mut entries = Vec::new();
+        let mut budget = super::retained_rows::TEXT_BUDGET;
+        let mut revisions = std::collections::BTreeMap::<usize, BookmarkRevision>::new();
         // Reflow can join two marked lines. Each mark keeps its own name.
         for (row, id, label) in screen.scrollback_bookmarks() {
-            if let Some(line) = screen
-                .stable_row_to_phys(row)
-                .and_then(|phys| screen.physical_lines().nth(phys))
-            {
-                entries.push(BookmarkEntry {
-                    key: BookmarkKey { row, id },
-                    label: label.map(str::to_owned),
-                    excerpt: bookmark_excerpt(line),
+            let at = screen.stable_row_to_phys(row)?;
+            let line = screen.physical_lines().nth(at)?;
+            let observed = revisions
+                .range(..=at)
+                .next_back()
+                .filter(|(first, rev)| at - **first < rev.rows)
+                .map(|(_, rev)| *rev)
+                .unwrap_or_else(|| {
+                    let range = crate::search::logical_line(term, at);
+                    let start = range.start;
+                    let revision = BookmarkRevision {
+                        first: screen.phys_to_stable_row_index(start),
+                        rows: range.len(),
+                        seqno: term.current_seqno(),
+                        geometry: bookmark_geometry(term, range, &mut budget),
+                    };
+                    revisions.insert(start, revision);
+                    revision
                 });
-            }
+            entries.push(BookmarkEntry {
+                key: BookmarkKey { row, id },
+                observed,
+                label: label.map(str::to_owned),
+                excerpt: bookmark_excerpt(line),
+            });
         }
         Some(entries)
+    }
+
+    pub(crate) fn line_text(
+        self,
+        term: &Terminal,
+        connection: u64,
+        key: BookmarkKey,
+        observed: BookmarkRevision,
+    ) -> Result<String, &'static str> {
+        use crate::interaction::{TextShape, TextVisibility, plain_text};
+        const CHANGED: &str = "Bookmark changed. Press F5 to refresh.";
+        self.offset(term, connection, key).ok_or(CHANGED)?;
+        let screen = term.screen();
+        let at = screen.stable_row_to_phys(key.row).ok_or(CHANGED)?;
+        let range = crate::search::logical_line(term, at);
+        let rows = || screen.physical_lines().skip(range.start).take(range.len());
+        if screen.phys_to_stable_row_index(range.start) != observed.first
+            || range.len() != observed.rows
+        {
+            return Err(CHANGED);
+        }
+        if rows().any(|row| row.current_seqno() > observed.seqno) {
+            let mut budget = super::retained_rows::TEXT_BUDGET;
+            if !observed
+                .geometry
+                .is_some_and(|old| bookmark_geometry(term, range.clone(), &mut budget) == Some(old))
+            {
+                return Err(CHANGED);
+            }
+        }
+        let cols = screen.physical_cols;
+        let text = plain_text(
+            rows().map(|row| (row, 0..cols)),
+            cols,
+            TextShape::Linear,
+            TextVisibility::Visible,
+            crate::clipboard::MAX_TEXT,
+            "Bookmarked line exceeds the 1 MiB clipboard limit.",
+        )?;
+        if text.is_empty() {
+            return Err("No visible text on this line.");
+        }
+        Ok(text)
     }
 
     pub(crate) fn offset(

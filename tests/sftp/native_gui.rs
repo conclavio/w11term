@@ -3935,7 +3935,10 @@ async fn native_workspace_file_opens_directly_into_import_review() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches bookmarked SSH history using the native Windows command palette and UIA"]
 async fn native_bookmark_search_reveals_the_selected_history_and_restores_input() {
-    let mut history = String::from("Deploy Alpha checkpoint\r\nDeploy Omega checkpoint\r\n");
+    let mut history = format!(
+        "Deploy Alpha checkpoint\r\nDeploy Omega checkpoint\x1b[8msecret\x1b[28m end {}\r\n",
+        "z".repeat(224)
+    );
     for row in 0..200 {
         history.push_str(&format!("deploy-log-{row:03}\r\n"));
     }

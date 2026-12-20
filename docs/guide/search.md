@@ -146,6 +146,8 @@ Choose **Find bookmarks across panes…** in the command palette to search the c
 
 Give a marked line a name in either search with **F2** or the pencil button. Press **Enter** to save, **Esc** to discard the edit, or save an empty name to keep just the mark. The trash button removes just that bookmark, even if two marks share a row after resizing. The terminal text, active pane and current query stay in place. Names appear beside the original line and can be searched separately, so `^rollout palette-ssh` finds a mark named “Rollout gate” in that profile. Names stay local to the pane and expire with the marked text.
 
+In either bookmark search, select a result and press **Ctrl+Shift+C** or choose **Copy bookmarked line**. This copies the whole retained line, joining soft wraps and leaving out the bookmark name and pane details. Concealed cells become spaces. You can copy from a background pane without switching to it. If the marked text changed, press **F5** to refresh. Blank lines and lines over 1 MiB leave the clipboard alone.
+
 Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmark**, **Previous bookmark**, **Next bookmark**, **Find scrollback bookmark**, **Find bookmarks across panes**, **Previous failed command** and **Next failed command**. These start unassigned. Window-wide search also works from a utility tab. The other shortcuts apply to the focused terminal. Holding the toggle key changes the bookmark once.
 
 ## Save or clear scrollback

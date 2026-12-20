@@ -6,6 +6,8 @@ use w11term::terminal::{BookmarkEntry, BookmarkKey, BookmarkScreen};
 
 mod labels;
 pub use labels::BookmarkLabel;
+mod copy;
+pub use copy::BookmarkCopy;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const PARALLEL_PANES: usize = 4;
@@ -17,6 +19,8 @@ pub(super) struct State {
     status: Option<&'static str>,
     pub(super) revealing: bool,
     editor: Option<labels::Editor>,
+    copy: Option<Arc<BookmarkCopy>>,
+    copied: Option<(Arc<BookmarkCopy>, &'static str)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,7 +126,12 @@ impl Picker {
                 "The original pane is unavailable. Reopen bookmark search."
             });
         }
-        self.bookmarks.status
+        self.bookmarks
+            .copied
+            .as_ref()
+            .filter(|(request, _)| self.matches_copy(request))
+            .map(|(_, status)| *status)
+            .or(self.bookmarks.status)
     }
 }
 
@@ -234,6 +243,8 @@ impl TerminalApp {
 
     fn read_bookmarks(&mut self, requests: Vec<Request>, ctx: &ComponentContext<Self>) {
         let picker = self.picker.as_mut().unwrap();
+        picker.bookmarks.copy = None;
+        picker.bookmarks.copied = None;
         if requests.is_empty() {
             picker.bookmarks.report = Some(BookmarkReport::default());
             picker.bookmarks.status = None;
@@ -487,6 +498,7 @@ mod tests {
         reply
             .send(Some(vec![BookmarkEntry {
                 key: BookmarkKey { row: 92, id: 1 },
+                observed: Default::default(),
                 label: None,
                 excerpt: "ready".into(),
             }]))

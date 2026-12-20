@@ -2029,6 +2029,8 @@ pub enum Message {
     PickerFrame(u64, u64),
     BookmarksRead(Arc<()>, Option<pane_picker::BookmarkReport>),
     BookmarkRevealed(pane_picker::Reveal, bool),
+    CopyBookmark(Arc<pane_picker::BookmarkCopy>),
+    BookmarkCopied(Arc<pane_picker::BookmarkCopy>, Result<String, &'static str>),
     BookmarkLabel(pane_picker::BookmarkLabel),
     SavedManualsRead(
         Arc<()>,
@@ -7142,6 +7144,7 @@ impl Component for TerminalApp {
                 | Message::PaneActivityChanged
                 | Message::BookmarksRead(..)
                 | Message::BookmarkRevealed(..)
+                | Message::BookmarkCopied(..)
                 | Message::BookmarkLabel(..)
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
@@ -7488,6 +7491,8 @@ impl Component for TerminalApp {
             Message::PickerHover(pane) => self.hover_picker(pane, context),
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
+            Message::CopyBookmark(request) => self.copy_bookmark_line(request, context),
+            Message::BookmarkCopied(request, result) => self.bookmark_copied(request, result),
             Message::BookmarkLabel(action) => self.bookmark_label(action, context),
             Message::BookmarkRevealed(target, accepted) => {
                 self.bookmark_revealed(target, accepted, context)
@@ -8989,6 +8994,15 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),
+                Shortcut::PickerCopyBookmark => {
+                    if let Some(request) = self
+                        .picker
+                        .as_ref()
+                        .and_then(pane_picker::Picker::bookmark_copy)
+                    {
+                        self.copy_bookmark_line(request, context);
+                    }
+                }
                 Shortcut::PickerSaveBookmarkName => self.save_bookmark_name(context),
                 Shortcut::PickerCancelBookmarkName => self.cancel_bookmark_name(context),
                 Shortcut::PickerAccept => {

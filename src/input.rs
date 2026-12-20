@@ -441,6 +441,7 @@ pub enum Shortcut {
     PickerReviewSavedCommand,
     PickerNameBookmark,
     PickerRefreshBookmarks,
+    PickerCopyBookmark,
     PickerSaveBookmarkName,
     PickerCancelBookmarkName,
     PickerEditProfile,
@@ -2405,6 +2406,11 @@ impl State {
                     {
                         Shortcut::PickerCopyAlert
                     }
+                    (PickerStage::Bookmarks, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyBookmark
+                    }
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
@@ -4355,8 +4361,15 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Bookmarks);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::RunningCommands);
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
         assert!(!state.handle(&c(WM_KEYUP, false)));
         state.picker = Some(PickerStage::CommandHistory);
@@ -4379,6 +4392,7 @@ mod tests {
                 Shortcut::PickerCopyAlert,
                 Shortcut::PickerCopyCommand,
                 Shortcut::PickerCopyCommand,
+                Shortcut::PickerCopyBookmark,
             ]
         );
     }

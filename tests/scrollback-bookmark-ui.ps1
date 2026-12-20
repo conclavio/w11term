@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'bookmark-clipboard'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","toggle_scrollback_bookmark":"F2","find_scrollback_bookmark":"F4","find_window_bookmarks":"F6","previous_bookmark":"F8","next_bookmark":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
@@ -64,6 +65,22 @@ function Bookmark-Button([string]$Prefix) {
         Select-Object -First 1
 }
 
+function Copy-BookmarkLine([string]$Expected, [string]$Editor, [string]$Query) {
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'previous contents')
+    Invoke-Button (Wait-Until 'enabled copy for selected bookmark' {
+        $button = Find-Element 'Copy bookmarked line'
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    $null = Wait-Until 'complete bookmarked line without labels, hidden characters or wrap breaks' {
+        (Find-Element 'Bookmarked line copied') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $Expected
+    }
+    $field = Wait-PickerEditor $Editor 'return to the bookmark search after copying'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $Query) {
+        throw 'Copy changed the bookmark search'
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -83,6 +100,7 @@ try {
     $null = Wait-Until 'only Alpha is marked before scrolling further' {
         (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
     }
+    Copy-BookmarkLine 'Deploy Alpha checkpoint' $picker ''
     Press-Key 27
     $null = Wait-Until 'Alpha stays in place after dismissing its preview' {
         !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
@@ -147,6 +165,7 @@ try {
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $field.GetCurrentPattern($value).SetValue('missing-marker')
     $null = Wait-Until 'empty bookmark search' { Find-Element 'No matching scrollback bookmarks' }
+    if (Bookmark-Button 'Copy bookmarked line') { throw 'Copy enabled with no bookmark' }
     $query = "^deploy 'alpha' | 'omega' back$"
     $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'alternatives and the position suffix keep both marked lines' {
@@ -254,6 +273,13 @@ try {
     $null = Wait-Until 'the name survives the new split and zoom' {
         ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*') -and !(Bookmark-Button 'Deploy Alpha')
     }
+    Copy-BookmarkLine ('Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)) $windowPicker '^rollout palette-ssh'
+    Wait-Focus $split
+    $null = Wait-Until 'copy leaves the source hidden behind the zoomed split' {
+        $states = (Control @('list')).sessions
+        ($states | Where-Object { $_.id -eq $pane -and !$_.visible })
+    }
+    $field = Wait-PickerEditor $windowPicker 'window bookmark search stays focused'
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
     $null = Wait-Until 'the hidden SSH split has its own matching mark' {
         Bookmark-Button 'Deploy Alpha checkpoint'
