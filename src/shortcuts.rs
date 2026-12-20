@@ -138,6 +138,10 @@ pub struct Binding {
     default: Option<Chord>,
 }
 impl Binding {
+    pub fn default_chord(&self) -> Option<Chord> {
+        self.default
+    }
+
     const fn new(
         action: Action,
         id: &'static str,
@@ -1067,24 +1071,47 @@ impl Shortcuts {
         })
     }
 
+    pub fn owner(&self, chord: Chord) -> Option<Action> {
+        BINDINGS
+            .iter()
+            .find(|binding| self.get(binding) == Some(chord))
+            .map(|binding| binding.action)
+    }
+
     pub fn set(&mut self, action: Action, chord: Option<Chord>) -> Result<()> {
-        let binding = action.binding();
         if let Some(chord) = chord
-            && let Some(other) = BINDINGS
-                .iter()
-                .find(|b| b.action != action && self.get(b) == Some(chord))
+            && let Some(other) = self.owner(chord)
+            && other != action
         {
             bail!(
                 "{chord} is already assigned to {}. Clear or change that shortcut first.",
-                other.label
+                other.binding().label
             );
         }
+        self.write(action, chord);
+        Ok(())
+    }
+
+    /// Move an effective shortcut only if its confirmed owner still holds it.
+    pub fn reassign(&mut self, chord: Chord, from: Action, to: Action) -> Result<()> {
+        ensure!(
+            from != to && self.owner(chord) == Some(from),
+            "The shortcut changed. Review the current assignment and try again."
+        );
+        // Clearing a custom binding can temporarily expose a newer default.
+        // Move both overrides together so that default stays shadowed.
+        self.write(from, None);
+        self.write(to, Some(chord));
+        Ok(())
+    }
+
+    fn write(&mut self, action: Action, chord: Option<Chord>) {
+        let binding = action.binding();
         if binding.default == chord {
             self.0.remove(binding.id);
         } else {
             self.0.insert(binding.id.into(), chord);
         }
-        Ok(())
     }
 
     pub fn restore(&mut self, action: Action) -> Result<()> {
@@ -1581,6 +1608,25 @@ mod tests {
             Some(FocusRight)
         );
     }
+    #[test]
+    fn reassign_keeps_shadowed_defaults_and_checks_the_owner_before_writing() {
+        let mut keys: Shortcuts =
+            serde_json::from_str(r#"{"focus_right":"Ctrl+Shift+P"}"#).unwrap();
+        let key = "Ctrl+Shift+P".parse().unwrap();
+        assert!(keys.reassign(key, PanePicker, PasteOneLine).is_err());
+        assert_eq!(keys.owner(key), Some(FocusRight));
+        keys.reassign(key, FocusRight, PasteOneLine).unwrap();
+        assert_eq!(keys.get(FocusRight.binding()), None);
+        assert_eq!(keys.get(PanePicker.binding()), None);
+        assert_eq!(keys.owner(key), Some(PasteOneLine));
+        assert!(keys.reassign(key, FocusRight, CopyOneLine).is_err());
+        assert_eq!(keys.owner(key), Some(PasteOneLine));
+        keys.reassign(key, PasteOneLine, PanePicker).unwrap();
+        assert_eq!(keys.owner(key), Some(PanePicker));
+        assert_eq!(keys.get(PasteOneLine.binding()), None);
+        keys.keymap().unwrap();
+    }
+
     #[test]
     fn editing_the_hint_binding_releases_its_old_chord() {
         let mut shortcuts = Shortcuts::default();

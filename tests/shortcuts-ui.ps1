@@ -8,25 +8,69 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 
-function Set-FocusRight([string]$Before, [string]$After) {
+function Edit-Shortcut([string]$Label) {
+    Invoke-Button (Wait-Until "edit $Label" { Find-Element "Edit $Label" })
+    $field = Wait-Until 'shortcut editor' { Find-Element "Shortcut for $Label" }
+    return $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
+function Test-ShortcutConflict {
+    # Taking a default disables its previous action. Restoring that default
+    # must preview the reverse transfer before changing either binding.
+    $value = Edit-Shortcut 'Copy selection as one line'
+    $value.SetValue('Ctrl+Alt+Right')
+    Invoke-Button (Wait-Until 'take the default from Focus right' { Find-Element 'Reassign Ctrl+Alt+Right' })
+    $value = Edit-Shortcut 'Focus right'
+    if ($value.Current.Value) { throw 'The previous action kept its default' }
+    $taken = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+    Invoke-Button (Wait-Until 'request default' { Find-Element 'Restore default' })
+    $restore = Wait-Until 'restore needs confirmation' { Find-Element 'Reassign Ctrl+Alt+Right' }
+    if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $taken) { throw 'Restore took the key without confirmation' }
+    Invoke-Button $restore
+    $value = Edit-Shortcut 'Copy selection as one line'
+    if ($value.Current.Value) { throw 'Restoring the default left copy assigned' }
+    $value.SetValue('F7')
+    Invoke-Button (Wait-Until 'assign F7 to copy' {
+        $save = Find-Element 'Save shortcut'
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+    $value = Edit-Shortcut 'Focus right'
+    $original = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+    $value.SetValue('Ctrl+V')
+    $null = Wait-Until 'reserved key explanation' {
+        Find-Element 'Ctrl+V is already used by Windows or a terminal editing command.'
+    }
+    if ((Find-Element 'Save shortcut').Current.IsEnabled) { throw 'Reserved key allowed' }
+    $value.SetValue('F7')
+    $null = Wait-Until 'both sides of the change' {
+        Find-Element 'Copy selection as one line will become unassigned. Focus right will change from Ctrl+Alt+Right to F7.'
+    }
+    if (Find-Element 'Save shortcut') { throw 'Conflicting key can be saved without reassignment' }
+    Invoke-Button (Wait-Until 'cancel reassignment' { Find-Element 'Cancel' })
+    $null = Wait-Until 'back to action list' { Find-Element 'Edit Focus right' }
+    if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $original) { throw 'Cancel changed the saved keys' }
+}
+
+function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     Invoke-Button (Wait-Until 'settings menu' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::MenuItem) })
     Invoke-Button (Wait-Until 'keyboard settings' { Find-Element 'Keyboard' })
-    Invoke-Button (Wait-Until 'edit Focus right' { Find-Element 'Edit Focus right' })
-    $field = Wait-Until 'shortcut editor' { Find-Element 'Shortcut for Focus right' }
-    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($Reassign) { Test-ShortcutConflict }
+    $caption = if ($Reassign) { "Reassign $After" } else { 'Save shortcut' }
+    $value = Edit-Shortcut 'Focus right'
     if ($value.Current.Value -ne $Before) { throw "Expected $Before in Focus right, found $($value.Current.Value)" }
     $value.SetValue($After)
     $save = Wait-Until "editor to recognize $After" {
-        $button = Find-Element 'Save shortcut'
+        $button = Find-Element $caption
         if ($button -and $button.Current.IsEnabled -and $value.Current.Value -eq $After) { return $button }
     }
     Invoke-Button $save
     # The editor returns to the action list after committing the file. Repeated
     # reads during Save can lock the destination against replacement on Windows.
     $null = Wait-Until "saved $After binding" { Find-Element 'Edit Focus right' }
-    $saved = (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).shortcuts.focus_right
-    if ($saved -ne $After) { throw "Expected saved $After binding, found '$saved'" }
+    $keys = (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).shortcuts
+    if ($keys.focus_right -ne $After) { throw "Expected saved $After binding, found '$($keys.focus_right)'" }
+    if ($keys.copy_selection_one_line) { throw 'Reassigned key was not released by copy' }
     Invoke-Button (Wait-Until 'back to settings' { Find-Element 'Back to settings' })
     Picker-Query 'fixture-ssh'
     Press-Key 13
@@ -47,7 +91,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
         if ($launch -eq 1) {
             # Unmodified F-keys can be addressed to the fixture HWND without
             # manipulating the Windows user's real Ctrl/Alt keyboard state.
-            Set-FocusRight 'Ctrl+Alt+Right' 'F7'
+            Set-FocusRight 'Ctrl+Alt+Right' 'F7' -Reassign
             Press-Key 0x76
             Wait-Focus $local
             Set-FocusRight 'F7' 'F8'

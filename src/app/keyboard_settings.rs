@@ -4,7 +4,7 @@ use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
 
 pub(super) const SUMMON_SETUP: &str = "Set global shortcut to summon this window…";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Shortcut(Action),
     Summon,
@@ -50,24 +50,93 @@ impl Target {
     }
 }
 
+fn conflict(chord: Chord, label: &str) -> anyhow::Error {
+    anyhow::anyhow!("{chord} is already assigned to {label}. Clear or change that shortcut first.")
+}
+
 fn check_conflict(
     shortcuts: &Shortcuts,
     summon: Option<Chord>,
     editing: Target,
 ) -> anyhow::Result<()> {
     if let Some(chord) = summon
-        && let Some(other) = BINDINGS.iter().find(|b| shortcuts.get(b) == Some(chord))
+        && let Some(other) = shortcuts.owner(chord)
     {
         let label = if editing == Target::Summon {
-            other.label
+            other.binding().label
         } else {
             Target::Summon.label()
         };
-        anyhow::bail!(
-            "{chord} is already assigned to {label}. Clear or change that shortcut first."
-        );
+        return Err(conflict(chord, label));
     }
     Ok(())
+}
+
+/// The exact change offered by the editor, including both affected actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    target: Target,
+    chord: Chord,
+    previous: Option<Chord>,
+    owner: Option<Action>,
+}
+
+impl Assignment {
+    fn preview(
+        target: Target,
+        input: &str,
+        shortcuts: &Shortcuts,
+        summon: Option<Chord>,
+    ) -> anyhow::Result<Option<Self>> {
+        if input.trim().is_empty() {
+            return Ok(None);
+        }
+        let chord: Chord = input.parse()?;
+        let previous = target.chord(shortcuts, summon);
+        if Some(chord) == previous {
+            return Ok(None);
+        }
+        let owner = match target {
+            Target::Summon => {
+                chord.validate_summon()?;
+                check_conflict(shortcuts, Some(chord), target)?;
+                None
+            }
+            Target::Shortcut(_) if Some(chord) == summon => {
+                return Err(conflict(chord, Target::Summon.label()));
+            }
+            Target::Shortcut(_) => shortcuts.owner(chord),
+        };
+        Ok(Some(Self {
+            target,
+            chord,
+            previous,
+            owner,
+        }))
+    }
+
+    fn notice(self) -> Option<String> {
+        let label = self.owner?.binding().label;
+        let target = self.target.label();
+        let change = match self.previous {
+            Some(key) => format!("{target} will change from {key} to {}.", self.chord),
+            None => format!("{target} will use {}.", self.chord),
+        };
+        Some(format!("{label} will become unassigned. {change}"))
+    }
+
+    fn confirm(
+        self,
+        input: &str,
+        shortcuts: &Shortcuts,
+        summon: Option<Chord>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            Self::preview(self.target, input, shortcuts, summon)? == Some(self),
+            "The shortcut changed. Review the current assignment and try again."
+        );
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -82,7 +151,7 @@ pub enum Edit {
     Filter(String),
     Select(Target),
     Text(Target, String),
-    Save(Target),
+    Save(Assignment),
     Clear(Target),
     Default(Target),
     Cancel,
@@ -199,7 +268,8 @@ impl TerminalApp {
                 page.error = None;
                 return;
             }
-            Edit::Save(action) | Edit::Clear(action) | Edit::Default(action) => action,
+            Edit::Save(assignment) => assignment.target,
+            Edit::Clear(action) | Edit::Default(action) => action,
             Edit::Show | Edit::Back | Edit::Filter(_) => unreachable!(),
         };
         let Some((current, input)) = &page.draft else {
@@ -208,10 +278,27 @@ impl TerminalApp {
         if *current != action {
             return;
         }
+        let summon = self.keyboard.summon_chord();
+        if let Edit::Default(Target::Shortcut(local)) = edit
+            && let Some(chord) = local.binding().default_chord()
+            && (summon == Some(chord)
+                || appearance
+                    .shortcuts
+                    .owner(chord)
+                    .is_some_and(|owner| owner != local))
+        {
+            // Restoring a taken default must go through the same explicit confirmation.
+            page.draft = Some((action, chord.to_string()));
+            page.error = None;
+            return;
+        }
         let previous = appearance.clone();
         let result = (|| -> anyhow::Result<_> {
             let desired = match edit {
-                Edit::Save(_) => Some(input.parse()?),
+                Edit::Save(assignment) => {
+                    assignment.confirm(input, &appearance.shortcuts, summon)?;
+                    Some(assignment.chord)
+                }
                 Edit::Clear(_) | Edit::Default(_) => None,
                 _ => unreachable!(),
             };
@@ -220,12 +307,18 @@ impl TerminalApp {
                 self.keyboard.set_summon_chord(desired)?;
                 return Ok(None);
             };
-            if matches!(edit, Edit::Default(_)) {
-                appearance.shortcuts.restore(local)?;
-            } else {
-                appearance.shortcuts.set(local, desired)?;
+            match edit {
+                Edit::Default(_) => appearance.shortcuts.restore(local)?,
+                Edit::Save(Assignment {
+                    chord,
+                    owner: Some(from),
+                    ..
+                }) => {
+                    appearance.shortcuts.reassign(chord, from, local)?;
+                }
+                _ => appearance.shortcuts.set(local, desired)?,
             }
-            check_conflict(&appearance.shortcuts, self.keyboard.summon_chord(), action)?;
+            check_conflict(&appearance.shortcuts, summon, action)?;
             let keymap = appearance.shortcuts.keymap()?;
             previous.save_changes(&Appearance::path()?, &appearance)?;
             Ok(Some(keymap))
@@ -268,10 +361,27 @@ pub(super) fn keyboard_view(
     if let Some((action, input)) = &page.draft {
         let action = *action;
         let label = action.label();
-        let current = action
-            .chord(shortcuts, summon)
-            .map_or_else(String::new, String::from);
-        let changed = !input.trim().is_empty() && !input.trim().eq_ignore_ascii_case(&current);
+        let preview = Assignment::preview(action, input, shortcuts, summon);
+        let assignment = preview.as_ref().ok().copied().flatten();
+        let save = match assignment {
+            Some(change) => {
+                let (key, caption) = if change.owner.is_some() {
+                    ("reassign", format!("Reassign {}", change.chord))
+                } else {
+                    ("save", "Save shortcut".to_owned())
+                };
+                KeyedView::new(
+                    key,
+                    Button::new()
+                        .on_click(ctx.callback(move |_| Message::Keyboard(Edit::Save(change))))
+                        .content(caption),
+                )
+            }
+            None => KeyedView::new(
+                "save",
+                Button::new().is_enabled(false).content("Save shortcut"),
+            ),
+        };
         rows.extend([
             KeyedView::new("action", TextBlock::new().text(label).font_size(20.0)),
             KeyedView::new(
@@ -300,10 +410,7 @@ pub(super) fn keyboard_view(
                     .spacing(8.0)
                     .keyed_children({
                         let mut buttons = vec![
-                            KeyedView::new("save", Button::new()
-                                .is_enabled(changed)
-                                .on_click(ctx.callback(move |_| Message::Keyboard(Edit::Save(action))))
-                                .content("Save shortcut")),
+                            save,
                             KeyedView::new("clear", Button::new()
                                 .on_click(ctx.callback(move |_| Message::Keyboard(Edit::Clear(action))))
                                 .content("Clear shortcut")),
@@ -320,7 +427,19 @@ pub(super) fn keyboard_view(
                     }),
             ),
         ]);
-        if let Some(error) = &page.error {
+        if let Some(notice) = assignment.and_then(Assignment::notice) {
+            rows.push(KeyedView::new(
+                "reassignment",
+                TextBlock::new()
+                    .text(notice)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        if let Some(error) = page
+            .error
+            .clone()
+            .or_else(|| preview.err().map(|e| e.to_string()))
+        {
             rows.push(KeyedView::new(
                 "error",
                 TextBlock::new()
@@ -394,6 +513,95 @@ pub(super) fn keyboard_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_recognizes_aliases_and_rejects_invalid_or_global_keys_before_saving() {
+        let keys = Shortcuts::default();
+        let local = Target::Shortcut(Action::FocusRight);
+        for input in ["", "  ", "alt + control + right"] {
+            assert_eq!(
+                Assignment::preview(local, input, &keys, None).unwrap(),
+                None
+            );
+        }
+        for invalid in ["F25", "Ctrl+V", "A", "Alt+F4", "Ctrl+Ctrl+F7"] {
+            assert!(Assignment::preview(local, invalid, &keys, None).is_err());
+        }
+        let global = Some("Ctrl+Alt+F20".parse().unwrap());
+        assert!(
+            Assignment::preview(local, "Ctrl+Alt+F20", &keys, global)
+                .unwrap_err()
+                .to_string()
+                .contains("Summon this window")
+        );
+        for blocked in ["F7", "Ctrl+Alt+F12", "Ctrl+Alt+Right"] {
+            assert!(Assignment::preview(Target::Summon, blocked, &keys, None).is_err());
+        }
+        let free = Assignment::preview(local, "F7", &keys, global)
+            .unwrap()
+            .unwrap();
+        assert_eq!(free.owner, None);
+        assert!(free.notice().is_none());
+        free.confirm("f7", &keys, global).unwrap();
+    }
+
+    #[test]
+    fn transferring_a_default_can_be_reversed_after_restart() {
+        let mut keys = Shortcuts::default();
+        let target = Target::Shortcut(Action::FocusRight);
+        let proposed = Assignment::preview(target, "Ctrl+Alt+Left", &keys, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposed.owner, Some(Action::FocusLeft));
+        let notice = proposed.notice().unwrap();
+        assert!(notice.contains("Focus left") && notice.contains("Ctrl+Alt+Right"));
+        proposed.confirm("control+alt+left", &keys, None).unwrap();
+        keys.reassign(proposed.chord, proposed.owner.unwrap(), Action::FocusRight)
+            .unwrap();
+        let mut saved: Shortcuts =
+            serde_json::from_value(serde_json::to_value(keys).unwrap()).unwrap();
+        assert_eq!(saved.get(Action::FocusLeft.binding()), None);
+        assert_eq!(saved.owner(proposed.previous.unwrap()), None);
+        let restore = Assignment::preview(
+            Target::Shortcut(Action::FocusLeft),
+            "Ctrl+Alt+Left",
+            &saved,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(restore.owner, Some(Action::FocusRight));
+        saved
+            .reassign(restore.chord, restore.owner.unwrap(), Action::FocusLeft)
+            .unwrap();
+        saved.restore(Action::FocusRight).unwrap();
+        assert_eq!(serde_json::to_string(&saved).unwrap(), "{}");
+    }
+
+    #[test]
+    fn stale_click_cannot_replace_an_unreviewed_shortcut() {
+        let mut keys = Shortcuts::default();
+        let target = Target::Shortcut(Action::CopyOneLine);
+        let free = Assignment::preview(target, "F7", &keys, None)
+            .unwrap()
+            .unwrap();
+        keys.set(Action::PasteOneLine, Some(free.chord)).unwrap();
+        assert!(free.confirm("F7", &keys, None).is_err());
+        let change = Assignment::preview(target, "F7", &keys, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.owner, Some(Action::PasteOneLine));
+        assert!(change.confirm("F8", &keys, None).is_err());
+        keys.set(Action::CopyOneLine, Some("F6".parse().unwrap()))
+            .unwrap();
+        assert!(change.confirm("F7", &keys, None).is_err());
+        keys.set(Action::CopyOneLine, None).unwrap();
+        keys.reassign(free.chord, Action::PasteOneLine, Action::FocusLeft)
+            .unwrap();
+        assert!(change.confirm("F7", &keys, None).is_err());
+        assert_eq!(keys.owner(free.chord), Some(Action::FocusLeft));
+        assert_eq!(target.chord(&keys, None), None);
+    }
 
     #[test]
     fn shortcut_search_uses_the_current_binding_and_its_label() {
