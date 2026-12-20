@@ -55,7 +55,9 @@ $pasteNotices = @{
     '5,120' = 'The clipboard exceeds 5,120 UTF-16 code units.'
     'both' = 'The clipboard contains multiple lines and exceeds 5,120 UTF-16 code units.'
     'control characters' = 'The clipboard contains control or escape characters.'
+    'one line' = 'Review the joined text. Line breaks and tabs become spaces. No Enter is added.'
 }
+$oneLine = 'Paste as one line' + [char]0x2026
 
 function Set-FixtureClipboard([string]$Value) {
     if (!$realClipboard) { [IO.File]::WriteAllText($env:W11TERM_TEST_PASTE_FILE,$Value,$utf8); return }
@@ -244,6 +246,21 @@ try {
     Click 'Paste'
     Wait-NoPrompt
     Expect-Bytes ($prepared.Replace("`n", "`r"))
+    Wait-TerminalInput
+
+    # The tab menu freezes the joined bytes, including a Windows path and
+    # spaces inside quotes. Replacing the clipboard cannot change the offer.
+    $wrappedPath = "  rg  'a  b'  `r`n`t`r`n    C:\src`t$snow`r"
+    $joined = "  rg  'a  b' C:\src $snow"
+    Set-FixtureClipboard $wrappedPath
+    Invoke-TabMenuAction $oneLine -Submenu 'Clipboard'
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview $joined 1 ($utf8.GetByteCount($joined))
+    Set-FixtureClipboard 'discard-replacement'
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes $joined
+    Wait-TerminalInput
 
     $controlText = 'discard-control/' + $esc + [char]9 + '\t'
     Set-FixtureClipboard $controlText
@@ -274,6 +291,17 @@ try {
     Set-FixtureClipboard $wrapped
     Start-Paste 'Normal'
     Expect-Bytes ($esc + '[200~' + $wrapped + $esc + '[201~')
+    Wait-TerminalInput
+
+    # The palette action always reviews, including with brackets active.
+    Set-FixtureClipboard ("printf`n  $snow`n")
+    Run-Palette $oneLine
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview "printf $snow" 1 ($utf8.GetByteCount("printf $snow"))
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~printf ' + $snow + $esc + '[201~')
+    Wait-TerminalInput
     $raw = "raw $snow$crlf" + [char]9 + " $crlf"
     Set-FixtureClipboard $raw
     Start-Paste 'CtrlAltV'
@@ -356,6 +384,11 @@ try {
         $settings.multiLinePasteWarning -ceq 'never' -and $settings.largePasteWarning -eq $false
     }
     Back-ToSsh
+    Set-FixtureClipboard ("discard-one" + $crlf + 'line')
+    Run-Palette $oneLine
+    Wait-Prompt 'Paste one line' 'one line'
+    Click 'Cancel'
+    Wait-TerminalInput
     $unprompted = $atLimit + $crlf + 'disabled'
     Set-FixtureClipboard $unprompted
     Start-Paste 'Raw'

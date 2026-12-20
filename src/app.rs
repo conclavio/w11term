@@ -5263,10 +5263,9 @@ impl TerminalApp {
             disconnect_ssh::LABEL => disconnect_ssh.map_or(Message::ControlIdle, |target| {
                 Message::DisconnectSsh(disconnect_ssh::Action::Review(target))
             }),
-            "Paste" => Message::Clipboard(clipboard_paste::Action::Start(paste, false)),
-            "Paste raw (no bracketed paste)" => {
-                Message::Clipboard(clipboard_paste::Action::Start(paste, true))
-            }
+            "Paste" => clipboard_paste::Mode::Normal.start(paste),
+            clipboard_paste::ONE_LINE => clipboard_paste::Mode::OneLine.start(paste),
+            "Paste raw (no bracketed paste)" => clipboard_paste::Mode::Raw.start(paste),
             label if let Some((rule, enabled)) = attention::command_toggle(label) => {
                 attention::set_command_notification(paste, rule, enabled)
             }
@@ -6575,10 +6574,8 @@ impl Component for TerminalApp {
                     paste_origin.get().map(|origin| (origin.pane, origin.group)),
                 ),
                 Shortcut::Paste | Shortcut::PasteRaw => {
-                    Message::Clipboard(clipboard_paste::Action::Start(
-                        paste_origin.get(),
-                        shortcut == Shortcut::PasteRaw,
-                    ))
+                    clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw)
+                        .start(paste_origin.get())
                 }
                 Shortcut::SwapPane(direction) => shortcut_menu
                     .borrow()

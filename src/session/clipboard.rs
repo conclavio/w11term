@@ -16,6 +16,10 @@ pub enum ClipboardPaste {
         connection: u64,
         preferences: Interaction,
     },
+    OneLine {
+        text: String,
+        connection: u64,
+    },
     InsertHistory {
         text: String,
         connection: u64,
@@ -74,6 +78,10 @@ pub struct PastePreview {
 
 impl PastePreview {
     fn new(text: &str) -> Self {
+        Self::render(text, PREVIEW_SIDE_BYTES * 2, approval_multiline_text)
+    }
+
+    fn render(text: &str, full_limit: usize, display: fn(&str) -> String) -> Self {
         let bytes = text.len();
         // A final line break includes its empty following line. CRLF is one
         // separator, even though the preview exposes CR and LF separately.
@@ -89,7 +97,7 @@ impl PastePreview {
                 _ => {}
             }
         }
-        if bytes <= PREVIEW_SIDE_BYTES * 2
+        if bytes <= full_limit
             && text
                 .match_indices('\n')
                 .nth(PREVIEW_SIDE_LINES * 2 - 1)
@@ -98,7 +106,7 @@ impl PastePreview {
             return Self {
                 bytes,
                 lines,
-                text: approval_multiline_text(text),
+                text: display(text),
                 omitted_bytes: 0,
                 tail: String::new(),
             };
@@ -116,9 +124,9 @@ impl PastePreview {
         Self {
             bytes,
             lines,
-            text: approval_multiline_text(&text[..head_end]),
+            text: display(&text[..head_end]),
             omitted_bytes: tail_start - head_end,
-            tail: approval_multiline_text(&text[tail_start..]),
+            tail: display(&text[tail_start..]),
         }
     }
 }
@@ -156,6 +164,7 @@ impl ClipboardPaste {
     ) -> Result<Decision, String> {
         let expected = match &self {
             Self::New { connection, .. }
+            | Self::OneLine { connection, .. }
             | Self::InsertHistory { connection, .. }
             | Self::RecallHistory { connection, .. } => *connection,
             Self::InsertReviewed { prompt, .. } => prompt.connection,
@@ -187,6 +196,33 @@ impl ClipboardPaste {
                     return Err("History insertion requires one line of up to 4096 bytes.".into());
                 }
                 Ok(Decision::Send { text, raw: false })
+            }
+            Self::OneLine { text, .. } => {
+                let text = crate::clipboard::join_lines(&text);
+                if text.is_empty() {
+                    return Err("The clipboard has no text to paste as one line.".into());
+                }
+                if text
+                    .chars()
+                    .any(crate::diagnostic_text::approval_requires_escape)
+                {
+                    return Err(
+                        "Paste as one line cannot include control characters or hidden formatting."
+                            .into(),
+                    );
+                }
+                // Always review the transformation. Show ordinary commands in
+                // full, including literal backslashes. Bound very large previews.
+                let preview = PastePreview::render(&text, 4096, str::to_owned);
+                Ok(Decision::Confirm(PendingPaste {
+                    preview,
+                    text,
+                    raw: false,
+                    connection,
+                    origin: origin.clone(),
+                    bracketed,
+                    warning: PasteWarning::OneLine,
+                }))
             }
             Self::New {
                 mut text,
@@ -325,6 +361,81 @@ mod tests {
             preferences: Interaction::default(),
         };
         assert!(stale.evaluate(&pane, 5, false).is_err());
+    }
+
+    fn joined(pane: &Arc<()>, text: &str, bracketed: bool) -> Result<Decision, String> {
+        ClipboardPaste::OneLine {
+            text: text.into(),
+            connection: 7,
+        }
+        .evaluate(pane, 7, bracketed)
+    }
+
+    #[test]
+    fn one_line_requires_review_and_keeps_shell_text_literal() {
+        let pane = Arc::new(());
+        for bracketed in [false, true] {
+            let Decision::Confirm(pending) = joined(
+                &pane,
+                "  rg  'two  words'  \r\n\t\r  C:\\src\t雪\n    --files \r",
+                bracketed,
+            )
+            .unwrap() else {
+                panic!("the joined text must be reviewed")
+            };
+            let expected = "  rg  'two  words' C:\\src 雪 --files";
+            assert_eq!(pending.warning, PasteWarning::OneLine);
+            assert_eq!(pending.preview().text, expected);
+            assert_eq!(pending.preview().lines, 1);
+            assert_eq!(pending.preview().bytes, expected.len());
+            assert!(
+                matches!(ClipboardPaste::Confirm(pending).evaluate(&pane, 7, bracketed).unwrap(),
+                Decision::Send { text, raw: false } if text == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn one_line_rejects_empty_or_hidden_input_and_stale_confirmation() {
+        let pane = Arc::new(());
+        for input in [
+            "",
+            "\r\n\t  ",
+            "first\n\x1b[201~",
+            "\u{202e}hidden",
+            "first\u{2028}second",
+            "x\0y",
+        ] {
+            assert!(joined(&pane, input, true).is_err());
+        }
+        let request = || {
+            let Decision::Confirm(pending) = joined(&pane, "a\nb", false).unwrap() else {
+                panic!("expected a preview")
+            };
+            ClipboardPaste::Confirm(pending)
+        };
+        assert!(request().evaluate(&pane, 8, false).is_err());
+        assert!(request().evaluate(&Arc::new(()), 7, false).is_err());
+        assert!(request().evaluate(&pane, 7, true).is_err());
+    }
+
+    #[test]
+    fn one_line_bounds_large_previews_without_shortening_the_paste() {
+        let pane = Arc::new(());
+        let text = "雪".repeat(2000);
+        let Decision::Confirm(pending) = joined(&pane, &text, false).unwrap() else {
+            panic!("expected a preview")
+        };
+        let preview = pending.preview();
+        assert!(preview.omitted_bytes > 0);
+        assert_eq!(
+            preview.text.len() + preview.tail.len() + preview.omitted_bytes,
+            text.len()
+        );
+        assert!(
+            matches!(ClipboardPaste::Confirm(pending).evaluate(&pane, 7, false).unwrap(),
+            Decision::Send { text: sent, raw: false } if sent == text)
+        );
     }
 
     #[test]

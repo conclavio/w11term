@@ -17,8 +17,27 @@ pub struct Ticket {
     origin: Origin,
 }
 
+pub(super) const ONE_LINE: &str = "Paste as one line…";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Normal,
+    Raw,
+    OneLine,
+}
+
+impl Mode {
+    pub(super) fn standard(raw: bool) -> Self {
+        if raw { Self::Raw } else { Self::Normal }
+    }
+
+    pub(super) fn start(self, origin: Option<Origin>) -> Message {
+        Message::Clipboard(Action::Start(origin, self))
+    }
+}
+
 pub enum Action {
-    Start(Option<Origin>, bool),
+    Start(Option<Origin>, Mode),
     Reply(Ticket, Result<Option<PendingPaste>, String>),
     Closed(Ticket, ContentDialogResult),
 }
@@ -110,6 +129,7 @@ impl TerminalApp {
             "Clipboard",
             [
                 command_menu_item("paste", "Paste", can_paste),
+                command_menu_item("paste-line", ONE_LINE, can_paste),
                 command_menu_item("paste-raw", "Paste raw (no bracketed paste)", can_paste),
                 MenuItem::separator("clipboard-selection"),
                 command_menu_item(
@@ -206,7 +226,7 @@ impl TerminalApp {
     }
 
     pub(super) fn paste(&mut self, raw: bool, ctx: &ComponentContext<Self>) {
-        self.paste_from(self.paste_origin(), raw, None, ctx);
+        self.paste_from(self.paste_origin(), Mode::standard(raw), None, ctx);
     }
 
     pub(super) fn paste_saved_text(
@@ -215,7 +235,7 @@ impl TerminalApp {
         text: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.paste_from(Some(origin), false, Some(text), ctx);
+        self.paste_from(Some(origin), Mode::Normal, Some(text), ctx);
     }
 
     fn begin_paste(
@@ -278,7 +298,7 @@ impl TerminalApp {
     fn paste_from(
         &mut self,
         origin: Option<Origin>,
-        raw: bool,
+        mode: Mode,
         saved_text: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
@@ -295,27 +315,27 @@ impl TerminalApp {
                 return;
             }
         };
-        let mut preferences = self.appearance.read().unwrap().interaction.clone();
-        if preserve_text {
-            preferences.trim_paste = false;
-        }
-        send(
-            &sender,
-            ticket,
+        let connection = origin.connection;
+        let request = if mode == Mode::OneLine {
+            ClipboardPaste::OneLine { text, connection }
+        } else {
+            let mut preferences = self.appearance.read().unwrap().interaction.clone();
+            if preserve_text {
+                preferences.trim_paste = false;
+            }
             ClipboardPaste::New {
                 text,
-                raw,
-                connection: origin.connection,
+                raw: mode == Mode::Raw,
+                connection,
                 preferences,
-            },
-            ctx,
-        );
-        self.clear_selection();
+            }
+        };
+        send(&sender, ticket, request, ctx);
     }
 
     pub(super) fn clipboard_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let ticket = match &action {
-            Action::Start(origin, raw) => return self.paste_from(*origin, *raw, None, ctx),
+            Action::Start(origin, mode) => return self.paste_from(*origin, *mode, None, ctx),
             Action::Reply(t, _) | Action::Closed(t, _) => *t,
         };
         if self.clipboard.ticket != Some(ticket) {
@@ -360,6 +380,9 @@ impl TerminalApp {
         let pending = self.clipboard.dialog.as_ref()?;
         let tab = self.paste_target(ticket.origin)?;
         let reason = match pending.warning {
+            PasteWarning::OneLine => {
+                "Review the joined text. Line breaks and tabs become spaces. No Enter is added."
+            }
             PasteWarning::MultiLine => "The clipboard contains multiple lines.",
             PasteWarning::Large => "The clipboard exceeds 5,120 UTF-16 code units.",
             PasteWarning::LargeMultiLine => {
@@ -401,7 +424,9 @@ impl TerminalApp {
             format!("confirm-paste-{}", ticket.serial),
             ContentDialog::new()
                 .title("Confirm paste")
-                .primary_button_text(if pending.is_raw() {
+                .primary_button_text(if pending.warning == PasteWarning::OneLine {
+                    "Paste one line"
+                } else if pending.is_raw() {
                     "Paste raw"
                 } else {
                     "Paste"

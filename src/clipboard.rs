@@ -17,6 +17,30 @@ use windows::{
 
 /// Largest UTF-8 text payload accepted by the clipboard service.
 pub const MAX_TEXT: usize = 1024 * 1024;
+
+/// Unwrap copied text without interpreting quotes, backslashes or shell syntax.
+/// Keep any leading spaces on the first line (shell history may depend on them).
+pub fn join_lines(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
+    for (index, line) in text.split(['\r', '\n']).enumerate() {
+        let line = line.trim_end_matches([' ', '\t']);
+        let line = if index == 0 {
+            line
+        } else {
+            line.trim_start_matches([' ', '\t'])
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        // A tab at an interactive prompt can trigger completion.
+        joined.extend(line.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
+    }
+    joined
+}
+
 enum Request {
     Read(mpsc::SyncSender<Result<String>>),
     Write(String, Option<u32>, mpsc::SyncSender<Result<bool>>),

@@ -61,7 +61,7 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 
 ## Clipboard and selection
 
-Open **Tab menu → Clipboard** for **Paste**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
+Open **Tab menu → Clipboard** for **Paste**, **Paste as one line…**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
 
 ## Keyboard copy mode
 
@@ -102,6 +102,8 @@ The Settings tab exposes auto-copy, block-selection trimming, paste trimming, gr
 Under **Settings → Multiline paste warning**, **Automatic** asks before sending multiple lines to an ordinary prompt or using raw paste. It lets a bracketed paste through without the multiline prompt. **Always** asks for multiline text in either mode, and **Never** turns off that prompt. **Warn about large pastes** is an independent switch, enabled by default, for clipboard text over 5,120 UTF-16 code units. A paste that meets both conditions opens one dialog. Confirmation sends the clipboard text captured when you invoked paste to the original pane and connection. Cancel sends nothing. These settings apply to keyboard, menu, and right-click clipboard paste. Scripts using `w11term-cli send-text` keep their existing byte and paste behavior.
 
 **Confirm paste** shows the prepared text after any trimming and before terminal paste encoding. The dialog shows line and UTF-8 byte counts, displays control characters as escapes, and marks any content omitted from the preview.
+
+Choose **Paste as one line…** in **Clipboard** or the command palette to review a wrapped command before pasting. This action always asks for confirmation, even when warnings are off. It skips blank lines, joins lines with one space, removes spaces and tabs at joins and at the end, and converts remaining tabs to spaces. Leading spaces on the first line stay intact. Quotes and backslashes stay literal, so check any shell continuations. Control characters and hidden formatting are rejected. The preview shows the joined line in full through 4,096 UTF-8 bytes and marks omissions for longer text. **Paste one line** respects bracketed paste and never adds Enter.
 
 Remote programs can set the local Windows clipboard with **OSC 52**, without a forwarded control pipe. For example, on the SSH host:
 

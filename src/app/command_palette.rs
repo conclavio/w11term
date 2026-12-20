@@ -428,7 +428,7 @@ pub enum CommandId {
     StopSshAttempt(PendingPaneAttempt),
     RetrySshNow(PendingPaneRetry),
     DisconnectSsh(disconnect_ssh::Target),
-    Clipboard(Option<clipboard_paste::Origin>, bool),
+    Clipboard(Option<clipboard_paste::Origin>, clipboard_paste::Mode),
     CommandNotification(
         Option<clipboard_paste::Origin>,
         attention::CommandNotification,
@@ -1405,7 +1405,13 @@ impl TerminalApp {
                 row.id = CommandId::BroadcastTyping(action.clone());
             }
             if let CommandId::Shortcut(shortcut @ (Shortcut::Paste | Shortcut::PasteRaw)) = row.id {
-                row.id = CommandId::Clipboard(origin, shortcut == Shortcut::PasteRaw);
+                row.id = CommandId::Clipboard(
+                    origin,
+                    clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw),
+                );
+            } else if matches!(&row.id, CommandId::Menu(label) if label == clipboard_paste::ONE_LINE)
+            {
+                row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
             }
             if let CommandId::Menu(label) = &row.id
                 && recordings::is_command(label)
@@ -2375,9 +2381,7 @@ impl TerminalApp {
             CommandId::CopyCurrentDirectory(target) => {
                 directory_split::copy_message(target.as_ref())
             }
-            CommandId::Clipboard(origin, raw) => {
-                Message::Clipboard(clipboard_paste::Action::Start(origin, raw))
-            }
+            CommandId::Clipboard(origin, mode) => mode.start(origin),
             CommandId::SavedCommand(Some(origin), entry) => {
                 return self.insert_saved_command(origin, entry, ctx);
             }
