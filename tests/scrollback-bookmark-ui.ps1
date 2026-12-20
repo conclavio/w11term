@@ -218,10 +218,15 @@ try {
     $null = Wait-Until 'marked lines identify both source panes' {
         $rows = Buttons
         ($rows -like "Deploy Alpha checkpoint*Pane $pane *palette-ssh*") -and
+            ($rows -like "Deploy Omega checkpoint*Pane $pane *palette-ssh*") -and
             ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
     }
     $omega = 'Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)
-    Invoke-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines'
+    # A control request updates the app while the flyout is open. Its item
+    # and handler must survive a render unrelated to the search.
+    $action = Get-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines' -VisibleItem
+    Wait-Focus $local
+    Invoke-Button $action
     $null = Wait-Until 'all three complete lines, with no labels, hidden text or pane metadata' {
         if (!(Find-Element 'Listed lines copied')) { return $false }
         $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -split "\r\n"
