@@ -55,6 +55,8 @@ Recording listens for one combination in this window. **Esc** or **Stop recordin
 
 Use **Find by key** on the Keyboard page to check one exact combination against the current bindings, including **Summon this window**. Press **Esc** to cancel. If a key is unassigned, search for an action and choose **Use F7**, for example, to preview the change. You still need to save it. **Back to search** restores your original text filter.
 
+Select **Customized only** to see saved actions whose current keys differ from their defaults. The list includes cleared shortcuts and any action that lost its default key to another binding. Search by action, current key or default key. **Find by key** still checks all actions. The **Summon this window** shortcut lasts only for this window and stays out of the customized list.
+
 If another action uses the key, the editor names it as you type. For example, **Reassign F7** moves `F7` to the action you’re editing and leaves its previous owner unassigned. **Cancel** keeps both bindings. Restoring a default that’s in use also asks you to reassign it. To resolve a conflict with **Summon this window**, clear or change the existing shortcut first. The global shortcut belongs to the current window.
 
 **Copy selection as one line** and **Paste as one line…** start unassigned. Search for `one line` in **Keyboard** to assign either action. The copy shortcut also works in [keyboard copy mode](#keyboard-copy-mode), including immediately after **Select all terminal text**. The paste shortcut opens the [confirmation preview](#paste-confirmation-and-osc-52). The Clipboard menu and command palette show your current shortcuts.

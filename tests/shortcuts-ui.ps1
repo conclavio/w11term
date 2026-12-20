@@ -116,6 +116,35 @@ function Test-ShortcutConflict {
     if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $original) { throw 'Cancel changed the saved keys' }
 }
 
+function Test-CustomizedShortcuts {
+    $toggle = 'Show customized shortcuts only'
+    $before = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+    (Wait-CheckBox $toggle Off).Toggle()
+    $null = Wait-Until 'custom shortcuts with original bindings' {
+        (Find-Element 'Edit Focus right') -and (Find-Element 'Edit Resize right') -and
+            (Find-Element 'Default  Ctrl+Alt+Right') -and !(Find-Element 'Edit Focus left') -and
+            !(Find-Element 'Edit Summon this window')
+    }
+    (Shortcut-Search).SetValue('^ctrl+alt+right$')
+    $null = Wait-Until 'matching the original binding' {
+        (Find-Element 'Edit Focus right') -and !(Find-Element 'Edit Resize right')
+    }
+    $value = Edit-Shortcut 'Focus right'
+    if ($value.Current.Value -cne 'F7') { throw 'Customized view opened the wrong binding' }
+    Invoke-Button (Wait-Until 'cancel filtered edit' { Find-Element 'Cancel' })
+    $null = Wait-CheckBox $toggle On
+    if ((Shortcut-Search).Current.Value -cne '^ctrl+alt+right$') { throw 'Cancel discarded the customized search' }
+    (Shortcut-Search).SetValue('^f7$')
+    $null = Wait-Until 'matching current key' { (Find-Element 'Edit Focus right') -and !(Find-Element 'Edit Resize left') }
+    (Shortcut-Search).SetValue('^focus left$')
+    $null = Wait-Until 'explain an empty customized search' { Find-Element 'No customized shortcuts match this search.' }
+    (Wait-CheckBox $toggle On).Toggle()
+    $null = Wait-Until 'ordinary search again' { Find-Element 'Edit Focus left' }
+    (Shortcut-Search).SetValue('')
+    $null = Wait-Until 'all shortcuts visible' { Find-Element 'Edit Resize left' }
+    if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $before) { throw 'Filtering wrote to settings' }
+}
+
 function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     Invoke-Button (Wait-Until 'settings menu' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::MenuItem) })
@@ -136,6 +165,7 @@ function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
     $keys = (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).shortcuts
     if ($keys.focus_right -ne $After) { throw "Expected saved $After binding, found '$($keys.focus_right)'" }
     if ($keys.copy_selection_one_line) { throw 'Reassigned key was not released by copy' }
+    if ($Reassign) { Test-CustomizedShortcuts }
     Invoke-Button (Wait-Until 'back to settings' { Find-Element 'Back to settings' })
     Picker-Query 'fixture-ssh'
     Press-Key 13

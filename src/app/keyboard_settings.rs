@@ -1,4 +1,5 @@
 use super::*;
+mod customized;
 mod lookup;
 use settings_search::Query;
 use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
@@ -143,6 +144,7 @@ impl Assignment {
 #[derive(Default)]
 pub(super) struct KeyboardPage {
     filter: String,
+    customized_only: bool,
     lookup: Option<lookup::Lookup>,
     draft: Option<(Target, String)>,
     recording: Option<Rc<crate::input::ShortcutRecording>>,
@@ -185,6 +187,7 @@ pub enum Edit {
     Show,
     Back,
     Filter(Option<Chord>, String),
+    CustomizedOnly(bool),
     ResetLookup,
     Assign(Target, Chord),
     Select(Target),
@@ -283,6 +286,12 @@ impl TerminalApp {
         }
         let mut appearance = self.appearance.read().unwrap().clone();
         let action = match edit {
+            Edit::CustomizedOnly(checked) => {
+                if page.draft.is_none() && page.lookup.is_none() {
+                    page.customized_only = checked;
+                }
+                return;
+            }
             Edit::ResetLookup => {
                 if page.draft.is_none() {
                     page.lookup = None;

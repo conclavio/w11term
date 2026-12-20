@@ -139,7 +139,7 @@ impl KeyboardPage {
             }
             Some(Lookup::Key { chord, filter }) => {
                 if let Some(action) = owner(*chord, shortcuts, summon) {
-                    rows.push(action_row(action, chord.to_string(), None, ctx));
+                    rows.push(action_row(action, chord.to_string(), None, None, ctx));
                     return;
                 }
                 rows.push(KeyedView::new(
@@ -173,12 +173,37 @@ impl KeyboardPage {
                 ctx,
             ),
         ));
+        if available.is_none() {
+            let changes = customized::changes(shortcuts);
+            rows.push(self.customized_controls(changes.len(), ctx));
+            if self.customized_only {
+                let start = rows.len();
+                for change in changes.iter().filter(|change| change.matches(&query)) {
+                    rows.push(action_row(
+                        Target::Shortcut(change.action),
+                        change.current_label(),
+                        None,
+                        Some(change.default_label()),
+                        ctx,
+                    ));
+                }
+                if rows.len() == start {
+                    let message = if changes.is_empty() {
+                        "All saved keyboard shortcuts use their defaults."
+                    } else {
+                        "No customized shortcuts match this search."
+                    };
+                    rows.push(KeyedView::new("no-customized", TextBlock::new().text(message)));
+                }
+                return;
+            }
+        }
         let first_result = rows.len();
         for action in Target::all() {
             let current = action.caption(shortcuts, summon);
             if action.matches(&query, &current) && available.is_none_or(|key| eligible(action, key))
             {
-                rows.push(action_row(action, current, available, ctx));
+                rows.push(action_row(action, current, available, None, ctx));
             }
         }
         if rows.len() == first_result {
@@ -194,6 +219,7 @@ fn action_row(
     action: Target,
     current: String,
     available: Option<Chord>,
+    default: Option<String>,
     ctx: &ViewContext<TerminalApp>,
 ) -> KeyedView {
     let (name, caption) = match available {
@@ -203,15 +229,21 @@ fn action_row(
         ),
         None => (format!("Edit {}", action.label()), "Edit…".to_owned()),
     };
+    let label = TextBlock::new().text(action.label()).text_wrapping(TextWrapping::Wrap);
+    let details: View = match default {
+        Some(key) => StackPanel::new().vertical_alignment(VerticalAlignment::Center).children((
+            label,
+            TextBlock::new().text(format!("Default  {key}")).font_size(12.0).opacity(0.78),
+        )),
+        None => label.vertical_alignment(VerticalAlignment::Center).into(),
+    };
     KeyedView::new(
         action.id(),
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(16.0)
             .children((
-                TextBlock::new()
-                    .text(action.label())
-                    .vertical_alignment(VerticalAlignment::Center),
+                details,
                 TextBlock::new()
                     .grid_column(1)
                     .text(current)
