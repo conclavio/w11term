@@ -10417,9 +10417,12 @@ async fn native_shortcut_rebind_releases_previous_key_and_persists_after_restart
         String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(state.path().join("gui.log")).unwrap_or_default()
     );
-    // Only the released F7 reached SSH on each launch. Resize and focus
-    // chords were consumed locally, and the text went to PowerShell.
-    assert_eq!(fs::read(trace).unwrap(), b"\x1b[18~\x1b[18~");
+    // F7 reached SSH on each launch. The reset also releases F6 and F8.
+    // Resize and focus chords stayed local, and the text went to PowerShell.
+    assert_eq!(
+        fs::read(trace).unwrap(),
+        b"\x1b[18~\x1b[18~\x1b[17~\x1b[19~"
+    );
     assert_eq!(opens.load(Ordering::Relaxed), 2);
     server.abort();
 }

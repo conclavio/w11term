@@ -161,13 +161,44 @@ impl Appearance {
 
     /// Save the changes between two snapshots of the same window's settings.
     pub fn save_changes(&self, path: &Path, updated: &Self) -> Result<()> {
-        let before = self.editable_fields()?;
-        let after = updated.editable_fields()?;
         let _lock = lock_settings(path, wait_before_retry)?;
         let original = read_settings(path)?;
-        let mut document = match original.as_deref() {
+        if let Some(bytes) = original.as_deref() {
+            Self::decode(bytes)?;
+        }
+        self.write_changes(path, updated, original.as_deref())
+    }
+
+    /// Compare every effective binding under the same lock used for the write.
+    /// Edits to unrelated settings in other windows survive a reviewed reset.
+    pub fn reset_shortcuts(
+        path: &Path,
+        reviewed: &crate::shortcuts::Shortcuts,
+    ) -> Result<crate::shortcuts::Shortcuts> {
+        let _lock = lock_settings(path, wait_before_retry)?;
+        let original = read_settings(path)?;
+        let current = original
+            .as_deref()
+            .map(Self::decode)
+            .transpose()?
+            .unwrap_or_default();
+        ensure!(
+            crate::shortcuts::BINDINGS
+                .iter()
+                .all(|binding| reviewed.get(binding) == current.shortcuts.get(binding)),
+            "Saved shortcuts changed. Reload shortcuts and review the changes again."
+        );
+        let mut updated = current.clone();
+        updated.shortcuts.restore_defaults();
+        current.write_changes(path, &updated, original.as_deref())?;
+        Ok(updated.shortcuts)
+    }
+
+    fn write_changes(&self, path: &Path, updated: &Self, original: Option<&[u8]>) -> Result<()> {
+        let before = self.editable_fields()?;
+        let after = updated.editable_fields()?;
+        let mut document = match original {
             Some(bytes) => {
-                Self::decode(bytes)?;
                 serde_json::from_slice(bytes).context("Expected an appearance settings object")?
             }
             None => Map::new(),
@@ -186,7 +217,7 @@ impl Appearance {
         serde_json::to_writer_pretty(&mut file, &merged)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        persist_settings(file, path, original.as_deref(), wait_before_retry)
+        persist_settings(file, path, original, wait_before_retry)
     }
 
     fn editable_fields(&self) -> Result<Map<String, Value>> {
@@ -571,6 +602,58 @@ mod tests {
             assert!(before.save_changes(&path, &width).is_err(), "{invalid}");
             assert_eq!(std::fs::read(&path).unwrap(), invalid.as_bytes());
         }
+    }
+
+    #[test]
+    fn reset_restores_swapped_cleared_and_new_keys_without_rewriting_other_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut document = json!({
+            "shortcuts": {
+                "focus_left": "Ctrl+Alt+Right",
+                "focus_right": "Ctrl+Alt+Left",
+                "focus_up": null,
+                "paste_one_line": "F7",
+                "future_action": "control+alt+F16"
+            },
+            "future": { "color": "violet" }
+        });
+        std::fs::write(&path, document.to_string()).unwrap();
+        let reviewed = Appearance::load(&path).unwrap().shortcuts;
+        document["interaction"] = json!({"copyOnSelect": false, "futureSetting": true});
+        document["shortcuts"]["future_action"] = json!("control+alt+F22");
+        std::fs::write(&path, document.to_string()).unwrap();
+        let restored = Appearance::reset_shortcuts(&path, &reviewed).unwrap();
+        for binding in crate::shortcuts::BINDINGS {
+            assert_eq!(restored.get(binding), binding.default_chord());
+        }
+        document["shortcuts"] = json!({"future_action": "control+alt+F22"});
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
+            document
+        );
+    }
+
+    #[test]
+    fn reset_refuses_to_erase_shortcuts_changed_since_the_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let original = r#"{"shortcuts":{"focus_left":"F7"}}"#;
+        std::fs::write(&path, original).unwrap();
+        let reviewed = Appearance::load(&path).unwrap().shortcuts;
+        for updated in [
+            r#"{"shortcuts":{"focus_left":"F8"}}"#,
+            r#"{"shortcuts":{"focus_left":"F7","focus_right":"F9"}}"#,
+            r#"{}"#,
+            r#"{"broken""#,
+        ] {
+            std::fs::write(&path, updated).unwrap();
+            assert!(Appearance::reset_shortcuts(&path, &reviewed).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(Appearance::reset_shortcuts(&path, &reviewed).is_err());
+        assert!(!path.exists());
     }
 
     #[test]

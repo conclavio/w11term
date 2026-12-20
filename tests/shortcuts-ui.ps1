@@ -145,10 +145,72 @@ function Test-CustomizedShortcuts {
     if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $before) { throw 'Filtering wrote to settings' }
 }
 
-function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
+function Open-KeyboardSettings {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     Invoke-Button (Wait-Until 'settings menu' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::MenuItem) })
     Invoke-Button (Wait-Until 'keyboard settings' { Find-Element 'Keyboard' })
+}
+
+function Open-ResetPreview {
+    Invoke-Button (Wait-Until 'review reset' { Find-Element ('Review reset' + [char]0x2026) })
+    $null = Wait-Until 'all three customized keys including hidden results' {
+        (Find-Element 'Restore 3 customized shortcuts?') -and (Find-Element 'Resize left') -and
+            (Find-Element 'F10') -and (Find-Element 'Alt+Shift+Left') -and
+            (Find-Element 'Focus right') -and (Find-Element 'Ctrl+Alt+Right')
+    }
+}
+
+function Test-ShortcutReset {
+    Open-KeyboardSettings
+    $path = $env:W11TERM_SETTINGS_PATH
+    $original = [IO.File]::ReadAllText($path)
+    $toggle = 'Show customized shortcuts only'
+    (Wait-CheckBox $toggle Off).Toggle()
+    (Shortcut-Search).SetValue('^f8$')
+    $null = Wait-Until 'one customized shortcut visible' {
+        (Find-Element 'Edit Focus right') -and !(Find-Element 'Edit Resize left')
+    }
+    Open-ResetPreview
+    Invoke-Button (Wait-Until 'cancel reset' { Find-Element 'Cancel' })
+    $null = Wait-CheckBox $toggle On
+    if ((Shortcut-Search).Current.Value -cne '^f8$') { throw 'Cancel lost the shortcut filter' }
+    if ([IO.File]::ReadAllText($path) -cne $original) { throw 'Cancel wrote settings' }
+
+    # Simulate a second window saving a new key during review.
+    Open-ResetPreview
+    $other = $original | ConvertFrom-Json
+    $other.shortcuts.focus_right = 'F6'
+    $other.shortcuts | Add-Member -NotePropertyName future_action -NotePropertyValue 'F19'
+    $changed = $other | ConvertTo-Json -Depth 10
+    [IO.File]::WriteAllText($path, $changed, [Text.UTF8Encoding]::new($false))
+    Invoke-Button (Wait-Until 'confirm stale reset' { Find-Element 'Restore defaults' })
+    $null = Wait-Until 'reject changed settings' { Find-Element 'Saved shortcuts changed. Reload shortcuts and review the changes again.' }
+    if ([IO.File]::ReadAllText($path) -cne $changed) { throw 'An out-of-date reset overwrote newer shortcuts' }
+    Invoke-Button (Wait-Until 'reload shortcut changes' { Find-Element 'Reload shortcuts' })
+    $null = Wait-Until 'reload updated the filtered list' { Find-Element 'No customized shortcuts match this search.' }
+    Open-ResetPreview
+    if (!(Find-Element 'F6') -or (Find-Element 'F8')) { throw 'Preview missed the new binding' }
+    Invoke-Button (Wait-Until 'apply reviewed reset' { Find-Element 'Restore defaults' })
+    $null = Wait-Until 'no shortcut differences' { Find-Element 'All saved keyboard shortcuts use their defaults.' }
+    $keys = (Get-Content -Raw -LiteralPath $path | ConvertFrom-Json).shortcuts
+    if ($keys.focus_right -or $keys.resize_left -or $keys.resize_right -or $keys.future_action -cne 'F19') {
+        throw 'Reset did not preserve exactly the future binding'
+    }
+    Invoke-Button (Wait-Until 'back after reset' { Find-Element 'Back to settings' })
+    Picker-Query 'fixture-ssh'
+    Press-Key 13
+    Wait-Focus $remote
+    $before = (Get-Item -LiteralPath $Trace).Length
+    Press-Key 0x75 # released F6
+    Press-Key 0x77 # released F8
+    $null = Wait-Until 'both formerly assigned keys reached SSH' {
+        (Get-Item -LiteralPath $Trace).Length -ge $before + 10
+    }
+    Wait-Focus $remote
+}
+
+function Set-FocusRight([string]$Before, [string]$After, [switch]$Reassign) {
+    Open-KeyboardSettings
     if ($Reassign) { Test-ShortcutConflict }
     $caption = if ($Reassign) { "Reassign $After" } else { 'Save shortcut' }
     $value = Edit-Shortcut 'Focus right'
@@ -231,6 +293,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
         foreach ($ch in $command.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
         Press-Key 13
         $null = Control @('wait-for-text','--pane',"$local",'--timeout','12',"local-$($localGrid.cols)x$($localGrid.rows)")
+        if ($launch -eq 2) { Test-ShortcutReset }
     } finally {
         Close-FixtureApp $app
     }

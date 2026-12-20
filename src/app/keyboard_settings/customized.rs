@@ -53,13 +53,25 @@ impl KeyboardPage {
     ) -> KeyedView {
         KeyedView::new(
             "customized",
-            CheckBox::new()
-                .automation_name("Show customized shortcuts only")
-                .is_checked(self.customized_only)
-                .on_is_checked_changed(
-                    ctx.callback(|checked| Message::Keyboard(Edit::CustomizedOnly(checked))),
-                )
-                .content(format!("Customized only ({count})")),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    CheckBox::new()
+                        .automation_name("Show customized shortcuts only")
+                        .is_checked(self.customized_only)
+                        .on_is_checked_changed(
+                            ctx.callback(|checked| {
+                                Message::Keyboard(Edit::CustomizedOnly(checked))
+                            }),
+                        )
+                        .content(format!("Customized only ({count})")),
+                    Button::new()
+                        .grid_column(1)
+                        .is_enabled(count > 0)
+                        .on_click(ctx.callback(|_| Message::Keyboard(Edit::ReviewReset)))
+                        .content("Review reset…"),
+                )),
         )
     }
 }

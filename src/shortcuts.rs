@@ -1136,6 +1136,20 @@ impl Shortcuts {
         self.set(action, action.binding().default)
     }
 
+    /// Remove all changed overrides together, including swapped keys. Leave
+    /// entries for unknown actions and explicitly saved defaults untouched.
+    pub(crate) fn restore_defaults(&mut self) {
+        for binding in BINDINGS {
+            if self
+                .0
+                .get(binding.id)
+                .is_some_and(|saved| *saved != binding.default)
+            {
+                self.0.remove(binding.id);
+            }
+        }
+    }
+
     pub fn keymap(&self) -> Result<KeyMap> {
         let mut keys = HashMap::new();
         for binding in BINDINGS {
