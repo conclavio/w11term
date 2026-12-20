@@ -454,6 +454,13 @@ enum Table {
     LogicalCpu,
 }
 
+// Use the actual ETCP header for each interval. sysstat may label TCP
+// retransmissions retrseg/s, while older saved reports use retrans/s.
+const TCP_FIELDS: [(&[&str], Metric); 2] = [
+    (&["retrseg/s", "retrans/s"], Metric::TcpRetransmits),
+    (&["isegerr/s"], Metric::TcpInputErrors),
+];
+
 impl Table {
     fn is_header(&self, cells: &[&str]) -> bool {
         let Some(&first) = cells.first() else {
@@ -463,7 +470,9 @@ impl Table {
             Self::Vmstat => first == "r" && cells.contains(&"id"),
             Self::Device => matches!(first, "Device" | "Device:"),
             Self::Interface => first == "IFACE",
-            Self::Tcp => cells.contains(&"retrans/s"),
+            Self::Tcp => TCP_FIELDS
+                .iter()
+                .any(|(names, _)| names.iter().any(|name| cells.contains(name))),
             Self::LogicalCpu => first == "CPU",
         }
     }
@@ -1009,11 +1018,9 @@ fn interface_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
 
 fn tcp(sample: &Sample, summary: &mut Vec<Finding>) {
     let rows = rows(sample, Table::Tcp);
-    for (column, metric) in [
-        ("retrans/s", Metric::TcpRetransmits),
-        ("isegerr/s", Metric::TcpInputErrors),
-    ] {
-        if let Some((row, value)) = peak(&rows, |row| row.value(column)) {
+    for (names, metric) in TCP_FIELDS {
+        if let Some((row, value)) = peak(&rows, |row| names.iter().find_map(|name| row.value(name)))
+        {
             add_measurement(
                 summary,
                 Resource::Network,
@@ -1294,6 +1301,44 @@ mod tests {
         assert_eq!(after.change_from(first, true).as_deref(), Some("+30.0 pp"));
         assert_eq!(after.change_from(first, false), None);
         assert_eq!(other.change_from(first, true), None);
+    }
+
+    #[test]
+    fn sar_etcp_tracks_the_recorded_retransmit_name_and_resets_between_tables() {
+        let sample = sample(
+            "sar-tcp",
+            concat!(
+                "22:31:46 active/s passive/s iseg/s oseg/s\n",
+                "22:31:47 8 9 700 800\n",
+                "22:31:46 atmptf/s estres/s retrseg/s isegerr/s orsts/s\n",
+                "22:31:47 0 0 3.50 0.25 0\n",
+                "22:31:47 active/s passive/s iseg/s oseg/s other/s\n",
+                "22:31:48 0 0 999 999 0\n",
+                "22:31:47 isegerr/s retrans/s\n",
+                "22:31:48 1.75 0.50\n",
+                "Average: 101 501\n",
+            ),
+        );
+        assert_eq!(sample.reading_columns(4).unwrap()[3], ("retrseg/s", "3.50"));
+        assert!(sample.reading_columns(6).is_none());
+        assert_eq!(sample.reading_columns(8).unwrap()[2], ("retrans/s", "0.50"));
+        let findings = collect(vec![sample]);
+        let retransmits = finding(&findings, "Peak TCP retransmits");
+        let errors = finding(&findings, "Peak TCP input errors");
+        assert_eq!(retransmits.value, "3.50/s");
+        assert_eq!(retransmits.stdout_line, Some(4));
+        assert_eq!(errors.value, "1.75/s");
+        assert_eq!(errors.stdout_line, Some(8));
+    }
+
+    #[test]
+    fn sar_input_errors_do_not_depend_on_retransmit_availability() {
+        let findings = collect(vec![sample(
+            "sar-tcp",
+            "11:00:00 AM atmptf/s isegerr/s\n11:00:01 AM 1 0.25\n11:00:02 AM 8\n",
+        )]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(finding(&findings, "Peak TCP input errors").value, "0.25/s");
     }
 
     #[test]
