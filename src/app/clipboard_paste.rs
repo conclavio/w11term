@@ -17,8 +17,6 @@ pub struct Ticket {
     origin: Origin,
 }
 
-pub(super) const ONE_LINE: &str = "Paste as one line…";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     Normal,
@@ -130,13 +128,19 @@ impl TerminalApp {
             "Clipboard",
             [
                 command_menu_item("paste", "Paste", can_paste),
-                command_menu_item("paste-line", ONE_LINE, can_paste),
+                self.binding_menu_enabled(
+                    "paste-line",
+                    KeyAction::PasteOneLine.binding().label,
+                    KeyAction::PasteOneLine,
+                    can_paste,
+                ),
                 command_menu_item("paste-raw", "Paste raw (no bracketed paste)", can_paste),
                 MenuItem::separator("clipboard-selection"),
                 command_menu_item("copy-selection", "Copy selection    Ctrl+Shift+C", can_copy),
-                command_menu_item(
+                self.binding_menu_enabled(
                     "copy-selection-line",
-                    keyboard_copy::COPY_ONE_LINE,
+                    KeyAction::CopyOneLine.binding().label,
+                    KeyAction::CopyOneLine,
                     can_copy,
                 ),
                 self.binding_menu_enabled(

@@ -51,6 +51,8 @@ Use **Settings → Word selection delimiters…** to choose which punctuation se
 
 Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command palette, the pane picker and workspaces. Select **Edit…**, enter a chord such as `Ctrl+Alt+Right` or `F8`, and choose **Save shortcut**. **Clear shortcut** releases its key for the terminal. **Restore default** restores that action’s original binding. The editor identifies conflicts, and pane menus show the current bindings. Changes apply immediately and persist in the per-user settings file.
 
+**Copy selection as one line** and **Paste as one line…** start unassigned. Search for `one line` in **Keyboard** to assign either action. The copy shortcut also works in [keyboard copy mode](#keyboard-copy-mode), including immediately after **Select all terminal text**. The paste shortcut opens the [confirmation preview](#paste-confirmation-and-osc-52). The Clipboard menu and command palette show your current shortcuts.
+
 | Pane action | Default shortcut |
 | --- | --- |
 | Split right or below | Ctrl+Alt+Shift+Right or Down |

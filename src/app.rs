@@ -1578,6 +1578,8 @@ fn tab_menu_message(label: String) -> Message {
         "Keyboard copy mode" => Message::Shortcut(Shortcut::CopyMode),
         "Select all terminal text" => Message::Shortcut(Shortcut::SelectAll),
         "Copy selection" => Message::Shortcut(Shortcut::Copy),
+        "Copy selection as one line" => Message::Shortcut(Shortcut::CopyOneLine),
+        "Paste as one line…" => Message::Shortcut(Shortcut::PasteOneLine),
         "Keyboard hints" => Message::Shortcut(Shortcut::KeyboardHints),
         _ => Message::ControlIdle,
     }
@@ -5264,10 +5266,6 @@ impl TerminalApp {
                 Message::DisconnectSsh(disconnect_ssh::Action::Review(target))
             }),
             "Paste" => clipboard_paste::Mode::Normal.start(paste),
-            clipboard_paste::ONE_LINE => clipboard_paste::Mode::OneLine.start(paste),
-            keyboard_copy::COPY_ONE_LINE => {
-                Message::CopySelection(paste, keyboard_copy::Format::OneLine)
-            }
             "Paste raw (no bracketed paste)" => clipboard_paste::Mode::Raw.start(paste),
             label if let Some((rule, enabled)) = attention::command_toggle(label) => {
                 attention::set_command_notification(paste, rule, enabled)
@@ -5328,6 +5326,12 @@ impl TerminalApp {
                     pane.map_or(Message::ControlIdle, Message::ClearScrollback)
                 }
                 Message::Shortcut(Shortcut::SelectAll) => Message::SelectAll(paste),
+                Message::Shortcut(Shortcut::CopyOneLine) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::OneLine)
+                }
+                Message::Shortcut(Shortcut::PasteOneLine) => {
+                    clipboard_paste::Mode::OneLine.start(paste)
+                }
                 Message::Shortcut(Shortcut::Copy) => {
                     Message::CopySelection(paste, keyboard_copy::Format::Original)
                 }
@@ -6572,6 +6576,10 @@ impl Component for TerminalApp {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::CopyOneLine => {
+                    Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
+                }
+                Shortcut::PasteOneLine => clipboard_paste::Mode::OneLine.start(paste_origin.get()),
                 Shortcut::CommandInView(operation, link) => Message::History(
                     command_history::Action::InView(operation, paste_origin.get().zip(link)),
                 ),
@@ -8948,8 +8956,10 @@ impl Component for TerminalApp {
                     self.open_copy_mode();
                 }
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
-                // Keyboard input uses the worker receiving the keydown. Menus carry its pane ID.
-                Shortcut::ClearScrollback
+                // Keyboard and menu dispatch bind these actions to the original pane.
+                Shortcut::CopyOneLine
+                | Shortcut::PasteOneLine
+                | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
                 | Shortcut::CommandInView(..) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),

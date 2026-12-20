@@ -3,8 +3,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use w11term::copy_mode::{CopyKey, CopyMode};
 
-pub(super) const COPY_ONE_LINE: &str = "Copy selection as one line";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     Original,

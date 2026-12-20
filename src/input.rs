@@ -374,7 +374,9 @@ pub enum Shortcut {
     ClosePane,
     Select(usize),
     Copy,
+    CopyOneLine,
     Paste,
+    PasteOneLine,
     PasteRaw,
     ClearSelection,
     ClearScrollback,
@@ -2283,6 +2285,14 @@ impl State {
                             if !repeat {
                                 (self.shortcut)(Shortcut::SelectAll);
                             }
+                        } else if action == Some(Action::CopyOneLine) {
+                            // Select All can still be reading retained rows. Queue
+                            // this behind it just like the local copy-mode key.
+                            if !repeat {
+                                (self.shortcut)(Shortcut::CopyKey(
+                                    w11term::copy_mode::CopyKey::CopyOneLine,
+                                ));
+                            }
                         } else if let Some(key) = w11term::copy_mode::CopyKey::from_vk(vk, mods)
                             && (!repeat || key.repeats())
                         {
@@ -3380,6 +3390,8 @@ impl From<Action> for Shortcut {
             Action::KeyboardHints => Self::KeyboardHints,
             Action::CopyMode => Self::CopyMode,
             Action::SelectAll => Self::SelectAll,
+            Action::CopyOneLine => Self::CopyOneLine,
+            Action::PasteOneLine => Self::PasteOneLine,
             Action::ClearScrollback => Self::ClearScrollback,
             Action::NextTab => Self::NextTab,
             Action::PreviousTab => Self::PreviousTab,
@@ -4886,6 +4898,51 @@ mod tests {
         assert_eq!(
             *actions.borrow(),
             [Shortcut::MoveTabLeft, Shortcut::MoveTabRight]
+        );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_line_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut bindings = Shortcuts::default();
+        for (action, chord) in [
+            (Action::SelectAll, "F10"),
+            (Action::CopyOneLine, "F6"),
+            (Action::PasteOneLine, "F8"),
+        ] {
+            bindings.set(action, Some(chord.parse().unwrap())).unwrap();
+        }
+        let mut state = State {
+            keymap: bindings.keymap().unwrap(),
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        for vk in [0x75, 0x77, 0x79, 0x75, 0x77] {
+            for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+                assert!(state.handle(&MSG {
+                    message,
+                    wParam: WPARAM(vk),
+                    lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+                    ..Default::default()
+                }));
+            }
+        }
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::CopyOneLine,
+                Shortcut::PasteOneLine,
+                Shortcut::SelectAll,
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine)
+            ]
         );
         assert!(input.try_recv().is_err());
     }

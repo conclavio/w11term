@@ -114,6 +114,8 @@ pub enum Action {
     KeyboardHints,
     CopyMode,
     SelectAll,
+    CopyOneLine,
+    PasteOneLine,
     ClearScrollback,
     NextTab,
     PreviousTab,
@@ -734,6 +736,20 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(
+        CopyOneLine,
+        "copy_selection_one_line",
+        "Copy selection as one line",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PasteOneLine,
+        "paste_one_line",
+        "Paste as one line…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         ClearScrollback,
         "clear_scrollback",
         "Clear scrollback",
@@ -862,6 +878,8 @@ impl Action {
                 | KeyboardHints
                 | CopyMode
                 | SelectAll
+                | CopyOneLine
+                | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
                 | PreviousBookmark
@@ -1187,6 +1205,31 @@ mod tests {
         assert_eq!(map.resolve(0x41, CTRL_SHIFT, true, false), None);
         assert_eq!(map.resolve(0x79, Mods::NONE, true, false), Some(SelectAll));
         assert_eq!(map.resolve(0x79, Mods::NONE, false, false), None);
+    }
+
+    #[test]
+    fn one_line_clipboard_keys_are_opt_in_and_terminal_only() {
+        let mut keys = Shortcuts::default();
+        for (action, chord) in [(CopyOneLine, "F6"), (PasteOneLine, "F8")] {
+            assert_eq!(keys.get(action.binding()), None);
+            keys.set(action, Some(chord.parse().unwrap())).unwrap();
+        }
+        let mut keys: Shortcuts =
+            serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
+        assert!(keys.set(PasteOneLine, Some("F6".parse().unwrap())).is_err());
+        for (action, vk) in [(CopyOneLine, 0x75), (PasteOneLine, 0x77)] {
+            let map = keys.keymap().unwrap();
+            assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
+            assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);
+            assert_eq!(map.resolve_in_find(vk, Mods::NONE, false), None);
+            assert_eq!(map.resolve_in_profile(vk, Mods::NONE, false), None);
+            keys.set(action, None).unwrap();
+            assert_eq!(
+                keys.keymap().unwrap().resolve(vk, Mods::NONE, true, false),
+                None
+            );
+        }
+        assert_eq!(serde_json::to_string(&keys).unwrap(), "{}");
     }
 
     #[test]

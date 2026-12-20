@@ -1409,12 +1409,6 @@ impl TerminalApp {
                     origin,
                     clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw),
                 );
-            } else if matches!(&row.id, CommandId::Menu(label) if label == clipboard_paste::ONE_LINE)
-            {
-                row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
-            } else if matches!(&row.id, CommandId::Menu(label) if label == keyboard_copy::COPY_ONE_LINE)
-            {
-                row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
             }
             if let CommandId::Menu(label) = &row.id
                 && recordings::is_command(label)
@@ -1975,6 +1969,13 @@ impl TerminalApp {
                 Shortcut::RenamePane => row.id = CommandId::RenamePane(rename_target),
                 Shortcut::ClearScrollback => {
                     row.id = CommandId::ClearScrollback(pane);
+                }
+                Shortcut::CopyOneLine => {
+                    row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
+                    row.enabled = selection;
+                }
+                Shortcut::PasteOneLine => {
+                    row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
                 }
                 Shortcut::SelectAll => {
                     row.id = CommandId::SelectAll(origin);
@@ -5052,6 +5053,31 @@ mod tests {
         assert_eq!(rows[0].id, CommandId::Shortcut(Shortcut::SelectAll));
         assert_eq!(rows[0].chord, "F10");
         assert_eq!(rows[0].label, KeyAction::SelectAll.binding().label);
+    }
+
+    #[test]
+    fn one_line_clipboard_menu_labels_resolve_with_and_without_chords() {
+        for action in [KeyAction::CopyOneLine, KeyAction::PasteOneLine] {
+            let label = action.binding().label;
+            for chord in ["", "F6"] {
+                let title = if chord.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label}    {chord}")
+                };
+                let mut rows = Vec::new();
+                menu_rows(
+                    vec![command_menu_item("one-line", title, false)],
+                    false,
+                    &mut rows,
+                );
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, CommandId::Shortcut(Shortcut::from(action)));
+                assert_eq!(rows[0].label, label);
+                assert_eq!(rows[0].chord, chord);
+                assert!(!rows[0].enabled);
+            }
+        }
     }
 
     #[test]

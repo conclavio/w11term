@@ -209,6 +209,27 @@ function Back-ToSsh {
     Wait-TerminalInput
 }
 
+function Set-OneLineShortcut([switch]$Clear) {
+    Run-Palette 'Settings'
+    Click 'Keyboard'
+    Click "Edit $oneLine"
+    $field = Wait-Until 'one-line paste shortcut editor' { Find-Element "Shortcut for $oneLine" }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($Clear) {
+        if ($value.Current.Value -cne 'F6') { throw 'Saved paste shortcut missing' }
+        Click 'Clear shortcut'
+    } else {
+        if ($value.Current.Value) { throw 'Paste as one line should start unassigned' }
+        $value.SetValue('F6')
+        Click 'Save shortcut'
+    }
+    $null = Wait-Until 'paste shortcut saved' { Find-Element "Edit $oneLine" $button }
+    $saved = (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).shortcuts.paste_one_line
+    if (($Clear -and $saved) -or (!$Clear -and $saved -cne 'F6')) { throw "Unexpected saved binding '$saved'" }
+    Click 'Back to settings'
+    Back-ToSsh
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $traceReader = Open-PeerTraceReader $trace
@@ -302,6 +323,25 @@ try {
     Wait-NoPrompt
     Expect-Bytes ($esc + '[200~printf ' + $snow + $esc + '[201~')
     Wait-TerminalInput
+
+    # Live remapping must preserve review, bracket encoding and the original
+    # shell. Clearing the shortcut hands F6 straight back to SSH.
+    Set-OneLineShortcut
+    Set-FixtureClipboard ("assigned" + $crlf + "key")
+    Press-Key 0x75
+    Wait-Prompt 'Paste one line' 'one line'
+    Wait-ClipboardPreview 'assigned key' 1 12
+    Click 'Paste one line'
+    Wait-NoPrompt
+    Expect-Bytes ($esc + '[200~assigned key' + $esc + '[201~')
+    Wait-TerminalInput
+    Invoke-TabMenuAction "$oneLine    F6" -Submenu 'Clipboard'
+    Wait-Prompt 'Paste one line' 'one line'
+    Click 'Cancel'
+    Wait-TerminalInput
+    Set-OneLineShortcut -Clear
+    Press-Key 0x75
+    Expect-Bytes ($esc + '[17~')
     $raw = "raw $snow$crlf" + [char]9 + " $crlf"
     Set-FixtureClipboard $raw
     Start-Paste 'CtrlAltV'

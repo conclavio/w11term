@@ -10,6 +10,8 @@ $real = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'githu
 $utf8 = [Text.UTF8Encoding]::new($false)
 $sentinel = 'existing clipboard ' + [Guid]::NewGuid().ToString('N')
 $label = 'Select all terminal text'
+$settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName copy_selection_one_line -NotePropertyValue 'F6'
 if ($real) {
     Remove-Item Env:W11TERM_TEST_COPY_FILE -ErrorAction SilentlyContinue
     . (Join-Path $PSScriptRoot 'support/clipboard.ps1')
@@ -19,10 +21,9 @@ if ($real) {
     # On a developer desktop, direct writes to the fixture and post keyboard
     # events only to w11term. The hosted run exercises the default physical chords.
     $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'private-clipboard.txt'
-    $settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
     $settings.shortcuts | Add-Member -NotePropertyName select_all -NotePropertyValue 'F10'
-    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 5), $utf8)
 }
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 5), $utf8)
 
 function Send-Chord([string]$Keys) {
     if (!$real -or [FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Physical chord requires the hosted fixture to own foreground' }
@@ -63,9 +64,11 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
         $selected.Contains($Marker)
     }
 }
-function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine) {
-    if ($OneLine) {
-        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as one line' -Submenu 'Clipboard' -VisibleItem)
+function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine,[switch]$Assigned) {
+    if ($Assigned) {
+        Press-Key 0x75 # F6, configured copy as one line
+    } elseif ($OneLine) {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as one line    F6' -Submenu 'Clipboard' -VisibleItem)
     } elseif ($Menu) {
         Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection    Ctrl+Shift+C' -Submenu 'Clipboard' -VisibleItem)
     } elseif ($real) { Send-Chord '^+c' } else { Press-Key 0x59 } # y in copy mode
@@ -153,7 +156,12 @@ try {
     $sequence = Set-Sentinel
     Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
     Assert-Uncopied $sequence
-    Copy-Selection $sequence ($primaryText.Replace([Environment]::NewLine, ' ')) -OneLine
+    $joinedHistory = $primaryText.Replace([Environment]::NewLine, ' ')
+    Copy-Selection $sequence $joinedHistory -OneLine
+    Wait-Focus $remote
+    $sequence = Set-Sentinel
+    Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
+    Copy-Selection $sequence $joinedHistory -Assigned
     Wait-Focus $remote
     if ($real) { Send-Chord '^a' } else { Post-Key 0x102 1 } # translated Ctrl+A -> SOH
     $inputDir = [IO.File]::ReadAllText((Join-Path $State 'input-dir'))
@@ -193,9 +201,15 @@ try {
         $range = @($provider.GetSelection())
         $range.Count -eq 1 -and $range[0].GetText(-1).Contains($lines[1])
     }
-    $sequence = Set-Sentinel
-    Run-Palette 'Copy selection as one line'
     $joined = $lines[0] + ' ' + $lines[1]
+    $sequence = Set-Sentinel
+    Press-Key 0x75
+    $null = Wait-Until 'remapped copy joins the visible selection' {
+        if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
+        return (Read-ClipboardFixture) -ceq $joined
+    }
+    $sequence = Set-Sentinel
+    Run-Palette 'Copy selection as one line    F6'
     $null = Wait-Until 'palette joined the selected rows' {
         if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
         return (Read-ClipboardFixture) -ceq $joined
