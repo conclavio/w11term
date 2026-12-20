@@ -18,7 +18,7 @@ $multiline = "echo first`n  echo second"
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
-$saveOutput = 'Save output as text' + [char]0x2026
+$saveOutput = 'Save output' + [char]0x2026
 function Click([string]$Label) {
     $invoke = Wait-Until "invoke provider for '$Label'" {
         $b = Find-Element $Label $button
@@ -52,7 +52,7 @@ function Find-OutputDialog {
     foreach ($handle in [FixtureDialog]::Windows($app.Id)) {
         if ([FixtureDialog]::GetWindow($handle, 4) -ne $window) { continue }
         $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-        if ($dialog.Current.ClassName -eq '#32770' -and $dialog.Current.Name -eq 'Save command output as text') {
+        if ($dialog.Current.ClassName -eq '#32770' -and $dialog.Current.Name -eq 'Save command output') {
             return $handle
         }
     }

@@ -26,7 +26,9 @@ On a writable direct SSH pane, choose **Add command output in view to SSH scratc
 
 For a bug report, choose **Copy command and output in view as Markdown** or assign `copy_command_markdown_in_view` in Shortcuts. In command history use **M↓**. In **Find command history…**, open **Command output options → Copy command and output as Markdown**. This copies the full command and output as separate code blocks with the exit status, including when it is unknown. Both parts must be present. Hidden formatting is shown as escapes. No account, host, or directory metadata is added. Review the copied text for sensitive arguments or output before sharing.
 
-**Save command output in view…** opens the Windows Save dialog for that capture. It freezes the full output before the dialog opens, preserves blank lines and writes plain UTF-8. It leaves the pane’s scroll position and the clipboard alone. You can assign `save_command_output_in_view` in Shortcuts.
+**Save command output in view…** freezes the capture before opening the Windows Save dialog. It leaves the pane’s scroll position and clipboard alone. You can assign `save_command_output_in_view` in Shortcuts.
+
+**Save as type** starts on **Output only (\*.txt)** each time. This saves plain UTF-8 with the original line breaks. When both the command and its output are present, choose **Command and output (\*.md)** to save the same Markdown transcript as the copy action above. Check the command arguments and output before sharing the file.
 
 The alternate screen has no local scrollback. A TUI receives wheel reports when it enables mouse reporting. For other TUIs, **Alternate-screen wheel keys** enables the arrow-key fallback used by pagers. It defaults to on for standard profiles and off in game mode. Shift+wheel scrolls local primary-screen history and has no effect on the alternate screen. Find on the alternate screen searches its current contents. Returning to the primary screen restores its history position.
 
@@ -40,7 +42,7 @@ The toolbar stays above the preview as you scroll. **Command** groups manual loo
 
 ## Save and compare captures
 
-Choose **Save output as text…** to write the selected command’s captured output to a UTF-8 file. It uses the same plain text as **Copy output**, including blank lines, and remains available for a read-only source pane.
+Choose **Save output…** to save the selected capture as plain text or, when available, as a Markdown transcript. This also works with a read-only source pane. Saving matching lines always writes just those lines as plain text.
 
 When a command has an earlier capture, choose **Compare earlier runs** on the Output toolbar. **Previous run** compares with the most recent earlier invocation. **Previous successful run** uses the last earlier exit code of zero. Both choices use the exact command line and reported folder from the same pane and connection. If neither run reported a folder, w11term matches on the command line alone. The search ignores history filters and sort order. Missing output disables that choice. Returning to history keeps your selection and any pinned reference.
 
@@ -114,7 +116,7 @@ Press **Enter** to preview the selected capture here. **Back to search results**
 
 To copy a command, highlight a result and press **Ctrl+Shift+C** or choose **Copy selected command** beside the search box. You get the original command, including spacing and line breaks, even when you found it by searching its output. The search stays open. **Ctrl+C** still copies selected text in the search box.
 
-The arrow beside the copy icon opens **Command output options**. Choose **Copy command output** or **Save output as text…** for the whole retained capture, including its line breaks. The suggested text filename includes the pane, command ID and local timestamp. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. These actions keep the search open and work with results from other windows.
+The arrow beside the copy icon opens **Command output options**. Choose **Copy command output** or **Save output…** for the whole retained capture, including its line breaks. The suggested filename includes the pane, command ID and local timestamp. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. These actions keep the search open and work with results from other windows.
 
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result and press **Shift+Enter** or choose **Insert command into current pane**. Even when you searched by output, only the original command goes into the input line. Edit it before pressing Enter. The clipboard stays unchanged.
 

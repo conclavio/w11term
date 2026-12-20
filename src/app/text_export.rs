@@ -23,7 +23,7 @@ pub(super) const SCROLLBACK_LABEL: &str = "Save scrollback as text…";
 pub(super) const COPY_PANE_IMAGE_LABEL: &str = "Copy pane as image";
 pub(super) const SAVE_PANE_IMAGE_LABEL: &str = "Save pane image…";
 pub(super) const COPY_VIEWPORT_LABEL: &str = "Copy visible pane text";
-pub(super) const COMMAND_OUTPUT_LABEL: &str = "Save output as text…";
+pub(super) const COMMAND_OUTPUT_LABEL: &str = "Save output…";
 pub(super) const GROUP_REPORT_LABEL: &str = "Save results…";
 pub(super) const GROUP_JSON_LABEL: &str = "Save results as JSON…";
 pub(super) const GROUP_SHOWN_REPORT_LABEL: &str = "Save shown results…";
@@ -83,6 +83,7 @@ pub enum Subject {
     CommandOutput {
         pane: u64,
         command: u64,
+        offer_markdown: bool,
     },
     CommandOutputDiff {
         reference_pane: u64,
@@ -350,12 +351,18 @@ impl Subject {
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
             Self::PaneReference => file_picker::Purpose::PaneReference,
-            Self::CommandMatches(pane, command) => file_picker::Purpose::CommandOutput(format!(
-                "pane-{pane}-command-{command}-matches.txt"
-            )),
-            Self::CommandOutput { pane, command } => {
-                file_picker::Purpose::CommandOutput(format!("pane-{pane}-command-{command}.txt"))
-            }
+            Self::CommandMatches(pane, command) => file_picker::Purpose::CommandOutput {
+                suggestion: format!("pane-{pane}-command-{command}-matches.txt"),
+                offer_markdown: false,
+            },
+            Self::CommandOutput {
+                pane,
+                command,
+                offer_markdown,
+            } => file_picker::Purpose::CommandOutput {
+                suggestion: format!("pane-{pane}-command-{command}.txt"),
+                offer_markdown,
+            },
             Self::CommandOutputDiff {
                 reference_pane,
                 reference,
@@ -874,18 +881,35 @@ impl TerminalApp {
     pub(super) fn export_command_output(
         &mut self,
         pane: u64,
-        command: u64,
-        text: &str,
+        entry: &Arc<wezterm_term::CompletedCommand>,
         context: &ComponentContext<Self>,
     ) {
-        if self.export.pending.is_some() {
+        use command_history::CopyPart;
+        if self.export.pending.is_some() || entry.output.is_err() {
             return;
         }
-        let subject = Subject::CommandOutput { pane, command };
-        let text = text.to_owned();
-        self.begin_text_export(
+        let subject = Subject::CommandOutput {
+            pane,
+            command: entry.id,
+            offer_markdown: CopyPart::Markdown.available(entry, false),
+        };
+        // Freeze the exact capture while the dialog is open. Format it on the
+        // worker only after the user chooses to include the command.
+        let entry = Arc::clone(entry);
+        self.begin_export(
             subject,
-            move |file| file.write_all(text.as_bytes()),
+            None,
+            move |file, selection| {
+                let part = if selection.command_markdown {
+                    CopyPart::Markdown
+                } else {
+                    CopyPart::Output
+                };
+                let text = part.text(&entry).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Missing command or output")
+                })?;
+                file.write_all(text.as_bytes())
+            },
             context,
         );
     }

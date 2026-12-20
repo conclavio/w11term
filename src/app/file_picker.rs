@@ -123,7 +123,10 @@ pub(super) enum Purpose {
     PaneSelection,
     PaneReference,
     PaneImage,
-    CommandOutput(String),
+    CommandOutput {
+        suggestion: String,
+        offer_markdown: bool,
+    },
     CommandOutputDiff(String),
     CommandOutputArchive,
     ScratchpadResults,
@@ -324,6 +327,7 @@ pub(super) struct Selection {
     pub shortcut: WindowOptions,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
+    pub command_markdown: bool,
     pub include_log_bookmarks: bool,
     pub log_bookmark_name: Option<String>,
 }
@@ -584,6 +588,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         );
         let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let command_formats = matches!(
+            purpose,
+            Purpose::CommandOutput {
+                offer_markdown: true,
+                ..
+            }
+        );
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let bookmark_line = match &purpose {
             Purpose::SshBookmarkedLogSnapshot(line) => Some(*line),
@@ -1947,7 +1958,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::PaneSelection
             | Purpose::PaneReference
             | Purpose::PaneImage
-            | Purpose::CommandOutput(_)
+            | Purpose::CommandOutput { .. }
             | Purpose::CommandOutputDiff(_)
             | Purpose::CommandOutputArchive
             | Purpose::ScratchpadResults
@@ -2048,11 +2059,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::PaneReference => {
                         (w!("Save pane text reference"), "reference.txt", w!("txt"))
                     }
-                    Purpose::CommandOutput(suggestion) => (
-                        w!("Save command output as text"),
-                        suggestion.as_str(),
-                        w!("txt"),
-                    ),
+                    Purpose::CommandOutput { suggestion, .. } => {
+                        (w!("Save command output"), suggestion.as_str(), w!("txt"))
+                    }
                     Purpose::ScratchpadResults => (
                         w!("Save selected scratchpad results"),
                         "scratchpad-results.txt",
@@ -2511,6 +2520,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.w11triage"),
                     }])?;
                 }
+                if command_formats {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Output only (*.txt)"),
+                            pszSpec: w!("*.txt"),
+                        },
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Command and output (*.md)"),
+                            pszSpec: w!("*.md"),
+                        },
+                    ])?;
+                    // Never inherit a previous choice to include command arguments.
+                    dialog.SetFileTypeIndex(1)?;
+                }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     let text = if log_comparison {
@@ -2623,6 +2647,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         shortcut: WindowOptions::default(),
                         overwrite: false,
                         comparison_format: None,
+                        command_markdown: false,
                         include_log_bookmarks: false,
                         log_bookmark_name: None,
                     })
@@ -2652,6 +2677,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         } else {
             None
         };
+        let command_markdown = command_formats
+            && match dialog.GetFileTypeIndex()? {
+                1 => false,
+                2 => true,
+                index => anyhow::bail!("Unexpected command file type {index}"),
+            };
         let include_log_bookmarks = match bookmark_option {
             Some(controls) => controls
                 .GetCheckButtonState(INCLUDE_LOG_BOOKMARKS)?
@@ -2666,6 +2697,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .unwrap_or_default(),
             overwrite,
             comparison_format,
+            command_markdown,
             include_log_bookmarks,
             log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])

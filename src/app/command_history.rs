@@ -347,7 +347,7 @@ impl InView {
 }
 
 impl CopyPart {
-    fn available(self, entry: &CompletedCommand, allow_empty: bool) -> bool {
+    pub(super) fn available(self, entry: &CompletedCommand, allow_empty: bool) -> bool {
         // Rendering is deferred until copy, including for every palette refresh.
         match self {
             Self::Markdown => markdown::parts(entry).is_some(),
@@ -361,7 +361,7 @@ impl CopyPart {
         self.text(entry).filter(|text| !text.is_empty())
     }
 
-    fn text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
+    pub(super) fn text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
         match self {
             Self::Command => entry.command.as_deref().map(Cow::Borrowed),
             Self::Output => entry.output.as_deref().ok().map(Cow::Borrowed),
@@ -1494,10 +1494,8 @@ impl TerminalApp {
                         self.export.status = Some("No manual lookup is available for this command. Check the capture and any open example editor.".into());
                     }
                 } else if operation == InView::SaveOutput {
-                    if frame.command_in_view() == Some(link)
-                        && let Ok(text) = &entry.output
-                    {
-                        self.export_command_output(origin.pane, link.id, text, ctx);
+                    if frame.command_in_view() == Some(link) && entry.output.is_ok() {
+                        self.export_command_output(origin.pane, entry, ctx);
                     } else {
                         self.export.status =
                             Some("The command in view changed or has no captured output.".into());
@@ -1782,10 +1780,12 @@ impl TerminalApp {
             }
             HistoryAction::ExportOutput(target) => {
                 if page.selected == Some(target)
-                    && let Some(output) = selected_command(&frame, Some(target))
-                        .and_then(|entry| entry.output.as_deref().ok())
+                    && let Some(entry) = frame.command_for_link(CommandLink {
+                        generation: target.0,
+                        id: target.1,
+                    })
                 {
-                    self.export_command_output(pane, target.1, output, ctx);
+                    self.export_command_output(pane, entry, ctx);
                 }
                 return;
             }

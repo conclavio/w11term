@@ -307,8 +307,17 @@ try {
     Wait-ForHistoryText 'only the earlier SSH capture matches' {
         (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
     }
-    Invoke-NativeMenuAction 'Command output options' "Save output as text$ellipsis"
-    $dialog = Wait-Until 'owned selected capture save dialog' { Find-OwnedDialog 'Save command output as text' }
+    Invoke-NativeMenuAction 'Command output options' "Save output$ellipsis"
+    $transcript = Join-Path $State 'earlier result.md'
+    Save-ComparisonDialog 'Save command output' $transcript 'Command and output (*.md)'
+    $expectedTranscript = @('**Command**','','```text','check result','```','','**Output** (exit 5)','','```text','unchanged','old result','```','') -join [char]10
+    Wait-ForHistoryText 'Markdown includes the command from the filtered, inactive SSH pane' {
+        [IO.File]::Exists($transcript) -and [IO.File]::ReadAllText($transcript) -ceq $expectedTranscript -and
+            (Find-Element 'Command output options' $button).Current.IsEnabled -and (Find-Element $beforeRow $button)
+    }
+    # The next Save must default back to plain output without command arguments.
+    Invoke-NativeMenuAction 'Command output options' "Save output$ellipsis"
+    $dialog = Wait-Until 'owned selected capture save dialog' { Find-OwnedDialog 'Save command output' }
     $name = "pane-$before-command-$beforeCommand.txt"
     Set-ExportFixtureName $dialog $name
     $null = Wait-Until 'save only the selected capture' { [FixtureDialog]::ClickButton($dialog, 1) }

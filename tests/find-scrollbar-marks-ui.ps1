@@ -194,7 +194,7 @@ try {
     }
     $saveLabel = 'Save command output in view' + [char]0x2026
     Press-Key 0x7f # F16 opens the Save dialog for the earlier capture.
-    $title = 'Save command output as text'
+    $title = 'Save command output'
     $dialog = Wait-OwnedDialog $title
     $null = Wait-Until 'cancel export of the visible command' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'cancel returns to the same command' { !(Find-OwnedDialog $title) -and (Top-Of-Ssh) -ceq 'line 060 succeeded' }
@@ -215,6 +215,15 @@ try {
     $bytes = [Text.Encoding]::UTF8.GetBytes($expected.Replace("`n", "`r`n"))
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($bytes)) {
         throw 'Saving a command in view changed the output or included unrelated rows'
+    }
+    Wait-Focus $ssh
+    Press-Key 0x7f
+    $report = Join-Path $State 'earlier command.md'
+    Save-ComparisonDialog $title $report 'Command and output (*.md)'
+    $null = Wait-Until 'saving Markdown preserves the clipboard and the exact command in view' {
+        [IO.File]::Exists($report) -and [IO.File]::ReadAllText($report) -ceq $markdown -and
+            ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $expected -and
+            (Top-Of-Ssh) -ceq 'line 060 succeeded'
     }
     Wait-Focus $ssh
     Press-Key 0x7c # F13 opens the older success rather than the latest command.

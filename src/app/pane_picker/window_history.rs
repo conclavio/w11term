@@ -747,8 +747,8 @@ impl TerminalApp {
                     self.search_window_history(None, ctx);
                     return;
                 };
-                if let Some(text) = CopyPart::Output.nonempty_text(&command) {
-                    self.export_command_output(target.pane, target.link.id, &text, ctx);
+                if CopyPart::Output.nonempty_text(&command).is_some() {
+                    self.export_command_output(target.pane, &command, ctx);
                 }
             }
             Action::Insert(launch, target)
