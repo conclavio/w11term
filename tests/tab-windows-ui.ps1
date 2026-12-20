@@ -276,7 +276,9 @@ function Expect-Text([int]$Pane, [string]$Value) {
     $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Value)
 }
 
-function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow, [switch]$RecoverExternalFocus) {
+function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow,
+                      [switch]$RecoverExternalFocus, [int]$StableMilliseconds = 0) {
+    $stableFocus = [Diagnostics.Stopwatch]::new()
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
             # Read the fixture's selection before preparing the desktop for input.
@@ -295,7 +297,12 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
                 Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                 Use-Window $Hwnd
             }
-            $matchesPane -and [FixtureMessages]::HasForegroundInput($Hwnd)
+            if (!$matchesPane -or ![FixtureMessages]::HasForegroundInput($Hwnd)) {
+                $stableFocus.Reset()
+                return $false
+            }
+            $stableFocus.Start()
+            $stableFocus.ElapsedMilliseconds -ge $StableMilliseconds
         }
     } catch {
         $failure = $_.Exception.Message
@@ -2314,9 +2321,9 @@ function Test-ControlWorkspace {
         (Control @('list')).sessions | Where-Object label -eq 'Destination PowerShell'
     }
     $targetId = $initialChild.window_id
-    # The interactive picker registers the child before handing it focus.
-    # Finish that launch before setting the baseline for focus-neutral CLI reads.
-    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window'
+    # ChildActivation::advance can reclaim focus from the opener for 600 ms.
+    # Let the interactive handoff settle before establishing the CLI baseline.
+    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window' -StableMilliseconds 600
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground before workspace restore' -PrepareWindow
 
     $catalog = @((Control @('list-workspaces')).workspaces)
