@@ -412,15 +412,20 @@ mod tests {
         assert!(text.contains("Added line 1") && text.contains("new"));
         assert!(!text.contains("old") && !text.contains("private"));
         assert!(!drawer.entry_dialog_open() && drawer.busy());
+        let visit = drawer.analysis_visit(3, 14).unwrap();
+        assert_ne!(drawer.analysis_visit(3, 15), Some(visit));
         drawer.resume_folder_report(12, true);
+        assert!(drawer.analysis_visit(3, 14).is_none());
         drawer.close_folder_report(serial);
         let panel = drawer.folder_report.as_ref().unwrap();
         let revision = panel.verification.text.as_ref().unwrap().offer.revision();
         let another =
             drawer.review_folder_report(panel.serial, &revision, ReviewChoice::Ask, None, true);
         assert_eq!(another.unwrap().1, text);
+        assert_ne!(drawer.analysis_visit(3, 14).unwrap(), visit);
         drawer.observe_connection(13);
         drawer.resume_folder_report(13, true);
+        assert!(drawer.analysis_visit(3, 14).is_none());
         assert!(!drawer.entry_dialog_open() && !drawer.busy());
     }
 }

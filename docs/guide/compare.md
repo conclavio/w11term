@@ -52,7 +52,9 @@ In a folder report, choose **Compare contents** for a file, then **Compare text 
 
 Choose **Analyze page…** in Files or in a saved JSON report to review up to 40 rows from the current filter and page. The draft includes relative paths, displayed metadata and the last recorded SHA-256 outcomes. It omits folder roots, SSH details, search terms, full digests and file contents. Check the relative names before sending.
 
-For a comparison opened in Files, select its SSH pane to return. For saved reports, live deployment checks and reports inside deployment ZIPs, use the title bar’s **Back** arrow in Analysis. It restores the captured report, filter and page without rescanning or opening the file again. Close the report to continue editing your draft. The return link belongs to the current conversation and expires when you start or switch to another one.
+In Analysis, use the title bar’s **Back** arrow to return to a folder report. It restores the filter, page and selected change without rescanning. For live comparisons in Files, Back selects the original SSH pane. Selecting that pane yourself also restores the report. Closing the pane or reconnecting ends the return link.
+
+For saved reports, live deployment checks and reports inside deployment ZIPs, **Back** reopens the report over Analysis. Close it to continue editing your draft. The return link belongs to the current conversation and expires when you start or switch to another one.
 
 For a deployment check, choose **Show policy findings → Analyze findings…**. This copies the overall result, observed and changed path counts, change limit and the current page of up to eight findings. Relative paths are included. A source mismatch or missing SSH destination is described without the expected or recorded values. The policy file name stays local. Use **Back** to review another page or return to the comparison.
 

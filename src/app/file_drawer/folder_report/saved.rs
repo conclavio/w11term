@@ -421,7 +421,7 @@ impl TerminalApp {
                     && let Some(Page::OpenRouter(page)) =
                         self.tabs.get_mut(id).map(|tab| &mut tab.page)
                 {
-                    page.folder_return = Some(Box::new(panel));
+                    page.file_return = Some(analysis::Return::Saved(Box::new(panel)));
                 } else {
                     self.saved_folder_comparison = Some(panel);
                     self.keyboard.set_modal(true);
@@ -435,7 +435,7 @@ impl TerminalApp {
                 if let Some(id) = self.tabs.active_id()
                     && let Some(Page::OpenRouter(page)) =
                         self.tabs.get_mut(id).map(|tab| &mut tab.page)
-                    && let Some(mut panel) = page.folder_return.take()
+                    && let Some(analysis::Return::Saved(mut panel)) = page.file_return.take()
                 {
                     panel.renew_dialog(context);
                     self.saved_folder_comparison = Some(*panel);

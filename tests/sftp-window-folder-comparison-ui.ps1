@@ -118,7 +118,7 @@ try {
         $copy -match 'live reference|config.txt|shell directory|127\.0\.0\.1') {
         throw "Unexpected context in folder comparison review: $copy"
     }
-    $null = Control @('focus-pane','--pane',"$target")
+    Click 'Go back in active view'
     Wait-Focus $target
     $null = Wait-Until 'the selected change survived the trip to Analysis' {
         Find-Element "2 of 2 $dot Added line 1"

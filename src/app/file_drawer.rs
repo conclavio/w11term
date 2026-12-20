@@ -21,7 +21,7 @@ use w11term::sftp::{
     normalize_sha256, validate_download_name,
 };
 
-mod analysis;
+pub(super) mod analysis;
 use analysis::ReviewChoice;
 mod ancestors;
 mod bookmarks;
@@ -6436,8 +6436,17 @@ impl TerminalApp {
             );
         }
         if let Some((generation, target, text)) = text_review {
-            self.review_file_text(Some((pane, generation)), target, text, context);
-            if self.tabs.active_id() == Some(id) {
+            let visit = self.tabs.get(id).and_then(|tab| match &tab.page {
+                super::Page::Terminal(tab) => tab.files.analysis_visit(id, pane),
+                _ => None,
+            });
+            if self.review_file_text(Some((pane, generation)), target, text, context)
+                && let Some(active) = self.tabs.active_id()
+                && let Some(super::Page::OpenRouter(page)) =
+                    self.tabs.get_mut(active).map(|tab| &mut tab.page)
+            {
+                page.file_return = visit.map(analysis::Return::Live);
+            } else if self.tabs.active_id() == Some(id) {
                 self.resume_analysis_report();
                 self.connection_ui(id);
             }

@@ -120,7 +120,7 @@ try {
     if (!$draft.EndsWith('edited change') -or $draft.Contains('current!') -or (Find-Element 'Send reviewed request' $button)) {
         throw "Unexpected folder review draft: $draft"
     }
-    $null = Control @('focus-pane','--pane',"$($pane.id)")
+    Click 'Go back in active view'
     Wait-Focus $pane.id
     $null = Wait-Until 'the original comparison retains its filter' {
         $filter = Find-Element 'Filter changed lines' $edit
@@ -165,7 +165,7 @@ try {
         ((Read-AnalysisField 'OpenRouter request preview') -ceq $draft) -and
             (Find-Element 'Remove diagnostic text' $button) -and !(Find-Element 'Send reviewed request' $button)
     }
-    $null = Control @('focus-pane','--pane',"$($pane.id)")
+    Click 'Go back in active view'
     Wait-Focus $pane.id
     $null = Wait-Until 'the live folder page retains its filter' {
         (Find-Element '1 difference') -and (Find-Element 'Compare contents of nested/config.txt' $button)

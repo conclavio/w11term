@@ -2048,6 +2048,7 @@ pub enum Message {
     SavedFileComparison(file_drawer::comparison_archive::Action),
     PaneTextCaptured(u64, Result<Option<pane_text::Capture>, String>),
     SavedFolderComparison(file_drawer::folder_report::saved::Action),
+    ResumeFileReview(file_drawer::analysis::LiveReview),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
@@ -7509,6 +7510,7 @@ impl Component for TerminalApp {
             Message::SavedFolderComparison(action) => {
                 self.saved_folder_comparison_action(action, context)
             }
+            Message::ResumeFileReview(visit) => self.resume_file_review(visit, context),
             Message::AccessibleSelection(request) => {
                 if let Some(AppTab {
                     page: Page::Terminal(tab),

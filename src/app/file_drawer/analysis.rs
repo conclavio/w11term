@@ -2,6 +2,68 @@
 use super::*;
 use openrouter_assistance::QuoteTarget;
 
+// Navigation never links a conversation to an SSH session for command execution.
+pub(in crate::app) enum Return {
+    Saved(Box<folder_report::saved::Panel>),
+    Live(LiveReview),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveReview {
+    tab: TabId,
+    pane: u64,
+    generation: u64,
+    serial: u64,
+}
+
+impl FileDrawer {
+    pub(super) fn analysis_visit(&self, tab: TabId, pane: u64) -> Option<LiveReview> {
+        (self.open && self.analysis_return.is_some()).then_some(LiveReview {
+            tab,
+            pane,
+            generation: self.generation,
+            serial: self.dialog_serial,
+        })
+    }
+}
+
+impl Return {
+    pub(in crate::app) fn back_message(&self, app: &TerminalApp) -> Option<Message> {
+        match self {
+            Self::Saved(report) => Some(report.resume_message()),
+            Self::Live(visit) => {
+                let Page::Terminal(tab) = &app.tabs.get(visit.tab)?.page else {
+                    return None;
+                };
+                (tab.files.analysis_visit(visit.tab, tab.session.pane_id) == Some(*visit)
+                    && tab.session.ssh_connection_generation() == Some(visit.generation)
+                    && tab.session.frames.load().connection_generation == visit.generation
+                    && !tab.dialog_open()
+                    && app.incoming.is_none()
+                    && app.outgoing.is_none())
+                .then_some(Message::ResumeFileReview(*visit))
+            }
+        }
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn resume_file_review(
+        &mut self,
+        visit: LiveReview,
+        context: &ComponentContext<Self>,
+    ) {
+        // Revalidate the active Analysis page and the original SSH transport
+        // before selecting a tab. Activation restores its existing snapshot.
+        if matches!(self.toolbar_back(), Some(Message::ResumeFileReview(current)) if current == visit)
+            && self.tabs.select(visit.tab)
+        {
+            self.sync_selection(context);
+            self.activate(context);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum ReviewChoice {
     Ask,

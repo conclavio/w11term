@@ -616,15 +616,15 @@ impl PageState {
         } else {
             let limit = self.input_limit;
             // Staging the initial local preview starts the editable draft,
-            // but its originating report still belongs to this conversation.
-            let report = if local && self.task == Some(Task::LocalText) && self.evidence.is_empty()
+            // but its source still belongs to this conversation.
+            let source = if local && self.task == Some(Task::LocalText) && self.evidence.is_empty()
             {
-                self.folder_return.take()
+                self.file_return.take()
             } else {
                 None
             };
             self.switch_away();
-            self.folder_return = report;
+            self.file_return = source;
             self.input_limit = limit;
             self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
             self.pane = None;

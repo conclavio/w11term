@@ -618,8 +618,8 @@ impl Turn {
 
 #[derive(Default)]
 pub(super) struct PageState {
-    // Window-local navigation only. Never serialize a report or copy it into Recent.
-    pub(super) folder_return: Option<Box<file_drawer::folder_report::saved::Panel>>,
+    // Window-local navigation only. Never serialize the source or copy it into Recent.
+    pub(super) file_return: Option<file_drawer::analysis::Return>,
     billing: billing::Panel,
     reminder: Option<billing::Notice>,
     input_limit: openrouter::InputLimit,
@@ -2297,14 +2297,18 @@ impl TerminalApp {
 }
 
 impl PageState {
-    pub(super) fn folder_report_back(&self) -> Option<Message> {
-        let report = self.folder_return.as_ref()?;
-        (self.conversation_visible()
+    pub(super) fn file_review_back(&self, app: &TerminalApp) -> Option<Message> {
+        let source = self.file_return.as_ref()?;
+        if self.conversation_visible()
             || self
                 .terminal_output
                 .as_ref()
-                .is_some_and(|panel| panel.local_editor()))
-        .then(|| report.resume_message())
+                .is_some_and(|panel| panel.local_editor())
+        {
+            source.back_message(app)
+        } else {
+            None
+        }
     }
 
     pub(super) fn back_source(&self) -> Option<TabId> {
