@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
@@ -85,8 +86,8 @@ try {
     Click 'Inspect pidstat interval 2'
     $null = Wait-Until 'citation opens both contributing pidstat rows at the same ordinal' {
         (Find-Element 'Process CPU interval') -and
-        (Find-Element '09:00:01 1000 36 20.0 render worker') -and
-        (Find-Element '09:00:01 1000 88 105.0 render worker') -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01') -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 88 105.0 render worker' '09:00:01') -and
         (Find-Element "Interval 2${dot}09:00:01${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
         !(Find-Element "Interval 1${dot}08:59:59${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
     }
@@ -94,7 +95,7 @@ try {
     if (Find-Element 'Attach selected process interval' $button) { throw 'Repeated an approved interval' }
     Select-NativeComboItem 'Triage comparison view' 'Disk devices' -Close
     $null = Wait-Until 'local disk identity and follow-up attachment are available' {
-        (Find-Element 'private-volume 2 85') -and (Find-Element $attach $button)
+        (Test-TriageReading 'Device r/s %util' 'private-volume 2 85') -and (Find-Element $attach $button)
     }
     Click 'Review follow-up'
     $null = Wait-Until 'question-only follow-up ready' { Find-Element 'Send reviewed request' $button }
@@ -113,12 +114,12 @@ try {
     Set-NativeExpansion 'Cited evidence' $true
     Click 'Inspect attached triage change 1'
     $null = Wait-Until 'the disk citation restores the local device without another attachment' {
-        (Find-Element 'private-volume 2 19') -and (Find-Element 'private-volume 2 85') -and
+        (Test-TriageReading 'Device r/s %util' 'private-volume 2 19') -and (Test-TriageReading 'Device r/s %util' 'private-volume 2 85') -and
             !(Find-Element $attach $button) -and !(Find-Element 'Inspect attached triage change 2' $button)
     }
     Click 'Inspect pidstat interval 2'
     $null = Wait-Until 'initial interval link still works after attaching disk evidence' {
-        Find-Element '09:00:01 1000 36 20.0 render worker'
+        Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01'
     }
     Open-Report
     $null = Wait-Until 'reloading the same pair retires all prior links' {
