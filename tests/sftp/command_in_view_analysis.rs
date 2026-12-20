@@ -30,10 +30,14 @@ async fn native_scrollback_matches_revoke_previous_review_and_keep_the_question(
     drive_approved_reviews(
         dir,
         "find-follow-up-ui.ps1",
-        ["First line reviewed", "More lines reviewed"],
+        [
+            "First line reviewed",
+            "More lines reviewed",
+            "Nearby lines reviewed",
+        ],
         |index, request| {
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            assert_eq!(messages.len(), 3 + 3 * index);
             assert_eq!(messages[1]["content"], "start sample");
             assert_eq!(messages[2]["content"], "What happened?");
             for hidden in [
@@ -58,6 +62,17 @@ async fn native_scrollback_matches_revoke_previous_review_and_keep_the_question(
                         && extra.ends_with("WARN first WARN\nwarn [redacted]")
                 );
                 assert_eq!(messages[5]["content"], "What changed?");
+            }
+            if index == 2 {
+                assert_eq!(messages[6]["content"], "More lines reviewed");
+                let extra = messages[7]["content"].as_str().unwrap();
+                assert!(
+                    extra.contains("two lines before and after")
+                        && extra.contains("omitted output")
+                );
+                assert!(!extra.contains("Only matching lines"));
+                assert!(extra.ends_with("start sample\nWARN [edited]"));
+                assert_eq!(messages[8]["content"], "What changed?");
             }
         },
     );

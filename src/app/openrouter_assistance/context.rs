@@ -52,6 +52,10 @@ impl PageState {
                 "Review matching lines",
                 "How do these matching lines affect the diagnosis? Explain which details matter and where missing context limits the conclusion.",
             ),
+            Attachment::ScrollbackContext { .. } => (
+                "Review matches and context",
+                "How do these matches and the surrounding lines affect the diagnosis? Identify evidence for each conclusion and any gaps.",
+            ),
             Attachment::Selection { .. } => (
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
@@ -709,6 +713,12 @@ mod tests {
                     scrollback: "untrusted".into(),
                 },
                 "Review matching lines",
+            ),
+            (
+                Attachment::ScrollbackContext {
+                    scrollback_context: "untrusted".into(),
+                },
+                "Review matches and context",
             ),
             (
                 Attachment::LogEntry {

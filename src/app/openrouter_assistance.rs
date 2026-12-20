@@ -1213,6 +1213,7 @@ impl TerminalApp {
         &mut self,
         target: ConversationTarget,
         text: String,
+        with_context: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(page) = self.openrouter_page(target.analysis).filter(|page| {
@@ -1220,7 +1221,13 @@ impl TerminalApp {
         }) else {
             return;
         };
-        page.stage_excerpt(Attachment::Scrollback { scrollback: text });
+        page.stage_excerpt(if with_context {
+            Attachment::ScrollbackContext {
+                scrollback_context: text,
+            }
+        } else {
+            Attachment::Scrollback { scrollback: text }
+        });
         self.show_follow_up(target.analysis, ctx);
     }
 
@@ -1228,10 +1235,15 @@ impl TerminalApp {
         &mut self,
         origin: clipboard_paste::Origin,
         text: String,
+        with_context: bool,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
-            Task::Scrollback,
+            if with_context {
+                Task::ScrollbackContext
+            } else {
+                Task::Scrollback
+            },
             Evidence::Scrollback {
                 pane: (origin.pane, origin.connection),
                 text,
@@ -3226,6 +3238,7 @@ impl PageState {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
                 }
                 Attachment::Scrollback { .. } => "Scrollback matches · Check these filtered lines for secrets before sending.",
+                Attachment::ScrollbackContext { .. } => "Scrollback matches and context · Check nearby lines for secrets before sending.",
                 Attachment::Selection { .. } => {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
@@ -3259,6 +3272,7 @@ impl PageState {
             Task::Explain => "Explain terminal output",
             Task::LocalText => "Review diagnostic text before sending",
             Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
+            Task::ScrollbackContext => "Review matches and nearby lines for secrets before sharing",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",
@@ -3300,6 +3314,7 @@ impl PageState {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
                 Attachment::LocalText { .. } => "Remove diagnostic text",
                 Attachment::Scrollback { .. } => "Remove scrollback matches",
+                Attachment::ScrollbackContext { .. } => "Remove scrollback matches and context",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",

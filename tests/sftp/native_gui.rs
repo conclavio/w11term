@@ -5016,7 +5016,7 @@ async fn native_find_from_selected_text_uses_a_literal_and_keeps_input_on_the_or
 #[ignore = "review selected SSH scrollback matches and return to Find without sending input"]
 async fn native_find_review_keeps_matching_lines_private_until_approval() {
     let history = format!(
-        "warn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
+        "prior sample A\r\nprior sample B\r\nwarn first WARN\r\n{}warn second \x1b[8msecret\x1b[28m end\r\nprivate-neighbor\r\nfind-ready\r\n",
         "other private rows\r\n".repeat(80)
     );
     run_palette_fixture("find-analysis-ui.ps1", b"", Some(&history)).await;

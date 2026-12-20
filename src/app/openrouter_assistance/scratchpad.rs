@@ -914,6 +914,7 @@ impl PageState {
                 Task::Viewport
                 | Task::Explain
                 | Task::Scrollback
+                | Task::ScrollbackContext
                 | Task::CommandOutput
                 | Task::LogEntry
                 | Task::Scratchpad => self.pane,

@@ -13,7 +13,7 @@ pub struct Offer {
 
 pub enum Delivery {
     Clipboard(&'static str),
-    Review,
+    Review { with_context: bool },
     Excerpt(pane_text::ExcerptAction),
 }
 
@@ -54,8 +54,12 @@ impl Component for LineMenu {
         const SAVE_CONTEXT: &str = "Save all matches with context…";
         const REVIEW: &str = "Explain current line with OpenRouter…";
         const REVIEW_ALL: &str = "Explain all matching lines with OpenRouter…";
+        const REVIEW_CONTEXT: &str = "Explain current line with context…";
+        const REVIEW_ALL_CONTEXT: &str = "Explain all matches with context…";
         const ATTACH: &str = "Current line";
         const ATTACH_ALL: &str = "All matching lines";
+        const ATTACH_CONTEXT: &str = "Current line with context";
+        const ATTACH_ALL_CONTEXT: &str = "All matches with context";
         let offer = input.offer;
         let mut items = vec![
             MenuItem::item("line", LINE),
@@ -73,6 +77,9 @@ impl Component for LineMenu {
                     MenuItem::item("line-context", LINE_CONTEXT),
                     MenuItem::item("all-context", ALL_CONTEXT),
                     MenuItem::item("save-context", SAVE_CONTEXT),
+                    MenuItem::separator("review-separator"),
+                    MenuItem::item("review-context", REVIEW_CONTEXT),
+                    MenuItem::item("review-all-context", REVIEW_ALL_CONTEXT),
                 ],
             ),
             MenuItem::separator("analysis"),
@@ -86,6 +93,8 @@ impl Component for LineMenu {
                 [
                     MenuItem::item("attach-current", ATTACH),
                     MenuItem::item("attach-all", ATTACH_ALL),
+                    MenuItem::item("attach-context", ATTACH_CONTEXT),
+                    MenuItem::item("attach-all-context", ATTACH_ALL_CONTEXT),
                 ],
             ));
         }
@@ -113,9 +122,14 @@ impl Component for LineMenu {
                         pane_text::COMPARE_EXCERPT => (LineRequest::CompareAll, false),
                         REVIEW | ATTACH => (LineRequest::ReviewCurrent, false),
                         REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
+                        REVIEW_CONTEXT | ATTACH_CONTEXT => (LineRequest::ReviewCurrent, true),
+                        REVIEW_ALL_CONTEXT | ATTACH_ALL_CONTEXT => (LineRequest::ReviewAll, true),
                         _ => return Message::ControlIdle,
                     };
-                    if matches!(label.as_str(), ATTACH | ATTACH_ALL) {
+                    if matches!(
+                        label.as_str(),
+                        ATTACH | ATTACH_ALL | ATTACH_CONTEXT | ATTACH_ALL_CONTEXT
+                    ) {
                         if offer.follow_up.is_none() {
                             return Message::ControlIdle;
                         }
@@ -144,7 +158,7 @@ impl TerminalApp {
         let review_blocked = matches!(
             action,
             Action::Request(_, LineRequest::ReviewCurrent | LineRequest::ReviewAll, _)
-                | Action::Ready(_, Delivery::Review, ..)
+                | Action::Ready(_, Delivery::Review { .. }, ..)
         ) && !self.can_start_analysis();
         let follow_up_changed =
             offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
@@ -215,7 +229,9 @@ impl TerminalApp {
                         LineRequest::CompareAll => {
                             Delivery::Excerpt(pane_text::ExcerptAction::Compare)
                         }
-                        LineRequest::ReviewCurrent | LineRequest::ReviewAll => Delivery::Review,
+                        LineRequest::ReviewCurrent | LineRequest::ReviewAll => {
+                            Delivery::Review { with_context }
+                        }
                         LineRequest::SaveAll => {
                             drop(frame);
                             self.capture_text_export(
@@ -261,13 +277,13 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Ready(_, Delivery::Review, _, Ok(text)) => {
+            Action::Ready(_, Delivery::Review { with_context }, _, Ok(text)) => {
                 tab.find.copy_notice = None;
                 drop(frame);
                 if let Some(target) = offer.follow_up {
-                    self.attach_scrollback(target, text, ctx);
+                    self.attach_scrollback(target, text, with_context, ctx);
                 } else {
-                    self.review_scrollback(offer.origin, text, ctx);
+                    self.review_scrollback(offer.origin, text, with_context, ctx);
                 }
                 return;
             }

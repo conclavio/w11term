@@ -122,9 +122,13 @@ Copying and saving all matches cover the entire retained buffer, even beyond the
 
 In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
 
+Choose **With context (2 lines each side) → Explain current line with context…** or **Explain all matches with context…** to include nearby output in the editable preview. Check neighboring lines for secrets. The request explains that some lines provide context and that `--` can mark omitted output. It leaves out the search expression.
+
 Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow-up-checks) for secrets and add a question. The model gets a reminder that intervening output can be missing. Nothing goes to the clipboard or the model when the draft opens. Use the source pane link to return to Find. If the full capture exceeds 1 MiB or a regex skipped lines, narrow the search or choose a single line.
 
 To add more evidence to an existing conversation, return to its source pane, search again and choose **Attach to follow-up → Current line** or **All matching lines** from the same arrow. This submenu appears after a reply when the pane and connection still match and the draft has no pending attachment. Edit or redact the lines and review your follow-up again. Your question stays in place.
+
+To include nearby output in a follow-up, choose **Attach to follow-up → Current line with context** or **All matches with context**. The attachment keeps its own label when you save and reopen the analysis.
 
 ## Bookmark scrollback
 
