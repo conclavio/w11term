@@ -15,6 +15,22 @@ $comparisonReport = Join-Path $State 'saved triage comparison.txt'
 $command = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $streamLimit = 'Triage limit per stream'
 
+# Compare actual header/value pairs while allowing alignment padding.
+function Test-TriageReading([string]$Header, [string]$Values, [string]$Clock = '') {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'triage-reading')
+    foreach ($reading in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $id)) {
+        $rows = $reading.Current.Name -split '\r?\n'
+        if ($Clock) {
+            if ($rows.Count -ne 3 -or $rows[0] -cne "Time  $Clock") { continue }
+        } elseif ($rows.Count -ne 2) { continue }
+        if (($rows[-2].Trim() -replace '\s+', ' ') -ceq $Header -and
+            ($rows[-1].Trim() -replace '\s+', ' ') -ceq $Values) { return $true }
+    }
+    return $false
+}
+
 function Wait-TriageLimit([int]$KiB) {
     $total = 2 * 10 * $KiB
     $null = Wait-Until "review allows $KiB KiB for each stream of each check" {
@@ -84,7 +100,7 @@ function Show-KernelCheck {
 function Show-CpuEvidence {
     Click 'Show evidence for Peak CPU busy'
     $null = Wait-Until 'finding opens the exact live vmstat row' {
-        (Find-Element "Evidence${dot}vmstat output line 3") -and (Find-Element '3 0 0 8 40 12 46 1 1')
+        (Find-Element "Evidence${dot}vmstat output line 3") -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1')
     }
 }
 
@@ -226,8 +242,8 @@ try {
     $null = Wait-Until 'paired CPU values with the original interval lines' {
         (Find-Element "Before${dot}52% user + system") -and
         (Find-Element "After${dot}84% user + system") -and
-        (Find-Element '3 0 0 8 40 12 46 1 1') -and
-        (Find-Element '3 0 0 8 70 14 14 1 1')
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
     Click ('Export comparison' + [char]0x2026)
     $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
@@ -273,7 +289,7 @@ try {
         (Find-Element "Before${dot}after triage.json") -and (Find-Element "After${dot}captured.json") -and
             (Find-Element "Peak CPU busy${dot}-32.0 pp") -and
             (Find-Element "Before${dot}84% user + system") -and (Find-Element "After${dot}52% user + system") -and
-            (Find-Element '3 0 0 8 70 14 14 1 1') -and (Find-Element '3 0 0 8 40 12 46 1 1')
+            (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1') -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1')
     }
     $swappedPath = Join-Path $State 'swapped triage comparison.txt'
     Click ('Export comparison' + [char]0x2026)
@@ -292,7 +308,7 @@ try {
     Select-TriageChange "sda${dot}Peak device busy time${dot}+6.0 pp"
     $null = Wait-Until 'selected disk keeps its own paired source rows' {
         (Find-Element "Before${dot}20.0%") -and (Find-Element "After${dot}26.0%") -and
-        (Find-Element 'sda 3 2.00 0.50 20') -and (Find-Element 'sda 3 3.00 0.60 26')
+        (Test-TriageReading 'Device r/s await aqu-sz %util' 'sda 3 2.00 0.50 20') -and (Test-TriageReading 'Device r/s await aqu-sz %util' 'sda 3 3.00 0.60 26')
     }
     Select-TriageChange "sdb${dot}Peak device busy time${dot}+66.0 pp"
     $null = Wait-Until 'second disk shows independent evidence' {
@@ -320,17 +336,17 @@ try {
     $afterTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523601).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
     $null = Wait-Until 'interface comparison localizes each transmit interval' {
         (Find-Element "Before${dot}20.00 KiB/s") -and (Find-Element "After${dot}29.00 KiB/s") -and
-        (Find-Element "$beforeTime eth0 2.00 20.00") -and (Find-Element "$afterTime eth0 10.00 29.00")
+        (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 2.00 20.00' $beforeTime) -and (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 10.00 29.00' $afterTime)
     }
     $clock = Wait-Until 'Windows local timestamp option' {
         Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
     }
     $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $null = Wait-Until 'interface comparison can show the original captured clocks' {
-        (Find-Element '08:59:59 eth0 2.00 20.00') -and (Find-Element '09:00:01 eth0 10.00 29.00')
+        (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 2.00 20.00' '08:59:59') -and (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 10.00 29.00' '09:00:01')
     }
     $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    $null = Wait-Until 'local timestamp display is restored' { Find-Element "$beforeTime eth0 2.00 20.00" }
+    $null = Wait-Until 'local timestamp display is restored' { Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 2.00 20.00' $beforeTime }
     Click 'Swap reports'
     $null = Wait-Until 'interface selection survives a swap' {
         (Find-Element "eth0${dot}Peak transmit rate${dot}-9.00 KiB/s") -and
@@ -351,8 +367,8 @@ try {
     Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
     $null = Wait-Until 'logical CPU comparison shows each peak interval' {
         (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
-        (Find-Element "$beforeTime 2 20 0 20 3 0 0 2 0 0 55") -and
-        (Find-Element "$afterTime 2 40 0 30 4 0 0 5 0 0 21")
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 20 0 20 3 0 0 2 0 0 55' $beforeTime) -and
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
     }
     Click 'Swap reports'
     $null = Wait-Until 'logical CPU comparison retains the selected CPU after swapping' {
@@ -365,7 +381,7 @@ try {
     Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
     $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
-        (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
+        (Test-TriageReading 'UID PID %CPU Command' '1000 32 40.0 render worker' $beforeTime) -and (Test-TriageReading 'UID PID %CPU Command' '1000 88 105.0 render worker' $afterTime)
     }
     $null = Wait-Until 'process interval expander is exposed to UI Automation' {
         Get-NativeExpanderElement 'Process CPU by interval'
@@ -613,7 +629,7 @@ try {
     if (![IO.File]::ReadAllText($command).EndsWith(' 64')) { throw 'Repeat used the wrong stream limit' }
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     $null = Wait-Until 'new collection and baseline show their exact measured rows' {
-        (Find-Element '3 0 0 8 40 12 46 1 1') -and (Find-Element '3 0 0 8 70 14 14 1 1')
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
 } finally {
     Close-FixtureApp $app

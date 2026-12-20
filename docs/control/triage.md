@@ -71,6 +71,8 @@ Linux triage shows collection and probe times in the viewing machine’s Windows
 
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
+Both columns show the field names captured with the selected reading. This works for `vmstat`, `mpstat`, `pidstat`, `iostat`, `free` and `sar`, even if the two reports use different column orders. Wide tables continue below with their own headers. If the report has no matching header, w11term shows the original line.
+
 Choose the inspect icon beside a reading in either column to see that report’s original output with numbered lines. The header identifies the side, check and line. Use the up and down arrows to move through the captured stream. Both the toolbar Back arrow and **Back to triage comparison** return to the selected change with the filter and report order intact. Inspecting adjacent lines leaves them out of the selected reading sent for review.
 
 Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or displayed value. All words must match somewhere in the row, regardless of case or word order. **Changes only** keeps summary changes, one-sided observations, and paired observations with a reported delta. The selection stays in place while it still matches. Swapping reports keeps the filters. Text and JSON exports use the matching rows and include their source probe output. Use `--query TEXT` and `--changes-only` for the same filters in `compare-linux-triage`.

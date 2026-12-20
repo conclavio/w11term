@@ -5,6 +5,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
+mod columns;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Resource {
@@ -452,6 +454,21 @@ enum Table {
     LogicalCpu,
 }
 
+impl Table {
+    fn is_header(&self, cells: &[&str]) -> bool {
+        let Some(&first) = cells.first() else {
+            return false;
+        };
+        match self {
+            Self::Vmstat => first == "r" && cells.contains(&"id"),
+            Self::Device => matches!(first, "Device" | "Device:"),
+            Self::Interface => first == "IFACE",
+            Self::Tcp => cells.contains(&"retrans/s"),
+            Self::LogicalCpu => first == "CPU",
+        }
+    }
+}
+
 struct Row<'a> {
     line: usize,
     columns: Rc<[&'a str]>,
@@ -507,14 +524,7 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         let Some((first, rest)) = cells.split_first() else {
             continue;
         };
-        let is_header = match table {
-            Table::Vmstat => *first == "r" && cells.contains(&"id"),
-            Table::Device => matches!(*first, "Device" | "Device:"),
-            Table::Interface => *first == "IFACE",
-            Table::Tcp => cells.contains(&"retrans/s"),
-            Table::LogicalCpu => *first == "CPU",
-        };
-        if is_header {
+        if table.is_header(cells) {
             header = Some(Rc::from(cells));
             continue;
         }
@@ -1086,6 +1096,60 @@ mod tests {
                 base64: None,
             },
         }
+    }
+
+    #[test]
+    fn evidence_uses_each_rows_own_table_and_preserves_process_names() {
+        let disk = sample(
+            "iostat",
+            "Device r/s await\nsda 1 7\nDevice: await r/s\nsdb 5 9\n",
+        );
+        assert_eq!(
+            disk.reading_columns(2).unwrap(),
+            [("Device", "sda"), ("r/s", "1"), ("await", "7")]
+        );
+        assert_eq!(
+            disk.reading_columns(4).unwrap(),
+            [("Device:", "sdb"), ("await", "5"), ("r/s", "9")]
+        );
+        let process = sample(
+            "pidstat",
+            "10:59:59 PM UID PID %CPU Command\n11:00:00 PM 9 35 42.0 render  worker\n",
+        );
+        assert_eq!(
+            process.reading_columns(2).unwrap(),
+            [
+                ("Time", "11:00:00 PM"),
+                ("UID", "9"),
+                ("PID", "35"),
+                ("%CPU", "42.0"),
+                ("Command", "render  worker")
+            ]
+        );
+    }
+
+    #[test]
+    fn evidence_keeps_sar_tables_separate_and_rejects_missing_or_truncated_fields() {
+        let tcp = sample(
+            "sar-tcp",
+            "11:00:00 retrans/s isegerr/s\n11:00:02 1 2\n11:00:03 active/s passive/s\n11:00:04 3 4",
+        );
+        assert_eq!(tcp.reading_columns(2).unwrap()[1], ("retrans/s", "1"));
+        assert!(tcp.reading_columns(4).is_none());
+        let mut vm = sample(
+            "vmstat",
+            "procs --cpu--\nr b us sy id\n1 2 3 4 93\n1 2\n3 4 5 6 89",
+        );
+        assert_eq!(vm.reading_columns(3).unwrap()[3], ("sy", "4"));
+        assert!(vm.reading_columns(4).is_none());
+        vm.stdout.at_byte_limit = true;
+        assert!(vm.reading_columns(5).is_none());
+        assert!(sample("vmstat", "1 2 3 4 5").reading_columns(1).is_none());
+        let ram = sample("free", " total used available\nMem: 10 5 4\n");
+        assert_eq!(
+            ram.reading_columns(2).unwrap().last(),
+            Some(&("available", "4"))
+        );
     }
 
     fn collect(samples: Vec<Sample>) -> Vec<Finding> {

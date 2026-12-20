@@ -21,6 +21,7 @@ mod compare;
 mod find;
 mod pages;
 mod processes;
+mod reading;
 mod source;
 mod trace;
 use flame_graph::Connection;
@@ -889,16 +890,29 @@ impl Panel {
             let mut row = |n: usize, label: String| {
                 if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
                     fields.push(detail(format!("evidence-label-{n}"), label));
-                    fields.push(KeyedView::new(
-                        format!("evidence-{n}"),
-                        TextBlock::new()
-                            .text(self.sample_stdout(
-                                report,
-                                &log_text::preview(text.trim().into(), None),
-                            ))
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ));
+                    let key = format!("evidence-{n}");
+                    fields.push(
+                        reading::view(
+                            &key,
+                            report,
+                            self.sample,
+                            n,
+                            text,
+                            !self.original_timestamps,
+                        )
+                        .unwrap_or_else(|| {
+                            KeyedView::new(
+                                key,
+                                TextBlock::new()
+                                    .text(self.sample_stdout(
+                                        report,
+                                        &log_text::preview(text.trim().into(), None),
+                                    ))
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            )
+                        }),
+                    );
                 }
             };
             if pairs.is_empty() {

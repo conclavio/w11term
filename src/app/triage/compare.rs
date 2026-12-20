@@ -342,12 +342,14 @@ impl Comparison {
                 format!("{} output line {line}", probe.id),
                 Focus::Stdout(line),
             ));
-            let evidence = if local_timestamps {
-                local_sample_output(report, change.probe, evidence)
-            } else {
-                evidence.into()
-            };
-            fields.push(selectable("evidence", &evidence));
+            fields.push(reading_view(
+                "evidence",
+                report,
+                change.probe,
+                line,
+                evidence,
+                local_timestamps,
+            ));
         } else if !self.model.observation_pairs(change, 1 - side).is_empty() {
             fields.push(detail("check-status", check_status(report, change.probe)));
             fields.push(detail("unmatched", "No matching counter pair"));
@@ -774,12 +776,14 @@ impl Comparison {
                 format!("interval-{}", row.interval),
                 row.label(local_timestamps),
             ));
-            let evidence = if local_timestamps {
-                local_sample_output(&self.model.reports()[side], change.probe, row.text)
-            } else {
-                row.text.into()
-            };
-            fields.push(selectable(&format!("source-{}", row.interval), &evidence));
+            fields.push(reading_view(
+                &format!("source-{}", row.interval),
+                &self.model.reports()[side],
+                change.probe,
+                row.stdout_line,
+                row.text,
+                local_timestamps,
+            ));
         }
         if let Some(interval) = selected
             && fields.len() == 1
@@ -806,6 +810,24 @@ fn columns(before: View, after: View) -> View {
             Border::new().content(before),
             Border::new().grid_column(1).content(after),
         ))
+}
+
+fn reading_view(
+    key: &str,
+    report: &TriageReport,
+    probe: usize,
+    line: usize,
+    raw: &str,
+    local: bool,
+) -> KeyedView {
+    reading::view(key, report, probe, line, raw, local).unwrap_or_else(|| {
+        let text = if local {
+            local_sample_output(report, probe, raw)
+        } else {
+            raw.into()
+        };
+        selectable(key, &text)
+    })
 }
 
 fn selectable(key: &str, output: &str) -> KeyedView {

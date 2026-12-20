@@ -18,7 +18,7 @@ pub fn local_sample_output<'a>(report: &TriageReport, probe: usize, text: &'a st
     sample_output(&report.collection.samples[probe], text, &Local)
 }
 
-pub(super) fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
+pub fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
     let clock = OutputClock::new(sample)?;
     let (_, _, stamp) = clock.stamp(row)?;
     format_stamp(stamp, &Local, ROW_FORMAT)

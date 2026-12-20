@@ -23,7 +23,7 @@ mod named;
 mod processes;
 pub use processes::{ProcessInterval, ProcessIntervals};
 mod time;
-pub use time::{local_sample_output, local_window};
+pub use time::{local_observation_time, local_sample_output, local_window};
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
