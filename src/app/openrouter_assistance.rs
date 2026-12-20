@@ -1189,7 +1189,7 @@ impl TerminalApp {
 
     // Palette offers are computed with the picker still open. Activation
     // checks can_start_analysis again after the picker closes.
-    fn can_prepare_analysis(&self) -> bool {
+    pub(super) fn can_prepare_analysis(&self) -> bool {
         self.can_open_window_dialog() && self.switcher.is_none() && self.analysis_available()
     }
 
@@ -1207,6 +1207,16 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> bool {
         self.review_detached_text(Task::ManualExample, example, ctx)
+    }
+
+    pub(super) fn review_bookmarks(&mut self, text: String, ctx: &ComponentContext<Self>) -> bool {
+        // The picker is still open until show_openrouter activates the new page.
+        // A selection may span hosts, so it cannot inherit a command target.
+        if !self.can_prepare_analysis() {
+            return false;
+        }
+        self.show_openrouter(Task::ScrollbackBookmarks, Evidence::Text(text), ctx);
+        true
     }
 
     pub(super) fn attach_scrollback(
@@ -3273,6 +3283,9 @@ impl PageState {
             Task::LocalText => "Review diagnostic text before sending",
             Task::Scrollback => "Review matching scrollback lines for secrets before sharing",
             Task::ScrollbackContext => "Review matches and nearby lines for secrets before sharing",
+            Task::ScrollbackBookmarks => {
+                "Review bookmark names and lines for secrets before sharing"
+            }
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",

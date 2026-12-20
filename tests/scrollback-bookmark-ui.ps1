@@ -401,6 +401,29 @@ try {
     Wait-Focus $pane
     foreach ($c in 'after-bookmark'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-bookmark')
+
+    # The selected line comes from SSH, but a bookmark review has no implicit
+    # command target or pane capture. A clean fixture has no model credentials.
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'unchanged')
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'choose just the wrapped SSH mark for analysis'
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'filter before opening the review' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Invoke-NativeMenuAction 'Bookmark copy options' ('Review listed bookmarks in Analysis' + [char]0x2026)
+    $draft = "# Scrollback bookmarks`n`n## 1 " + [char]0xb7 + " Pane $pane`n`n" + '```text' + "`n$omega`n" + '```'
+    $null = Wait-Until 'editable bookmark review with no hidden text, filter, profile or other output' {
+        $editor = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        $editor -and $editor.Current.IsEnabled -and
+            ($editor.GetCurrentPattern($value).Current.Value.TrimEnd() -replace '\r\n?', [char]10) -ceq $draft -and
+            (Find-Element 'Review bookmark names and lines for secrets before sharing') -and
+            !(Find-Element $windowPicker)
+    }
+    if ((Find-Element "Go to source pane $pane") -or (Find-Element 'Send reviewed request') -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'unchanged') {
+        throw 'Review inherited a terminal, offered an unconfigured send or changed the clipboard'
+    }
 } finally {
     Close-FixtureApp $app
 }

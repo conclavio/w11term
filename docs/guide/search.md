@@ -152,7 +152,9 @@ To collect several checkpoints, filter the bookmark list and open the arrow besi
 
 Choose **Save listed bookmarks as Markdown…** from the same menu for a local file up to 32 MiB. The Save dialog suggests a timestamped name such as `scrollback-bookmarks-261220_0930.md`. Saving and canceling both keep the filter and leave your clipboard alone.
 
-Refresh with **F5** if some panes were unavailable. Both list actions require a complete search. If any line is blank, has changed, was discarded or exceeds 1 MiB, the entire operation stops. Clipboard copies also have a combined 1 MiB limit.
+Refresh with **F5** if some panes were unavailable. List actions require a complete search. If any line is blank, has changed, was discarded or exceeds 1 MiB, the entire operation stops. Clipboard copies also have a combined 1 MiB limit.
+
+**Review listed bookmarks in Analysis…** opens the filtered Markdown in an editable draft. Check the bookmark names and text for secrets and add a question before sending. The draft includes pane numbers and omits the search expression, pane titles and connection details. It has no SSH command target, even for a single pane. The model gets a reminder that result order can differ from time order and that the marks may come from different hosts. The input limit starts at 256 KiB and can be raised to 1 MiB for this review.
 
 Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmark**, **Previous bookmark**, **Next bookmark**, **Find scrollback bookmark**, **Find bookmarks across panes**, **Previous failed command** and **Next failed command**. These start unassigned. Window-wide search also works from a utility tab. The other shortcuts apply to the focused terminal. Holding the toggle key changes the bookmark once.
 

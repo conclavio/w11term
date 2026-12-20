@@ -3530,9 +3530,9 @@ pub(super) fn view(
                             .map_or(Message::ControlIdle, Message::CopyBookmark)
                     }),
                 ),
-                app.picker.as_ref().map_or_else(View::empty, |p| {
-                    p.bookmark_copy_options(app.export.pending.is_none(), ctx)
-                }),
+                app.picker
+                    .as_ref()
+                    .map_or_else(View::empty, |p| p.bookmark_copy_options(app, ctx)),
                 title_tools::button("Refresh bookmark search")
                     .height(32.0)
                     .width(32.0)

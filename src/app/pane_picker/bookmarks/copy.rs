@@ -7,6 +7,8 @@ const PLAIN: &str = "Copy all listed lines";
 const MARKDOWN: &str = "Copy listed bookmarks as Markdown";
 const SAVE: &str = "Save listed bookmarks as Markdown…";
 const FILE_LIMIT: &str = "Bookmarks exceed the 32 MiB file limit. Narrow the search.";
+const REVIEW: &str = "Review listed bookmarks in Analysis…";
+const REVIEW_LIMIT: &str = "Bookmarks exceed the 1 MiB Analysis limit. Narrow the search.";
 
 #[derive(Clone, Copy, PartialEq)]
 struct Line {
@@ -30,6 +32,7 @@ enum Format {
     Listed,
     Markdown,
     SaveMarkdown,
+    Review,
 }
 
 impl Format {
@@ -37,6 +40,10 @@ impl Format {
         if self == Self::SaveMarkdown {
             if bytes > w11term::terminal::TEXT_EXPORT_LIMIT {
                 return Err(FILE_LIMIT);
+            }
+        } else if self == Self::Review {
+            if bytes > w11term::openrouter::HARD_INPUT {
+                return Err(REVIEW_LIMIT);
             }
         } else if bytes > w11term::clipboard::MAX_TEXT {
             return Err(LIMIT);
@@ -98,10 +105,12 @@ impl Picker {
 
     pub(in crate::app) fn bookmark_copy_options(
         &self,
-        can_save: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let offered = self.listed_bookmarks();
+        let can_save = app.export.pending.is_none();
+        let can_review = app.can_prepare_analysis();
         title_tools::button("Bookmark copy options")
             .width(20.0)
             .height(32.0)
@@ -109,17 +118,14 @@ impl Picker {
             .content(
                 TextBlock::new()
                     .text("▾")
-                    .tooltip_with(title_tools::below("Copy or save listed bookmarks")),
+                    .tooltip_with(title_tools::below("Copy, save or analyze listed bookmarks")),
             )
             .menu(Menu::new(
                 [
                     MenuItem::item("plain", PLAIN),
                     MenuItem::item("markdown", MARKDOWN),
-                    if can_save {
-                        MenuItem::item("save", SAVE)
-                    } else {
-                        MenuItem::disabled("save", SAVE)
-                    },
+                    command_menu_item("save", SAVE, can_save),
+                    command_menu_item("review", REVIEW, can_review),
                 ],
                 ctx.callback(move |label: String| {
                     let Some(mut request) = offered.clone() else {
@@ -129,6 +135,7 @@ impl Picker {
                         PLAIN => Format::Listed,
                         MARKDOWN => Format::Markdown,
                         SAVE if can_save => Format::SaveMarkdown,
+                        REVIEW if can_review => Format::Review,
                         _ => return Message::ControlIdle,
                     };
                     Message::CopyBookmark(Arc::new(request))
@@ -170,7 +177,10 @@ fn append_line(
     label: Option<&str>,
     text: &str,
 ) -> Result<(), &'static str> {
-    if matches!(format, Format::Markdown | Format::SaveMarkdown) {
+    if matches!(
+        format,
+        Format::Markdown | Format::SaveMarkdown | Format::Review
+    ) {
         if index == 0 {
             output.push_str("# Scrollback bookmarks\n");
         }
@@ -309,6 +319,12 @@ impl TerminalApp {
         let status = match result {
             Err(error) => error,
             Ok(_) if !valid => UNAVAILABLE,
+            Ok(text) if request.format == Format::Review => {
+                if self.review_bookmarks(text, ctx) {
+                    return;
+                }
+                "Finish the active review or dialog first."
+            }
             Ok(text) if request.format == Format::SaveMarkdown => {
                 if self.export.pending.is_some() {
                     "Another export is in progress. Try again when it finishes."
@@ -399,6 +415,28 @@ mod tests {
             append_line(&mut String::new(), Format::Markdown, 0, 4, None, &large),
             Err(LIMIT)
         );
+    }
+
+    #[test]
+    fn review_includes_pane_numbers_and_labels_with_its_own_input_limit() {
+        let mut preview = String::new();
+        for (index, pane) in [5, 2].into_iter().enumerate() {
+            append_line(
+                &mut preview,
+                Format::Review,
+                index,
+                pane,
+                Some("Log"),
+                "Ready",
+            )
+            .unwrap();
+        }
+        assert!(preview.contains("## 1 · Pane 5 · Log"));
+        assert!(preview.contains("## 2 · Pane 2 · Log"));
+        assert_eq!(preview.matches("```text\nReady\n```").count(), 2);
+        let limit = w11term::openrouter::HARD_INPUT;
+        assert!(Format::Review.check_size(limit).is_ok());
+        assert_eq!(Format::Review.check_size(limit + 1), Err(REVIEW_LIMIT));
     }
 
     #[test]
