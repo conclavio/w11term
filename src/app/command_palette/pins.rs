@@ -526,12 +526,12 @@ mod tests {
             disabled.enabled = false;
             vec![rename(8), disabled, settings()]
         };
-        let all = CommandResults::window(rows(), vec![], "", false, &pins, &recent);
+        let all = CommandResults::window(rows(), vec![], "", false, &pins, &recent, None);
         assert_eq!((all.pinned_count, all.recent_count), (1, 1));
         assert!(matches!(all.rows[0].id, CommandId::UnavailablePin(_)));
 
         // Hiding the second candidate must not make the first an unambiguous pin.
-        let available = CommandResults::window(rows(), vec![], "", true, &pins, &recent);
+        let available = CommandResults::window(rows(), vec![], "", true, &pins, &recent, None);
         assert_eq!((available.pinned_count, available.recent_count), (0, 1));
         assert_eq!(available.rows[0].label, "Settings");
         assert_eq!(available.rows[1].id, rename(8).id);
@@ -544,6 +544,7 @@ mod tests {
             true,
             &pins,
             &recent,
+            None,
         );
         assert_eq!((filtered.pinned_count, filtered.recent_count), (0, 0));
         assert_eq!(filtered.rows.len(), 1);
@@ -557,7 +558,7 @@ mod tests {
         recent.record(&rename(1));
         recent.record(&settings());
         let results = |rows, query, available| {
-            CommandResults::window(rows, vec![], query, available, &pins, &recent)
+            CommandResults::window(rows, vec![], query, available, &pins, &recent, None)
         };
         let ambiguous = || vec![rename(2), rename(3), settings()];
         let hidden = results(ambiguous(), "is:pinned is:unavailable", false);

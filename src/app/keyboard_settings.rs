@@ -143,8 +143,22 @@ impl Assignment {
     }
 }
 
+struct PaletteReturn {
+    origin: TabId,
+    action: Action,
+    query: String,
+    previous: PreviousSettings,
+}
+
+enum PreviousSettings {
+    Closed,
+    Home,
+    Keyboard,
+}
+
 #[derive(Default)]
 pub(super) struct KeyboardPage {
+    palette_return: Option<Box<PaletteReturn>>,
     filter: String,
     customized_only: bool,
     review: Option<Arc<review::Review>>,
@@ -159,6 +173,8 @@ pub(super) struct KeyboardPage {
 impl KeyboardPage {
     pub(super) fn deactivate(&mut self) {
         self.recording = None;
+        // Switching tabs deliberately leaves a normal Settings draft behind.
+        self.palette_return = None;
     }
 
     fn apply_recording(&mut self) {
@@ -245,6 +261,92 @@ impl TerminalApp {
         self.refresh_profiles();
         self.show_settings(context);
         self.edit_keyboard(Edit::Select(target));
+    }
+
+    pub(super) fn edit_binding_from_palette(
+        &mut self,
+        action: Action,
+        query: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let target = Target::Shortcut(action);
+        let Some(origin) = self.tabs.active_id() else {
+            return;
+        };
+        if !self.can_edit_binding(target) {
+            return;
+        }
+        let previous = self
+            .tabs
+            .entries()
+            .iter()
+            .find_map(|tab| match &tab.value.page {
+                Page::Settings(None) => Some(PreviousSettings::Home),
+                Page::Settings(Some(SettingsEditor::Keyboard(_))) => {
+                    Some(PreviousSettings::Keyboard)
+                }
+                _ => None,
+            })
+            .unwrap_or(PreviousSettings::Closed);
+        self.open_binding_editor(target, ctx);
+        if let Some(AppTab {
+            page: Page::Settings(Some(SettingsEditor::Keyboard(page))),
+            ..
+        }) = self.tabs.active_id().and_then(|id| self.tabs.get_mut(id))
+            && page
+                .draft
+                .as_ref()
+                .is_some_and(|(current, _)| *current == target)
+        {
+            page.palette_return = Some(Box::new(PaletteReturn {
+                origin,
+                action,
+                query,
+                previous,
+            }));
+        }
+    }
+
+    pub(super) fn update_keyboard(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        self.edit_keyboard(edit);
+        let Some(settings) = self.tabs.active_id() else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Settings(editor),
+            ..
+        }) = self.tabs.get_mut(settings)
+        else {
+            return;
+        };
+        let Some(SettingsEditor::Keyboard(page)) = editor else {
+            return;
+        };
+        // A conflict, failed save, or ongoing recording keeps the draft and return path.
+        if page.draft.is_some() {
+            return;
+        }
+        let Some(back) = page.palette_return.take() else {
+            return;
+        };
+        if !matches!(back.previous, PreviousSettings::Keyboard) {
+            *editor = None;
+        }
+        if self.picker.is_some()
+            || self.switcher.is_some()
+            || !self.can_open_window_dialog()
+            || !self.tabs.select(back.origin)
+        {
+            return;
+        }
+        self.activate(ctx);
+        if matches!(back.previous, PreviousSettings::Closed) && !self.tabs.group_is_pinned(settings)
+        {
+            self.close_tab(settings, ctx);
+        }
+        if self.can_open_window_dialog() {
+            self.resume_shortcut_search(back.query, back.action, ctx);
+        }
     }
 
     pub(super) fn apply_launch_shortcut(&mut self) {
@@ -496,19 +598,24 @@ pub(super) fn keyboard_view(
     if let Some(review) = &page.review {
         return review::view(review, summon, page.error.as_deref(), ctx);
     }
+    let back_to_commands = page.palette_return.is_some();
     let back_to_search = page.lookup.is_some() && page.draft.is_none() && page.recording.is_none();
     let mut rows = vec![
         KeyedView::new(
             "back",
             Button::new()
                 .on_click(ctx.callback(move |_| {
-                    Message::Keyboard(if back_to_search {
+                    Message::Keyboard(if back_to_commands {
+                        Edit::Cancel
+                    } else if back_to_search {
                         Edit::ResetLookup
                     } else {
                         Edit::Back
                     })
                 }))
-                .content(if back_to_search {
+                .content(if back_to_commands {
+                    "Back to commands"
+                } else if back_to_search {
                     "Back to search"
                 } else {
                     "Back to settings"

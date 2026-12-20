@@ -9396,7 +9396,7 @@ impl Component for TerminalApp {
                     }
                 }
             }
-            Message::Keyboard(edit) => self.edit_keyboard(edit),
+            Message::Keyboard(edit) => self.update_keyboard(edit, context),
             Message::KeyboardFile(action) => self.keyboard_file(action, context),
             Message::Patterns(edit) => self.edit_patterns(edit),
             Message::SavedCommands(edit) => self.edit_saved_commands(edit),

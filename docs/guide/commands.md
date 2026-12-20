@@ -21,6 +21,8 @@ Search `is:pinned` to find a pin or `is:recent` to find an action you used in th
 
 To change a shortcut, highlight a remappable action and press **F4** or select the pencil beside **Pin selected action**. This opens its [keyboard editor](controls.md#remap-pane-shortcuts) without running the command. You can assign a key even when the action is unavailable in the current pane. If another Settings edit is open, finish or cancel it first. Reopening the same shortcut keeps your draft.
 
+Saving, clearing, restoring the default, or canceling takes you back to the same tab and palette search. If the new key no longer matches your search, the action stays selected above the matches until you change the search. Switching tabs during the edit leaves the draft in Settings and cancels the automatic return.
+
 Search `is:remappable` for actions with a keyboard editor. Narrow that list with `is:assigned` or `is:unassigned`. Try `is:unassigned pane` to find pane actions that could use a key. Use `is:customized` to see changes from the defaults, including keys you cleared. These filters use the active window’s bindings. **Available actions only** still applies. Prefix a filter with an apostrophe to search for the literal text.
 
 Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.

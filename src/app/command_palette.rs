@@ -490,6 +490,7 @@ pub enum CommandId {
     Shortcut(Shortcut),
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     pub id: CommandId,
     pub(super) label: String,
@@ -546,6 +547,7 @@ pub(super) struct CommandResults {
     info: CommandInfo,
     pinned_count: usize,
     recent_count: usize,
+    pub(super) outside_search: bool,
 }
 
 impl From<Vec<Row>> for CommandResults {
@@ -629,6 +631,7 @@ impl CommandResults {
         available_only: bool,
         pins: &PinnedActions,
         recent: &RecentActions,
+        edited: Option<KeyAction>,
     ) -> Self {
         pins.add_unavailable(&mut rows);
         let pattern = query::Query::commands(query);
@@ -643,6 +646,18 @@ impl CommandResults {
             info.pinned = pins.resolved(&rows);
             info.recent = recent.resolved(&rows);
         }
+        // Keep a just-edited shortcut in reach even when the new chord no
+        // longer matches. Only use a row from the current, live catalog.
+        let keep = edited
+            .filter(|_| !query.trim().is_empty())
+            .and_then(|action| {
+                rows.iter()
+                    .find(|row| {
+                        (!available_only || row.enabled)
+                            && info.binding(row).is_some_and(|b| b.action == action)
+                    })
+                    .cloned()
+            });
         let mut rows = rank_commands(rows, query, pattern, filters.then_some(&info));
         let (pinned_count, recent_count) = if query.trim().is_empty() {
             let pinned = pins.promote(&mut rows);
@@ -659,9 +674,17 @@ impl CommandResults {
         if available_only {
             rows.retain(|row| row.enabled);
         }
+        let mut outside_search = false;
+        if let Some(row) = keep
+            && !rows.iter().any(|other| other.id == row.id)
+        {
+            rows.insert(0, row);
+            outside_search = true;
+        }
         Self {
             rows,
             info,
+            outside_search,
             pinned_count,
             recent_count,
             ..Self::default()
@@ -1293,7 +1316,7 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn command_rows(&self, query: &str) -> CommandResults {
+    pub(super) fn command_rows(&self, query: &str, edited: Option<KeyAction>) -> CommandResults {
         let can_edit_summon = self.can_edit_summon();
         let mut rows = vec![
             Row {
@@ -2235,6 +2258,7 @@ impl TerminalApp {
             self.palette_available_only,
             &self.pinned_palette_actions,
             &self.recent_palette_actions,
+            edited,
         )
     }
 
@@ -3308,7 +3332,11 @@ pub(super) fn page_layout<'a>(
         ..
     } = *results;
     let action_status = match mode {
-        Search::Window => app.pinned_palette_actions.error.as_deref(),
+        Search::Window => app.pinned_palette_actions.error.as_deref().or_else(|| {
+            results.outside_search.then_some(
+                "The edited shortcut is outside this search. Change the search to hide it.",
+            )
+        }),
         Search::CommandHistory => app
             .picker
             .as_ref()
@@ -4490,12 +4518,63 @@ mod tests {
             false,
             &PinnedActions::default(),
             &RecentActions::default(),
+            None,
         );
         assert_eq!(results.binding_at(0), None);
         assert_eq!(results.binding_at(1), Some(KeyAction::RenameTab));
         results.rows[1].id = CommandId::TabAction(Shortcut::RenameTab, Some(24));
         assert_eq!(results.binding_at(1), None);
         assert_eq!(results.binding_at(2), None);
+    }
+
+    #[test]
+    fn returning_to_a_shortcut_does_not_arm_a_different_match_or_bypass_availability() {
+        let results = |query, available, edited| {
+            let rename = CommandId::TabAction(Shortcut::RenameTab, Some(42));
+            CommandResults::window(
+                vec![
+                    Row {
+                        id: CommandId::Menu("Other".into()),
+                        label: "Other".into(),
+                        chord: String::new(),
+                        enabled: true,
+                    },
+                    Row {
+                        id: rename.clone(),
+                        label: "Rename tab".into(),
+                        chord: String::new(),
+                        enabled: false,
+                    },
+                ],
+                vec![(
+                    rename,
+                    query::CommandBinding {
+                        action: KeyAction::RenameTab,
+                        current: None,
+                    },
+                )],
+                query,
+                available,
+                &PinnedActions::default(),
+                &RecentActions::default(),
+                edited,
+            )
+        };
+        let edit = Some(KeyAction::RenameTab);
+        let restored = results("other", false, edit);
+        assert!(restored.outside_search);
+        assert_eq!(restored.binding_at(0), edit);
+        assert!(!restored.rows[0].enabled);
+        assert_eq!(restored.rows[1].label, "Other");
+        for other in [results("other", false, None), results("other", true, edit)] {
+            assert!(!other.outside_search);
+            assert_eq!(other.rows.len(), 1);
+            assert_eq!(other.binding_at(0), None);
+        }
+        let included = results("rename", false, edit);
+        assert!(!included.outside_search);
+        assert_eq!(included.rows.len(), 1);
+        assert_eq!(included.binding_at(0), edit);
     }
 
     #[test]
@@ -4528,6 +4607,7 @@ mod tests {
                 available,
                 &PinnedActions::default(),
                 &RecentActions::default(),
+                None,
             )
         };
         let matches = make("is:unassigned copy", false);

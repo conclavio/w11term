@@ -769,6 +769,7 @@ pub(super) struct Picker {
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
     recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
+    edited_shortcut: Option<KeyAction>,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     pub(super) profile_details: ProfileDetails,
@@ -2188,7 +2189,15 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::WindowGroupRuns(scope)) => {
                 self.window_group_run_rows(scope, query, fuzzy)
             }
-            _ => return self.command_rows(query),
+            Mode::Commands(Search::Window) => {
+                let edited = self
+                    .picker
+                    .as_ref()
+                    .filter(|p| p.query == query)
+                    .and_then(|p| p.edited_shortcut);
+                return self.command_rows(query, edited);
+            }
+            _ => return self.command_rows(query, None),
         };
         rows.into()
     }
@@ -2374,7 +2383,37 @@ impl TerminalApp {
         }
         // Editing a binding does not execute the selected command. Its pane or
         // connection may be unavailable and the action can still be remapped.
-        self.open_binding_editor(keyboard_settings::Target::Shortcut(action), ctx);
+        self.edit_binding_from_palette(action, picker.query.clone(), ctx);
+    }
+
+    pub(super) fn resume_shortcut_search(
+        &mut self,
+        query: String,
+        action: KeyAction,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.open_command_palette(ctx);
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if !query.is_empty() {
+            picker.query = query;
+            picker.edited_shortcut = Some(action);
+            self.refresh_open_commands();
+        }
+        let picker = self.picker.as_mut().unwrap();
+        if let Some(index) =
+            (0..picker.commands.rows.len()).find(|&i| picker.commands.binding_at(i) == Some(action))
+        {
+            picker.selected = index;
+            if !picker.commands.outside_search {
+                picker.edited_shortcut = None;
+            }
+        } else {
+            // A changed pane or availability filter may have removed the action.
+            // Never arm a replacement command for Enter.
+            self.close_picker(ctx);
+        }
     }
 
     pub(super) fn toggle_palette_pin(
@@ -2415,6 +2454,7 @@ impl TerminalApp {
             })
         {
             self.palette_available_only = enabled;
+            self.picker.as_mut().unwrap().edited_shortcut = None;
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
         }
@@ -2890,6 +2930,7 @@ impl TerminalApp {
             reviewed_drafts: Vec::new(),
             recent_addresses: Ok(Vec::new()),
             commands,
+            edited_shortcut: None,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
             profile_details: ProfileDetails::Hidden,
@@ -3066,6 +3107,7 @@ impl TerminalApp {
             picker._scope_timer = timer;
             picker.commands = rows;
             picker.query = query;
+            picker.edited_shortcut = None;
             picker.profile_action_status = None;
             picker.selected = 0;
             self.refresh_running_command_output(false);
