@@ -506,15 +506,13 @@ impl TerminalApp {
                 },
             );
             let restore = id.clone();
-            let button = title_tools::button("Restore joined text")
+            // Reactor does not support attaching a tooltip inside a ContentDialog.
+            let button = Button::new()
                 .grid_column(1)
                 .on_click(ctx.callback(move |_| {
                     Message::Clipboard(Action::Restore(ticket, restore.clone()))
                 }))
-                .content(FontIcon::new().glyph("\u{e7a7}"))
-                .tooltip_with(title_tools::below(
-                    "Discard edits and restore the joined text",
-                ));
+                .content("Restore joined text");
             let status = error.map_or_else(
                 || format!("{} / 4,096 UTF-8 bytes", edit.text.len()),
                 str::to_owned,
@@ -539,11 +537,11 @@ impl TerminalApp {
             ("Edit one line", button, content)
         } else {
             let button = if pending.editable_line().is_some() {
-                title_tools::button("Edit one-line paste")
+                Button::new()
                     .grid_column(1)
+                    .automation_name("Edit one-line paste")
                     .on_click(ctx.callback(move |_| Message::Clipboard(Action::Edit(ticket))))
-                    .content(FontIcon::new().glyph("\u{e70f}"))
-                    .tooltip_with(title_tools::below("Edit before pasting"))
+                    .content("Edit")
             } else {
                 View::empty()
             };
