@@ -62,13 +62,32 @@ try {
     Click 'Run deployment check'
     $eastLabel = "East$dot$($east.address)$($dot)Pane $($east.pane_id)"
     $westLabel = "West$dot$($west.address)$($dot)Pane $($west.pane_id)"
+    $null = Wait-Until 'the anonymous numbers match the order of the completed results' {
+        (Find-Element "Host 1$($dot)Changed paths  0") -and (Find-Element "Review findings for $eastLabel" $button)
+    }
+    $reads = (Get-DeploymentTrace) -join '|'
+    Click "Analyze results$ellipsis"
+    $copy = Read-AnalysisField $preview
+    if (!$copy.Contains('1 passed') -or !$copy.Contains('1 exceeded policy') -or
+        !$copy.Contains("Host 1$($dot)Passed") -or !$copy.Contains("Host 2$($dot)Policy exceeded") -or
+        !$copy.Contains("Host 1$($dot)SHA-256 matches") -or !$copy.Contains("Host 2$($dot)SHA-256 differs") -or
+        !$copy.Contains('First 64 findings only') -or $copy -match '127\.0\.0\.1|Private|East|West|/deployment|extra-65|[0-9a-f]{64}') {
+        throw "Unexpected deployment summary '$copy'"
+    }
+    Set-Field $preview 'Reviewed group result'
+    Click 'Use as evidence'
+    if (!(Read-AnalysisField $request).EndsWith('Reviewed group result')) { throw 'Lost the edited group result' }
+    Click 'Go back in active view'
+    $null = Wait-Until 'restore the exact group results' {
+        (Find-Element 'Deployment policy exceeded') -and (Find-Element "Analyze results$ellipsis" $button)
+    }
     Click "Review findings for $eastLabel"
     $null = Wait-Until 'a bounded mismatch report with no saved evidence' {
         (Find-Element 'Showing the first 64 findings.') -and
             (Find-Element "SHA-256 differs$($dot)verify.txt") -and !(Find-Element 'Open saved evidence' $button)
     }
-    $reads = (Get-DeploymentTrace) -join '|'
     Click $analyze
+    Click "New analysis$ellipsis"
     $copy = Read-AnalysisField $preview
     if (!$copy.Contains('Policy exceeded') -or !$copy.Contains('First 64 findings shown. Additional findings omitted.') -or
         !$copy.Contains('Current SSH destination differs from policy (values omitted)') -or
@@ -94,11 +113,41 @@ try {
         $copy -match '127\.0\.0\.1|Private|West|East|/deployment|extra-|omitted|SHA-256 differs') {
         throw "Wrong second host excerpt '$copy'"
     }
+    Click 'Use as evidence'
+    $null = Wait-Until 'the existing question includes the second host' {
+        (Find-Element 'Remove diagnostic text' $button) -and (Read-AnalysisField $request).Contains('SHA-256 matches')
+    }
+    Click 'Remove diagnostic text'
+    $null = Wait-Until 'remove the second host without replacing the draft' { (Read-AnalysisField $request) -ceq $draft }
     Click 'Go back in active view'
-    $null = Wait-Until 'return from editable copy to the second host' {
+    $null = Wait-Until 'return to the second host after editing the question' {
         (Find-Element $westLabel) -and (Find-Element "SHA-256 matches$($dot)verify.txt") -and (Find-Element $analyze $button)
     }
     if (((Get-DeploymentTrace) -join '|') -cne $reads) { throw 'Analysis re-read deployment data' }
+
+    # Change only the West fixture. The existing review remains frozen until
+    # an explicit second deployment check finds the same mismatch on both.
+    $westRoot = Split-Path -Parent $traces['West']
+    [IO.File]::WriteAllText((Join-Path $westRoot 'deployment/verify.txt'), 'updated on West')
+    Click 'Back to deployment results'
+    Click 'Run deployment check'
+    $null = Wait-Until 'West also fails the second check' {
+        (Find-Element "$westLabel$($dot)Policy exceeded") -and (Find-Element "Analyze results$ellipsis" $button)
+    }
+    $updatedReads = (Get-DeploymentTrace) -join '|'
+    if ($updatedReads -ceq $reads) { throw 'The explicit check did not read the files' }
+    Click "Analyze results$ellipsis"
+    Click "Add to first question$ellipsis"
+    $groupCopy = Read-AnalysisField $preview
+    if (!$groupCopy.Contains('2 exceeded policy') -or !$groupCopy.Contains("Hosts 1, 2$($dot)SHA-256 differs") -or
+        [regex]::Matches($groupCopy, 'SHA-256 differs').Count -ne 1 -or $groupCopy.Contains('SHA-256 matches')) {
+        throw "The repeated finding was lost or duplicated '$groupCopy'"
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back from the editable summary restores the second run' {
+        (Find-Element "$westLabel$($dot)Policy exceeded") -and (Find-Element "Analyze results$ellipsis" $button)
+    }
+    if (((Get-DeploymentTrace) -join '|') -cne $updatedReads) { throw 'Returning to the second run re-read files' }
 } catch {
     throw "$($_.Exception.Message) at $($_.ScriptStackTrace)"
 } finally {

@@ -16,6 +16,7 @@ use w11term::{
 
 mod evidence;
 mod findings;
+mod results;
 pub(in crate::app) use findings::DeploymentVisit;
 mod preflight;
 pub(in crate::app) use preflight::verification_details;
@@ -90,8 +91,8 @@ pub enum Action {
     Cancel(u64),
     Finished(u64, Result<Completed, String>),
     ShowFindings(u64, NonZeroU64),
-    AnalyzeFindings(u64, Arc<()>, analysis::ReviewChoice),
-    ResumeFindings(Arc<()>),
+    Analyze(u64, Arc<()>, analysis::ReviewChoice),
+    ResumeAnalysis(Arc<()>),
     BackToResults(u64),
     OpenEvidence(u64, NonZeroU64),
     OpenArchive(u64),
@@ -268,7 +269,7 @@ impl Review {
     }
 
     fn ready(&self) -> bool {
-        !self.busy() && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS && self.has_inputs()
+        self.editable() && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS && self.has_inputs()
     }
 
     fn settings(&self) -> Option<DeploymentCheckInputs> {
@@ -335,7 +336,8 @@ impl Review {
     fn hosts(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         self.members
             .iter()
-            .map(|member| {
+            .enumerate()
+            .map(|(index, member)| {
                 let pane = member.pane;
                 let row = self.row(pane);
                 let check = row.and_then(|row| row.check.as_ref());
@@ -352,8 +354,17 @@ impl Review {
                     member.pane.to_string(),
                     StackPanel::new().spacing(4.0).children((
                         text(format!("{} · {status}", member.label)),
-                        check.map_or_else(View::empty, |check| {
-                            text(format!("Changed paths  {}", check.changed_path_count))
+                        row.map_or_else(View::empty, |_| {
+                            let number = index + 1;
+                            text(check.map_or_else(
+                                || format!("Host {number}"),
+                                |check| {
+                                    format!(
+                                        "Host {number} · Changed paths  {}",
+                                        check.changed_path_count
+                                    )
+                                },
+                            ))
                         }),
                         row.and_then(|row| row.error.as_deref())
                             .map_or_else(View::empty, text),
@@ -383,7 +394,21 @@ impl Completed {
         self.batch.targets.iter().find(|row| row.pane == pane)
     }
 
-    fn evidence_actions(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
+    fn evidence_actions(
+        &self,
+        id: TabId,
+        revision: u64,
+        offer: Option<&analysis::Offer>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let analyze = offer.map_or_else(View::empty, |offer| {
+            offer.actions(
+                "Analyze results…",
+                move |ticket, choice| message(id, Action::Analyze(revision, ticket, choice)),
+                ctx,
+            )
+        });
+
         let archive = match self.archive.as_ref() {
             Some(Ok(_)) => Button::new()
                 .style(ButtonStyle::Subtle)
@@ -412,9 +437,13 @@ impl Completed {
         StackPanel::new().spacing(4.0).children((
             summary,
             StackPanel::new()
-                .orientation(Orientation::Horizontal)
+                .orientation(if offer.is_some_and(analysis::Offer::has_feedback) {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                })
                 .spacing(8.0)
-                .children((archive, comparison)),
+                .children((analyze, archive, comparison)),
         ))
     }
 }
@@ -624,7 +653,12 @@ impl State {
                         },
                         review.preflight.view(id, revision, ctx),
                         review.result.as_ref().map_or_else(View::empty, |result| {
-                            result.evidence_actions(id, revision, ctx)
+                            result.evidence_actions(
+                                id,
+                                revision,
+                                enabled.then_some(&review.analysis),
+                                ctx,
+                            )
                         }),
                     )),
                     ScrollViewer::new().grid_row(1).content(
@@ -762,11 +796,11 @@ impl TerminalApp {
                     review.finding_pane = Some(pane);
                 }
             }
-            Action::AnalyzeFindings(revision, ticket, choice) => {
-                self.analyze_deployment_findings(id, revision, &ticket, choice, ctx);
+            Action::Analyze(revision, ticket, choice) => {
+                self.analyze_deployment_check(id, revision, &ticket, choice, ctx);
             }
-            Action::ResumeFindings(ticket) => {
-                if matches!(self.toolbar_back(), Some(Message::HostGroup(super::Action::Deployment(tab, Action::ResumeFindings(current)))) if tab == id && Arc::ptr_eq(&ticket, &current))
+            Action::ResumeAnalysis(ticket) => {
+                if matches!(self.toolbar_back(), Some(Message::HostGroup(super::Action::Deployment(tab, Action::ResumeAnalysis(current)))) if tab == id && Arc::ptr_eq(&ticket, &current))
                     && self.tabs.select(id)
                 {
                     self.sync_selection(ctx);

@@ -14,8 +14,10 @@ impl DeploymentVisit {
             return None;
         };
         let review = group.deployment.review.as_ref()?;
-        (review.finding_pane.is_some() && Arc::ptr_eq(&self.ticket, &review.analysis.revision()))
-            .then(|| message(self.tab, Action::ResumeFindings(self.ticket.clone())))
+        (review.result.is_some()
+            && !review.busy()
+            && Arc::ptr_eq(&self.ticket, &review.analysis.revision()))
+        .then(|| message(self.tab, Action::ResumeAnalysis(self.ticket.clone())))
     }
 }
 
@@ -41,7 +43,7 @@ fn analysis_text(status: Status, findings: &SftpDeploymentFindings) -> String {
 }
 
 impl TerminalApp {
-    pub(super) fn analyze_deployment_findings(
+    pub(super) fn analyze_deployment_check(
         &mut self,
         id: TabId,
         revision: u64,
@@ -58,23 +60,20 @@ impl TerminalApp {
         else {
             return;
         };
-        let Some(pane) = review.finding_pane else {
-            return;
-        };
         let Some(result) = &review.result else {
-            return;
-        };
-        let Some(check) = result.row(pane).and_then(|row| row.check.as_ref()) else {
-            return;
-        };
-        let Some(findings) = &check.findings else {
             return;
         };
         let Some((target, text)) =
             review
                 .analysis
                 .choose(ticket, choice, target, available, || {
-                    Some(analysis_text(check.status, findings))
+                    match review.finding_pane {
+                        None => Some(result.review_text()),
+                        Some(pane) => {
+                            let check = result.row(pane)?.check.as_ref()?;
+                            Some(analysis_text(check.status, check.findings.as_ref()?))
+                        }
+                    }
                 })
         else {
             return;
@@ -141,7 +140,7 @@ pub(super) fn view(
                     offer.actions(
                         "Analyze findings…",
                         move |ticket, choice| {
-                            message(id, Action::AnalyzeFindings(revision, ticket, choice))
+                            message(id, Action::Analyze(revision, ticket, choice))
                         },
                         ctx,
                     ),

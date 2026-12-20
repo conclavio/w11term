@@ -203,6 +203,10 @@ impl Offer {
         }
     }
 
+    pub(in crate::app) fn has_feedback(&self) -> bool {
+        self.question.is_some() || self.notice.is_some()
+    }
+
     pub(in crate::app) fn actions(
         &self,
         label: &'static str,
