@@ -9,7 +9,7 @@ use w11term::ssh::TriageMetric;
 use w11term::triage_comparison::ProcessIntervals;
 use w11term::triage_comparison::{
     BundlePosition, Change, Filter, Intervals, SIDES, check_complete, check_status,
-    coverage_summary,
+    compact_local_window, coverage_summary,
 };
 
 mod interval_chart;
@@ -392,16 +392,19 @@ impl Comparison {
         self.swapped.then(|| self.model.before_source())
     }
 
-    fn source(&self, side: usize) -> View {
+    fn source(&self, side: usize, shared_target: bool) -> View {
         let report = &self.model.reports()[side];
         let name = self.model.source_name(side);
-        let mut fields = vec![
-            detail("file", display_output(&format!("{} · {name}", SIDES[side]))),
-            detail("target", display_output(&endpoint(&report.target))),
-            detail("coverage", coverage_summary(report)),
-        ];
+        let mut fields = vec![detail(
+            "file",
+            display_output(&format!("{} · {name}", SIDES[side])),
+        )];
+        if !shared_target {
+            fields.push(detail("target", display_output(&endpoint(&report.target))));
+        }
+        fields.push(detail("coverage", coverage_summary(report)));
         let collection = &report.collection;
-        if let Some(time) = local_window(
+        if let Some(time) = compact_local_window(
             Some(collection.started_unix_ms),
             Some(collection.finished_unix_ms),
         ) {
@@ -444,7 +447,7 @@ impl Comparison {
                     .map_or_else(|| display_output(&probe.sampling), fallback_label),
             ),
         ];
-        if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
+        if let Some(time) = compact_local_window(sample.started_unix_ms, sample.finished_unix_ms) {
             fields.push(detail("sample-time", time));
         }
         let pairs = self.model.observation_pairs(change, side);
@@ -723,72 +726,99 @@ impl Comparison {
         ))
     }
 
+    fn filters(&self, idle: bool, width: f64, ctx: &ViewContext<TerminalApp>) -> View {
+        // Allow room for the longest view name, the search box and the checkbox.
+        // Keep the same controls when resizing so the edit retains focus.
+        let wide = width >= 560.0;
+        let scope_revision = self.model.clone();
+        let search_visit = self.visit.clone();
+        let toggle_visit = self.visit.clone();
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(8.0)
+            .row_spacing(if wide { 0.0 } else { 8.0 })
+            .children((
+                ComboBox::new()
+                    .grid_column_span(if wide { 1 } else { 2 })
+                    .automation_name("Triage comparison view")
+                    .is_enabled(idle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .items_source(Scope::CHOICES.map(|(label, _)| label))
+                    .selected_index(
+                        Scope::CHOICES
+                            .iter()
+                            .position(|(_, scope)| *scope == self.model.scope()),
+                    )
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.and_then(|index| Scope::CHOICES.get(index)).map_or(
+                            Message::ControlIdle,
+                            |(_, scope)| {
+                                message(Action::ComparisonScope(scope_revision.clone(), *scope))
+                            },
+                        )
+                    })),
+                Grid::new()
+                    .grid_row(if wide { 0 } else { 1 })
+                    .grid_column(if wide { 1 } else { 0 })
+                    .grid_column_span(if wide { 1 } else { 2 })
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("Filter triage comparisons")
+                            .automation_id(crate::input::TRIAGE_COMPARISON_FILTER_TAG)
+                            .is_enabled(idle)
+                            .placeholder_text("Filter comparisons")
+                            .text(&self.filter.query)
+                            .on_text_changed(ctx.callback(move |query| {
+                                message(Action::ComparisonFilter(
+                                    search_visit.clone(),
+                                    EditFilter::Query(query),
+                                ))
+                            })),
+                        CheckBox::new()
+                            .grid_column(1)
+                            .automation_name("Changes only")
+                            .is_enabled(idle)
+                            .is_checked(self.filter.changes_only)
+                            .on_is_checked_changed(ctx.callback(move |value| {
+                                message(Action::ComparisonFilter(
+                                    toggle_visit.clone(),
+                                    EditFilter::ChangesOnly(value),
+                                ))
+                            }))
+                            .content("Changes only"),
+                    )),
+            ))
+    }
+
     pub fn fields(
         &self,
         idle: bool,
         local_timestamps: bool,
+        width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let mut fields = vec![KeyedView::new(
-            "compare-sources",
-            columns(self.source(0), self.source(1)),
-        )];
-        let scope_revision = self.model.clone();
-        fields.push(KeyedView::new(
-            "compare-scope",
-            ComboBox::new()
-                .automation_name("Triage comparison view")
-                .is_enabled(idle)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(Scope::CHOICES.map(|(label, _)| label))
-                .selected_index(
-                    Scope::CHOICES
-                        .iter()
-                        .position(|(_, scope)| *scope == self.model.scope()),
-                )
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index.and_then(|index| Scope::CHOICES.get(index)).map_or(
-                        Message::ControlIdle,
-                        |(_, scope)| {
-                            message(Action::ComparisonScope(scope_revision.clone(), *scope))
-                        },
-                    )
-                })),
-        ));
-        let search_visit = self.visit.clone();
-        let toggle_visit = self.visit.clone();
-        fields.push(KeyedView::new(
-            "compare-filter",
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
-                    TextBox::new()
-                        .automation_name("Filter triage comparisons")
-                        .automation_id(crate::input::TRIAGE_COMPARISON_FILTER_TAG)
-                        .is_enabled(idle)
-                        .placeholder_text("Filter comparisons")
-                        .text(&self.filter.query)
-                        .on_text_changed(ctx.callback(move |query| {
-                            message(Action::ComparisonFilter(
-                                search_visit.clone(),
-                                EditFilter::Query(query),
-                            ))
-                        })),
-                    CheckBox::new()
-                        .grid_column(1)
-                        .automation_name("Changes only")
-                        .is_enabled(idle)
-                        .is_checked(self.filter.changes_only)
-                        .on_is_checked_changed(ctx.callback(move |value| {
-                            message(Action::ComparisonFilter(
-                                toggle_visit.clone(),
-                                EditFilter::ChangesOnly(value),
-                            ))
-                        }))
-                        .content("Changes only"),
-                )),
-        ));
+        let shared = self.model.same_endpoint();
+        let target = if shared {
+            let plan = &self.model.reports()[0].target;
+            display_output(&format!(
+                "{} · Host key {}",
+                w11term::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port),
+                plan.host_key_fingerprint,
+            ))
+        } else {
+            "Different SSH targets or host keys · Check both sources".to_owned()
+        };
+        let mut fields = vec![
+            detail("compare-target", target),
+            KeyedView::new(
+                "compare-sources",
+                columns(self.source(0, shared), self.source(1, shared)),
+            ),
+            KeyedView::new("compare-filter", self.filters(idle, width, ctx)),
+        ];
         if self.filtered.is_empty() {
             fields.push(detail("compare-empty", self.model.empty_result_message()));
             return fields;

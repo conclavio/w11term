@@ -455,6 +455,7 @@ impl Panel {
     fn view(
         &self,
         app: &TerminalApp,
+        panel_width: f64,
         export_idle: bool,
         attachments: (View, Option<View>),
         tool_help: Option<KeyedView>,
@@ -556,7 +557,7 @@ impl Panel {
         }
         match (&self.comparison, &self.content, &self.repeat) {
             (Some(comparison), _, _) => {
-                fields.extend(comparison.fields(idle, !self.original_timestamps, ctx));
+                fields.extend(comparison.fields(idle, !self.original_timestamps, panel_width, ctx));
             }
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
@@ -1240,6 +1241,11 @@ impl TerminalApp {
         } else {
             self.triage.view(
                 self,
+                if self.diagnostics_window_is_empty() {
+                    self.workspace_width()
+                } else {
+                    width
+                },
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
                 self.triage_tool_help(ctx),

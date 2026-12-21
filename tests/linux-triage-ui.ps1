@@ -818,6 +818,13 @@ try {
     $wrongPath = Join-Path $State 'other host key.json'
     [IO.File]::WriteAllText($wrongPath, ($wrongIdentity | ConvertTo-Json -Depth 20))
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$report,'--compare-with',$wrongPath)
+    $address = "$($saved.target.user)@$($saved.target.host):$($saved.target.port)"
+    $null = Wait-Until 'a different host key keeps both report identities visible and warns about the mismatch' {
+        (Find-Element "Different SSH targets or host keys${dot}Check both sources") -and
+            (Find-Element "$address`nHost key $($saved.target.host_key_fingerprint)") -and
+            (Find-Element "$address`nHost key $($wrongIdentity.target.host_key_fingerprint)")
+    }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$wrongPath)
     Click 'Repeat and compare'
     $null = Wait-Until 'a different saved host key blocks repeat before any collection' {

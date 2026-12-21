@@ -3,15 +3,37 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+. (Join-Path $PSScriptRoot 'support/sidebar-divider.ps1')
 $cpuColumns = 'CPU user nice system idle iowait irq softirq steal guest guest_nice'
 $diskColumns = 'Major Minor Device Reads Read_merged Read_sectors Read_ms Writes Write_merged Write_sectors Write_ms In_flight IO_ms Weighted_ms'
 $dot = ' ' + [char]0xb7 + ' '
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $filter = 'Filter triage comparisons'
+
+function Test-ComparisonLayout([bool]$Wide) {
+    $scope = Find-Element 'Triage comparison view' ([System.Windows.Automation.ControlType]::ComboBox) -Visible
+    $search = Find-Element $filter $edit -Visible
+    $changes = Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+    if (!$scope -or !$search -or !$changes) { return $false }
+    $selector = $scope.Current.BoundingRectangle
+    $field = $search.Current.BoundingRectangle
+    $box = $changes.Current.BoundingRectangle
+    $bounds.last = "Scope $selector, search $field, checkbox $box, value $($search.GetCurrentPattern($value).Current.Value)"
+    # The ComboBox has a taller hit area than the TextBox. Compare center lines.
+    $center = $field.Top + $field.Height / 2
+    if ($field.Right -gt $box.Left -or $field.Width -lt 90 * $scale -or
+        [Math]::Abs($box.Top + $box.Height / 2 - $center) -gt 2) { return $false }
+    if ($Wide) {
+        return $selector.Right -le $field.Left -and [Math]::Abs($selector.Top + $selector.Height / 2 - $center) -le 2
+    }
+    $selector.Bottom -le $field.Top -and [Math]::Abs($selector.Left - $field.Left) -le 2
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'before.json'),'--compare-with',(Join-Path $State 'after.json'))
     Set-Field $filter '/proc/stat'
@@ -25,6 +47,23 @@ try {
             (Test-TriageReading $cpuColumns 'cpu0 150 0 0 50 0 0 0 0 0 0' -Wrapped) -and
             !(Test-TriageReading $cpuColumns 'cpu1 40 0 0 60 0 0 0 0 0 0' -Wrapped) -and !($labels -match 'cpu1 ')
     }
+    $shared = "private-user@private-host:22${dot}Host key SHA256:fixture"
+    $null = Wait-Until 'matching reports share one target and no repeated key' {
+        $labels = Get-NativeTextLabels
+        ($labels -contains $shared) -and @($labels -match 'Host key SHA256:fixture').Count -eq 1
+    }
+    $bounds = @{ last = 'controls not visible' }
+    try {
+        Resize-SidebarFixture 720
+        $null = Wait-Until 'narrow comparison wraps the search and switch under the view picker' {
+            (Test-ComparisonLayout $false) -and (Find-Element "Reading 1${dot}mpstat output line 1")
+        }
+        Resize-SidebarFixture 1100
+        $null = Wait-Until 'wide comparison restores one filter row without clearing the search' {
+            (Test-ComparisonLayout $true) -and
+                (Find-Element $filter $edit).GetCurrentPattern($value).Current.Value -ceq '/proc/stat'
+        }
+    } catch { throw "$_ ($($bounds.last))" }
     Set-Field $filter '/proc/diskstats'
     $null = Wait-Until 'disk evidence follows sda through the row reorder' {
         $labels = Get-NativeTextLabels
