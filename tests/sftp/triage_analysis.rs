@@ -47,6 +47,8 @@ fn native_triage_navigates_long_interval_comparisons() {
         }
         report["collection"]["samples"][2]["stdout"]["text"] = json!(vmstat);
         report["collection"]["samples"][4]["stdout"]["text"] = json!(pidstat);
+        report["collection"]["samples"][5]["stdout"]["text"] =
+            json!("Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n");
         fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
     }
     super::super::drive_gui("triage-long-intervals-ui.ps1", dir);

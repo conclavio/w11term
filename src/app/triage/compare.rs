@@ -17,7 +17,7 @@ mod list_page;
 mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
-const MAX_INLINE_INTERVALS: usize = 256;
+pub(super) const MAX_INLINE_INTERVALS: usize = 256;
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
 
 fn interval_title(metric: TriageMetric) -> &'static str {

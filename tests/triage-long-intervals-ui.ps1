@@ -31,9 +31,27 @@ try {
         (Find-Element "Interval 299${dot}vmstat${dot}stdout line 301") -and
             (Find-Element '301: 1 0 90 0 10') -and (Test-TriageReading 'r b us sy id' '1 0 90 0 10')
     }
+    Click 'Next reading'
+    $null = Wait-Until 'next reading stops at the final observed row' {
+        (Find-Element "Interval 300${dot}vmstat${dot}stdout line 302") -and
+            !(Find-Element 'Next reading' $button).Current.IsEnabled
+    }
+    $readings = (Find-Element 'Go to report reading').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    $readings.SetValue(258)
+    $null = Wait-Until 'a numbered jump reaches an interior reading below its group peak' {
+        (Find-Element "Interval 258${dot}vmstat${dot}stdout line 260") -and
+            (Test-TriageReading 'r b us sy id' '1 0 10 0 90')
+    }
+    Click 'Jump to peak'
+    $null = Wait-Until 'return to the measured peak and its guide' {
+        (Find-Element "Interval 299${dot}vmstat${dot}stdout line 301") -and
+            !(Find-Element 'Jump to peak' $button).Current.IsEnabled -and
+            (Find-Element 'CPU busy = us (user) + sy (system)')
+    }
     Click 'Previous source line'
     $null = Wait-Until 'a neighboring source row loses the interval and the peak guide' {
-        (Find-Element "vmstat${dot}stdout line 300") -and !(Find-Element 'CPU busy = us (user) + sy (system)')
+        (Find-Element "vmstat${dot}stdout line 300") -and !(Find-Element 'CPU busy = us (user) + sy (system)') -and
+            !(Find-Element 'Previous reading' $button)
     }
     Click 'Back to triage finding'
     $null = Wait-Until 'return from the source restores the same selected finding' {
@@ -45,6 +63,27 @@ try {
             (Find-Element '264: 1 0 75 0 25') -and (Test-TriageReading 'r b us sy id' '1 0 75 0 25')
     }
     Click 'Go back in active view'
+    $null = Select-NativeComboItem 'Triage resources' 'Disk' -Close
+    Click 'Show evidence for Peak device busy time'
+    Click "iostat interval 3${dot}80.0%${dot}Peak"
+    Click 'Previous reading'
+    $null = Wait-Until 'previous device reading skips a missing interval, preserving zero and the device' {
+        (Find-Element "Interval 1${dot}iostat${dot}stdout line 2") -and
+            !(Find-Element 'Previous reading' $button).Current.IsEnabled -and
+            (Test-TriageReading 'Device %util' 'sda 0')
+    }
+    $null = Select-NativeComboItem 'Report interval' "Interval 3${dot}80.0%" -Close
+    $null = Wait-Until 'picker keeps the original ordinal and peak disk' {
+        (Find-Element "Interval 3${dot}iostat${dot}stdout line 9") -and
+            (Test-TriageReading 'Device %util' 'sda 80')
+    }
+    Click 'Previous reading'
+    Click 'Next source line'
+    $null = Wait-Until 'line movement still permits inspecting another device without the peak label' {
+        (Find-Element "iostat${dot}stdout line 3") -and (Find-Element '3: sdb 75') -and
+            !(Find-Element 'Jump to peak' $button)
+    }
+    Click 'Back to triage finding'
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'before.json'),'--compare-with',(Join-Path $State 'after.json'))
     Set-Field 'Filter triage comparisons' 'vmstat busy'
     Set-NativeExpansion 'CPU busy by interval' $true

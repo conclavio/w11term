@@ -26,6 +26,10 @@ Select a peak in a single report to see its interval chart above the evidence. T
 
 Choose a bar to inspect its numbered output and column headings. **Back to triage finding** returns to the same selection. Long captures group intervals into at most 40 bars. Each group opens its highest reading. Snapshots and checks with only one interval keep the single evidence row.
 
+Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.
+
+The up and down arrows still move by source line, including headings and other devices. The interval label and reading controls return when you move back to the selected row.
+
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
 **Load average (1 min)**, **Load average (5 min)** and **Load average (15 min)** show the three windows from the same `uptime` reading. Choose one to highlight its column and inspect the other two. A high short-term reading alongside a lower long-term reading can help you spot a recent rise. Linux load counts runnable tasks and tasks in uninterruptible sleep, including some waiting for I/O. Interpret it alongside the number of CPUs, CPU busy time and I/O wait. [Linux uptime manual](https://man7.org/linux/man-pages/man1/uptime.1.html)

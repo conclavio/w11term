@@ -3,6 +3,9 @@ use super::*;
 use std::borrow::Cow;
 use w11term::ssh::TriageMetric;
 
+mod reading_cursor;
+use reading_cursor::Cursor;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
     // Multiple findings can peak on the same physical line.
@@ -48,7 +51,7 @@ pub(super) struct Selection {
     pub(super) search: Option<Box<find::Search>>,
     reading: Option<(Focus, TriageMetric)>,
     timeline: Option<Arc<FindingTimeline>>,
-    return_to_finding: Option<(Focus, usize)>,
+    cursor: Option<Box<Cursor>>,
     starts: Arc<[usize]>,
 }
 
@@ -62,7 +65,13 @@ pub(crate) struct VisibleLines {
 pub struct Step {
     owner: Weak<[usize]>,
     from: Focus,
-    next: bool,
+    destination: Destination,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Line { next: bool },
+    Reading(usize),
 }
 
 impl Selection {
@@ -88,7 +97,7 @@ impl Selection {
                 search: None,
                 reading: None,
                 timeline: None,
-                return_to_finding: None,
+                cursor: None,
             })
     }
 
@@ -177,7 +186,7 @@ impl Selection {
         Step {
             owner: Arc::downgrade(&self.starts),
             from: self.focus,
-            next,
+            destination: Destination::Line { next },
         }
     }
 
@@ -185,8 +194,12 @@ impl Selection {
         if self.focus != step.from || !step.owner.ptr_eq(&Arc::downgrade(&self.starts)) {
             return false;
         }
+        let next = match step.destination {
+            Destination::Line { next } => next,
+            Destination::Reading(index) => return self.select_reading(index),
+        };
         let n = self.focus.number();
-        let to = if step.next { n + 1 } else { n - 1 };
+        let to = if next { n + 1 } else { n - 1 };
         if !(1..=self.starts.len()).contains(&to) {
             return false;
         }
@@ -258,22 +271,25 @@ impl Panel {
         if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
             return;
         }
-        let Some((_, line)) = timeline.series().and_then(|s| s.value_at(interval)) else {
+        let Some(cursor) = timeline
+            .series()
+            .and_then(|s| Cursor::new(anchor, &s, interval))
+        else {
             return;
         };
         let metric = report.findings[index].metric();
-        self.select_sample(sample, Some(Focus::Stdout(line)));
+        self.select_sample(sample, Some(Focus::Stdout(cursor.line())));
         if let Some(selection) = &mut self.source {
             selection.mark_reading(metric);
-            selection.return_to_finding = Some((anchor, interval));
+            selection.cursor = Some(Box::new(cursor));
         }
     }
 
     pub(super) fn restore_finding(&mut self) -> bool {
-        let Some((anchor, _)) = self.source.as_ref().and_then(|s| s.return_to_finding) else {
+        let Some(cursor) = self.source.as_ref().and_then(|s| s.cursor.as_ref()) else {
             return false;
         };
-        self.select_sample(self.sample, Some(anchor));
+        self.select_sample(self.sample, Some(cursor.anchor));
         true
     }
 
@@ -345,10 +361,10 @@ pub(super) fn view(
     let mut title = format!("{} · {}", sample.id, focus.label());
     if let Some(side) = comparison_side {
         title = format!("{side} · {title}");
-    } else if let Some((_, interval)) = selection.return_to_finding
+    } else if let Some(cursor) = &selection.cursor
         && selection.active_metric().is_some()
     {
-        title = format!("Interval {interval} · {title}");
+        title = format!("Interval {} · {title}", cursor.interval());
     }
     if !matches!(focus, Focus::Stderr(_))
         && let Some(source) = sample.fallback_source()
@@ -357,7 +373,7 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
-    } else if selection.return_to_finding.is_some() {
+    } else if selection.cursor.is_some() {
         "Back to triage finding"
     } else if selection.search.is_some() {
         "Back to triage search"
@@ -438,6 +454,7 @@ pub(super) fn view(
                                         button("Next source line", "\u{e70d}", true),
                                     )),
                             )),
+                        selection.reading_controls(ctx),
                         TextBlock::new()
                             .text(display_output(&probe.command))
                             .text_wrapping(TextWrapping::Wrap)
