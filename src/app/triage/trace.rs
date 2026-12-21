@@ -21,7 +21,7 @@ pub(super) fn row(content: View, action: View, saved: bool) -> View {
     Grid::new()
         .columns([
             GridLength::STAR,
-            GridLength::Pixel(if saved { 0.0 } else { 76.0 }),
+            GridLength::Pixel(if saved { 0.0 } else { 104.0 }),
         ])
         .column_spacing(4.0)
         .children((content, action))

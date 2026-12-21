@@ -5,7 +5,7 @@ const MAX_PROCESSES: usize = 5;
 
 #[derive(Clone, Copy)]
 enum Source {
-    Pidstat(usize),
+    Pidstat { line: usize, uid: u32 },
     Paired { line: usize, start_ticks: u64 },
     Snapshot(usize),
 }
@@ -17,13 +17,76 @@ pub(super) struct Process {
     source: Source,
 }
 
+pub(super) struct History {
+    pub pid: NonZeroU32,
+    pub uid: u32,
+    pub command: String,
+    pub reported: usize,
+    pub complete: bool,
+    pub peak: usize,
+    pub rows: Vec<Reading>,
+}
+
+pub(super) struct Reading {
+    pub interval: usize,
+    pub line: usize,
+    pub cpu: f64,
+}
+
 impl Process {
     /// Probe ID and one-based stdout line of the displayed CPU reading.
     pub(super) fn evidence(&self) -> (&'static str, usize) {
         match self.source {
-            Source::Pidstat(line) | Source::Paired { line, .. } => ("pidstat", line),
+            Source::Pidstat { line, .. } | Source::Paired { line, .. } => ("pidstat", line),
             Source::Snapshot(line) => ("top", line),
         }
+    }
+
+    pub(super) fn cpu_metric(&self) -> Option<w11term::ssh::TriageMetric> {
+        matches!(self.source, Source::Pidstat { .. })
+            .then_some(w11term::ssh::TriageMetric::ProcessCpu)
+    }
+
+    pub(super) fn history(&self, report: &TriageReport, index: usize) -> Option<History> {
+        let Source::Pidstat { line, uid } = self.source else {
+            return None;
+        };
+        let sample = report.collection.samples.get(index)?;
+        if sample.id != "pidstat" {
+            return None;
+        }
+        let mut rows: Vec<Reading> = Vec::new();
+        let mut reported = 0;
+        for (interval, row) in report.pidstat_intervals() {
+            reported = interval;
+            if row.pid != self.pid || row.uid != uid || row.command != self.command {
+                continue;
+            }
+            let reading = Reading {
+                interval,
+                line: row.line,
+                cpu: row.cpu,
+            };
+            // Duplicate rows at a clock have the same tie rule as the ranking.
+            if let Some(prev) = rows.last_mut().filter(|r| r.interval == interval) {
+                if row.cpu > prev.cpu {
+                    *prev = reading;
+                }
+            } else {
+                rows.push(reading);
+            }
+        }
+        let peak = rows.iter().position(|r| r.line == line)?;
+        (reported > 1).then(|| History {
+            pid: self.pid,
+            uid,
+            command: self.command.clone(),
+            reported,
+            complete: w11term::triage_comparison::check_complete(report, index)
+                && sample.exit_status == Some(0),
+            peak,
+            rows,
+        })
     }
 
     pub(super) fn start_ticks(&self) -> Option<u64> {
@@ -35,7 +98,7 @@ impl Process {
 
     pub(super) fn column(&self) -> &'static str {
         match self.source {
-            Source::Pidstat(_) => "Peak CPU",
+            Source::Pidstat { .. } => "Peak CPU",
             Source::Paired { .. } => "Interval CPU",
             Source::Snapshot(_) => "top CPU",
         }
@@ -47,7 +110,7 @@ impl Process {
 
     pub(super) fn cpu_label(&self) -> String {
         let measurement = match self.source {
-            Source::Pidstat(_) => "peak CPU",
+            Source::Pidstat { .. } => "peak CPU",
             Source::Paired { .. } => "interval CPU",
             Source::Snapshot(_) => "CPU in top snapshot",
         };
@@ -123,7 +186,10 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
             row.pid,
             row.cpu,
             row.command,
-            Source::Pidstat(row.line),
+            Source::Pidstat {
+                line: row.line,
+                uid: row.uid,
+            },
         );
     }
     rank(processes)
@@ -229,6 +295,10 @@ mod tests {
     use w11term::ssh::parse_triage_pidstat;
 
     fn paired_report(output: &str) -> TriageReport {
+        process_report(output, Some("/proc/PID/stat"))
+    }
+
+    fn process_report(output: &str, fallback: Option<&str>) -> TriageReport {
         let probe = serde_json::json!({"id":"uptime", "command":"uptime", "sampling":""});
         serde_json::from_value(serde_json::json!({
             "version": 1,
@@ -242,7 +312,7 @@ mod tests {
                 "samples": [{
                     "id": "pidstat", "status": "missing", "exit_status": 127,
                     "started_unix_ms": 1000, "finished_unix_ms": 3000,
-                    "fallback_source": "/proc/PID/stat",
+                    "fallback_source": fallback,
                     "stdout": {"text": output, "at_byte_limit": false},
                     "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
                 }, {
@@ -308,6 +378,42 @@ mod tests {
         assert_eq!(processes[0].evidence(), ("pidstat", 5));
         assert_eq!(processes[1].cpu_label(), "3.0% peak CPU");
         assert_eq!(processes[1].evidence(), ("pidstat", 4));
+    }
+
+    #[test]
+    fn history_tracks_only_the_peak_identity_and_keeps_gaps_zeroes_and_first_ties() {
+        let mut report = process_report("", None);
+        let sample = &mut report.collection.samples[0];
+        sample.status = TriageSampleStatus::OutputLimit;
+        sample.stdout.at_byte_limit = true;
+        sample.stdout.text = concat!(
+            "23:59:58 UID PID %CPU Command\n",
+            "23:59:59 1000 42 0.0 two words\n",
+            "00:00:00 1000 43 200.0 two words\n",
+            "00:00:01 1001 42 50.0 two words\n",
+            "00:00:02 1000 42 30.0 other\n",
+            "00:00:03 1000 42 5.0 two words\n",
+            "00:00:03 1000 42 125.0 two words\n",
+            "00:00:04 1000 42 125.0 two words\n",
+            "Average: 1000 42 200.0 two words\n",
+            "00:00:05 1000 42 220.0 two words"
+        )
+        .into();
+        let processes = busy_processes(&report);
+        let worker = processes.iter().find(|r| r.pid.get() == 42).unwrap();
+        let history = worker.history(&report, 0).unwrap();
+        assert!(!history.complete);
+        assert_eq!(history.reported, 6);
+        assert_eq!(history.peak, 1);
+        assert_eq!(
+            history
+                .rows
+                .iter()
+                .map(|r| (r.interval, r.line, r.cpu))
+                .collect::<Vec<_>>(),
+            [(1, 2, 0.0), (5, 7, 125.0), (6, 8, 125.0)]
+        );
+        assert!(worker.history(&report, 1).is_none());
     }
 
     #[test]

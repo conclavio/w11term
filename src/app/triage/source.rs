@@ -269,6 +269,32 @@ impl Panel {
         });
     }
 
+    pub(super) fn inspect_process(&mut self, pid: NonZeroU32, owner: &Weak<TriageReport>) {
+        let Some((report, _, None | Some(Focus::Finding { .. }))) = self.report_selection() else {
+            return;
+        };
+        if self.resource != TriageResource::Cpu
+            || self.trace.pending.is_some()
+            || !owner.ptr_eq(&Arc::downgrade(report))
+        {
+            return;
+        }
+        let Some(process) = self.busy_processes.iter().find(|p| p.pid == pid) else {
+            return;
+        };
+        let (probe, line) = process.evidence();
+        let Some(index) = report.collection.samples.iter().position(|s| s.id == probe) else {
+            return;
+        };
+        let history = process.history(report, index);
+        let metric = process.cpu_metric();
+        self.select_sample(index, Some(Focus::Stdout(line)));
+        if let Some(selection) = &mut self.source {
+            selection.mark_reading(metric);
+            selection.cursor = history.map(|h| Box::new(Cursor::process(h)));
+        }
+    }
+
     pub(super) fn inspect_finding_interval(
         &mut self,
         owner: &Weak<FindingTimeline>,
@@ -300,10 +326,15 @@ impl Panel {
     }
 
     pub(super) fn restore_finding(&mut self) -> bool {
-        let Some(cursor) = self.source.as_ref().and_then(|s| s.cursor.as_ref()) else {
+        let Some(anchor) = self
+            .source
+            .as_ref()
+            .and_then(|s| s.cursor.as_ref())
+            .and_then(|c| c.finding())
+        else {
             return false;
         };
-        self.select_sample(self.sample, Some(cursor.anchor));
+        self.select_sample(self.sample, Some(anchor));
         true
     }
 
@@ -387,7 +418,12 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
-    } else if selection.cursor.is_some() {
+    } else if selection
+        .cursor
+        .as_ref()
+        .and_then(|c| c.finding())
+        .is_some()
+    {
         "Back to triage finding"
     } else if selection.search.is_some() {
         "Back to triage search"

@@ -370,6 +370,20 @@ impl Report {
         pidstat::parse(output)
     }
 
+    /// Number all reported clocks before filtering by process. A task can
+    /// disappear for one or more intervals while other tasks are sampled.
+    pub fn pidstat_intervals(&self) -> impl Iterator<Item = (usize, pidstat::PidstatRow<'_>)> {
+        let mut number = 0;
+        let mut clock = None;
+        self.pidstat_rows().map(move |row| {
+            if clock != Some(row.clock) {
+                clock = Some(row.clock);
+                number += 1;
+            }
+            (number, row)
+        })
+    }
+
     /// One measured interval from kernel counters. It has no UID or series
     /// of individual periods, so it cannot stand in for pidstat comparisons.
     pub fn process_interval(&self) -> Option<intervals::process::Interval<'_>> {

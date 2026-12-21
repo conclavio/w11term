@@ -1011,10 +1011,10 @@ impl Panel {
                 "Select a process to inspect its CPU reading in the saved report."
             } else if ready {
                 self.trace.notice.as_deref().unwrap_or(
-                    "Select a row to profile CPU. Use the icons to inspect the process or trace syscalls.",
+                    "Select a row to profile CPU. Use the icons for recorded readings, SSH Health or syscall tracing.",
                 )
             } else {
-                "Live process actions require the shell that collected this report."
+                "Recorded readings are available. Return to the original shell for live process actions."
             },
         ));
         fields.push(KeyedView::new(
@@ -1053,6 +1053,7 @@ impl Panel {
                 let tool = |label: String, glyph: &'static str, destination| {
                     let owner = owner.clone();
                     title_tools::button(&label)
+                        .width(32.0)
                         .is_enabled(ready && self.trace.pending.is_none())
                         .on_click(ctx.callback(move |_| {
                             message(Action::Lookup(pid, owner.clone(), destination))
@@ -1060,11 +1061,21 @@ impl Panel {
                         .content(FontIcon::new().glyph(glyph))
                         .tooltip_with(title_tools::below(label))
                 };
+                let inspect_label = format!("Show recorded CPU for PID {pid}");
+                let recorded = owner.clone();
                 let tools = StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
                     .spacing(4.0)
                     .children((
+                        title_tools::button(&inspect_label)
+                            .width(32.0)
+                            .is_enabled(self.trace.pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::InspectProcess(pid, recorded.clone()))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e9d2}"))
+                            .tooltip_with(title_tools::below(inspect_label)),
                         tool(
                             format!("Inspect PID {pid} in SSH Health"),
                             "\u{e946}",
@@ -1646,23 +1657,7 @@ impl TerminalApp {
                     panel.resource = *resource;
                 }
             }
-            Action::InspectProcess(pid, owner) => {
-                if panel.profile_source.is_none()
-                    && panel.resource == TriageResource::Cpu
-                    && let Some((report, _, None | Some(Focus::Finding { .. }))) =
-                        panel.report_selection()
-                    && owner.ptr_eq(&Arc::downgrade(report))
-                    && let Some((probe, line)) = panel
-                        .busy_processes
-                        .iter()
-                        .find(|process| process.pid == pid)
-                        .map(processes::Process::evidence)
-                    && let Some(index) =
-                        report.collection.samples.iter().position(|s| s.id == probe)
-                {
-                    panel.inspect_source(index, Focus::Stdout(line));
-                }
-            }
+            Action::InspectProcess(pid, owner) => panel.inspect_process(pid, &owner),
             Action::Finding(index) if panel.comparison.is_none() => {
                 if let Some(Content::Report { report, .. }) = &panel.content
                     && let Some(finding) = report.findings.get(index)

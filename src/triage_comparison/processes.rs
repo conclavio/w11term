@@ -47,13 +47,9 @@ type IntervalGroups<'a> = BTreeMap<(&'a str, u32), Vec<IntervalPeak>>;
 
 fn intervals(report: &TriageReport) -> (usize, IntervalGroups<'_>) {
     let mut reported = 0;
-    let mut clock = None;
     let mut groups = IntervalGroups::new();
-    for row in report.pidstat_rows() {
-        if clock != Some(row.clock) {
-            reported += 1;
-            clock = Some(row.clock);
-        }
+    for (number, row) in report.pidstat_intervals() {
+        reported = number;
         let slots = groups.entry((row.command, row.uid)).or_default();
         if let Some(slot) = slots.last_mut().filter(|slot| slot.number == reported) {
             if row.cpu > slot.peak.cpu {
