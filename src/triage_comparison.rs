@@ -18,6 +18,8 @@ pub use budgets::{Budget, BudgetMetric, ProcessTarget};
 mod export;
 mod filter;
 pub use filter::Filter;
+mod intervals;
+pub use intervals::{Intervals, MetricInterval, MetricIntervals};
 mod json;
 mod named;
 mod processes;

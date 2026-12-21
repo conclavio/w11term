@@ -203,6 +203,7 @@ try {
     $saved.collection.samples[1].stderr.text = ''
     $vmstat = $saved.collection.samples | Where-Object id -eq 'vmstat'
     $vmstat.stdout.text = $vmstat.stdout.text.Replace('3 0 0 8 40 12 46 1 1','3 0 0 8 70 14 14 1 1')
+    $vmstat.stdout.text = $vmstat.stdout.text.TrimEnd() + "`n1 0 0 0 10 6 84 0 0`n"
     $iostat = $saved.collection.samples | Where-Object id -eq 'iostat'
     $iostat.stdout.text = $iostat.stdout.text.Replace('sda 3 2.00 0.50 20', 'sda 3 3.00 0.60 26')
     $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
@@ -237,6 +238,22 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Set-NativeExpansion 'CPU busy by interval' $true
+    $null = Wait-Until 'vmstat charts skip the since-boot reading and show the mean of live readings' {
+        (Find-Element "Before${dot}1 of 1 intervals${dot}Mean 52.0%") -and
+        (Find-Element "After${dot}2 of 2 intervals${dot}Mean 50.0%") -and
+        (Find-Element "Before interval 2${dot}Outside reported intervals") -and
+        (Find-Element "After interval 1${dot}84.0%") -and
+        (Find-Element "Interval 1${dot}84.0%${dot}Peak${dot}vmstat output line 3")
+    }
+    Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
+    $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
+        (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
+        (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
+        (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
+        (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
+    }
+    Set-NativeExpansion 'CPU busy by interval' $false
     Select-TriageView 'All checks and findings' 'Triage checks and findings'
     $null = Wait-Until 'switching to all findings keeps the selected change' {
         (Find-Element "Before${dot}52% user + system") -and (Find-Element "After${dot}84% user + system")

@@ -484,6 +484,7 @@ impl Table {
 
 struct Row<'a> {
     line: usize,
+    interval: usize,
     columns: Rc<[&'a str]>,
     cells: Vec<&'a str>,
 }
@@ -517,13 +518,19 @@ pub(super) fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'
 }
 
 fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
+    indexed_rows(sample, table).1
+}
+
+fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
     // Comparison and budget views can query a named table directly even
     // when the original utility is missing. Counter pairs use other units.
     if sample.fallback_source().is_some() {
-        return Vec::new();
+        return (0, Vec::new());
     }
     let mut header = None::<Rc<[&str]>>;
     let mut result = Vec::new();
+    let mut reported = 0;
+    let mut boot = true;
     for (line, text) in lines(sample) {
         let words: Vec<_> = text.split_ascii_whitespace().collect();
         let cells = if matches!(table, Table::Interface | Table::Tcp | Table::LogicalCpu) {
@@ -540,6 +547,26 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         if table.is_header(cells) {
             header = Some(Rc::from(cells));
             continue;
+        }
+        // A repeated vmstat banner has no sample. A replacement header
+        // without the expected fields must not reuse the preceding layout.
+        if matches!(table, Table::Vmstat) {
+            if *first == "procs" {
+                continue;
+            }
+            if *first == "r" {
+                header = None;
+                continue;
+            }
+            if header.is_some() && cells.iter().any(|cell| numeric(cell).is_some()) {
+                // Reserve the position before validating the fields. The
+                // first sample is since boot, even if a column is damaged.
+                if boot {
+                    boot = false;
+                    continue;
+                }
+                reported += 1;
+            }
         }
         // sar interleaves TCP and ETCP tables with independent headers.
         if matches!(table, Table::Tcp) && numeric(first).is_none() {
@@ -563,12 +590,13 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         {
             result.push(Row {
                 line,
+                interval: reported,
                 columns: columns.clone(),
                 cells: cells.to_vec(),
             });
         }
     }
-    result
+    (reported, result)
 }
 
 fn peak<'a, 'text>(
@@ -580,41 +608,55 @@ fn peak<'a, 'text>(
         .max_by(|(_, a), (_, b)| a.total_cmp(b))
 }
 
+fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    match metric {
+        Metric::CpuBusy => {
+            let value = row.value("us")? + row.value("sy")?;
+            (value <= 100.0).then_some(value)
+        }
+        Metric::RunnableTasks => row.value("r"),
+        Metric::SwapIn => row.value("si"),
+        Metric::SwapOut => row.value("so"),
+        _ => None,
+    }
+}
+
+pub(crate) struct IntervalReading {
+    pub interval: usize,
+    pub line: usize,
+    pub value: f64,
+}
+
+pub(crate) fn vmstat_intervals(sample: &Sample, metric: Metric) -> (usize, Vec<IntervalReading>) {
+    let (reported, rows) = indexed_rows(sample, Table::Vmstat);
+    let readings = rows
+        .iter()
+        .filter_map(|row| {
+            Some(IntervalReading {
+                interval: row.interval,
+                line: row.line,
+                value: vmstat_value(row, metric)?,
+            })
+        })
+        .collect();
+    (reported, readings)
+}
+
 fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
-    let rows = rows(sample, Table::Vmstat);
-    // vmstat 1 5 starts with averages since boot.
-    let live = rows.get(1..).unwrap_or_default();
-    if let Some((row, value)) = peak(live, |row| {
-        let value = row.value("us")? + row.value("sy")?;
-        (value <= 100.0).then_some(value)
-    }) {
-        add_measurement(
-            summary,
-            Resource::Cpu,
-            sample,
-            row.line,
-            format!("{value:.0}% user + system"),
-            Measurement::new(value, Metric::CpuBusy),
-        );
-    }
-    if let Some((row, value)) = peak(live, |row| row.value("r")) {
-        add_measurement(
-            summary,
-            Resource::Cpu,
-            sample,
-            row.line,
-            format!("{value:.0}"),
-            Measurement::new(value, Metric::RunnableTasks),
-        );
-    }
-    for (column, metric) in [("si", Metric::SwapIn), ("so", Metric::SwapOut)] {
-        if let Some((row, value)) = peak(live, |row| row.value(column)) {
+    let live = rows(sample, Table::Vmstat);
+    for (metric, resource, suffix) in [
+        (Metric::CpuBusy, Resource::Cpu, "% user + system"),
+        (Metric::RunnableTasks, Resource::Cpu, ""),
+        (Metric::SwapIn, Resource::Memory, " KiB/s"),
+        (Metric::SwapOut, Resource::Memory, " KiB/s"),
+    ] {
+        if let Some((row, value)) = peak(&live, |row| vmstat_value(row, metric)) {
             add_measurement(
                 summary,
-                Resource::Memory,
+                resource,
                 sample,
                 row.line,
-                format!("{value:.0} KiB/s"),
+                format!("{value:.0}{suffix}"),
                 Measurement::new(value, metric),
             );
         }

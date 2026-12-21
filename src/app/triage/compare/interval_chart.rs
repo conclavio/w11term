@@ -3,18 +3,21 @@ use super::*;
 const HEIGHT: f64 = 48.0;
 const MAX_COLUMNS: usize = 40;
 
-pub(super) fn view(
-    before: &ProcessIntervals<'_>,
-    after: &ProcessIntervals<'_>,
-    selected: Option<usize>,
-) -> View {
+pub(super) fn view(before: &Intervals<'_>, after: &Intervals<'_>, selected: Option<usize>) -> View {
     let plot = Plot::new(before, after);
     if plot.intervals == 0 {
         return View::empty();
     }
     let selected_column = selected.map(|interval| plot.column_index(interval));
+    let scale = match before {
+        Intervals::Process(_) => format!("Shared CPU scale 0–{:.0}%", plot.scale),
+        Intervals::Metric(series) => format!(
+            "Shared scale 0–{} · Reported intervals, excluding the since-boot row",
+            series.value_label(plot.scale)
+        ),
+    };
     let mut sections = vec![
-        detail("scale", format!("Shared CPU scale 0–{:.0}%", plot.scale)),
+        detail("scale", scale),
         KeyedView::new(
             "charts",
             columns(
@@ -59,14 +62,17 @@ struct Column {
 }
 
 impl Plot {
-    fn new(before: &ProcessIntervals<'_>, after: &ProcessIntervals<'_>) -> Self {
-        let intervals = before.reported.max(after.reported);
+    fn new(before: &Intervals<'_>, after: &Intervals<'_>) -> Self {
+        let intervals = before.reported().max(after.reported());
+        let minimum = match before {
+            Intervals::Metric(series) if series.unit != "%" => 1.0,
+            _ => 100.0,
+        };
         let scale = before
-            .observations
-            .iter()
-            .chain(&after.observations)
-            .map(|observation| observation.cpu_percent)
-            .fold(100.0, f64::max)
+            .points()
+            .chain(after.points())
+            .map(|(_, value)| value)
+            .fold(minimum, f64::max)
             .ceil();
         Self {
             intervals,
@@ -75,22 +81,20 @@ impl Plot {
         }
     }
 
-    fn values(&self, series: &ProcessIntervals<'_>) -> Vec<Column> {
+    fn values(&self, series: &Intervals<'_>) -> Vec<Column> {
         let mut columns: Vec<_> = (0..self.intervals.div_ceil(self.stride))
             .map(|column| Column {
                 reported: series
-                    .reported
+                    .reported()
                     .saturating_sub(column * self.stride)
                     .min(self.stride),
                 ..Column::default()
             })
             .collect();
-        for observation in &series.observations {
-            let column = &mut columns[self.column_index(observation.interval)];
+        for (interval, value) in series.points() {
+            let column = &mut columns[self.column_index(interval)];
             column.observed += 1;
-            column.peak = Some(column.peak.map_or(observation.cpu_percent, |peak| {
-                peak.max(observation.cpu_percent)
-            }));
+            column.peak = Some(column.peak.map_or(value, |peak| peak.max(value)));
         }
         columns
     }
@@ -106,11 +110,15 @@ impl Plot {
     fn chart(
         &self,
         side: &str,
-        series: &ProcessIntervals<'_>,
+        series: &Intervals<'_>,
         [bar_color, selected_bar]: [Color; 2],
         selected_column: Option<usize>,
     ) -> View {
         let values = self.values(series);
+        let name = match series {
+            Intervals::Process(_) => "process CPU",
+            Intervals::Metric(_) => "measurement",
+        };
         let cells = values.iter().enumerate().map(|(index, column)| {
             let first = index * self.stride + 1;
             let last = ((index + 1) * self.stride).min(self.intervals);
@@ -126,16 +134,20 @@ impl Plot {
                     Color::rgb(53, 56, 66),
                 ),
                 (_, None) => (
-                    NOT_OBSERVED.into(),
+                    unobserved(series).into(),
                     Color::rgb(35, 35, 38),
                     Color::rgb(64, 67, 78),
                 ),
                 (reported, Some(value)) => {
+                    let reading = match series {
+                        Intervals::Process(_) => format!("{value:.1}% CPU"),
+                        Intervals::Metric(series) => series.value_label(value),
+                    };
                     let status = if first == last {
-                        format!("{value:.1}% CPU")
+                        reading
                     } else {
                         format!(
-                            "Peak {value:.1}% CPU · {} of {reported} reported intervals observed",
+                            "Peak {reading} · {} of {reported} reported intervals observed",
                             column.observed
                         )
                     };
@@ -172,7 +184,7 @@ impl Plot {
             TextBlock::new().text(side),
             Border::new()
                 .height(HEIGHT)
-                .automation_name(format!("{side} process CPU chart"))
+                .automation_name(format!("{side} {name} chart"))
                 .content(
                     Grid::new()
                         .columns((0..values.len()).map(|_| GridLength::Star(1.0)))
@@ -188,8 +200,8 @@ mod tests {
     use super::*;
     use w11term::triage_comparison::ProcessInterval;
 
-    fn series(reported: usize, values: &[(usize, f64)]) -> ProcessIntervals<'static> {
-        ProcessIntervals {
+    fn series(reported: usize, values: &[(usize, f64)]) -> Intervals<'static> {
+        Intervals::Process(ProcessIntervals {
             reported,
             complete: true,
             observations: values
@@ -204,7 +216,7 @@ mod tests {
                     text: "",
                 })
                 .collect(),
-        }
+        })
     }
 
     #[test]
