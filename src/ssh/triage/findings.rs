@@ -59,6 +59,12 @@ pub struct Finding {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    #[serde(rename = "load_1m")]
+    Load1m,
+    #[serde(rename = "load_5m")]
+    Load5m,
+    #[serde(rename = "load_15m")]
+    Load15m,
     CpuBusy,
     RunnableTasks,
     SwapIn,
@@ -81,6 +87,9 @@ pub enum Metric {
 impl Metric {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Load1m => "Load average (1 min)",
+            Self::Load5m => "Load average (5 min)",
+            Self::Load15m => "Load average (15 min)",
             Self::CpuBusy => "Peak CPU busy",
             Self::RunnableTasks => "Peak runnable tasks",
             Self::SwapIn => "Peak swap in",
@@ -103,6 +112,7 @@ impl Metric {
 
     pub(crate) fn probe(self) -> &'static str {
         match self {
+            Self::Load1m | Self::Load5m | Self::Load15m => "uptime",
             Self::CpuBusy | Self::RunnableTasks | Self::SwapIn | Self::SwapOut => "vmstat",
             Self::AvailableMemory => "free",
             Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
@@ -115,6 +125,7 @@ impl Metric {
 
     pub(crate) fn unit(self) -> Unit {
         match self {
+            Self::Load1m | Self::Load5m | Self::Load15m => Unit::LoadAverage,
             Self::CpuBusy
             | Self::DeviceBusy
             | Self::LogicalCpuBusy
@@ -138,6 +149,7 @@ impl Metric {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Unit {
+    LoadAverage,
     #[serde(rename = "percentage_points")]
     Percent,
     Tasks,
@@ -151,6 +163,7 @@ pub(crate) enum Unit {
 impl Unit {
     fn delta_format(self) -> (&'static str, usize) {
         match self {
+            Self::LoadAverage => ("", 2),
             Self::Percent => (" pp", 1),
             Self::Tasks => (" tasks", 0),
             Self::Mebibytes => (" MiB", 0),
@@ -359,6 +372,7 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
             continue;
         }
         match sample.id.as_str() {
+            "uptime" => uptime(sample, &mut summary),
             "vmstat" => vmstat(sample, &mut summary),
             "mpstat" => logical_cpus(sample, &mut summary),
             "free" => memory(sample, &mut summary),
@@ -448,6 +462,61 @@ fn lines(sample: &Sample) -> impl Iterator<Item = (usize, &str)> {
 fn numeric(value: &str) -> Option<f64> {
     let value: f64 = value.parse().ok()?;
     (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+// The collector runs uptime in the C locale. Recognize its one observation
+// without guessing at the variable day, hour and logged-in-user text.
+struct Uptime<'a> {
+    line: usize,
+    clock: &'a str,
+    up: &'a str,
+    averages: [(&'a str, f64); 3],
+}
+
+fn uptime_reading(sample: &Sample) -> Option<Uptime<'_>> {
+    let mut output = lines(sample).filter(|(_, row)| !row.trim_ascii().is_empty());
+    let (line, row) = output.next()?;
+    if row.len() > 2048 || output.next().is_some() || sample.fallback_source().is_some() {
+        return None;
+    }
+    let (clock, body) = row.trim_ascii().split_once(' ')?;
+    chrono::NaiveTime::parse_from_str(clock, "%H:%M:%S").ok()?;
+    let body = body.trim_ascii_start().strip_prefix("up ")?;
+    let (prefix, values) = body
+        .split_once("load average:")
+        .or_else(|| body.split_once("load averages:"))?;
+    let up = prefix.trim_ascii_end().strip_suffix(',')?.trim_ascii();
+    let mut values = values.split(',').map(str::trim_ascii);
+    let mut next = || {
+        let text = values.next()?;
+        Some((text, super::snapshots::load_average(text)?))
+    };
+    let averages = [next()?, next()?, next()?];
+    (!up.is_empty() && values.next().is_none()).then_some(Uptime {
+        line,
+        clock,
+        up,
+        averages,
+    })
+}
+
+fn uptime(sample: &Sample, summary: &mut Vec<Finding>) {
+    let Some(reading) = uptime_reading(sample) else {
+        return;
+    };
+    for (metric, (text, value)) in [Metric::Load1m, Metric::Load5m, Metric::Load15m]
+        .into_iter()
+        .zip(reading.averages)
+    {
+        add_measurement(
+            summary,
+            Resource::Cpu,
+            sample,
+            reading.line,
+            text.to_owned(),
+            Measurement::new(value, metric),
+        );
+    }
 }
 
 enum Table {
@@ -1242,6 +1311,54 @@ mod tests {
                 base64: None,
             },
         }
+    }
+
+    #[test]
+    fn uptime_windows_keep_the_recorded_row_and_reject_ambiguous_snapshots() {
+        let row = " 09:08:07 up 12 days,  2:15,  3 users,  load average: 1.25, 0.50, 0.03";
+        let probe = sample("uptime", &format!("\n{row}\r\n"));
+        let cols = probe.reading_columns(2).unwrap();
+        assert_eq!(
+            cols,
+            [
+                ("Time", "09:08:07"),
+                ("Up", "12 days,  2:15,  3 users"),
+                ("1m", "1.25"),
+                ("5m", "0.50"),
+                ("15m", "0.03")
+            ]
+        );
+        assert!(probe.reading_columns(1).is_none());
+        let findings = collect(vec![probe]);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(finding(&findings, "Load average (5 min)").value, "0.50");
+        assert!(
+            findings
+                .iter()
+                .all(|reading| reading.stdout_line == Some(2))
+        );
+        for invalid in [
+            row.replace("09:08:07", "99:08:07"),
+            row.replace("1.25", "NaN"),
+            row.replace("0.50", "-0.50"),
+            row.replace("0.03", "3e-2"),
+            row.replace("0.03", "0.0"),
+            row.replace("0.03", "0.03, 0.04"),
+            row.replace(" up ", " unexpected "),
+            format!("{row}\n{row}"),
+        ] {
+            let sample = sample("uptime", &invalid);
+            assert!(sample.reading_columns(1).is_none());
+            assert!(collect(vec![sample]).is_empty());
+        }
+        let mut capped = sample("uptime", row);
+        capped.stdout.at_byte_limit = true;
+        assert!(collect(vec![capped]).is_empty());
+        let busybox = sample(
+            "uptime",
+            " 01:02:03 up 1 min, load average: 0.00, 0.00, 0.00",
+        );
+        assert_eq!(collect(vec![busybox]).len(), 3);
     }
 
     #[test]

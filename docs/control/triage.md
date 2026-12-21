@@ -22,6 +22,8 @@ Findings summarize observed CPU activity and runnable tasks, available memory an
 
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
+**Load average (1 min)**, **Load average (5 min)** and **Load average (15 min)** show the three windows from the same `uptime` reading. Choose one to highlight its column and inspect the other two. A high short-term reading alongside a lower long-term reading can help you spot a recent rise. Linux load counts runnable tasks and tasks in uninterruptible sleep, including some waiting for I/O. Interpret it alongside the number of CPUs, CPU busy time and I/O wait. [Linux uptime manual](https://man7.org/linux/man-pages/man1/uptime.1.html)
+
 **Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty.
 
 On the original SSH connection, select the process row to profile CPU, the information icon to [inspect the live process in SSH Health](../guide/processes.md), or the trace icon to review a syscall capture. Before inspection, w11term checks that the name matches and the process was already running when triage began. It also checks the recorded start time when available. If the process has exited or its identity cannot be verified, the report stays open.
@@ -128,6 +130,7 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
 
 - `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
+- `--max-load-1m-increase`, `--max-load-5m-increase` and `--max-load-15m-increase` limit the increase in the corresponding load average. For example, `--max-load-5m-increase 0.50` permits an increase of half a task on average. These limits need two recognized `uptime` readings. A fallback snapshot alone leaves the check inconclusive.
 - `--max-process-cpu-increase-pp UID:COMMAND=N` limits the increase in peak CPU for a recorded command and numeric UID, in percentage points.
 - `--max-logical-cpu-busy-increase-pp CPU=N`, `--max-logical-cpu-io-wait-increase-pp CPU=N`, and `--max-logical-cpu-steal-increase-pp CPU=N` limit changes in the corresponding peak for one numeric logical CPU ID, in percentage points.
 - `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
@@ -159,7 +162,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 

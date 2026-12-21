@@ -17,6 +17,14 @@ fn count(value: &str) -> Option<u64> {
         .then(|| value.parse().ok())?
 }
 
+pub(super) fn load_average(value: &str) -> Option<f64> {
+    let (whole, fraction) = value.split_once('.')?;
+    if whole.len() > 10 || fraction.len() != 2 {
+        return None;
+    }
+    Some(count(whole)? as f64 + count(fraction)? as f64 / 100.0)
+}
+
 fn load(body: &str) -> Option<String> {
     if body.contains(['\n', '\r']) {
         return None;
@@ -24,12 +32,7 @@ fn load(body: &str) -> Option<String> {
     let mut fields = body.split_ascii_whitespace();
     let averages = [fields.next()?, fields.next()?, fields.next()?];
     for value in averages {
-        let (whole, fraction) = value.split_once('.')?;
-        if whole.len() > 10 || fraction.len() != 2 {
-            return None;
-        }
-        count(whole)?;
-        count(fraction)?;
+        load_average(value)?;
     }
     let (running, total) = fields.next()?.split_once('/')?;
     if count(running)? > count(total)? || count(total)? == 0 {

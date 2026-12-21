@@ -172,6 +172,12 @@ try {
         (Find-Element 'r = tasks running or ready to run') -and
         !(Find-Element 'CPU busy = us (user) + sy (system)')
     }
+    Click 'Show evidence for Load average (5 min)'
+    $null = Wait-Until 'load average windows share one original uptime clock and source row' {
+        (Find-Element '5m = load average over 5 minutes (runnable or uninterruptible tasks)') -and
+        (Find-Element "Evidence${dot}uptime output line 1") -and
+        (Test-TriageReading 'Up 1m 5m 15m' '2 days, 1 user 0.00 0.00 0.00' $uptime)
+    }
     Show-KernelCheck
     Click 'Save report'
     $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
@@ -260,6 +266,16 @@ try {
     }
     $queryPattern = [System.Windows.Automation.ValuePattern]::Pattern
     $queryField = [System.Windows.Automation.ControlType]::Edit
+    (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('uptime load')
+    $null = Wait-Until 'unchanged uptime windows stay separate in overview' {
+        (Find-Element "Load average (1 min)${dot}Both 0.00") -and (Find-Element "Load average (15 min)${dot}Both 0.00")
+    }
+    Select-TriageChange "Load average (15 min)${dot}Both 0.00"
+    $null = Wait-Until 'selecting another window updates its explanation without an interval chart' {
+        (Find-Element '15m = load average over 15 minutes (runnable or uninterruptible tasks)') -and
+        (Test-TriageReading 'Up 1m 5m 15m' '2 days, 1 user 0.00 0.00 0.00' $uptime) -and
+        !(Find-Element 'Readings by interval')
+    }
     (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('vmstat runnable')
     $null = Wait-Until 'both captures keep their own evidence for the same runnable count' {
         (Find-Element "Peak runnable tasks${dot}Both 3") -and
