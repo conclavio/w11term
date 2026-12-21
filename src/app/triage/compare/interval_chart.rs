@@ -151,14 +151,14 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
                     before,
                     [Color::rgb(96, 165, 230), Color::rgb(197, 226, 255)],
                     selected,
-                    pick,
+                    Interaction::Compare(pick),
                 ),
                 plot.chart(
                     SIDES[1],
                     after,
                     [Color::rgb(120, 193, 152), Color::rgb(188, 238, 207)],
                     selected,
-                    pick,
+                    Interaction::Compare(pick),
                 ),
             ),
         ),
@@ -173,6 +173,54 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
         ));
     }
     StackPanel::new().spacing(4.0).keyed_children(sections)
+}
+
+enum Interaction<'a> {
+    Compare(Option<&'a Pick>),
+    Inspect(&'a Pick),
+}
+
+pub(in crate::app::triage) fn finding(
+    series: &Intervals<'_>,
+    probe: &str,
+    inspect: &Pick,
+) -> Option<KeyedView> {
+    let Intervals::Metric(metric) = series else {
+        return None;
+    };
+    let peak = metric.observations.iter().find(|r| r.peak)?.interval;
+    let plot = Plot::from_series(series, None);
+    let mut scale = format!("Scale 0–{}", metric.value_label(plot.scale));
+    if probe == "vmstat" {
+        scale.push_str(" · Excludes the since-boot row");
+    }
+    if plot.stride > 1 {
+        let _ = write!(
+            scale,
+            " · Peak per group of up to {} intervals",
+            plot.stride
+        );
+    }
+    let chart = plot.chart(
+        probe,
+        series,
+        [Color::rgb(96, 165, 230), Color::rgb(197, 226, 255)],
+        Some(peak),
+        Interaction::Inspect(inspect),
+    );
+    Some(KeyedView::new(
+        "finding-chart",
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new()
+                .text(interval_title(metric.metric))
+                .font_weight(FontWeight::SEMI_BOLD),
+            chart,
+            TextBlock::new()
+                .text(scale)
+                .font_size(12.0)
+                .text_wrapping(TextWrapping::Wrap),
+        )),
+    ))
 }
 
 struct Plot {
@@ -193,14 +241,18 @@ struct Column {
 
 impl Plot {
     fn new(before: &Intervals<'_>, after: &Intervals<'_>) -> Self {
-        let intervals = before.reported().max(after.reported());
+        Self::from_series(before, Some(after))
+    }
+
+    fn from_series(before: &Intervals<'_>, after: Option<&Intervals<'_>>) -> Self {
+        let intervals = before.reported().max(after.map_or(0, Intervals::reported));
         let minimum = match before {
             Intervals::Metric(series) if series.unit != "%" => 1.0,
             _ => 100.0,
         };
         let scale = before
             .points()
-            .chain(after.points())
+            .chain(after.into_iter().flat_map(Intervals::points))
             .map(|(_, value)| value)
             .fold(minimum, f64::max)
             .ceil();
@@ -251,7 +303,7 @@ impl Plot {
         series: &Intervals<'_>,
         [bar_color, selected_bar]: [Color; 2],
         selected_interval: Option<usize>,
-        pick: Option<&Pick>,
+        interaction: Interaction<'_>,
     ) -> View {
         let selected_column = selected_interval.map(|interval| self.column_index(interval));
         let values = self.values(series);
@@ -295,7 +347,16 @@ impl Plot {
                 }
             };
             let selected = selected_column == Some(index);
-            let selection = if selected { " · Selected" } else { "" };
+            let selection = match (&interaction, selected) {
+                (_, false) => "",
+                (Interaction::Compare(_), true) => " · Selected",
+                (Interaction::Inspect(_), true) if first != last => " · Report peak",
+                (Interaction::Inspect(_), true) => " · Peak",
+            };
+            let pick = match interaction {
+                Interaction::Compare(pick) => pick,
+                Interaction::Inspect(pick) => column.peak.map(|_| pick),
+            };
             let label = format!("{interval} · {status}{selection}");
             let cell = Border::new().background(if selected {
                 selected_background
@@ -322,10 +383,18 @@ impl Plot {
             let slot = Grid::new().grid_column(index as i32);
             let content = if let Some(pick) = pick {
                 let pick = pick.clone();
-                let target = (selected_interval != Some(column.target)).then_some(column.target);
-                let hint = match target {
-                    Some(n) => format!("Compare interval {n}"),
-                    None => "Clear interval selection".to_owned(),
+                let (target, hint) = match interaction {
+                    Interaction::Inspect(_) => (
+                        Some(column.target),
+                        format!("Inspect interval {} in the original output", column.target),
+                    ),
+                    Interaction::Compare(_) if selected_interval == Some(column.target) => {
+                        (None, "Clear interval selection".to_owned())
+                    }
+                    Interaction::Compare(_) => (
+                        Some(column.target),
+                        format!("Compare interval {}", column.target),
+                    ),
                 };
                 let tooltip = title_tools::below(format!("{label}\n{hint}"));
                 slot.children((
@@ -349,7 +418,12 @@ impl Plot {
             KeyedView::new(index.to_string(), content)
         });
         StackPanel::new().spacing(3.0).children((
-            TextBlock::new().text(side),
+            TextBlock::new()
+                .text(match interaction {
+                    Interaction::Compare(_) => side.to_owned(),
+                    Interaction::Inspect(_) => series.coverage_label(side),
+                })
+                .text_wrapping(TextWrapping::Wrap),
             Border::new()
                 .height(HEIGHT)
                 .automation_name(format!("{side} {name} chart"))

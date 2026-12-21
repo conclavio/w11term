@@ -22,6 +22,10 @@ Findings summarize observed CPU activity and runnable tasks, available memory an
 
 In **Findings by resource**, each row shows the measurement, its value and its source. Choose a row to highlight it and open the evidence below. A single pair lists both output lines. When a reading combines several pairs of counters, the source shows how many pairs you can inspect. A check without a relevant output line shows just the check name.
 
+Select a peak in a single report to see its interval chart above the evidence. The lighter bar marks the peak. For a per-CPU, disk or interface finding, the chart follows the same resource throughout. A gap means there was no valid reading for that interval. A short line at the bottom represents a measured zero. The `vmstat` chart starts after the since-boot row.
+
+Choose a bar to inspect its numbered output and column headings. **Back to triage finding** returns to the same selection. Long captures group intervals into at most 40 bars. Each group opens its highest reading. Snapshots and checks with only one interval keep the single evidence row.
+
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
 **Load average (1 min)**, **Load average (5 min)** and **Load average (15 min)** show the three windows from the same `uptime` reading. Choose one to highlight its column and inspect the other two. A high short-term reading alongside a lower long-term reading can help you spot a recent rise. Linux load counts runnable tasks and tasks in uninterruptible sleep, including some waiting for I/O. Interpret it alongside the number of CPUs, CPU busy time and I/O wait. [Linux uptime manual](https://man7.org/linux/man-pages/man1/uptime.1.html)

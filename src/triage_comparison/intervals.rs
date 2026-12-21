@@ -1,7 +1,7 @@
 //! Interval evidence for a selected comparison row, derived from saved output.
 use super::{
-    Change, Comparison, Kind, ProcessIntervals, check_complete, display_output,
-    probe_comparison_issue,
+    Arc, Change, Comparison, Kind, LineIndex, ProcessIntervals, TriageReport, check_complete,
+    display_output, probe_comparison_issue,
 };
 use crate::ssh::{
     TriageDelta, TriageSampleStatus,
@@ -149,10 +149,85 @@ impl Comparison {
 
     pub fn intervals<'a>(&'a self, change: &Change, side: usize) -> Option<Intervals<'a>> {
         let metric = self.interval_metric(change)?;
+        if metric == Metric::ProcessCpu {
+            return self.process_intervals(change, side).map(Intervals::Process);
+        }
+        let report = &self.reports[side];
+        let peak = self.observation_line(change, side).map(|(line, _)| line);
+        // A summary peak can move between subjects. Keep each side on
+        // its own contributor. Named views always use the selected identity.
+        let subject = match &change.kind {
+            Kind::Named(named) => Some(named.name.as_str()),
+            Kind::Finding(indices) => indices[side]
+                .and_then(|i| report.findings[i].measurement(metric)?.subject.as_deref()),
+            _ => None,
+        };
+        self.stdout_lines[change.probe][side].metric_series(
+            report,
+            change.probe,
+            metric,
+            subject,
+            peak,
+            matches!(change.kind, Kind::Finding(_)),
+        )
+    }
+}
+
+/// A single finding's source is fixed for the lifetime of its chart. Index
+/// the immutable output once even if the user resizes the report repeatedly.
+pub struct FindingTimeline {
+    report: Arc<TriageReport>,
+    probe: usize,
+    finding: usize,
+    lines: LineIndex,
+}
+
+impl FindingTimeline {
+    pub fn new(report: &Arc<TriageReport>, probe: usize, finding: usize) -> Option<Self> {
+        let sample = report.collection.samples.get(probe)?;
+        let row = report.findings.get(finding)?;
+        if row.sample_id != sample.id || row.metric()?.probe() != sample.id {
+            return None;
+        }
+        let timeline = Self {
+            report: report.clone(),
+            probe,
+            finding,
+            lines: LineIndex::default(),
+        };
+        let Intervals::Metric(series) = timeline.series()? else {
+            return None;
+        };
+        (series.reported > 1 && series.observations.iter().any(|r| r.peak)).then_some(timeline)
+    }
+
+    pub fn series(&self) -> Option<Intervals<'_>> {
+        let row = &self.report.findings[self.finding];
+        let metric = row.metric()?;
+        let subject = row.measurement(metric)?.subject.as_deref();
+        self.lines.metric_series(
+            &self.report,
+            self.probe,
+            metric,
+            subject,
+            row.stdout_line,
+            true,
+        )
+    }
+}
+
+impl LineIndex {
+    fn metric_series<'a>(
+        &self,
+        report: &'a TriageReport,
+        probe: usize,
+        metric: Metric,
+        subject: Option<&str>,
+        peak: Option<usize>,
+        finding: bool,
+    ) -> Option<Intervals<'a>> {
+        let sample = &report.collection.samples[probe];
         let unit = match metric {
-            Metric::ProcessCpu => {
-                return self.process_intervals(change, side).map(Intervals::Process);
-            }
             Metric::CpuBusy
             | Metric::SystemIoWait
             | Metric::SystemSteal
@@ -169,35 +244,26 @@ impl Comparison {
             Metric::DiskQueue => "requests",
             Metric::IoLatency => "ms",
             Metric::TcpRetransmits | Metric::TcpInputErrors => "/s",
-            Metric::AvailableMemory | Metric::Load1m | Metric::Load5m | Metric::Load15m => {
+            Metric::ProcessCpu
+            | Metric::AvailableMemory
+            | Metric::Load1m
+            | Metric::Load5m
+            | Metric::Load15m => {
                 return None;
             }
         };
-        let report = &self.reports[side];
-        let sample = &report.collection.samples[change.probe];
-        let peak = self.observation_line(change, side).map(|(line, _)| line);
-        // A summary peak can move between subjects. Keep each side on
-        // its own contributor. Named views always use the selected identity.
-        let subject = match &change.kind {
-            Kind::Named(named) => Some(named.name.as_str()),
-            Kind::Finding(indices) => indices[side]
-                .and_then(|i| report.findings[i].measurement(metric)?.subject.as_deref()),
-            _ => None,
-        };
-        let index = self.stdout_lines[change.probe][side]
-            .intervals
-            .get_or_init(|| {
-                if matches!(change.kind, Kind::Finding(_))
-                    && !matches!(
-                        sample.status,
-                        TriageSampleStatus::Ok | TriageSampleStatus::OutputLimit
-                    )
-                {
-                    IntervalIndex::default()
-                } else {
-                    IntervalIndex::new(sample)
-                }
-            });
+        let index = self.intervals.get_or_init(|| {
+            if finding
+                && !matches!(
+                    sample.status,
+                    TriageSampleStatus::Ok | TriageSampleStatus::OutputLimit
+                )
+            {
+                IntervalIndex::default()
+            } else {
+                IntervalIndex::new(sample)
+            }
+        });
         let readings = index.readings(subject.unwrap_or_default(), metric);
         let mut observations = Vec::with_capacity(readings.len());
         let mut mean = 0.0;
@@ -206,7 +272,7 @@ impl Comparison {
                 interval: row.interval,
                 value: row.value,
                 stdout_line: row.line,
-                text: self.stdout_line(change.probe, side, row.line)?,
+                text: self.get(&sample.stdout.text, row.line)?,
                 peak: Some(row.line) == peak,
             });
             mean += (row.value - mean) / observations.len() as f64;
@@ -216,7 +282,7 @@ impl Comparison {
             subject: subject.map(str::to_owned),
             unit,
             reported: index.reported,
-            complete: check_complete(report, change.probe) && sample.exit_status == Some(0),
+            complete: check_complete(report, probe) && sample.exit_status == Some(0),
             mean: (!observations.is_empty()).then_some(mean),
             observations,
         }))
