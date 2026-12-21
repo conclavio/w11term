@@ -40,6 +40,8 @@ Choose **Show recorded CPU** beside a PID, or select its row in a saved report. 
 
 Select a bar for its original `pidstat` row with column headings. **Previous reading** and **Next reading** skip intervals in which the process was absent. A line at zero means the process was observed at 0% CPU. In long captures each bar opens the first highest reading in its group. **Jump to peak** returns to the first maximum across the report. A single interval, kernel counter pair or `top` snapshot opens directly at the recorded row.
 
+The `top` snapshot uses the recorded column order. The ranking and the inspector read the same `PID`, `%CPU` and `COMMAND` fields, including process names with spaces. An idle row can still be inspected in the original output. If a row is incomplete or the layout is unrecognized, the source viewer keeps the original line without guessing its labels.
+
 On the original SSH connection, select the process row to profile CPU, the information icon to [inspect the live process in SSH Health](../guide/processes.md), or the trace icon to review a syscall capture. Before inspection, w11term checks that the name matches and the process was already running when triage began. It also checks the recorded start time when available. If the process has exited or its identity cannot be verified, the report stays open.
 
 Choose **Back to Linux triage** in the inspector to return to the same report and sample without repeating the checks. In a saved report, selecting a process opens its recorded evidence. Live actions are unavailable.

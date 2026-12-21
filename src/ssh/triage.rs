@@ -366,7 +366,7 @@ impl Report {
             .samples
             .iter()
             .find(|sample| sample.id == "pidstat" && sample.fallback_source().is_none())
-            .map_or("", pidstat::complete_stdout);
+            .map_or("", Sample::complete_stdout);
         pidstat::parse(output)
     }
 
@@ -764,6 +764,26 @@ pub struct Sample {
 }
 
 impl Sample {
+    // Failed or bounded collections can stop partway through a process name.
+    // A complete capture may legitimately end without a trailing newline.
+    fn complete_stdout(&self) -> &str {
+        let text = self.stdout.text.as_str();
+        if (self.stdout.at_byte_limit
+            || matches!(
+                self.status,
+                SampleStatus::Incomplete
+                    | SampleStatus::TimedOut
+                    | SampleStatus::OutputLimit
+                    | SampleStatus::Failed
+            ))
+            && !text.ends_with('\n')
+        {
+            text.rsplit_once('\n').map_or("", |(complete, _)| complete)
+        } else {
+            text
+        }
+    }
+
     /// Only a missing program can have substitute output. Its original exit
     /// status and stderr are retained alongside the kernel readings.
     pub fn fallback_source(&self) -> Option<&'static str> {

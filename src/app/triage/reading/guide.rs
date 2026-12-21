@@ -70,6 +70,7 @@ pub(super) fn guide(metric: TriageMetric, fields: &[(&str, &str)]) -> Option<Gui
             "%steal = time the virtual CPU waited for the hypervisor",
             &["%steal"],
         ),
+        ProcessCpu if has("COMMAND") => ("%CPU = process CPU usage in the top snapshot", &["%CPU"]),
         ProcessCpu => (
             "%CPU = process CPU usage (100% is one logical CPU)",
             &["%CPU"],

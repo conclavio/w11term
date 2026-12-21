@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $output = Join-Path $State 'profile from triage.folded'
@@ -91,10 +92,18 @@ try {
                 (Find-Element "PID 42 interval 3${dot}0.0% CPU${dot}Selected" $button) -and
                 !(Find-Element 'Next reading' $button).Current.IsEnabled
         }
-        Click-CaptureButton 'Back to triage report'
-        Wait-Disabled $profileWorker
-        Wait-Disabled $traceWorker
+    } else {
+        Click-CaptureButton 'Show recorded CPU for PID 42'
+        $null = Wait-Until 'the fallback CPU snapshot has a labeled row without an interval chart' {
+            (Find-Element "top${dot}stdout line 4") -and
+                (Find-Element '%CPU = process CPU usage in the top snapshot') -and
+                (Test-TriageReading 'PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND' '42 worker 20 0 100m 48m 5m R 80.0 0.5 1:20.00 worker' -Wrapped) -and
+                !(Find-Element 'Next reading' $button)
+        }
     }
+    Click-CaptureButton 'Back to triage report'
+    Wait-Disabled $profileWorker
+    Wait-Disabled $traceWorker
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
     Click-CaptureButton $traceWorker
