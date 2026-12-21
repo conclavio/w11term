@@ -597,7 +597,9 @@ try {
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Approving the draft persisted unsaved changes' }
     Click 'Save profile changes'
     $null = Wait-Until 'snapshot becomes the saved profile bundle and retains the PATH preference' {
-        $scope = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.tool_bundle
+        $saved = Read-AtomicFixtureJson $profiles
+        if (!$saved) { return }
+        $scope = $saved.profiles.'palette-ssh'.tool_bundle
         [FixtureDialog]::SameFile($manifest, $scope.bundle) -and $scope.name -ceq 'portable' -and $scope.home -ceq '/' -and
             $scope.fingerprint -ceq $originalProfile.host_key -and $scope.add_to_path.shell -ceq 'bash'
     }
