@@ -133,6 +133,7 @@ impl Change {
 #[derive(Default)]
 struct LineIndex {
     starts: OnceLock<Vec<usize>>,
+    intervals: OnceLock<crate::ssh::triage::IntervalIndex>,
 }
 
 impl LineIndex {

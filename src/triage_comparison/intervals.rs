@@ -1,8 +1,8 @@
 //! Interval evidence for a selected comparison row, derived from saved output.
-use super::{Change, Comparison, ProcessIntervals, check_complete};
+use super::{Change, Comparison, Kind, ProcessIntervals, check_complete, display_output};
 use crate::ssh::{
     TriageSampleStatus,
-    triage::{Metric, vmstat_intervals},
+    triage::{IntervalIndex, Metric},
 };
 use serde::Serialize;
 
@@ -16,6 +16,8 @@ pub enum Intervals<'a> {
 #[derive(Serialize)]
 pub struct MetricIntervals<'a> {
     pub metric: Metric,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     pub unit: &'static str,
     pub reported: usize,
     pub complete: bool,
@@ -44,14 +46,7 @@ impl Comparison {
         let metric = self
             .observation_metric(change, 0)
             .or_else(|| self.observation_metric(change, 1))?;
-        match metric {
-            Metric::ProcessCpu
-            | Metric::CpuBusy
-            | Metric::RunnableTasks
-            | Metric::SwapIn
-            | Metric::SwapOut => Some(metric),
-            _ => None,
-        }
+        (metric != Metric::AvailableMemory).then_some(metric)
     }
 
     pub fn intervals<'a>(&'a self, change: &Change, side: usize) -> Option<Intervals<'a>> {
@@ -60,22 +55,48 @@ impl Comparison {
             Metric::ProcessCpu => {
                 return self.process_intervals(change, side).map(Intervals::Process);
             }
-            Metric::CpuBusy => "%",
+            Metric::CpuBusy
+            | Metric::LogicalCpuBusy
+            | Metric::LogicalCpuIoWait
+            | Metric::LogicalCpuSteal
+            | Metric::DeviceBusy => "%",
             Metric::RunnableTasks => "tasks",
-            Metric::SwapIn | Metric::SwapOut => "KiB/s",
-            _ => return None,
+            Metric::SwapIn
+            | Metric::SwapOut
+            | Metric::InterfaceReceive
+            | Metric::InterfaceTransmit
+            | Metric::InterfaceTraffic => "KiB/s",
+            Metric::DiskQueue => "requests",
+            Metric::IoLatency => "ms",
+            Metric::TcpRetransmits | Metric::TcpInputErrors => "/s",
+            Metric::AvailableMemory => return None,
         };
         let report = &self.reports[side];
         let sample = &report.collection.samples[change.probe];
         let peak = self.observation_line(change, side).map(|(line, _)| line);
-        let (reported, readings) = if matches!(
-            sample.status,
-            TriageSampleStatus::Ok | TriageSampleStatus::OutputLimit
-        ) {
-            vmstat_intervals(sample, metric)
-        } else {
-            (0, Vec::new())
+        // A summary peak can move between subjects. Keep each side on
+        // its own contributor. Named views always use the selected identity.
+        let subject = match &change.kind {
+            Kind::Named(named) => Some(named.name.as_str()),
+            Kind::Finding(indices) => indices[side]
+                .and_then(|i| report.findings[i].measurement(metric)?.subject.as_deref()),
+            _ => None,
         };
+        let index = self.stdout_lines[change.probe][side]
+            .intervals
+            .get_or_init(|| {
+                if matches!(change.kind, Kind::Finding(_))
+                    && !matches!(
+                        sample.status,
+                        TriageSampleStatus::Ok | TriageSampleStatus::OutputLimit
+                    )
+                {
+                    IntervalIndex::default()
+                } else {
+                    IntervalIndex::new(sample)
+                }
+            });
+        let readings = index.readings(subject.unwrap_or_default(), metric);
         let mut observations = Vec::with_capacity(readings.len());
         let mut mean = 0.0;
         for row in readings {
@@ -90,8 +111,9 @@ impl Comparison {
         }
         Some(Intervals::Metric(MetricIntervals {
             metric,
+            subject: subject.map(str::to_owned),
             unit,
-            reported,
+            reported: index.reported,
             complete: check_complete(report, change.probe) && sample.exit_status == Some(0),
             mean: (!observations.is_empty()).then_some(mean),
             observations,
@@ -101,10 +123,18 @@ impl Comparison {
 
 impl MetricIntervals<'_> {
     pub fn value_label(&self, value: f64) -> String {
-        match self.unit {
-            "%" => format!("{value:.1}%"),
-            "tasks" if value == 1.0 => "1 task".into(),
-            unit => format!("{value:.1} {unit}"),
+        match self.metric {
+            Metric::CpuBusy
+            | Metric::LogicalCpuBusy
+            | Metric::LogicalCpuIoWait
+            | Metric::LogicalCpuSteal
+            | Metric::DeviceBusy => format!("{value:.1}%"),
+            Metric::RunnableTasks if value == 1.0 => "1 task".into(),
+            Metric::RunnableTasks | Metric::SwapIn | Metric::SwapOut => {
+                format!("{value:.1} {}", self.unit)
+            }
+            Metric::TcpRetransmits | Metric::TcpInputErrors => format!("{value:.2}/s"),
+            _ => format!("{value:.2} {}", self.unit),
         }
     }
 }
@@ -123,7 +153,15 @@ impl<'a> Intervals<'a> {
             Self::Metric(series) => {
                 let count = series.observations.len();
                 let total = series.reported;
-                let mut text = format!("{side} · {count} of {total} intervals");
+                let subject = series.subject.as_deref().map_or_else(String::new, |name| {
+                    let prefix = if series.metric.probe() == "mpstat" {
+                        "CPU "
+                    } else {
+                        ""
+                    };
+                    format!(" · {prefix}{}", display_output(name))
+                });
+                let mut text = format!("{side}{subject} · {count} of {total} intervals");
                 if let Some(mean) = series.mean {
                     text.push_str(&format!(" · Mean {}", series.value_label(mean)));
                 }

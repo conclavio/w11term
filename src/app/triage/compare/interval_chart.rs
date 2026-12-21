@@ -11,10 +11,19 @@ pub(super) fn view(before: &Intervals<'_>, after: &Intervals<'_>, selected: Opti
     let selected_column = selected.map(|interval| plot.column_index(interval));
     let scale = match before {
         Intervals::Process(_) => format!("Shared CPU scale 0–{:.0}%", plot.scale),
-        Intervals::Metric(series) => format!(
-            "Shared scale 0–{} · Reported intervals, excluding the since-boot row",
-            series.value_label(plot.scale)
-        ),
+        Intervals::Metric(series) => {
+            let note = match series.metric {
+                TriageMetric::CpuBusy
+                | TriageMetric::RunnableTasks
+                | TriageMetric::SwapIn
+                | TriageMetric::SwapOut => "Excludes the since-boot row",
+                TriageMetric::DeviceBusy | TriageMetric::DiskQueue | TriageMetric::IoLatency => {
+                    "An empty interval has no recorded device reading"
+                }
+                _ => "Aligned by reported interval number",
+            };
+            format!("Shared scale 0–{} · {note}", series.value_label(plot.scale))
+        }
     };
     let mut sections = vec![
         detail("scale", scale),

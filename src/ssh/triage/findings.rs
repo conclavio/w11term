@@ -531,6 +531,7 @@ fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
     let mut result = Vec::new();
     let mut reported = 0;
     let mut boot = true;
+    let mut clock = None;
     for (line, text) in lines(sample) {
         let words: Vec<_> = text.split_ascii_whitespace().collect();
         let cells = if matches!(table, Table::Interface | Table::Tcp | Table::LogicalCpu) {
@@ -545,6 +546,10 @@ fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
             continue;
         };
         if table.is_header(cells) {
+            // iostat -z may emit only a header for an idle interval.
+            if matches!(table, Table::Device) {
+                reported += 1;
+            }
             header = Some(Rc::from(cells));
             continue;
         }
@@ -575,6 +580,16 @@ fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
         let Some(columns) = header.as_ref() else {
             continue;
         };
+        if matches!(table, Table::LogicalCpu | Table::Interface | Table::Tcp) {
+            // Count consecutive observation clocks, including AM/PM. Header
+            // times and Average rows are not samples. "all" still establishes
+            // a slot if a CPU disappears or the capture ends mid-table.
+            let stamp = (words[0], (words.len() - cells.len() == 2).then(|| words[1]));
+            if clock != Some(stamp) {
+                reported += 1;
+                clock = Some(stamp);
+            }
+        }
         let numeric_cells = match table {
             Table::Device | Table::Interface if numeric(first).is_none() => rest,
             Table::LogicalCpu
@@ -594,6 +609,12 @@ fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
                 columns: columns.clone(),
                 cells: cells.to_vec(),
             });
+        }
+    }
+    if matches!(table, Table::LogicalCpu) {
+        for row in &mut result {
+            let id = row.cells[0].trim_start_matches('0');
+            row.cells[0] = if id.is_empty() { "0" } else { id };
         }
     }
     (reported, result)
@@ -627,19 +648,92 @@ pub(crate) struct IntervalReading {
     pub value: f64,
 }
 
-pub(crate) fn vmstat_intervals(sample: &Sample, metric: Metric) -> (usize, Vec<IntervalReading>) {
-    let (reported, rows) = indexed_rows(sample, Table::Vmstat);
-    let readings = rows
-        .iter()
-        .filter_map(|row| {
-            Some(IntervalReading {
-                interval: row.interval,
-                line: row.line,
-                value: vmstat_value(row, metric)?,
-            })
-        })
-        .collect();
-    (reported, readings)
+/// One index per captured stdout, shared across all exported resources.
+/// Key by the exact same subject and metric used for peaks. Store line
+/// numbers so no captured text is duplicated in the index.
+#[derive(Default)]
+pub(crate) struct IntervalIndex {
+    pub reported: usize,
+    groups: BTreeMap<String, BTreeMap<Metric, Vec<IntervalReading>>>,
+}
+
+impl IntervalIndex {
+    pub fn readings(&self, subject: &str, metric: Metric) -> &[IntervalReading] {
+        self.groups
+            .get(subject)
+            .and_then(|group| group.get(&metric))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn new(sample: &Sample) -> Self {
+        match sample.id.as_str() {
+            "vmstat" => Self::build(
+                sample,
+                Table::Vmstat,
+                &[
+                    Metric::CpuBusy,
+                    Metric::RunnableTasks,
+                    Metric::SwapIn,
+                    Metric::SwapOut,
+                ],
+                vmstat_value,
+            ),
+            "mpstat" => Self::build(sample, Table::LogicalCpu, &CPU_METRICS, cpu_value),
+            "iostat" => Self::build(sample, Table::Device, &DISK_METRICS, disk_value),
+            "sar-dev" => Self::build(
+                sample,
+                Table::Interface,
+                &INTERFACE_METRICS,
+                interface_value,
+            ),
+            "sar-tcp" => Self::build(
+                sample,
+                Table::Tcp,
+                &[Metric::TcpRetransmits, Metric::TcpInputErrors],
+                tcp_value,
+            ),
+            _ => Self::default(),
+        }
+    }
+
+    fn build(
+        sample: &Sample,
+        table: Table,
+        metrics: &[Metric],
+        value: impl Fn(&Row<'_>, Metric) -> Option<f64>,
+    ) -> Self {
+        let named = matches!(table, Table::LogicalCpu | Table::Device | Table::Interface);
+        let (reported, rows) = indexed_rows(sample, table);
+        let mut index = Self {
+            reported,
+            ..Self::default()
+        };
+        for row in rows {
+            let subject = if named { row.cells[0] } else { "" };
+            let group = index.groups.entry(subject.to_owned()).or_default();
+            for &metric in metrics {
+                let Some(value) = value(&row, metric) else {
+                    continue;
+                };
+                let list = group.entry(metric).or_default();
+                let reading = IntervalReading {
+                    interval: row.interval,
+                    line: row.line,
+                    value,
+                };
+                // A duplicate subject within one clock contributes one
+                // observation, with the same last-on-tie rule as peak().
+                if let Some(last) = list.last_mut().filter(|p| p.interval == row.interval) {
+                    if value >= last.value {
+                        *last = reading;
+                    }
+                } else {
+                    list.push(reading);
+                }
+            }
+        }
+        index
+    }
 }
 
 fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
@@ -962,12 +1056,7 @@ pub(crate) struct CpuRows<'a>(Vec<Row<'a>>);
 
 impl<'a> CpuRows<'a> {
     pub fn new(sample: &'a Sample) -> Self {
-        let mut rows = rows(sample, Table::LogicalCpu);
-        for row in &mut rows {
-            let id = row.cells[0].trim_start_matches('0');
-            row.cells[0] = if id.is_empty() { "0" } else { id };
-        }
-        Self(rows)
+        Self(rows(sample, Table::LogicalCpu))
     }
 
     pub fn has_cpu(&self, id: &str) -> bool {
@@ -1062,11 +1151,15 @@ fn interface_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
     }
 }
 
+fn tcp_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    let (names, _) = TCP_FIELDS.iter().find(|(_, field)| *field == metric)?;
+    names.iter().find_map(|name| row.value(name))
+}
+
 fn tcp(sample: &Sample, summary: &mut Vec<Finding>) {
     let rows = rows(sample, Table::Tcp);
-    for (names, metric) in TCP_FIELDS {
-        if let Some((row, value)) = peak(&rows, |row| names.iter().find_map(|name| row.value(name)))
-        {
+    for (_, metric) in TCP_FIELDS {
+        if let Some((row, value)) = peak(&rows, |row| tcp_value(row, metric)) {
             add_measurement(
                 summary,
                 Resource::Network,
