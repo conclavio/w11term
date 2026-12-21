@@ -457,7 +457,15 @@ impl Comparison {
                         format!("Reading {reading} · {} output line {line}", probe.id),
                         Focus::Stdout(line),
                     ));
-                    fields.push(selectable(&format!("reading-{line}"), row.text));
+                    fields.push(reading_view(
+                        &format!("reading-{line}"),
+                        report,
+                        change.probe,
+                        line,
+                        row.text,
+                        false,
+                        None,
+                    ));
                 }
             }
         } else if let Some((line, evidence)) = self.model.observation_line(change, side) {

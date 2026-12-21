@@ -1,13 +1,15 @@
 use super::{Sample, Table, clock_prefix, lines, numeric};
 
+mod kernel;
+
 const MAX_FIELDS: usize = 64;
 
 // Read the layout in force at the selected physical line. Different versions
 // of the same utility can add, remove or reorder columns even within a report.
 impl Sample {
     pub fn reading_columns(&self, line: usize) -> Option<Vec<(&str, &str)>> {
-        if self.fallback_source().is_some() {
-            return None;
+        if let Some(source) = self.fallback_source() {
+            return kernel::reading(source, self.complete_fallback()?, line);
         }
         let id = self.id.as_str();
         if id == "uptime" {

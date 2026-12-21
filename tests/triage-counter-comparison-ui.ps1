@@ -2,6 +2,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+$cpuColumns = 'CPU user nice system idle iowait irq softirq steal guest guest_nice'
+$diskColumns = 'Major Minor Device Reads Read_merged Read_sectors Read_ms Writes Write_merged Write_sectors Write_ms In_flight IO_ms Weighted_ms'
 $dot = ' ' + [char]0xb7 + ' '
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -18,16 +21,18 @@ try {
             ($labels -contains "Reading 2${dot}mpstat output line 4") -and
             ($labels -contains "Reading 1${dot}mpstat output line 2") -and
             ($labels -contains "Reading 2${dot}mpstat output line 5") -and
-            ($labels -contains 'cpu0 100 0 0 100 0 0 0 0 0 0') -and
-            ($labels -contains 'cpu0 150 0 0 50 0 0 0 0 0 0') -and !($labels -match 'cpu1 ')
+            (Test-TriageReading $cpuColumns 'cpu0 100 0 0 100 0 0 0 0 0 0' -Wrapped) -and
+            (Test-TriageReading $cpuColumns 'cpu0 150 0 0 50 0 0 0 0 0 0' -Wrapped) -and
+            !(Test-TriageReading $cpuColumns 'cpu1 40 0 0 60 0 0 0 0 0 0' -Wrapped) -and !($labels -match 'cpu1 ')
     }
     Set-Field $filter '/proc/diskstats'
     $null = Wait-Until 'disk evidence follows sda through the row reorder' {
         $labels = Get-NativeTextLabels
         ($labels -contains "Reading 1${dot}iostat output line 1") -and
             ($labels -contains "Reading 2${dot}iostat output line 4") -and
-            ($labels -contains '8 0 sda 2 0 40 0 1 0 2 0 0 0 0') -and
-            ($labels -contains '8 0 sda 2 0 90 0 1 0 2 0 0 0 0') -and !($labels -match 'quiet')
+            (Test-TriageReading $diskColumns '8 0 sda 2 0 40 0 1 0 2 0 0 0 0' -Wrapped) -and
+            (Test-TriageReading $diskColumns '8 0 sda 2 0 90 0 1 0 2 0 0 0 0' -Wrapped) -and
+            !(Test-TriageReading $diskColumns '8 16 quiet 1 0 2 0 1 0 2 0 0 0 0' -Wrapped) -and !($labels -match 'quiet')
     }
     Click 'Swap reports'
     $null = Wait-Until 'the selected pair remains after swapping reports' {
@@ -37,13 +42,15 @@ try {
     $null = Wait-Until 'line 4 belongs to the swapped Before report' {
         (Find-Element "Before${dot}iostat${dot}stdout line 4${dot}/proc/diskstats fallback") -and
             (Find-Element '4: 8 0 sda 2 0 90 0 1 0 2 0 0 0 0') -and
+            (Test-TriageReading $diskColumns '8 0 sda 2 0 90 0 1 0 2 0 0 0 0' -Wrapped) -and
             !(Find-Element 'Next source line' $button).Current.IsEnabled -and
             !(Find-Element 'Filter triage comparisons' $edit)
     }
     Click 'Previous source line'
     $null = Wait-Until 'an adjacent line is available locally' {
         (Find-Element "Before${dot}iostat${dot}stdout line 3${dot}/proc/diskstats fallback") -and
-            (Find-Element '3: 8 16 quiet 1 0 2 0 1 0 2 0 0 0 0')
+            (Find-Element '3: 8 16 quiet 1 0 2 0 1 0 2 0 0 0 0') -and
+            (Test-TriageReading $diskColumns '8 16 quiet 1 0 2 0 1 0 2 0 0 0 0' -Wrapped)
     }
     Click 'Go back in active view'
     $null = Wait-Until 'toolbar Back restores the selected disk, filter and report order' {
