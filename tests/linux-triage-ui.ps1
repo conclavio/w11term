@@ -290,6 +290,17 @@ try {
         (Find-Element "After interval 1${dot}84.0%") -and
         (Find-Element "Interval 1${dot}84.0%${dot}Peak${dot}vmstat output line 3")
     }
+    Click "After interval 1${dot}84.0%"
+    $null = Wait-Until 'clicking the bar pairs the same interval on both sides' {
+        (Find-Element "Before interval 1${dot}52.0%${dot}Selected" $button) -and
+        (Find-Element "After interval 1${dot}84.0%${dot}Selected" $button) -and
+        !(Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
+    }
+    Click "Before interval 1${dot}52.0%${dot}Selected"
+    $null = Wait-Until 'a second click restores all readings' {
+        (Find-Element "After interval 1${dot}84.0%" $button) -and
+        (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
+    }
     Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
     $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
         (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
@@ -533,7 +544,7 @@ try {
         (Find-Element "Before interval 3${dot}Process not observed") -and
         (Find-Element "After interval 3${dot}Outside reported intervals")
     }
-    Select-NativeComboItem 'Process CPU interval' 'Interval 2' -Close
+    Click "After interval 2${dot}105.0% CPU"
     $null = Wait-Until 'the same interval is highlighted with exact evidence on both sides' {
         (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected") -and
         (Find-Element "After interval 2${dot}105.0% CPU${dot}Selected") -and
@@ -541,7 +552,7 @@ try {
         (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4") -and
         !(Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
     }
-    Select-NativeComboItem 'Process CPU interval' 'Interval 3' -Close
+    Click "Before interval 3${dot}Process not observed"
     $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
         (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
         (Find-Element "After interval 3${dot}Outside reported intervals${dot}Selected") -and

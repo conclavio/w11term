@@ -262,10 +262,14 @@ impl Comparison {
 
     pub(super) fn select_interval(
         &mut self,
-        revision: &Arc<TriageComparison>,
+        page: &Arc<[usize]>,
+        change: usize,
         interval: Option<usize>,
     ) {
-        if Arc::ptr_eq(&self.model, revision)
+        // Retired bars and pickers can still deliver queued events when
+        // another change, filter or report order has replaced the chart.
+        if Arc::ptr_eq(&self.page.rows, page)
+            && self.selected == Some(change)
             && self.interval_metric().is_some()
             && self.intervals_expanded
         {
@@ -754,9 +758,7 @@ impl Comparison {
                     }),
                 ),
         ));
-        if let Some(index) = self.selected
-            && let Some(change) = self.model.changes().get(index)
-        {
+        if let Some(index) = self.selected.filter(|&i| i < self.model.changes().len()) {
             fields.push(KeyedView::new(
                 "compare-evidence",
                 columns(
@@ -780,7 +782,7 @@ impl Comparison {
                             SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
                             SlotView::new(
                                 ExpanderSlot::Content,
-                                self.interval_view(change, idle, local_timestamps, ctx),
+                                self.interval_view(index, idle, local_timestamps, ctx),
                             ),
                         ]),
                 ));
@@ -791,7 +793,7 @@ impl Comparison {
 
     fn interval_view(
         &self,
-        change: &Change,
+        index: usize,
         idle: bool,
         local_timestamps: bool,
         ctx: &ViewContext<TerminalApp>,
@@ -799,6 +801,7 @@ impl Comparison {
         if !self.intervals_expanded {
             return View::empty();
         }
+        let change = &self.model.changes()[index];
         let [Some(before), Some(after)] = [0, 1].map(|side| self.model.intervals(change, side))
         else {
             return View::empty();
@@ -808,7 +811,7 @@ impl Comparison {
         // construct thousands of native controls for an imported report.
         if count > MAX_MEASUREMENT_INTERVALS && matches!(before, Intervals::Metric(_)) {
             return StackPanel::new().spacing(10.0).children((
-                interval_chart::view(&before, &after, None),
+                interval_chart::view(&before, &after, None, None),
                 columns(
                     TextBlock::new()
                         .text(before.coverage_label(SIDES[0]))
@@ -825,9 +828,16 @@ impl Comparison {
             Intervals::Metric(_) => "Measurement interval",
         };
         let selected = self.selected_interval.filter(|&interval| interval <= count);
-        let revision = self.model.clone();
+        let page = self.page.rows.clone();
+        let pick = ctx.callback(move |interval: Option<usize>| {
+            message(Action::ComparisonIntervalSelected(
+                page.clone(),
+                index,
+                interval,
+            ))
+        });
         StackPanel::new().spacing(10.0).children((
-            interval_chart::view(&before, &after, selected),
+            interval_chart::view(&before, &after, selected, idle.then_some(&pick)),
             ComboBox::new()
                 .automation_name(picker)
                 .is_enabled(idle)
@@ -837,16 +847,11 @@ impl Comparison {
                         .chain((1..=count).map(|interval| format!("Interval {interval}"))),
                 )
                 .selected_index(selected.unwrap_or(0))
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index
-                        .filter(|&index| index <= count)
-                        .map_or(Message::ControlIdle, |index| {
-                            message(Action::ComparisonIntervalSelected(
-                                revision.clone(),
-                                (index > 0).then_some(index),
-                            ))
-                        })
-                })),
+                .on_selection_changed(move |index: Option<usize>| {
+                    if let Some(index) = index.filter(|&index| index <= count) {
+                        let _ = pick.call((index > 0).then_some(index));
+                    }
+                }),
             columns(
                 self.interval_column(change, before, 0, selected, local_timestamps),
                 self.interval_column(change, after, 1, selected, local_timestamps),

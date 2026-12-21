@@ -60,7 +60,7 @@ pub enum Action {
     ComparisonPage(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
-    ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
+    ComparisonIntervalSelected(Arc<[usize]>, usize, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
     Find(find::Event),
@@ -1714,9 +1714,11 @@ impl TerminalApp {
                     comparison.expand_intervals(&visit, expanded);
                 }
             }
-            Action::ComparisonIntervalSelected(revision, interval) if panel.pending.is_none() => {
+            Action::ComparisonIntervalSelected(page, change, interval)
+                if panel.pending.is_none() =>
+            {
                 if let Some(comparison) = &mut panel.comparison {
-                    comparison.select_interval(&revision, interval);
+                    comparison.select_interval(&page, change, interval);
                 }
             }
             Action::ComparisonScope(marker, scope) if panel.pending.is_none() => {
