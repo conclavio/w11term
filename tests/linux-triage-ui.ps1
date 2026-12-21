@@ -294,17 +294,20 @@ try {
     $null = Wait-Until 'clicking the bar pairs the same interval on both sides' {
         (Find-Element "Before interval 1${dot}52.0%${dot}Selected" $button) -and
         (Find-Element "After interval 1${dot}84.0%${dot}Selected" $button) -and
+        (Find-Element "Interval 1${dot}52.0% $([char]0x2192) 84.0%${dot}+32.0 pp") -and
         !(Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
     }
     Click "Before interval 1${dot}52.0%${dot}Selected"
     $null = Wait-Until 'a second click restores all readings' {
         (Find-Element "After interval 1${dot}84.0%" $button) -and
+        !(Find-Element "Interval 1${dot}52.0% $([char]0x2192) 84.0%${dot}+32.0 pp") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
     }
     if (Find-Element 'Inspect After vmstat interval 2 stdout line 4' $button) { throw 'All intervals should only list data' }
     Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
     $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
         (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
+        (Find-Element "Interval 2${dot}No paired reading") -and
         (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
         (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
@@ -522,6 +525,7 @@ try {
         (Find-Element "After${dot}CPU 2${dot}2 of 2 intervals${dot}Mean 55.0%") -and
         (Find-Element "Before interval 2${dot}20.0%${dot}Selected") -and
         (Find-Element "After interval 2${dot}70.0%${dot}Selected") -and
+        (Find-Element "Interval 2${dot}20.0% $([char]0x2192) 70.0%${dot}+50.0 pp") -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' $afterTime)
     }
     Click 'Swap reports'
@@ -531,6 +535,7 @@ try {
     }
     $null = Wait-Until 'swapping reports keeps the chosen per-core interval' {
         (Find-Element "Before interval 2${dot}70.0%${dot}Selected") -and
+        (Find-Element "Interval 2${dot}70.0% $([char]0x2192) 20.0%${dot}-50.0 pp") -and
         (Find-Element "After interval 2${dot}20.0%${dot}Selected")
     }
     Click 'Inspect After mpstat interval 2 stdout line 4'
@@ -572,6 +577,7 @@ try {
     $null = Wait-Until 'the same interval is highlighted with exact evidence on both sides' {
         (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected") -and
         (Find-Element "After interval 2${dot}105.0% CPU${dot}Selected") -and
+        (Find-Element "Interval 2${dot}20.0% $([char]0x2192) 105.0%${dot}+85.0 pp") -and
         (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
         (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4") -and
         !(Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3")

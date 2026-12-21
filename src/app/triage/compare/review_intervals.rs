@@ -6,29 +6,10 @@ fn reading(data: &Intervals<'_>, number: usize) -> String {
     if number > data.reported() {
         return OUTSIDE_INTERVALS.into();
     }
-    let (value, line) = match data {
-        Intervals::Process(series) => {
-            let Ok(i) = series
-                .observations
-                .binary_search_by_key(&number, |row| row.interval)
-            else {
-                return unobserved(data).into();
-            };
-            let row = &series.observations[i];
-            (format!("{:.1}%", row.cpu_percent), row.stdout_line)
-        }
-        Intervals::Metric(series) => {
-            let Ok(i) = series
-                .observations
-                .binary_search_by_key(&number, |row| row.interval)
-            else {
-                return unobserved(data).into();
-            };
-            let row = &series.observations[i];
-            (series.value_label(row.value), row.stdout_line)
-        }
+    let Some((value, line)) = data.value_at(number) else {
+        return unobserved(data).into();
     };
-    format!("{value} (stdout line {line})")
+    format!("{} (stdout line {line})", data.value_label(value))
 }
 
 pub(super) fn coverage(data: &Intervals<'_>, side: &str) -> String {

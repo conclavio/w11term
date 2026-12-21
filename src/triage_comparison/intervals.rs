@@ -1,7 +1,10 @@
 //! Interval evidence for a selected comparison row, derived from saved output.
-use super::{Change, Comparison, Kind, ProcessIntervals, check_complete, display_output};
+use super::{
+    Change, Comparison, Kind, ProcessIntervals, check_complete, display_output,
+    probe_comparison_issue,
+};
 use crate::ssh::{
-    TriageSampleStatus,
+    TriageDelta, TriageSampleStatus,
     triage::{IntervalIndex, Metric},
 };
 use serde::Serialize;
@@ -11,6 +14,37 @@ use serde::Serialize;
 pub enum Intervals<'a> {
     Process(ProcessIntervals<'a>),
     Metric(MetricIntervals<'a>),
+}
+
+pub struct IntervalPair<'a> {
+    pub sides: [Intervals<'a>; 2],
+    metric: Metric,
+    unavailable: Option<&'static str>,
+}
+
+impl IntervalPair<'_> {
+    /// Compare this sample number, even when the two overall peaks occurred elsewhere.
+    pub fn change_label(&self, n: usize) -> String {
+        let [before, after] = &self.sides;
+        if let Some(reason) = self.unavailable {
+            return format!("Interval {n} · {reason}");
+        }
+        let (Some((a, _)), Some((b, _))) = (before.value_at(n), after.value_at(n)) else {
+            return format!("Interval {n} · No paired reading");
+        };
+        let difference = if a == b {
+            "Unchanged".to_owned()
+        } else if let Some(delta) = TriageDelta::from_measurements(a, b, self.metric) {
+            delta.to_string()
+        } else {
+            "Below display precision".to_owned()
+        };
+        format!(
+            "Interval {n} · {} → {} · {difference}",
+            before.value_label(a),
+            after.value_label(b)
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -51,6 +85,24 @@ impl Comparison {
             Metric::AvailableMemory | Metric::Load1m | Metric::Load5m | Metric::Load15m
         ))
         .then_some(metric)
+    }
+
+    pub fn interval_pair(&self, change: &Change) -> Option<IntervalPair<'_>> {
+        let metric = self.interval_metric(change)?;
+        let sides = [self.intervals(change, 0)?, self.intervals(change, 1)?];
+        let reports = self.reports.each_ref().map(|r| r.as_ref());
+        let mut unavailable = probe_comparison_issue(reports, change.probe, self.same_endpoint());
+        // Summary charts can follow different CPUs, disks or interfaces.
+        if unavailable.is_none()
+            && matches!(&sides, [Intervals::Metric(a), Intervals::Metric(b)] if a.subject != b.subject)
+        {
+            unavailable = Some("Different resources");
+        }
+        Some(IntervalPair {
+            sides,
+            metric,
+            unavailable,
+        })
     }
 
     pub fn intervals<'a>(&'a self, change: &Change, side: usize) -> Option<Intervals<'a>> {
@@ -203,6 +255,40 @@ impl<'a> Intervals<'a> {
         })
     }
 
+    fn index_of(&self, interval: usize) -> Option<usize> {
+        match self {
+            Self::Process(series) => series
+                .observations
+                .binary_search_by_key(&interval, |row| row.interval),
+            Self::Metric(series) => series
+                .observations
+                .binary_search_by_key(&interval, |row| row.interval),
+        }
+        .ok()
+    }
+
+    /// The actual measurement and its one-based stdout line. Gaps have no value.
+    pub fn value_at(&self, interval: usize) -> Option<(f64, usize)> {
+        let index = self.index_of(interval)?;
+        Some(match self {
+            Self::Process(series) => {
+                let row = &series.observations[index];
+                (row.cpu_percent, row.stdout_line)
+            }
+            Self::Metric(series) => {
+                let row = &series.observations[index];
+                (row.value, row.stdout_line)
+            }
+        })
+    }
+
+    pub fn value_label(&self, value: f64) -> String {
+        match self {
+            Self::Process(_) => format!("{value:.1}%"),
+            Self::Metric(series) => series.value_label(value),
+        }
+    }
+
     pub fn readings(&self, local: bool) -> impl Iterator<Item = Reading<'a>> + '_ {
         self.readings_for(local, None)
     }
@@ -215,15 +301,7 @@ impl<'a> Intervals<'a> {
         selected: Option<usize>,
     ) -> impl Iterator<Item = Reading<'a>> + '_ {
         let range = if let Some(interval) = selected {
-            let index = match self {
-                Self::Process(series) => series
-                    .observations
-                    .binary_search_by_key(&interval, |row| row.interval),
-                Self::Metric(series) => series
-                    .observations
-                    .binary_search_by_key(&interval, |row| row.interval),
-            };
-            index.map_or(0..0, |i| i..i + 1)
+            self.index_of(interval).map_or(0..0, |i| i..i + 1)
         } else {
             0..self.count()
         };

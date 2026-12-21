@@ -2026,6 +2026,62 @@ fn reports(path: &Path, after: Value) {
     fs::write(path.join("after report.json"), after.to_string()).unwrap();
 }
 
+#[test]
+fn selected_intervals_compare_matching_readings_only() {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+
+    let dir = tempfile::tempdir().unwrap();
+    let label = |after: Value, title: &str, n: usize| {
+        reports(dir.path(), after);
+        let sources = ["before report.json", "after report.json"]
+            .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+        let model = Comparison::new(sources, [None, None]);
+        let change = model
+            .changes()
+            .iter()
+            .find(|c| model.title(c) == title)
+            .unwrap();
+        model.interval_pair(change).unwrap().change_label(n)
+    };
+    let cpu = "Peak CPU busy";
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n0 0 0 0 1 0 99 0 0\n",
+        "1 0 0 0 0 0 100 0 0\n1 0 0 0 80 10 10 0 0\n"
+    ));
+    assert_eq!(
+        label(after.clone(), cpu, 1),
+        "Interval 1 · 52.0% → 0.0% · -52.0 pp"
+    );
+    assert_eq!(
+        label(after.clone(), cpu, 2),
+        "Interval 2 · No paired reading"
+    );
+    after["collection"]["samples"][2]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][2]["status"] = json!("output-limit");
+    assert_eq!(label(after, cpu, 1), "Interval 1 · Incomplete probe");
+
+    let mut after = fixture(true);
+    after["target"]["probes"][2]["sampling"] = json!("Different intervals");
+    assert_eq!(
+        label(after.clone(), cpu, 1),
+        "Interval 1 · Different sampling settings"
+    );
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other-fixture-key");
+    assert_eq!(label(after, cpu, 1), "Interval 1 · Different SSH targets");
+
+    let mut after = fixture(true);
+    let disk = "Peak device busy time";
+    assert_eq!(
+        label(after.clone(), disk, 1),
+        "Interval 1 · 20.0% → 75.0% · +55.0 pp"
+    );
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsdb 3 9.99 75\n");
+    assert_eq!(label(after, disk, 1), "Interval 1 · Different resources");
+}
+
 fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
     report["changes"]
         .as_array()

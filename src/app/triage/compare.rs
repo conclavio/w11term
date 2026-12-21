@@ -842,17 +842,23 @@ impl Comparison {
             return View::empty();
         }
         let change = &self.model.changes()[index];
-        let [Some(before), Some(after)] = [0, 1].map(|side| self.model.intervals(change, side))
-        else {
+        let Some(pair) = self.model.interval_pair(change) else {
             return View::empty();
         };
-        let count = before.reported().max(after.reported());
+        let count = pair.sides[0].reported().max(pair.sides[1].reported());
+        let selected = self.selected_interval.filter(|&n| (1..=count).contains(&n));
+        let change_label = selected.map_or_else(View::empty, |n| {
+            TextBlock::new()
+                .text(pair.change_label(n))
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        });
+        let [before, after] = pair.sides;
         let long = count > MAX_INLINE_INTERVALS;
         let picker = match before {
             Intervals::Process(_) => "Process CPU interval",
             Intervals::Metric(_) => "Measurement interval",
         };
-        let selected = self.selected_interval.filter(|&interval| interval <= count);
         let page = self.page.rows.clone();
         let pick = ctx.callback(move |interval: Option<usize>| {
             message(Action::ComparisonIntervalSelected(
@@ -902,7 +908,7 @@ impl Comparison {
         };
         StackPanel::new()
             .spacing(10.0)
-            .children((chart, controls, detail))
+            .children((chart, controls, change_label, detail))
     }
 
     fn interval_column(

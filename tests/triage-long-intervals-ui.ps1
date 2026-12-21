@@ -30,6 +30,7 @@ try {
     Click "$group${dot}Peak 90.0%${dot}4 of 4 reported intervals observed"
     $null = Wait-Until 'group opens its peak on the correct side, including the gap' {
         (Find-Element "Before${dot}Interval 299${dot}Outside reported intervals") -and
+        (Find-Element "Interval 299${dot}No paired reading") -and
         (Find-Element 'Inspect After vmstat interval 299 stdout line 301' $button) -and
         (Test-TriageReading 'r b us sy id' '1 0 90 0 10') -and (Count-Readings) -eq 3
     }
@@ -47,6 +48,7 @@ try {
     $null = Wait-Until 'entering a number outside the first 256 jumps both sides' {
         (Find-Element 'Inspect Before vmstat interval 257 stdout line 259' $button) -and
         (Find-Element 'Inspect After vmstat interval 257 stdout line 259' $button) -and
+        (Find-Element "Interval 257${dot}10.0% $([char]0x2192) 10.0%${dot}Unchanged") -and
         (Count-Readings) -eq 4
     }
     Click 'Clear interval selection'

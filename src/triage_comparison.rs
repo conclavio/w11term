@@ -19,7 +19,7 @@ mod export;
 mod filter;
 pub use filter::Filter;
 mod intervals;
-pub use intervals::{Intervals, MetricInterval, MetricIntervals};
+pub use intervals::{IntervalPair, Intervals, MetricInterval, MetricIntervals};
 mod json;
 mod named;
 mod processes;
@@ -497,11 +497,25 @@ fn same_recipe(reports: [&TriageReport; 2], probe: usize) -> bool {
 }
 
 fn comparable_probe(reports: [&TriageReport; 2], probe: usize, same_endpoint: bool) -> bool {
-    same_endpoint
-        && same_recipe(reports, probe)
-        && reports.iter().all(|report| {
-            check_complete(report, probe) && report.collection.samples[probe].exit_status == Some(0)
-        })
+    probe_comparison_issue(reports, probe, same_endpoint).is_none()
+}
+
+fn probe_comparison_issue(
+    reports: [&TriageReport; 2],
+    probe: usize,
+    same_endpoint: bool,
+) -> Option<&'static str> {
+    if !same_endpoint {
+        Some("Different SSH targets")
+    } else if !same_recipe(reports, probe) {
+        Some("Different sampling settings")
+    } else if reports.iter().any(|report| {
+        !check_complete(report, probe) || report.collection.samples[probe].exit_status != Some(0)
+    }) {
+        Some("Incomplete probe")
+    } else {
+        None
+    }
 }
 
 pub fn check_complete(report: &TriageReport, probe: usize) -> bool {
