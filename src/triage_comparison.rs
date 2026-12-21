@@ -20,7 +20,7 @@ mod export;
 mod filter;
 pub use filter::Filter;
 mod intervals;
-pub use intervals::{IntervalPair, Intervals, MetricInterval, MetricIntervals};
+pub use intervals::{IntervalExtremes, IntervalPair, Intervals, MetricInterval, MetricIntervals};
 mod json;
 mod named;
 mod processes;

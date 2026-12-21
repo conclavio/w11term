@@ -81,6 +81,8 @@ Selecting an interval shows the two readings and their difference directly above
 
 An interval needs two observed readings from the same SSH target, sampling settings and resource, with both checks complete. Otherwise the chart explains why there is no difference to show. A missing reading never counts as zero. Process comparisons use the same command and user grouping as the process list. The PIDs can differ.
 
+Choose **Largest increase** or **Largest decrease** next to the chart scale to jump to the interval with the biggest change in that direction. These shortcuts compare paired readings, including those inside grouped bars. They skip gaps and changes too small to display. Ties open the earliest interval. A shortcut appears only when a matching change exists.
+
 With one interval selected, use the inspect icon beside a reading to see its original numbered output. The heading shows the side and interval on the selected line. **Back to triage comparison** returns to the same chart and interval. Missing readings have no source action.
 
 The same charts are available for logical CPU, disk, interface and TCP peaks. Each summary chart follows the CPU, disk or interface that contributed its peak and labels it above the mean. The two sides may name different resources. Use **Logical CPUs**, **Disk devices** or **Network interfaces** to follow a specific resource on both sides. With `mpstat` and `sar`, each new sample clock starts an interval. Aggregate CPU rows and final averages contribute no readings. With `iostat -z`, a device may be omitted from a sample. The chart keeps its place and leaves the value blank.

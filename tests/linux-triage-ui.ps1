@@ -519,7 +519,7 @@ try {
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
     }
     Set-NativeExpansion 'Logical CPU busy by interval' $true
-    Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
+    Click "Largest increase${dot}Interval 2${dot}+50.0 pp"
     $null = Wait-Until 'one logical CPU across two samples with an exact per-core mean' {
         (Find-Element "Before${dot}CPU 2${dot}2 of 2 intervals${dot}Mean 30.0%") -and
         (Find-Element "After${dot}CPU 2${dot}2 of 2 intervals${dot}Mean 55.0%") -and
@@ -535,6 +535,7 @@ try {
     }
     $null = Wait-Until 'swapping reports keeps the chosen per-core interval' {
         (Find-Element "Before interval 2${dot}70.0%${dot}Selected") -and
+        (Find-Element "Largest decrease${dot}Interval 2${dot}-50.0 pp" $button) -and
         (Find-Element "Interval 2${dot}70.0% $([char]0x2192) 20.0%${dot}-50.0 pp") -and
         (Find-Element "After interval 2${dot}20.0%${dot}Selected")
     }
@@ -576,6 +577,7 @@ try {
     Click "After interval 2${dot}105.0% CPU"
     $null = Wait-Until 'the same interval is highlighted with exact evidence on both sides' {
         (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected") -and
+        (Find-Element "Largest increase${dot}Interval 2${dot}+85.0 pp" $button) -and
         (Find-Element "After interval 2${dot}105.0% CPU${dot}Selected") -and
         (Find-Element "Interval 2${dot}20.0% $([char]0x2192) 105.0%${dot}+85.0 pp") -and
         (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and

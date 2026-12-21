@@ -1,4 +1,5 @@
 use super::*;
+use w11term::{ssh::TriageDelta, triage_comparison::IntervalPair};
 
 const HEIGHT: f64 = 48.0;
 const MAX_COLUMNS: usize = 40;
@@ -58,12 +59,65 @@ pub(super) fn navigator(count: usize, selected: Option<usize>, idle: bool, pick:
         ))
 }
 
-pub(super) fn view(
-    before: &Intervals<'_>,
-    after: &Intervals<'_>,
-    selected: Option<usize>,
-    pick: Option<&Pick>,
-) -> View {
+fn scale_with_changes(scale: String, pair: &IntervalPair<'_>, pick: Option<&Pick>) -> KeyedView {
+    let changes = pair.largest_changes();
+    if changes.increase.is_none() && changes.decrease.is_none() {
+        return detail("scale", scale);
+    }
+    let jump = |column, label: &str, target: Option<(usize, TriageDelta)>| -> View {
+        let Some((n, delta)) = target else {
+            return View::empty();
+        };
+        let pick = pick.cloned();
+        Button::new()
+            .grid_column(column)
+            .style(ButtonStyle::Subtle)
+            .automation_name(format!("{label} · Interval {n} · {delta}"))
+            .is_enabled(pick.is_some())
+            .on_click(move || {
+                if let Some(pick) = &pick {
+                    let _ = pick.call(Some(n));
+                }
+            })
+            .content(
+                TextBlock::new()
+                    .text(format!("{label}  {delta}"))
+                    .text_wrapping(TextWrapping::Wrap),
+            )
+            .tooltip_with(title_tools::below(format!(
+                "Go to {}",
+                pair.change_label(n)
+            )))
+    };
+    let width = |shown| {
+        if shown {
+            GridLength::Star(1.0)
+        } else {
+            GridLength::Auto
+        }
+    };
+    KeyedView::new(
+        "scale",
+        Grid::new()
+            .columns([
+                GridLength::Star(2.0),
+                width(changes.increase.is_some()),
+                width(changes.decrease.is_some()),
+            ])
+            .column_spacing(4.0)
+            .children((
+                TextBlock::new()
+                    .text(scale)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center),
+                jump(1, "Largest increase", changes.increase),
+                jump(2, "Largest decrease", changes.decrease),
+            )),
+    )
+}
+
+pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Option<&Pick>) -> View {
+    let [before, after] = &pair.sides;
     let plot = Plot::new(before, after);
     if plot.intervals == 0 {
         return View::empty();
@@ -88,7 +142,7 @@ pub(super) fn view(
         }
     };
     let mut sections = vec![
-        detail("scale", scale),
+        scale_with_changes(scale, pair, pick),
         KeyedView::new(
             "charts",
             columns(

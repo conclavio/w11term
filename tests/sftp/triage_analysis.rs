@@ -28,7 +28,14 @@ fn native_triage_navigates_long_interval_comparisons() {
         let mut vmstat = String::from("r b us sy id\n0 0 0 0 100\n");
         let mut pidstat = String::from("00:00:00 UID PID %CPU Command\n");
         for n in 1..=count {
-            let busy = if n == 299 { 90 } else { 10 };
+            let busy = match (name, n) {
+                (_, 299) => 90, // Unpaired spike.
+                ("before", 260) => 50,
+                ("after", 261) => 40,
+                // The highest bar in this group is equal on both sides.
+                (_, 262) => 75,
+                _ => 10,
+            };
             writeln!(vmstat, "1 0 {busy} 0 {}", 100 - busy).unwrap();
             writeln!(
                 pidstat,

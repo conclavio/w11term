@@ -27,6 +27,16 @@ try {
         !(Find-Element 'Previous interval' $button).Current.IsEnabled -and
         (Count-Readings) -eq 2
     }
+    Click "Largest increase${dot}Interval 261${dot}+30.0 pp"
+    $null = Wait-Until 'the paired rise is inside the group, away from its peak' {
+        (Find-Element 'Inspect After vmstat interval 261 stdout line 263' $button) -and
+        (Find-Element "Interval 261${dot}10.0% $([char]0x2192) 40.0%${dot}+30.0 pp")
+    }
+    Click "Largest decrease${dot}Interval 260${dot}-40.0 pp"
+    $null = Wait-Until 'the paired decrease is in the same group' {
+        (Find-Element 'Inspect Before vmstat interval 260 stdout line 262' $button) -and
+        (Find-Element "Interval 260${dot}50.0% $([char]0x2192) 10.0%${dot}-40.0 pp")
+    }
     Click "$group${dot}Peak 90.0%${dot}4 of 4 reported intervals observed"
     $null = Wait-Until 'group opens its peak on the correct side, including the gap' {
         (Find-Element "Before${dot}Interval 299${dot}Outside reported intervals") -and
