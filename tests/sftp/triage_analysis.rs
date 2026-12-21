@@ -16,6 +16,35 @@ fn native_triage_kernel_comparison_preserves_readings_on_swap() {
     super::super::drive_gui("triage-counter-comparison-ui.ps1", dir);
 }
 
+#[test]
+#[ignore = "navigates long system and process comparisons without building a control per sample"]
+fn native_triage_navigates_long_interval_comparisons() {
+    use std::fmt::Write as _;
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (name, count) in [("before", 297), ("after", 300)] {
+        let mut report = sample_report();
+        let mut vmstat = String::from("r b us sy id\n0 0 0 0 100\n");
+        let mut pidstat = String::from("00:00:00 UID PID %CPU Command\n");
+        for n in 1..=count {
+            let busy = if n == 299 { 90 } else { 10 };
+            writeln!(vmstat, "1 0 {busy} 0 {}", 100 - busy).unwrap();
+            writeln!(
+                pidstat,
+                "00:{:02}:{:02} 1000 42 {busy}.0 render worker",
+                n / 60,
+                n % 60
+            )
+            .unwrap();
+        }
+        report["collection"]["samples"][2]["stdout"]["text"] = json!(vmstat);
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(pidstat);
+        fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
+    }
+    super::super::drive_gui("triage-long-intervals-ui.ps1", dir);
+}
+
 fn sample_report() -> Value {
     let ids = [
         "uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev", "sar-tcp",

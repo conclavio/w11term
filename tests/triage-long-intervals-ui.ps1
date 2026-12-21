@@ -1,0 +1,77 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+$dot = ' ' + [char]0xb7 + ' '
+$group = "After intervals 297$([char]0x2013)300"
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+
+function Count-Readings {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'triage-reading')
+    $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $id).Count
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'before.json'),'--compare-with',(Join-Path $State 'after.json'))
+    Set-Field 'Filter triage comparisons' 'vmstat busy'
+    Set-NativeExpansion 'CPU busy by interval' $true
+    $null = Wait-Until 'overview keeps both peaks and does not build hundreds of readings' {
+        (Find-Element 'of 300') -and (Find-Element 'Go to interval') -and
+        !(Find-Element 'Previous interval' $button).Current.IsEnabled -and
+        (Count-Readings) -eq 2
+    }
+    Click "$group${dot}Peak 90.0%${dot}4 of 4 reported intervals observed"
+    $null = Wait-Until 'group opens its peak on the correct side, including the gap' {
+        (Find-Element "Before${dot}Interval 299${dot}Outside reported intervals") -and
+        (Find-Element 'Inspect After vmstat interval 299 stdout line 301' $button) -and
+        (Test-TriageReading 'r b us sy id' '1 0 90 0 10') -and (Count-Readings) -eq 3
+    }
+    Click 'Next interval'
+    $null = Wait-Until 'the last interval stops navigation at 300' {
+        (Find-Element 'Inspect After vmstat interval 300 stdout line 302' $button) -and
+        !(Find-Element 'Next interval' $button).Current.IsEnabled
+    }
+    Click 'Previous interval'
+    $null = Wait-Until 'the previous interval returns to 299' {
+        Find-Element 'Inspect After vmstat interval 299 stdout line 301' $button
+    }
+    $range = (Find-Element 'Go to interval').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    $range.SetValue(257)
+    $null = Wait-Until 'entering a number outside the first 256 jumps both sides' {
+        (Find-Element 'Inspect Before vmstat interval 257 stdout line 259' $button) -and
+        (Find-Element 'Inspect After vmstat interval 257 stdout line 259' $button) -and
+        (Count-Readings) -eq 4
+    }
+    Click 'Clear interval selection'
+    $null = Wait-Until 'clear returns to overview with no extra controls' {
+        (Count-Readings) -eq 2 -and !(Find-Element 'Clear interval selection' $button).Current.IsEnabled
+    }
+    Set-Field 'Filter triage comparisons' ''
+    $null = Select-NativeComboItem 'Triage comparison view' 'Processes' -Close
+    Set-NativeExpansion 'Process CPU by interval' $true
+    $null = Wait-Until 'the process overview also bounds its reading controls' {
+        (Find-Element 'of 300') -and (Count-Readings) -eq 2
+    }
+    Click "$group${dot}Peak 90.0% CPU${dot}4 of 4 reported intervals observed"
+    $null = Wait-Until 'process grouping keeps the original PID and line' {
+        (Find-Element 'Inspect After pidstat interval 299 stdout line 300' $button) -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 42 90.0 render worker' '00:04:59')
+    }
+    Click ('Review comparison with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'local draft includes only the chosen interval' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if (!$field) { return }
+        $draft = $field.GetCurrentPattern($value).Current.Value
+        $draft.Contains('Only interval 299 selected') -and $draft.Contains('pidstat interval 299') -and
+            !$draft.Contains('pidstat interval 298') -and !$draft.Contains('pidstat interval 300')
+    }
+} finally {
+    Close-FixtureApp $app
+}
