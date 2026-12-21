@@ -898,8 +898,7 @@ impl Panel {
                             report,
                             self.sample,
                             n,
-                            text,
-                            !self.original_timestamps,
+                            (!self.original_timestamps).then_some(text),
                             finding.metric(),
                         )
                         .unwrap_or_else(|| {

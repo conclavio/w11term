@@ -252,6 +252,25 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Click 'Inspect After vmstat stdout line 3'
+    $null = Wait-Until 'inspect keeps the measured columns and the original numbered output' {
+        (Find-Element "After${dot}vmstat${dot}stdout line 3") -and
+        (Find-Element 'CPU busy = us (user) + sy (system)') -and
+        (Find-Element '3: 3 0 0 8 70 14 14 1 1') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
+    }
+    Click 'Next source line'
+    $null = Wait-Until 'adjacent readings get fresh values without the selected peak highlight' {
+        (Find-Element "After${dot}vmstat${dot}stdout line 4") -and
+        !(Find-Element 'CPU busy = us (user) + sy (system)') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
+    }
+    Click 'Previous source line'
+    $null = Wait-Until 'return to the peak restores the comparison guide' {
+        (Find-Element 'CPU busy = us (user) + sy (system)') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
+    }
+    Click 'Back to triage comparison'
     Set-NativeExpansion 'CPU busy by interval' $true
     $null = Wait-Until 'vmstat charts skip the since-boot reading and show the mean of live readings' {
         (Find-Element "Before${dot}1 of 1 intervals${dot}Mean 52.0%") -and

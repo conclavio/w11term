@@ -1,6 +1,7 @@
 //! Local inspection of one numbered report row. No new collection or network request.
 use super::*;
 use std::borrow::Cow;
+use w11term::ssh::TriageMetric;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
@@ -45,6 +46,7 @@ impl Focus {
 pub(super) struct Selection {
     pub(super) focus: Focus,
     pub(super) search: Option<Box<find::Search>>,
+    reading: Option<(Focus, TriageMetric)>,
     starts: Arc<[usize]>,
 }
 
@@ -82,7 +84,19 @@ impl Selection {
                 focus,
                 starts,
                 search: None,
+                reading: None,
             })
+    }
+
+    // Highlight the fields that produced the original comparison only on
+    // its own line. Neighbors can be different CPUs or entirely new tables.
+    pub(super) fn mark_reading(&mut self, metric: Option<TriageMetric>) {
+        self.reading = metric.map(|m| (self.focus, m));
+    }
+
+    fn active_metric(&self) -> Option<TriageMetric> {
+        let (focus, metric) = self.reading?;
+        (focus == self.focus).then_some(metric)
     }
 
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
@@ -288,11 +302,24 @@ pub(super) fn view(
         "Back to triage report"
     };
     let mut shortened = false;
+    let mut reading = None;
     let rows: Vec<_> = selection
         .numbered(text)
         .map(|(line, label, clipped)| {
             let active = line == number;
             shortened |= clipped;
+            if active && !clipped && matches!(focus, Focus::Stdout(_)) {
+                // This view keeps the recorded clock and numbered lines
+                // intact. Only those raw lines are quoted in Analysis.
+                reading = reading::view(
+                    "source-reading",
+                    report,
+                    index,
+                    line,
+                    None,
+                    selection.active_metric(),
+                );
+            }
             let content = TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap)
@@ -355,7 +382,9 @@ pub(super) fn view(
                         TextBlock::new()
                             .text(notice)
                             .text_wrapping(TextWrapping::Wrap),
-                        StackPanel::new().spacing(2.0).keyed_children(rows),
+                        StackPanel::new()
+                            .spacing(2.0)
+                            .keyed_children(reading.into_iter().chain(rows).collect::<Vec<_>>()),
                     )),
                 ),
             ),
@@ -365,6 +394,20 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_comparison_guide_follows_only_the_original_line() {
+        let mut selection = Selection::new("old\npeak\nnew", Focus::Stdout(2)).unwrap();
+        assert!(selection.active_metric().is_none());
+        selection.mark_reading(Some(TriageMetric::CpuBusy));
+        assert!(selection.apply(&selection.step(true)));
+        assert!(selection.active_metric().is_none());
+        assert!(selection.apply(&selection.step(false)));
+        assert!(matches!(
+            selection.active_metric(),
+            Some(TriageMetric::CpuBusy)
+        ));
+    }
 
     #[test]
     fn preview_keeps_even_a_match_crossing_the_cut_in_view() {

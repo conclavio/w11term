@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 
 $dot = ' ' + [char]0xb7 + ' '
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -26,6 +27,8 @@ $triage = @{
 }
 $triage.collection.samples[4].stdout.text = (1..161 | ForEach-Object { "PID $(4000 + $_) worker-$_" }) -join "`r`n"
 $triage.collection.samples[2].stdout.text = 'vmstat selected'
+$triage.collection.samples[3].stdout.text = "09:00:00 CPU %usr %idle`n09:00:01 all 20 80`n09:00:01 CPU %idle %usr`n09:00:02 3 63 37"
+$triage.collection.samples[3].stderr.text = "stderr`nmessage"
 $triage.collection.samples[0].stdout.text = 'first match at tail of original row'
 $triage.collection.samples[1].stdout.text = ('x' * 4000) + "tail of original row`nkernel queue recovered"
 $triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
@@ -92,6 +95,24 @@ Test-TriageLaunch @('--check','vmstat') {
     }
     $null = Wait-Until 'existing window opens the selected search result' {
         (Find-Element "pidstat${dot}stdout line 161") -and (Find-Element '161: PID 4161 worker-161')
+    }
+    $null = Control ($open + @('--check','mpstat','--line','2'))
+    $null = Wait-Until 'a direct link to a data row keeps the recorded clock' {
+        (Find-Element '2: 09:00:01 all 20 80') -and (Test-TriageReading 'CPU %usr %idle' 'all 20 80' '09:00:01')
+    }
+    $null = Control ($open + @('--check','mpstat','--line','3'))
+    $null = Wait-Until 'a repeated header is only shown as original text' {
+        (Find-Element "mpstat${dot}stdout line 3") -and
+        !(Test-TriageReading 'CPU %usr %idle' 'all 20 80' '09:00:01') -and
+        !(Test-TriageReading 'CPU %usr %idle' 'CPU %idle %usr' '09:00:01')
+    }
+    $null = Control ($open + @('--check','mpstat','--line','4'))
+    $null = Wait-Until 'the later reading uses its own column order' {
+        Test-TriageReading 'CPU %idle %usr' '3 63 37' '09:00:02'
+    }
+    $null = Control ($open + @('--check','mpstat','--stream','stderr','--line','2'))
+    $null = Wait-Until 'stderr never borrows a table from the same line of stdout' {
+        (Find-Element "mpstat${dot}stderr line 2") -and !(Test-TriageReading 'CPU %usr %idle' 'all 20 80' '09:00:01')
     }
     $receipt = Control ($open + @('--check','vmstat','--stream','stderr','--line','2'))
     if ($receipt.check -cne 'vmstat' -or $receipt.stream -cne 'stderr' -or $receipt.line -ne 2) {

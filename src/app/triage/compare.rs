@@ -189,9 +189,11 @@ impl Comparison {
         {
             return;
         }
-        let probe = self.model.changes()[target.change].probe;
+        let change = &self.model.changes()[target.change];
+        let probe = change.probe;
         let report = &self.model.reports()[target.side];
-        if let Some(selection) = source::Selection::for_report(report, probe, target.focus) {
+        if let Some(mut selection) = source::Selection::for_report(report, probe, target.focus) {
+            selection.mark_reading(self.model.observation_metric(change, target.side));
             self.inspection = Some(Inspection {
                 side: target.side,
                 probe,
@@ -909,7 +911,7 @@ fn reading_view(
     local: bool,
     metric: Option<w11term::ssh::TriageMetric>,
 ) -> KeyedView {
-    reading::view(key, report, probe, line, raw, local, metric).unwrap_or_else(|| {
+    reading::view(key, report, probe, line, local.then_some(raw), metric).unwrap_or_else(|| {
         let text = if local {
             local_sample_output(report, probe, raw)
         } else {
