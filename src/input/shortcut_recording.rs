@@ -127,6 +127,7 @@ mod tests {
 
     #[test]
     fn recorded_keys_do_not_trigger_shortcuts_or_type_after_the_editor_closes() {
+        let _keys = crate::input::tests::unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
@@ -154,6 +155,7 @@ mod tests {
 
     #[test]
     fn escape_modal_and_dropped_editors_end_only_their_own_recording() {
+        let _keys = crate::input::tests::unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let mut state = State::new(|s| assert_eq!(s, Shortcut::RecordingReady));
         let editor = state.recorder.begin();
