@@ -19,6 +19,26 @@ pub(in crate::app) fn explanation(
     Some(guide(metric, &fields)?.note)
 }
 
+// A nearby header can be hundreds of lines outside a scoped quote. Keep
+// only the highlighted values, named by our guide, from the visible row.
+pub(super) fn interval_summary(
+    interval: usize,
+    metric: TriageMetric,
+    fields: &[(&str, &str)],
+) -> Option<String> {
+    let guide = guide(metric, fields)?;
+    let mut note = format!("Interval {interval} · {}", guide.note);
+    for name in guide.inputs {
+        let mut matches = fields.iter().filter(|(key, _)| *key == name);
+        let (_, value) = *matches.next()?;
+        if matches.next().is_some() || value.len() > 32 || !value.parse::<f64>().ok()?.is_finite() {
+            return None;
+        }
+        note.push_str(&format!(" · {name}={value}"));
+    }
+    Some(note)
+}
+
 #[derive(Default)]
 struct Table {
     text: String,
@@ -134,6 +154,37 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_uses_only_recognized_numeric_inputs_in_formula_order() {
+        let fields = [
+            ("sy", "2.00"),
+            ("unknown header", "not for the guide"),
+            ("us", "7"),
+        ];
+        assert_eq!(
+            interval_summary(4, TriageMetric::CpuBusy, &fields).unwrap(),
+            "Interval 4 · CPU busy = us (user) + sy (system) · us=7 · sy=2.00"
+        );
+        let fields = [("w_await", "0"), ("await", "5.42"), ("Device", "private")];
+        assert_eq!(
+            interval_summary(7, TriageMetric::IoLatency, &fields).unwrap(),
+            "Interval 7 · I/O latency = max(await, w_await) (ms) · await=5.42 · w_await=0"
+        );
+    }
+
+    #[test]
+    fn analysis_omits_ambiguous_missing_and_invalid_inputs() {
+        for fields in [
+            vec![("us", "9")],
+            vec![("us", "9"), ("sy", "1"), ("sy", "2")],
+            vec![("us", "9"), ("sy", "unexpected")],
+            vec![("us", "9"), ("sy", "NaN")],
+            vec![("us", "9"), ("sy", "100000000000000000000000000000000")],
+        ] {
+            assert!(interval_summary(1, TriageMetric::CpuBusy, &fields).is_none());
+        }
+    }
 
     #[test]
     fn labels_and_values_share_columns_after_a_local_date_change() {

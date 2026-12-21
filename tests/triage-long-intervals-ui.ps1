@@ -149,6 +149,27 @@ try {
         $draft.Contains('Only interval 299 selected') -and $draft.Contains('pidstat interval 299') -and
             !$draft.Contains('pidstat interval 298') -and !$draft.Contains('pidstat interval 300')
     }
+
+    # A single reading can be much farther from the header than the
+    # five-line window. Inspect a non-peak inside a dense group.
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'after.json'))
+    Click 'Show evidence for Peak CPU busy'
+    Click $reportGroup
+    Click 'Previous reading'
+    $null = Wait-Until 'a non-peak reading with no header in the raw excerpt' {
+        (Find-Element "Interval 298${dot}vmstat${dot}stdout line 300") -and
+            (Test-TriageReading 'r b us sy id' '1 0 10 0 90')
+    }
+    Click 'Review visible triage lines'
+    $null = Wait-Until 'the local draft identifies just the selected inputs and preserves the source window' {
+        $draft = Read-AnalysisField 'OpenRouter request preview'
+        if (!$draft) { return }
+        $numbers = ($draft -split '\r\n?|\n' | Where-Object { $_ -match '^\d+: ' } | ForEach-Object { ($_ -split ':')[0] }) -join ','
+        $draft.Contains("Interval 298${dot}CPU busy = us (user) + sy (system)${dot}us=10${dot}sy=0") -and
+            $draft.Contains('300: 1 0 10 0 90') -and $numbers -eq '298,299,300,301,302' -and
+            $draft -notmatch 'us=90|private-host|pidstat|iostat|r b us sy id|missing counter' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
 } finally {
     Close-FixtureApp $app
 }

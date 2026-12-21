@@ -254,7 +254,7 @@ impl TerminalApp {
                     )
                     .content(FontIcon::new().glyph("\u{e8bd}"))
                     .tooltip_with(title_tools::below(
-                        "Start an analysis with just these numbered rows",
+                        "Start an analysis with the numbered rows and any selected reading guide",
                     ));
                 return (review, None);
             }

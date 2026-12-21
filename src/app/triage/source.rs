@@ -226,14 +226,28 @@ impl Panel {
             Focus::Stderr(_) => ("stderr", &sample.stderr),
             Focus::Finding { .. } => return None,
         };
-        let rows = self.source.as_ref()?.quote(target, &output.text)?;
+        let selection = self.source.as_ref()?;
+        let rows = selection.quote(target, &output.text)?;
+        let mut context = String::new();
+        if let Focus::Stdout(line) = target.focus
+            && let Some(cursor) = &selection.cursor
+            && let Some(metric) = selection.active_metric()
+            && selection
+                .rows(&output.text)
+                .any(|(n, row)| n == line && matches!(row, Cow::Borrowed(_)))
+            && let Some(fields) = sample.reading_columns(line)
+            && let Some(summary) = reading::interval_summary(cursor.interval(), metric, &fields)
+        {
+            context = summary;
+            context.push('\n');
+        }
         let warning = if output.at_byte_limit {
             "[Capture byte limit reached]\n"
         } else {
             ""
         };
         Some(format!(
-            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{}{warning}{rows}",
+            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
             sample.id,
             status_label(sample.status),
             target.focus.label(),
@@ -388,8 +402,8 @@ pub(super) fn view(
             let active = line == number;
             shortened |= clipped;
             if active && !clipped && matches!(focus, Focus::Stdout(_)) {
-                // This view keeps the recorded clock and numbered lines
-                // intact. Only those raw lines are quoted in Analysis.
+                // Keep the recorded clock and numbered lines intact. The
+                // analysis guide uses only inputs visible on the active row.
                 reading = reading::view(
                     "source-reading",
                     report,
