@@ -180,6 +180,17 @@ try {
         (Find-Element 'r = tasks running or ready to run') -and
         !(Find-Element 'CPU busy = us (user) + sy (system)')
     }
+    foreach ($pair in @(
+        @('Peak blocked tasks','b = tasks blocked waiting for I/O'),
+        @('Peak system I/O wait','wa = system-wide CPU time waiting for I/O'),
+        @('Peak system steal time','st = system-wide CPU time taken by the hypervisor')
+    )) {
+        Click "Show evidence for $($pair[0])"
+        $null = Wait-Until 'system-wide measurement highlights the right vmstat field' {
+            (Find-Element $pair[1]) -and (Find-Element "Selected finding${dot}$($pair[0])") -and
+            (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1')
+        }
+    }
     Click 'Show evidence for Load average (5 min)'
     $null = Wait-Until 'load average windows share one original uptime clock and source row' {
         (Find-Element '5m = load average over 5 minutes (runnable or uninterruptible tasks)') -and
@@ -303,6 +314,17 @@ try {
         (Test-TriageReading 'Up 1m 5m 15m' '2 days, 1 user 0.00 0.00 0.00' $uptime) -and
         !(Find-Element 'Readings by interval')
     }
+    (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('vmstat system')
+    Select-TriageChange "Peak system I/O wait${dot}Both 1%"
+    Set-NativeExpansion 'System I/O wait by interval' $true
+    $null = Wait-Until 'system I/O wait preserves the selected interval and shows a measured zero' {
+        (Find-Element 'wa = system-wide CPU time waiting for I/O') -and
+        (Find-Element "After${dot}2 of 2 intervals${dot}Mean 0.5%") -and
+        (Find-Element "After interval 2${dot}0.0%${dot}Selected") -and
+        (Find-Element "Interval 2${dot}0.0%${dot}vmstat output line 4") -and
+        !(Find-Element 'I/O wait by interval')
+    }
+    Set-NativeExpansion 'System I/O wait by interval' $false
     (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('vmstat runnable')
     $null = Wait-Until 'both captures keep their own evidence for the same runnable count' {
         (Find-Element "Peak runnable tasks${dot}Both 3") -and

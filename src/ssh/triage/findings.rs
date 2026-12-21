@@ -67,6 +67,9 @@ pub enum Metric {
     Load15m,
     CpuBusy,
     RunnableTasks,
+    BlockedTasks,
+    SystemIoWait,
+    SystemSteal,
     SwapIn,
     SwapOut,
     AvailableMemory,
@@ -92,6 +95,9 @@ impl Metric {
             Self::Load15m => "Load average (15 min)",
             Self::CpuBusy => "Peak CPU busy",
             Self::RunnableTasks => "Peak runnable tasks",
+            Self::BlockedTasks => "Peak blocked tasks",
+            Self::SystemIoWait => "Peak system I/O wait",
+            Self::SystemSteal => "Peak system steal time",
             Self::SwapIn => "Peak swap in",
             Self::SwapOut => "Peak swap out",
             Self::AvailableMemory => "Available memory",
@@ -113,7 +119,13 @@ impl Metric {
     pub(crate) fn probe(self) -> &'static str {
         match self {
             Self::Load1m | Self::Load5m | Self::Load15m => "uptime",
-            Self::CpuBusy | Self::RunnableTasks | Self::SwapIn | Self::SwapOut => "vmstat",
+            Self::CpuBusy
+            | Self::RunnableTasks
+            | Self::BlockedTasks
+            | Self::SystemIoWait
+            | Self::SystemSteal
+            | Self::SwapIn
+            | Self::SwapOut => "vmstat",
             Self::AvailableMemory => "free",
             Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
             Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
@@ -127,12 +139,14 @@ impl Metric {
         match self {
             Self::Load1m | Self::Load5m | Self::Load15m => Unit::LoadAverage,
             Self::CpuBusy
+            | Self::SystemIoWait
+            | Self::SystemSteal
             | Self::DeviceBusy
             | Self::LogicalCpuBusy
             | Self::LogicalCpuIoWait
             | Self::LogicalCpuSteal
             | Self::ProcessCpu => Unit::Percent,
-            Self::RunnableTasks => Unit::Tasks,
+            Self::RunnableTasks | Self::BlockedTasks => Unit::Tasks,
             Self::SwapIn
             | Self::SwapOut
             | Self::InterfaceReceive
@@ -698,6 +712,17 @@ fn peak<'a, 'text>(
         .max_by(|(_, a), (_, b)| a.total_cmp(b))
 }
 
+// Keep peaks and per-interval observations on the same set of columns.
+const VMSTAT_METRICS: [(Metric, Resource, &str); 7] = [
+    (Metric::CpuBusy, Resource::Cpu, "% user + system"),
+    (Metric::RunnableTasks, Resource::Cpu, ""),
+    (Metric::BlockedTasks, Resource::Cpu, ""),
+    (Metric::SystemIoWait, Resource::Cpu, "%"),
+    (Metric::SystemSteal, Resource::Cpu, "%"),
+    (Metric::SwapIn, Resource::Memory, " KiB/s"),
+    (Metric::SwapOut, Resource::Memory, " KiB/s"),
+];
+
 fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
     match metric {
         Metric::CpuBusy => {
@@ -705,6 +730,9 @@ fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
             (value <= 100.0).then_some(value)
         }
         Metric::RunnableTasks => row.value("r"),
+        Metric::BlockedTasks => row.value("b").filter(|n| n.fract() == 0.0),
+        Metric::SystemIoWait => row.value("wa").filter(|n| *n <= 100.0),
+        Metric::SystemSteal => row.value("st").filter(|n| *n <= 100.0),
         Metric::SwapIn => row.value("si"),
         Metric::SwapOut => row.value("so"),
         _ => None,
@@ -739,12 +767,7 @@ impl IntervalIndex {
             "vmstat" => Self::build(
                 sample,
                 Table::Vmstat,
-                &[
-                    Metric::CpuBusy,
-                    Metric::RunnableTasks,
-                    Metric::SwapIn,
-                    Metric::SwapOut,
-                ],
+                &VMSTAT_METRICS.map(|(metric, _, _)| metric),
                 vmstat_value,
             ),
             "mpstat" => Self::build(sample, Table::LogicalCpu, &CPU_METRICS, cpu_value),
@@ -807,12 +830,7 @@ impl IntervalIndex {
 
 fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
     let live = rows(sample, Table::Vmstat);
-    for (metric, resource, suffix) in [
-        (Metric::CpuBusy, Resource::Cpu, "% user + system"),
-        (Metric::RunnableTasks, Resource::Cpu, ""),
-        (Metric::SwapIn, Resource::Memory, " KiB/s"),
-        (Metric::SwapOut, Resource::Memory, " KiB/s"),
-    ] {
+    for (metric, resource, suffix) in VMSTAT_METRICS {
         if let Some((row, value)) = peak(&live, |row| vmstat_value(row, metric)) {
             add_measurement(
                 summary,
@@ -1359,6 +1377,46 @@ mod tests {
             " 01:02:03 up 1 min, load average: 0.00, 0.00, 0.00",
         );
         assert_eq!(collect(vec![busybox]).len(), 3);
+    }
+
+    #[test]
+    fn vmstat_wait_and_steal_are_independent_of_task_counts_and_per_cpu_peaks() {
+        let probe = sample(
+            "vmstat",
+            concat!(
+                "r b us sy id wa st\n",
+                "8 99 0 0 0 85 15\n", // boot average
+                "3 2 20 4 60 12 4\n",
+                "r b us sy id st wa\n",
+                "0 3 10 4 72 9 5\n",
+                "4 1.5 2 8 80 123 150\n", // invalid fields
+                "r b us sy id\n",
+                "1 0 1 0 99\n",
+            ),
+        );
+        let series = IntervalIndex::new(&probe);
+        assert_eq!(series.reported, 4);
+        let report = collect(vec![probe]);
+        for (metric, value, line, count) in [
+            (Metric::BlockedTasks, "3", 5, 3),
+            (Metric::SystemIoWait, "12%", 3, 2),
+            (Metric::SystemSteal, "9%", 5, 2),
+        ] {
+            let peak = finding(&report, metric.label());
+            assert_eq!(peak.value, value);
+            assert_eq!(peak.stdout_line, Some(line));
+            assert_eq!(series.readings("", metric).len(), count);
+        }
+        let no_wait = collect(vec![sample(
+            "vmstat",
+            "r b us sy id\n0 0 2 1 97\n1 0 1 0 99\n",
+        )]);
+        assert_eq!(finding(&no_wait, "Peak blocked tasks").value, "0");
+        assert!(
+            !no_wait
+                .iter()
+                .any(|f| matches!(f.metric(), Some(Metric::SystemIoWait | Metric::SystemSteal)))
+        );
     }
 
     #[test]

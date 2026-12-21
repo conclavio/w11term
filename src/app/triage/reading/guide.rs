@@ -25,6 +25,9 @@ pub(super) fn guide(metric: TriageMetric, fields: &[(&str, &str)]) -> Option<Gui
         ),
         CpuBusy => ("CPU busy = us (user) + sy (system)", &["us", "sy"]),
         RunnableTasks => ("r = tasks running or ready to run", &["r"]),
+        BlockedTasks => ("b = tasks blocked waiting for I/O", &["b"]),
+        SystemIoWait => ("wa = system-wide CPU time waiting for I/O", &["wa"]),
+        SystemSteal => ("st = system-wide CPU time taken by the hypervisor", &["st"]),
         SwapIn => ("si = swap read into memory (KiB/s)", &["si"]),
         SwapOut => ("so = memory written to swap (KiB/s)", &["so"]),
         AvailableMemory => (
