@@ -306,7 +306,7 @@ impl Panel {
     }
 
     pub(super) fn find_event(&mut self, event: Event, ctx: &ComponentContext<TerminalApp>) {
-        let Some((report, _, None | Some(Focus::Finding(_)))) = self.report_selection() else {
+        let Some((report, _, None | Some(Focus::Finding { .. }))) = self.report_selection() else {
             return;
         };
         let report = report.clone();

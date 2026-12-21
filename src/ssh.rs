@@ -70,8 +70,8 @@ pub use triage::syscall_capture::{
 };
 pub use triage::tool_help::{DiagnosticTools, ToolUnavailable, ToolUnavailable as PerfUnavailable};
 pub use triage::{
-    Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
-    Resource as TriageResource, SampleStatus as TriageSampleStatus,
+    Delta as TriageDelta, Finding as TriageFinding, Metric as TriageMetric, Plan as TriagePlan,
+    Report as TriageReport, Resource as TriageResource, SampleStatus as TriageSampleStatus,
     StreamLimit as TriageStreamLimit, Target as TriageTarget, TriageBatch, TriageBatchComparison,
     TriageBatchComparisonRow, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget,
     TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,

@@ -21,7 +21,7 @@ mod compare;
 mod find;
 mod pages;
 mod processes;
-mod reading;
+pub(super) mod reading;
 mod source;
 mod trace;
 use flame_graph::Connection;
@@ -314,7 +314,7 @@ impl Panel {
                 return search.close();
             }
             if self.report_selection().is_some_and(
-                |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding(_))),
+                |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding { .. })),
             ) {
                 return message(Action::BackToSample);
             }
@@ -475,7 +475,7 @@ impl Panel {
         }
         if let Some((report, index, _)) = self.report_selection()
             && let Some(source) = &self.source
-            && !matches!(source.focus, Focus::Finding(_))
+            && !matches!(source.focus, Focus::Finding { .. })
         {
             return source::view(report, index, source, None, attachments.0, ctx);
         }
@@ -878,12 +878,12 @@ impl Panel {
             ),
         ));
         fields.extend(tool_help);
-        if let Some(Focus::Finding(line)) = self.evidence_line() {
-            let pairs = report
-                .findings
-                .iter()
-                .find(|f| f.sample_id == sample.id && f.evidence_anchor() == Some(line))
-                .map_or(&[][..], |f| f.evidence_pairs());
+        if let Some(Focus::Finding { index, line }) = self.evidence_line()
+            && let Some(finding) = report.findings.get(index)
+            && finding.sample_id == sample.id
+            && finding.evidence_anchor() == Some(line)
+        {
+            let pairs = finding.evidence_pairs();
             if !pairs.is_empty() {
                 fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
             }
@@ -899,6 +899,7 @@ impl Panel {
                             n,
                             text,
                             !self.original_timestamps,
+                            finding.metric(),
                         )
                         .unwrap_or_else(|| {
                             KeyedView::new(
@@ -1590,7 +1591,7 @@ impl TerminalApp {
                 }
             }
             Action::Close => {
-                if !matches!(panel.evidence_line(), Some(Focus::Finding(_))) {
+                if !matches!(panel.evidence_line(), Some(Focus::Finding { .. })) {
                     panel.source = None;
                 }
                 panel.set_open(false);
@@ -1622,7 +1623,7 @@ impl TerminalApp {
             Action::OutputPage(turn)
                 if matches!(
                     panel.report_selection(),
-                    Some((_, _, None | Some(Focus::Finding(_))))
+                    Some((_, _, None | Some(Focus::Finding { .. })))
                 ) =>
             {
                 for pages in &mut panel.output_pages {
@@ -1640,7 +1641,7 @@ impl TerminalApp {
             Action::InspectProcess(pid, owner) => {
                 if panel.profile_source.is_none()
                     && panel.resource == TriageResource::Cpu
-                    && let Some((report, _, None | Some(Focus::Finding(_)))) =
+                    && let Some((report, _, None | Some(Focus::Finding { .. }))) =
                         panel.report_selection()
                     && owner.ptr_eq(&Arc::downgrade(report))
                     && let Some((probe, line)) = panel
@@ -1663,7 +1664,12 @@ impl TerminalApp {
                         .iter()
                         .position(|sample| sample.id == finding.sample_id)
                 {
-                    panel.select_sample(sample, finding.evidence_anchor().map(Focus::Finding));
+                    panel.select_sample(
+                        sample,
+                        finding
+                            .evidence_anchor()
+                            .map(|line| Focus::Finding { index, line }),
+                    );
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {

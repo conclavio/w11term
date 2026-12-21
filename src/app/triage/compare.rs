@@ -351,6 +351,7 @@ impl Comparison {
                 line,
                 evidence,
                 local_timestamps,
+                self.model.observation_metric(change, side),
             ));
         } else if !self.model.observation_pairs(change, 1 - side).is_empty() {
             fields.push(detail("check-status", check_status(report, change.probe)));
@@ -438,6 +439,14 @@ impl Comparison {
                         }
                     }
                 } else if let Some((line, text)) = self.model.observation_line(change, side) {
+                    if let Some(note) = reading::explanation(
+                        report,
+                        change.probe,
+                        line,
+                        self.model.observation_metric(change, side),
+                    ) {
+                        let _ = writeln!(preview, "{label} {} fields · {note}", probe.id);
+                    }
                     let _ = writeln!(
                         preview,
                         "{label} {} stdout line {line}: {}",
@@ -787,6 +796,7 @@ impl Comparison {
                 row.stdout_line,
                 row.text,
                 local_timestamps,
+                self.model.observation_metric(change, side),
             ));
         }
         if let Some(interval) = selected
@@ -823,8 +833,9 @@ fn reading_view(
     line: usize,
     raw: &str,
     local: bool,
+    metric: Option<w11term::ssh::TriageMetric>,
 ) -> KeyedView {
-    reading::view(key, report, probe, line, raw, local).unwrap_or_else(|| {
+    reading::view(key, report, probe, line, raw, local, metric).unwrap_or_else(|| {
         let text = if local {
             local_sample_output(report, probe, raw)
         } else {

@@ -1,42 +1,88 @@
 use super::*;
-use w11term::triage_comparison::local_observation_time;
+use w11term::{ssh::TriageMetric, triage_comparison::local_observation_time};
 
-/// Keep each field name with its value even on a narrow comparison pane.
-/// Break long tables between columns, never through a number or label.
-fn aligned(fields: &[(&str, &str)], time: Option<&str>) -> String {
-    const WIDTH: usize = 68;
-    let mut output = String::new();
-    if let Some(stamp) = time {
-        output.push_str("Time  ");
-        output.push_str(stamp);
-        output.push('\n');
+mod guide;
+use guide::guide;
+
+pub(in crate::app) fn explanation(
+    report: &TriageReport,
+    probe: usize,
+    line: usize,
+    metric: Option<TriageMetric>,
+) -> Option<String> {
+    let metric = metric?;
+    let fields = report
+        .collection
+        .samples
+        .get(probe)?
+        .reading_columns(line)?;
+    Some(guide(metric, &fields)?.note)
+}
+
+#[derive(Default)]
+struct Table {
+    text: String,
+    runs: Vec<RichTextInline>,
+}
+
+impl Table {
+    // Keep selection, accessibility text and styled runs in lockstep.
+    fn line(&mut self, cells: impl IntoIterator<Item = RichTextRun>) {
+        if !self.runs.is_empty() {
+            self.text.push('\n');
+            self.runs.push(RichTextInline::LineBreak);
+        }
+        for cell in cells {
+            self.text.push_str(&cell.text);
+            self.runs.push(RichTextInline::Run(cell));
+        }
     }
-    let mut names = String::new();
-    let mut values = String::new();
+}
+
+/// Wrap between whole columns. Mark inputs by header name before padding,
+/// since a new version of a utility can move fields between the two runs.
+fn aligned(fields: &[(&str, &str)], time: Option<&str>, inputs: &[&str]) -> Table {
+    const WIDTH: usize = 68;
+    let mut result = Table::default();
+    if let Some(stamp) = time {
+        result.line([RichTextRun {
+            text: format!("Time  {stamp}"),
+            ..Default::default()
+        }]);
+    }
+    let mut names = Vec::new();
+    let mut values = Vec::new();
     let mut used = 0;
     for &(name, value) in fields {
+        let selected = inputs.contains(&name);
         let name = display_output(name);
         let value = display_output(value);
         let width = name.chars().count().max(value.chars().count());
         if used > 0 && used + 1 + width > WIDTH {
-            output.push_str(&names);
-            output.push('\n');
-            output.push_str(&values);
-            output.push_str("\n\n");
-            names.clear();
-            values.clear();
+            result.line(names.drain(..));
+            result.line(values.drain(..));
+            result.line([]);
             used = 0;
         }
-        if used != 0 {
-            names.push(' ');
-            values.push(' ');
-            used += 1;
-        }
-        names.push_str(&format!("{name:>width$}"));
-        values.push_str(&format!("{value:>width$}"));
-        used += width;
+        let gap = if used == 0 { "" } else { " " };
+        let accent = Color::rgb(145, 207, 255);
+        names.push(RichTextRun {
+            text: format!("{gap}{name:>width$}"),
+            is_bold: true,
+            foreground: (selected || inputs.is_empty()).then_some(accent),
+            ..Default::default()
+        });
+        values.push(RichTextRun {
+            text: format!("{gap}{value:>width$}"),
+            is_bold: selected,
+            foreground: selected.then_some(accent),
+            ..Default::default()
+        });
+        used += gap.len() + width;
     }
-    format!("{output}{names}\n{values}")
+    result.line(names);
+    result.line(values);
+    result
 }
 
 pub(super) fn view(
@@ -46,6 +92,7 @@ pub(super) fn view(
     line: usize,
     raw: &str,
     local: bool,
+    metric: Option<TriageMetric>,
 ) -> Option<KeyedView> {
     let sample = report.collection.samples.get(probe)?;
     let fields = sample.reading_columns(line)?;
@@ -54,37 +101,35 @@ pub(super) fn view(
         [("Time", clock), rest @ ..] => (Some(local_time.as_deref().unwrap_or(clock)), rest),
         rest => (None, rest),
     };
-    let text = aligned(fields, time);
-    let mut runs = Vec::new();
-    let mut header = time.is_none();
-    for row in text.lines() {
-        if !runs.is_empty() {
-            runs.push(RichTextInline::LineBreak);
-        }
-        runs.push(RichTextInline::Run(RichTextRun {
-            text: row.to_owned(),
-            is_bold: header,
-            foreground: header.then_some(Color::rgb(145, 207, 255)),
-            ..Default::default()
-        }));
-        header = row.is_empty() || (time.is_some() && runs.len() == 1);
-    }
-    Some(KeyedView::new(
-        key,
-        ScrollViewer::new()
-            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-            .content(
-                RichTextBlock::new()
-                    .automation_id("triage-reading")
-                    .automation_name(text)
-                    .font_family("Consolas")
-                    .font_size(13.0)
-                    .paragraphs(RichText::single_paragraph(runs))
-                    .text_wrapping(TextWrapping::NoWrap)
-                    .is_text_selection_enabled(true),
-            ),
-    ))
+    let guide = metric.and_then(|metric| guide(metric, fields));
+    let inputs = guide.as_ref().map_or(&[][..], |g| g.inputs.as_slice());
+    let Table { text, runs } = aligned(fields, time, inputs);
+    let table = ScrollViewer::new()
+        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+        .content(
+            RichTextBlock::new()
+                .automation_id("triage-reading")
+                .automation_name(text)
+                .font_family("Consolas")
+                .font_size(13.0)
+                .paragraphs(RichText::single_paragraph(runs))
+                .text_wrapping(TextWrapping::NoWrap)
+                .is_text_selection_enabled(true),
+        );
+    Some(if let Some(guide) = guide {
+        KeyedView::new(
+            key,
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new()
+                    .text(guide.note)
+                    .text_wrapping(TextWrapping::Wrap),
+                table,
+            )),
+        )
+    } else {
+        KeyedView::new(key, table)
+    })
 }
 
 #[cfg(test)]
@@ -96,8 +141,10 @@ mod tests {
         assert_eq!(
             aligned(
                 &[("CPU", "2"), ("%usr", "100.0"), ("%idle", "0")],
-                Some("2026-12-19 23:59:59 -08:00")
-            ),
+                Some("2026-12-19 23:59:59 -08:00"),
+                &["%usr"]
+            )
+            .text,
             "Time  2026-12-19 23:59:59 -08:00\nCPU  %usr %idle\n  2 100.0     0"
         );
     }
@@ -106,7 +153,7 @@ mod tests {
     fn a_wide_table_breaks_between_whole_columns() {
         let fields = [("Device", "nvme0n1"), ("await", "1.00"), ("other", "7")];
         let pairs = fields.repeat(8);
-        let output = aligned(&pairs, None);
+        let output = aligned(&pairs, None, &["await"]).text;
         let mut result = Vec::new();
         for group in output.split("\n\n") {
             let (names, values) = group.split_once('\n').unwrap();
@@ -119,5 +166,26 @@ mod tests {
             );
         }
         assert_eq!(result, pairs);
+    }
+
+    #[test]
+    fn only_the_selected_inputs_are_accented_across_wrapped_groups() {
+        let fields = [("sy", "12"), ("other", "77"), ("us", "40")].repeat(6);
+        let result = aligned(&fields, Some("12:00:00"), &["us", "sy"]);
+        assert!(result.text.contains("\n\n"));
+        let marked: Vec<_> = result
+            .runs
+            .iter()
+            .filter_map(|part| match part {
+                RichTextInline::Run(run) if run.is_bold && run.foreground.is_some() => {
+                    Some(run.text.trim())
+                }
+                _ => None,
+            })
+            .collect();
+        for name in ["us", "sy", "12", "40"] {
+            assert_eq!(marked.iter().filter(|&&part| part == name).count(), 6);
+        }
+        assert_eq!(marked.len(), 24);
     }
 }

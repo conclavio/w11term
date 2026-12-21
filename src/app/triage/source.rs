@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
-    Finding(usize),
+    // Multiple findings can peak on the same physical line.
+    Finding { index: usize, line: usize },
     Stdout(usize),
     Stderr(usize),
 }
@@ -12,14 +13,14 @@ pub(crate) enum Focus {
 impl Focus {
     pub(in crate::app) fn label(self) -> String {
         match self {
-            Self::Finding(n) | Self::Stdout(n) => format!("stdout line {n}"),
+            Self::Finding { line: n, .. } | Self::Stdout(n) => format!("stdout line {n}"),
             Self::Stderr(n) => format!("stderr line {n}"),
         }
     }
 
     fn number(self) -> usize {
         match self {
-            Self::Stdout(n) | Self::Finding(n) | Self::Stderr(n) => n,
+            Self::Stdout(n) | Self::Finding { line: n, .. } | Self::Stderr(n) => n,
         }
     }
 
@@ -117,7 +118,7 @@ impl Selection {
     fn visible_lines(&self) -> Option<VisibleLines> {
         // The numbered source view can come from search, a citation, or
         // opening a saved report at a line. Findings use the sample view.
-        if matches!(self.focus, Focus::Finding(_)) {
+        if matches!(self.focus, Focus::Finding { .. }) {
             return None;
         }
         Some(VisibleLines {
@@ -159,7 +160,7 @@ impl Selection {
         self.focus = match self.focus {
             Focus::Stderr(_) => Focus::Stderr(to),
             Focus::Stdout(_) => Focus::Stdout(to),
-            Focus::Finding(_) => return false,
+            Focus::Finding { .. } => return false,
         };
         true
     }
@@ -177,7 +178,7 @@ impl Panel {
         let (stream, output) = match target.focus {
             Focus::Stdout(_) => ("stdout", &sample.stdout),
             Focus::Stderr(_) => ("stderr", &sample.stderr),
-            Focus::Finding(_) => return None,
+            Focus::Finding { .. } => return None,
         };
         let rows = self.source.as_ref()?.quote(target, &output.text)?;
         let warning = if output.at_byte_limit {
@@ -384,7 +385,7 @@ mod tests {
         );
         let mut source = Selection::new(&text, Focus::Stderr(4)).unwrap();
         assert!(
-            Selection::new(&text, Focus::Finding(4))
+            Selection::new(&text, Focus::Finding { index: 0, line: 4 })
                 .unwrap()
                 .visible_lines()
                 .is_none()

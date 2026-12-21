@@ -34,7 +34,7 @@ impl TerminalApp {
         (panel.open
             && panel.resource == TriageResource::Cpu
             && panel.report_source().is_some()
-            && matches!(panel.evidence_line(), None | Some(Focus::Finding(_)))
+            && matches!(panel.evidence_line(), None | Some(Focus::Finding { .. }))
             && self.profile_connection() == Some(source))
         .then_some(source)
     }
