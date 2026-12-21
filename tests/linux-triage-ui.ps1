@@ -566,6 +566,9 @@ try {
     $null = Wait-Until 'clearing the filters restores the unchanged process' { Find-Element "root worker${dot}UID 0${dot}Peak process CPU" }
     Select-TriageView 'Summary changes' 'Triage report changes'
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
+    Set-NativeExpansion 'CPU busy by interval' $true
+    Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
+    $null = Wait-Until 'only second interval selected for review' { Find-Element "After interval 2${dot}16.0%${dot}Selected" }
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'comparison remains open beside the paired review preview' {
         $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
@@ -576,6 +579,8 @@ try {
             $preview.Contains("After vmstat fields${dot}CPU busy = us (user) + sy (system)") -and
             $preview.Contains('Before vmstat stdout line 3: 3 0 0 8 40 12 46 1 1') -and
             $preview.Contains('After vmstat stdout line 3: 3 0 0 8 70 14 14 1 1') -and
+            $preview.Contains("[triage:2] vmstat interval 2${dot}CPU busy${dot}Before Outside reported intervals${dot}After 16.0% (stdout line 4)") -and
+            !$preview.Contains('vmstat interval 1') -and
             $preview.Contains('Before dmesg: Permission denied') -and
             $preview.Contains('+32.0 pp') -and
             !$preview.Contains('captured.json') -and !$preview.Contains('after triage.json') -and
