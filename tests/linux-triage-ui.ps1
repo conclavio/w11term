@@ -365,6 +365,13 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Set-NativeExpansion 'Runnable tasks by interval' $true
+    $null = Wait-Until 'task readings are whole counts with a singular label for one' {
+        (Find-Element "Before interval 1${dot}3 tasks") -and
+        (Find-Element "After interval 2${dot}1 task${dot}Selected") -and
+        (Find-Element "After${dot}2 of 2 intervals${dot}Mean 2 tasks")
+    }
+    Set-NativeExpansion 'Runnable tasks by interval' $false
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-Until 'changes only excludes the equal reading and clears its evidence' {
         (Find-Element 'No matching triage comparisons.') -and !(Find-Element "Before${dot}3")

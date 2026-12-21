@@ -208,6 +208,11 @@ impl Delta {
 impl fmt::Display for Delta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (suffix, precision) = self.unit.delta_format();
+        let suffix = if matches!(self.unit, Unit::Tasks) && self.amount.abs() == 1.0 {
+            " task"
+        } else {
+            suffix
+        };
         write!(f, "{:+.precision$}{suffix}", self.amount)
     }
 }
@@ -729,7 +734,7 @@ fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
             let value = row.value("us")? + row.value("sy")?;
             (value <= 100.0).then_some(value)
         }
-        Metric::RunnableTasks => row.value("r"),
+        Metric::RunnableTasks => row.value("r").filter(|n| n.fract() == 0.0),
         Metric::BlockedTasks => row.value("b").filter(|n| n.fract() == 0.0),
         Metric::SystemIoWait => row.value("wa").filter(|n| *n <= 100.0),
         Metric::SystemSteal => row.value("st").filter(|n| *n <= 100.0),
@@ -1389,7 +1394,7 @@ mod tests {
                 "3 2 20 4 60 12 4\n",
                 "r b us sy id st wa\n",
                 "0 3 10 4 72 9 5\n",
-                "4 1.5 2 8 80 123 150\n", // invalid fields
+                "4.5 1.5 2 8 80 123 150\n", // invalid fields
                 "r b us sy id\n",
                 "1 0 1 0 99\n",
             ),
@@ -1398,6 +1403,7 @@ mod tests {
         assert_eq!(series.reported, 4);
         let report = collect(vec![probe]);
         for (metric, value, line, count) in [
+            (Metric::RunnableTasks, "3", 3, 3),
             (Metric::BlockedTasks, "3", 5, 3),
             (Metric::SystemIoWait, "12%", 3, 2),
             (Metric::SystemSteal, "9%", 5, 2),

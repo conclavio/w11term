@@ -2271,6 +2271,57 @@ fn vmstat_blocked_tasks_wait_and_steal_have_separate_sources_and_units() {
 }
 
 #[test]
+fn vmstat_task_changes_keep_counts_whole_and_means_fractional() {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b us sy id\n0 0 0 0 100\n",
+        "2 1 40 12 48\n1 0 30 15 55\n",
+    ));
+    reports(dir.path(), after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let cases = [
+        (
+            "Peak runnable tasks",
+            "3 tasks → 2 tasks · -1 task",
+            "Mean 1.5 tasks",
+        ),
+        (
+            "Peak blocked tasks",
+            "0 tasks → 1 task · +1 task",
+            "Mean 0.5 tasks",
+        ),
+    ];
+    for (title, expected, mean) in cases {
+        let row = model
+            .changes()
+            .iter()
+            .find(|c| model.title(c) == title)
+            .unwrap();
+        let pair = model.interval_pair(row).unwrap();
+        assert_eq!(pair.change_label(1), format!("Interval 1 · {expected}"));
+        assert!(pair.sides[1].coverage_label("After").ends_with(mean));
+        assert!(expected.ends_with(&row.delta.unwrap().to_string()));
+    }
+    let output = compare(dir.path(), &["--query", "vmstat"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        change(&report, "Peak runnable tasks")["delta"],
+        json!({"amount": -1.0, "unit": "tasks"})
+    );
+    assert_eq!(
+        change(&report, "Peak blocked tasks")["delta"],
+        json!({"amount": 1.0, "unit": "tasks"})
+    );
+}
+
+#[test]
 fn vmstat_intervals_keep_gaps_skip_boot_and_link_each_peak_to_its_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
