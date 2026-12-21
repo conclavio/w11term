@@ -12,6 +12,7 @@ use std::{
 };
 
 mod archive;
+pub use archive::BundlePosition;
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric, ProcessTarget};
@@ -159,6 +160,7 @@ pub struct Comparison {
     stdout_lines: Vec<[LineIndex; 2]>,
     paths: [Option<PathBuf>; 2],
     archive_names: [Option<String>; 2],
+    bundle_position: Option<BundlePosition>,
     scope: Scope,
     changes: Vec<Change>,
 }
@@ -185,6 +187,7 @@ impl Comparison {
                 stdout_lines,
                 paths,
                 archive_names: [None, None],
+                bundle_position: None,
                 scope,
                 changes,
             };
@@ -259,6 +262,7 @@ impl Comparison {
             stdout_lines,
             paths,
             archive_names: [None, None],
+            bundle_position: None,
             scope,
             changes,
         }

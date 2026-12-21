@@ -1687,9 +1687,10 @@ impl TerminalApp {
                 if let Some(view) = panel.comparison.as_ref() {
                     let comparison = view.model.clone();
                     let filter = view.filter.clone();
+                    let position = view.bundle_position();
                     self.begin_text_export(
                         text_export::Subject::TriageComparisonBundle,
-                        move |output| comparison.write_bundle(&filter, output),
+                        move |output| comparison.write_bundle_at(&filter, position, output),
                         ctx,
                     );
                 }

@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
@@ -37,9 +38,29 @@ try {
         (Find-Element $lastPage) -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
             !(Find-Element 'Next comparison page' $button).Current.IsEnabled
     }
+    Set-NativeExpansion 'Process CPU by interval' $true
+    Click "After interval 2${dot}105.0% CPU"
+    $null = Wait-Until 'the selected process interval can be saved' {
+        Find-Element 'Inspect Before pidstat interval 2 stdout line 4' $button
+    }
+    $bundle = Join-Path $State 'page two.w11triage'
+    Click ('Save bundle' + [char]0x2026)
+    Save-ComparisonDialog 'Save Linux triage bundle' $bundle
+    $null = Wait-Until 'page two bundle written' { [IO.File]::Exists($bundle) }
     Click 'Previous comparison page'
     $null = Wait-Until 'the first page restores its leading measurement' {
         (Find-Element $firstPage) -and (Find-Element "Before${dot}160.0%${dot}PID 77")
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-comparison-bundle','--file',$bundle)
+    $null = Wait-Until 'bundle restores page two, the selected process and the exact reading' {
+        (Find-Element $lastPage) -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected" $button) -and
+        (Find-Element 'Inspect After pidstat interval 2 stdout line 4' $button) -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01')
+    }
+    Click "Before interval 2${dot}20.0% CPU${dot}Selected"
+    $null = Wait-Until 'the restored selection can be cleared' {
+        Find-Element "After interval 2${dot}105.0% CPU" $button
     }
     Set-Field $filter 'render'
     $null = Wait-Until 'one filtered process with both peak readings' {

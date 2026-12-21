@@ -8,7 +8,8 @@ use w11term::ssh::TriageMetric;
 #[cfg(test)]
 use w11term::triage_comparison::ProcessIntervals;
 use w11term::triage_comparison::{
-    Change, Filter, Intervals, SIDES, check_complete, check_status, coverage_summary,
+    BundlePosition, Change, Filter, Intervals, SIDES, check_complete, check_status,
+    coverage_summary,
 };
 
 mod interval_chart;
@@ -222,7 +223,10 @@ impl Comparison {
     pub(super) fn restore(model: TriageComparison, filter: Filter) -> Self {
         let model = Arc::new(model);
         let filtered = model.matching_rows(&filter);
-        let selected = filtered.first().copied();
+        let saved = model
+            .bundle_position()
+            .filter(|p| filtered.contains(&p.index));
+        let selected = saved.map(|p| p.index).or_else(|| filtered.first().copied());
         Self {
             model,
             filter,
@@ -231,10 +235,18 @@ impl Comparison {
             filtered,
             selected,
             swapped: false,
-            intervals_expanded: false,
-            selected_interval: None,
+            intervals_expanded: saved.is_some_and(|p| p.expanded),
+            selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
         }
+    }
+
+    pub(super) fn bundle_position(&self) -> Option<BundlePosition> {
+        Some(BundlePosition {
+            index: self.selected?,
+            expanded: self.intervals_expanded,
+            interval: self.selected_interval,
+        })
     }
 
     pub(super) fn inspect(&mut self, target: Inspect) {

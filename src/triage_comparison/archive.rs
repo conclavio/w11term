@@ -1,4 +1,5 @@
-use super::{Comparison, Filter, SIDES, Scope, TriageReport};
+use super::{Change, Comparison, Filter, Kind, SIDES, Scope, TriageReport};
+use crate::ssh::TriageMetric;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,6 +22,8 @@ struct Bundle<R> {
     version: u8,
     scope: Scope,
     filter: Filter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<SavedSelection>,
     sources: [Source<R>; 2],
 }
 
@@ -30,8 +33,114 @@ struct Source<R> {
     report: R,
 }
 
+/// Local indices only make sense in the comparison that generated them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundlePosition {
+    pub index: usize,
+    pub expanded: bool,
+    pub interval: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedSelection {
+    probe: String,
+    row: Row,
+    expanded: bool,
+    interval: Option<usize>,
+}
+
+// Neither sort order nor the size of a Windows list page is part of the file format.
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Row {
+    Check,
+    Finding { label: String },
+    Named { name: String, metric: TriageMetric },
+    Process { command: String, uid: u32 },
+}
+
+impl Row {
+    fn for_change(model: &Comparison, change: &Change) -> Self {
+        match &change.kind {
+            Kind::Check => Self::Check,
+            Kind::Finding(_) => Self::Finding {
+                label: model.title(change),
+            },
+            Kind::Named(item) => Self::Named {
+                name: item.name.clone(),
+                metric: item.metric,
+            },
+            Kind::Process(item) => Self::Process {
+                command: item.command.clone(),
+                uid: item.uid,
+            },
+        }
+    }
+}
+
+impl SavedSelection {
+    fn capture(model: &Comparison, filter: &Filter, position: BundlePosition) -> Option<Self> {
+        let change = model.changes().get(position.index)?;
+        if filter.is_active() && !model.matching_rows(filter).contains(&position.index) {
+            return None;
+        }
+        Some(Self {
+            probe: model.reports[0].target.probes[change.probe].id.clone(),
+            row: Row::for_change(model, change),
+            expanded: position.expanded,
+            interval: position.interval,
+        })
+    }
+
+    fn resolve(self, model: &Comparison, filter: &Filter) -> Option<BundlePosition> {
+        let probe = model.reports[0]
+            .target
+            .probes
+            .iter()
+            .position(|p| p.id == self.probe)?;
+        let mut matches = model.changes().iter().enumerate().filter(|(_, change)| {
+            change.probe == probe && Row::for_change(model, change) == self.row
+        });
+        let (index, change) = matches.next()?;
+        if matches.next().is_some()
+            || (filter.is_active() && !model.matching_rows(filter).contains(&index))
+        {
+            return None;
+        }
+        // Accept a missing reading on either side, but never let an untrusted
+        // ordinal drive the size of a chart or a lookup outside both reports.
+        let pair = (self.expanded || self.interval.is_some())
+            .then(|| model.interval_pair(change))
+            .flatten();
+        let interval = self.interval.filter(|&n| {
+            n > 0
+                && pair
+                    .as_ref()
+                    .is_some_and(|p| p.sides.iter().any(|s| n <= s.reported()))
+        });
+        Some(BundlePosition {
+            index,
+            expanded: self.expanded && pair.is_some(),
+            interval,
+        })
+    }
+}
+
 impl Comparison {
     pub fn write_bundle(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
+        self.write_bundle_at(filter, self.bundle_position, output)
+    }
+
+    pub fn bundle_position(&self) -> Option<BundlePosition> {
+        self.bundle_position
+    }
+
+    pub fn write_bundle_at(
+        &self,
+        filter: &Filter,
+        position: Option<BundlePosition>,
+        output: impl Write,
+    ) -> io::Result<()> {
         if filter.query.len() > MAX_QUERY_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -46,6 +155,7 @@ impl Comparison {
             version: VERSION,
             scope: self.scope(),
             filter: filter.clone(),
+            selection: position.and_then(|p| SavedSelection::capture(self, filter, p)),
             sources: [0, 1].map(|side| Source {
                 file_name: self.file_name(side).map(|name| name.into_owned()),
                 report: self.reports[side].as_ref(),
@@ -98,6 +208,9 @@ impl Comparison {
         let (after, after_name) = load(after, 1)?;
         let mut comparison = Self::build([before, after], [None, None], bundle.scope);
         comparison.archive_names = [before_name, after_name];
+        comparison.bundle_position = bundle
+            .selection
+            .and_then(|s| s.resolve(&comparison, &bundle.filter));
         Ok((comparison, bundle.filter))
     }
 }
