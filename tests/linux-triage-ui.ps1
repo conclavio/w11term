@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'triage-columns.txt'
 
 $combo = [System.Windows.Automation.ControlType]::ComboBox
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -300,6 +301,18 @@ try {
         (Find-Element "sy${dot}Before 12${dot}After 14${dot}Change +2 pp") -and
         (Find-Element "id${dot}Before 46${dot}After 14${dot}Change -32 pp")
     }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Opening columns copied without a click' }
+    Click 'Copy column comparison'
+    $null = Wait-Until 'copy includes the summary rows and source labels only' {
+        if (!(Find-Element 'Copied column comparison')) { return }
+        $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $copy.StartsWith("Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
+            $copy.Contains('| Field | Before | After | Change |') -and
+            $copy.Contains('| us | 40 | 70 | +30 pp |') -and
+            $copy.Contains('| sy | 12 | 14 | +2 pp |') -and
+            $copy.EndsWith('pp = percentage points') -and
+            $copy -notmatch 'SHA256:|vmstat 1|iostat|pidstat|@|127\.0\.0\.1'
+    }
     Click 'Inspect After vmstat stdout line 3'
     $null = Wait-Until 'inspect keeps the measured columns and the original numbered output' {
         (Find-Element "After${dot}vmstat${dot}stdout line 3") -and
@@ -352,6 +365,16 @@ try {
         (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
         (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
+    }
+    if (Find-Element 'Copied column comparison') { throw 'Stale copy status on another interval' }
+    Click 'Copy column comparison'
+    $null = Wait-Until 'copy follows the chart and keeps gaps instead of substituting peaks' {
+        if (!(Find-Element 'Copied column comparison')) { return }
+        $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $copy.StartsWith("Interval 2${dot}vmstat${dot}Before missing${dot}After line 4") -and
+            $copy.Contains("No paired reading${dot}Changes unavailable") -and
+            $copy.Contains("| us | $([char]0x2014) | 10 | $([char]0x2014) |") -and
+            !$copy.Contains('pp')
     }
     Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After vmstat interval 2 stdout line 4'

@@ -1,16 +1,66 @@
 use super::*;
 use w11term::triage_comparison::ColumnComparison;
 
+#[derive(Clone)]
+pub struct CopyColumns {
+    page: Weak<[usize]>,
+    index: usize,
+    interval: Option<usize>,
+}
+
+impl CopyColumns {
+    fn matches(&self, view: &Comparison, index: usize, interval: Option<usize>) -> bool {
+        self.page.ptr_eq(&Arc::downgrade(&view.page.rows))
+            && self.index == index
+            && self.interval == interval
+    }
+}
+
+impl Comparison {
+    pub(in crate::app::triage) fn copy_columns(&mut self, target: CopyColumns) {
+        // Regenerate only from the current selection. Retired controls can
+        // deliver a queued click after a swap, filter edit or chart change.
+        if !self.columns_expanded || self.inspection.is_some() {
+            return;
+        }
+        let Some(index) = self.selected else { return };
+        if index != target.index || !target.page.ptr_eq(&Arc::downgrade(&self.page.rows)) {
+            return;
+        }
+        let Some(table) = self.model.compare_columns(
+            index,
+            self.selected_interval.filter(|_| self.intervals_expanded),
+        ) else {
+            return;
+        };
+        if table.interval != target.interval {
+            return;
+        }
+        let Some(text) = table.copy_text() else {
+            return;
+        };
+        let status = match w11term::clipboard::write(&text) {
+            Ok(()) => "Copied column comparison",
+            Err(_) => "Could not copy column comparison. Try again.",
+        };
+        self.column_feedback = Some((target, status));
+    }
+}
+
 impl Comparison {
     pub(in crate::app::triage) fn expand_columns(&mut self, visit: &Arc<()>, expanded: bool) {
         if Arc::ptr_eq(&self.visit, visit) {
             self.columns_expanded = expanded;
+            if !expanded {
+                self.column_feedback = None;
+            }
         }
     }
 
     pub(super) fn column_expander(
         &self,
         index: usize,
+        idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         if !self.model.has_columns(index) {
@@ -22,7 +72,7 @@ impl Comparison {
                 index,
                 self.selected_interval.filter(|_| self.intervals_expanded),
             ) {
-            self.column_table(index, table)
+            self.column_table(index, table, idle, ctx)
         } else {
             View::empty()
         };
@@ -45,19 +95,50 @@ impl Comparison {
         ))
     }
 
-    fn column_table(&self, index: usize, table: ColumnComparison<'_>) -> View {
+    fn column_table(
+        &self,
+        index: usize,
+        table: ColumnComparison<'_>,
+        idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let change = &self.model.changes()[index];
-        let id = &self.model.reports()[0].target.probes[change.probe].id;
-        let source = table
-            .interval
-            .map_or_else(|| "Summary rows".into(), |n| format!("Interval {n}"));
-        let [a, b] = table
-            .lines
-            .map(|n| n.map_or_else(|| "missing".into(), |n| format!("line {n}")));
-        let mut rows = vec![detail(
-            "source",
-            format!("{source} · {id} · Before {a} · After {b}"),
-        )];
+        let mut rows = Vec::new();
+        if table.fields.is_empty() {
+            rows.push(detail("source", table.caption()));
+        } else {
+            let target = CopyColumns {
+                page: Arc::downgrade(&self.page.rows),
+                index,
+                interval: table.interval,
+            };
+            rows.push(KeyedView::new(
+                "source-and-copy",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(table.caption())
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        title_tools::button("Copy column comparison")
+                            .grid_column(1)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::CopyComparisonColumns(target.clone()))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8c8}"))
+                            .tooltip_with(title_tools::below(
+                                "Copy this table and its source line numbers as plain text",
+                            )),
+                    )),
+            ));
+            if let Some((copied, status)) = &self.column_feedback
+                && copied.matches(self, index, table.interval)
+            {
+                rows.push(detail("copy-feedback", *status));
+            }
+        }
         if let Some(issue) = table.issue {
             rows.push(detail("issue", format!("{issue} · Changes unavailable")));
         }
@@ -98,12 +179,8 @@ impl Comparison {
                 "table",
                 StackPanel::new().spacing(1.0).keyed_children(cells),
             ));
-            if table
-                .fields
-                .iter()
-                .any(|f| f.delta.as_deref().is_some_and(|s| s.ends_with(" pp")))
-            {
-                rows.push(detail("units", "pp = percentage points"));
+            if let Some(units) = table.units() {
+                rows.push(detail("units", units));
             }
         }
         StackPanel::new().spacing(6.0).keyed_children(rows)
