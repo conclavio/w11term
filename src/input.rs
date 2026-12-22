@@ -3699,6 +3699,7 @@ mod tests {
 
     #[test]
     fn find_selected_text_remap_owns_the_copy_mode_key_across_the_transition() {
+        let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -3722,6 +3723,7 @@ mod tests {
 
     #[test]
     fn remapped_find_keeps_navigation_repeats_and_late_characters_in_the_original_pane() {
+        let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let pane = Session::start(Source::Demo);
         let (first, mut source) = mpsc::unbounded_channel();
@@ -3786,6 +3788,7 @@ mod tests {
 
     #[test]
     fn remapped_find_does_not_steal_native_drawer_or_discovery_input() {
+        let _keys = unmodified_keyboard();
         let pane = Session::start(Source::Demo);
         let (tx, mut input) = mpsc::unbounded_channel();
         let mut state = State {
@@ -3822,6 +3825,30 @@ mod tests {
         original
     }
 
+    // A synthetic MSG does not establish modifier state for GetKeyState.
+    // Start unmodified even when a key was held as the test thread started.
+    #[must_use]
+    pub(super) fn unmodified_keyboard() -> impl Drop {
+        let restore = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        restore
+    }
+
+    #[test]
+    fn unmodified_keyboard_isolates_and_restores_the_test_thread() {
+        let _original = preserve_keyboard_state();
+        let mut keys = [0; 256];
+        keys[VK_SHIFT.0 as usize] = 0x80;
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert_eq!(modifiers(), KeyModifiers::CTRL | KeyModifiers::SHIFT);
+        {
+            let _keys = unmodified_keyboard();
+            assert!(modifiers().is_empty());
+        }
+        assert_eq!(modifiers(), KeyModifiers::CTRL | KeyModifiers::SHIFT);
+    }
+
     #[test]
     fn ctrl_enter_lists_find_matches_once_and_does_not_submit_to_the_shell() {
         let _scope = WindowScope::default().enter();
@@ -3854,8 +3881,7 @@ mod tests {
     #[test]
     fn f4_previews_find_once_and_yields_to_a_remapped_find_shortcut() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let pane = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -3923,8 +3949,7 @@ mod tests {
     #[test]
     fn bookmark_keydown_uses_its_pane_once_and_never_reaches_the_ssh_channel() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let mut bindings = Shortcuts::default();
         bindings
             .set(Action::ToggleBookmark, Some("F2".parse().unwrap()))
@@ -3971,8 +3996,7 @@ mod tests {
     #[test]
     fn analysis_find_routes_only_bound_keys_and_the_focused_edit() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let closed = AnalysisTarget {
             tab: 9,
             sequence: 12,
@@ -4028,8 +4052,7 @@ mod tests {
     #[test]
     fn preview_navigation_uses_find_bindings_only_on_the_active_history_page() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let mut bindings = Shortcuts::default();
         bindings
             .set(Action::FindNext, Some("F2".parse().unwrap()))
@@ -4059,8 +4082,7 @@ mod tests {
     #[test]
     fn test_connection_shortcut_binds_to_the_active_form_and_ignores_repeat() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let mut bindings = Shortcuts::default();
         bindings
             .set(Action::TestConnection, Some("F2".parse().unwrap()))
@@ -4085,8 +4107,7 @@ mod tests {
     #[test]
     fn profile_and_search_shortcuts_open_once_and_only_finders_capture_enter() {
         let _scope = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let pane = Session::start(Source::Demo);
         for action in [
             Action::QuickConnect,
@@ -4184,8 +4205,7 @@ mod tests {
 
     #[test]
     fn profile_details_and_recent_address_lookup_only_fire_once_per_press() {
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
@@ -4249,8 +4269,7 @@ mod tests {
 
     #[test]
     fn editing_a_palette_shortcut_keeps_a_held_f4_local_after_the_picker_closes() {
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
@@ -4268,8 +4287,7 @@ mod tests {
 
     #[test]
     fn browsing_windows_tabs_profiles_and_sftp_paths_keeps_f4_repeats_and_release_local() {
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
@@ -4399,14 +4417,13 @@ mod tests {
 
     #[test]
     fn holding_alert_shortcuts_only_toggles_once() {
-        let _keys = preserve_keyboard_state();
+        let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State {
             picker: Some(PickerStage::Alerts),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let f6 = |msg, repeat| find_key(msg, 0x75, 0x40, repeat);
         assert!(state.handle(&f6(WM_KEYDOWN, false)));
         assert!(state.handle(&f6(WM_KEYDOWN, true)));
@@ -4426,14 +4443,13 @@ mod tests {
 
     #[test]
     fn f5_toggles_command_history_scope_once_and_still_refreshes_text_search() {
-        let _keys = preserve_keyboard_state();
+        let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State {
             picker: Some(PickerStage::CommandHistory),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let f5 = |msg, repeat| find_key(msg, 0x74, 0x3f, repeat);
         assert!(state.handle(&f5(WM_KEYDOWN, false)));
         assert!(state.handle(&f5(WM_KEYDOWN, true)));
@@ -4473,8 +4489,7 @@ mod tests {
 
     #[test]
     fn saved_command_actions_stay_in_the_palette_and_do_not_repeat_into_a_form() {
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         for (vk, scan, expected) in [
             (0x71, 0x3c, Shortcut::PickerFillSavedCommand),
             (0x72, 0x3d, Shortcut::PickerReviewSavedCommand),
@@ -4591,8 +4606,7 @@ mod tests {
 
     #[test]
     fn history_and_edge_arrows_only_belong_to_the_focused_find_edit_and_never_reach_the_pty() {
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         let pane = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -4849,6 +4863,7 @@ mod tests {
 
     #[test]
     fn simultaneous_enters_keep_distinct_presses_repeats_and_releases() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut pending) = mpsc::unbounded_channel();
         let mut state = State {
@@ -4896,6 +4911,7 @@ mod tests {
     }
     #[test]
     fn keypad_game_mode_releases_press_identity_when_num_lock_changes() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut pending) = mpsc::unbounded_channel();
         let mut state = State {
@@ -5004,6 +5020,7 @@ mod tests {
 
     #[test]
     fn held_tab_reorder_chords_move_once_and_stay_out_of_the_terminal() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -5043,6 +5060,7 @@ mod tests {
 
     #[test]
     fn one_line_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
+        let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let lab = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
@@ -5088,6 +5106,7 @@ mod tests {
 
     #[test]
     fn remapped_select_all_captures_rapid_copy_and_never_claims_a_text_field() {
+        let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let lab = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
@@ -5150,6 +5169,7 @@ mod tests {
 
     #[test]
     fn remapped_palette_owns_navigation_before_the_overlay_mounts_and_after_accept() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -5199,6 +5219,7 @@ mod tests {
 
     #[test]
     fn moving_a_pane_routes_only_fresh_picker_actions_and_keeps_button_keys_native() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -5298,6 +5319,7 @@ mod tests {
 
     #[test]
     fn locking_a_pane_releases_the_held_key_before_lock_and_swallows_its_remaining_repeats() {
+        let _keys = unmodified_keyboard();
         let lab = Session::start(Source::Demo);
         let (sender, mut pending) = mpsc::unbounded_channel();
         let locked = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -5396,6 +5418,7 @@ mod tests {
 
     #[test]
     fn remote_session_search_keeps_native_input_local_and_submits_only_from_its_text_field() {
+        let _keys = unmodified_keyboard();
         let _window = WindowScope::default().enter();
         window::activated(true);
         let pane = Session::start(Source::Demo);
@@ -5499,6 +5522,7 @@ mod tests {
 
     #[test]
     fn log_enter_is_scoped_to_the_focused_document_and_held_keys_are_local() {
+        let _keys = unmodified_keyboard();
         let _window = WindowScope::default().enter();
         window::activated(true);
         let field = SearchField::HealthLog(42);
@@ -5559,8 +5583,7 @@ mod tests {
     #[test]
     fn focused_triage_search_owns_enter_escape_and_remapped_navigation_through_release() {
         let _window = WindowScope::default().enter();
-        let _keys = preserve_keyboard_state();
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let _keys = unmodified_keyboard();
         window::activated(true);
         let field = SearchField::TriageSearch(61);
         assert_eq!(
@@ -5631,6 +5654,7 @@ mod tests {
 
     #[test]
     fn only_focused_sftp_preview_fields_submit_enter_in_native_dialogs() {
+        let _keys = unmodified_keyboard();
         let _window = WindowScope::default().enter();
         window::activated(true);
         let pane = Session::start(Source::Demo);
@@ -5725,6 +5749,7 @@ mod tests {
 
     #[test]
     fn sftp_search_enter_and_escape_stay_local_through_repeat_and_release() {
+        let _keys = unmodified_keyboard();
         let _window = WindowScope::default().enter();
         window::activated(true);
         let pane = Session::start(Source::Demo);
@@ -5808,6 +5833,7 @@ mod tests {
 
     #[test]
     fn drawer_focus_keeps_native_activation_local_and_preserves_global_shortcuts() {
+        let _keys = unmodified_keyboard();
         let _guard = WindowScope::default().enter();
         window::activated(true);
         let lab = Session::start(Source::Demo);
@@ -5872,6 +5898,7 @@ mod tests {
 
     #[test]
     fn switching_tabs_releases_held_keys_to_the_old_session_and_forms_receive_native_input() {
+        let _keys = unmodified_keyboard();
         let _guard = WindowScope::default().enter();
         window::activated(true);
         let lab = Session::start(Source::Demo);
