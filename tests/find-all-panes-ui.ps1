@@ -411,7 +411,10 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'FLEET.TARGET south') {
         throw 'Focused Find did not copy the original spelling of the second match'
     }
-    Invoke-NativeMenuAction 'Find copy options' 'Copy current line'
+    # WinUI can still be closing a previous popup when the next status appears.
+    # Wait for each flyout to close and retry only opening the menu.
+    $copyAnchor = 'Copy current line'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy current line' -Anchor $copyAnchor
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'The full current SSH line was not copied'
@@ -421,14 +424,14 @@ try {
     $north = 'SSH history row 10','SSH history row 11','ssh-first Fleet.Target north','SSH history row 13','SSH history row 14' -join $crlf
     $south = 'SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south','SSH history row 106','SSH history row 107' -join $crlf
     $both = $north + $crlf + '--' + $crlf + $south
-    Invoke-NativeMenuAction 'Find copy options' 'Copy current line with context' -Submenu $contextMenu
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy current line with context' -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line and context copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $south) { throw 'Wrong current context' }
-    Invoke-NativeMenuAction 'Find copy options' 'Copy all matches with context' -Submenu $contextMenu
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy all matches with context' -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches and context copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $both) { throw 'Wrong combined search context' }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
-    Invoke-NativeMenuAction 'Find copy options' 'Copy all matching lines'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy all matching lines' -Anchor $copyAnchor
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matching lines copied')
     $expectedLines = 'ssh-first Fleet.Target north' + [char]13 + [char]10 + 'ssh-second FLEET.TARGET south'
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $expectedLines) {
@@ -436,14 +439,14 @@ try {
     }
     [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'clipboard is independent')
     $saveAction = 'Save all matching lines' + [char]0x2026
-    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    Invoke-NativeFlyoutAction 'Find copy options' $saveAction -Anchor $copyAnchor
     $dialog = Wait-OwnedDialog 'Save matching lines'
     $suggested = Get-ExportSuggestion $dialog "pane-$remote-matches.txt"
     $null = Wait-Until 'cancel matching lines export' { [FixtureDialog]::ClickButton($dialog, 2) }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     $saved = Join-Path $State "pane-$remote-matches.txt"
     if (Test-Path -LiteralPath (Join-Path $State $suggested)) { throw 'Cancelling the export wrote a file' }
-    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    Invoke-NativeFlyoutAction 'Find copy options' $saveAction -Anchor $copyAnchor
     $dialog = Wait-OwnedDialog 'Save matching lines'
     Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($saved))
     $null = Wait-Until 'save the SSH matching lines' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -455,7 +458,7 @@ try {
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     $contextPath = Join-Path $State 'search-context.txt'
-    Invoke-NativeMenuAction 'Find copy options' ('Save all matches with context' + [char]0x2026) -Submenu $contextMenu
+    Invoke-NativeFlyoutAction 'Find copy options' ('Save all matches with context' + [char]0x2026) -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
     $dialog = Wait-OwnedDialog 'Save matching lines'
     $null = Wait-Until 'set a different filename for matching lines and context' {
         [FixtureDialog]::SetTimestampedFilename($dialog, $contextPath, "pane-$remote-matches.txt")
