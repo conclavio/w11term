@@ -92,6 +92,7 @@ impl Comparison {
 
         let source = match scope {
             Scope::Summary => "Source output for changed checks",
+            Scope::Overview => "Source output for checks and findings",
             Scope::Disks => "Source output for disk measurements",
             Scope::Interfaces => "Source output for interface measurements",
             Scope::Cpus => "Source output for logical CPU measurements",

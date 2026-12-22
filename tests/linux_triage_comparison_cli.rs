@@ -2572,6 +2572,114 @@ fn triage_query_matches_summary_probe_and_status_and_limits_exported_checks() {
 }
 
 #[test]
+fn overview_includes_steady_findings_with_both_source_lines_and_restores_the_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // Same total CPU, different user/system mix and line number.
+    let mut after = fixture(false);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b si so us sy id wa st\n99 1 42 42 95 4 1 0 0\n\n3 0 0 8 12 40 46 1 1\n");
+    reports(path, after);
+    let query = ["--scope", "overview", "--query", "vmstat cpu busy"];
+    let output = compare(path, &query);
+    assert!(output.status.success(), "{output:?}");
+    let overview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(overview["scope"], "overview");
+    assert_eq!(overview["changes"].as_array().unwrap().len(), 1);
+    let cpu = change(&overview, "Peak CPU busy");
+    assert_eq!(cpu["before"]["value"], "52% user + system");
+    assert_eq!(cpu["after"]["value"], cpu["before"]["value"]);
+    assert_eq!(cpu["before"]["evidence"]["stdout_line"], 3);
+    assert_eq!(cpu["after"]["evidence"]["stdout_line"], 4);
+    assert_ne!(
+        cpu["before"]["evidence"]["text"],
+        cpu["after"]["evidence"]["text"]
+    );
+    assert!(cpu["delta"].is_null());
+    assert_eq!(overview["changed_checks"].as_array().unwrap().len(), 1);
+    for args in [&[][..], &["--scope", "overview", "--changes-only"]] {
+        let output = compare(path, args);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["changes"], json!([]));
+    }
+    let name = "steady.w11triage";
+    let saved = compare(
+        path,
+        &[
+            query.as_slice(),
+            &["--format", "bundle", "--output-file", name],
+        ]
+        .concat(),
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let restored = cli(path)
+        .args(["compare-linux-triage", name])
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+    assert_eq!(restored.stdout, output.stdout);
+}
+
+#[test]
+fn overview_keeps_the_summary_prefix_including_recipe_and_one_sided_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    after["target"]["probes"][1]["sampling"] = json!("Changed interval");
+    after["collection"]["samples"][5]["stdout"]["text"] = json!("");
+    reports(path, after);
+    let read = |args: &[&str]| -> Value {
+        let output = compare(path, args);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let summary = read(&[]);
+    let overview = read(&["--scope", "overview"]);
+    let only_changes = read(&["--scope", "overview", "--changes-only"]);
+    assert_eq!(only_changes["changed_checks"], summary["changed_checks"]);
+    let changes = summary["changes"].as_array().unwrap();
+    let rows = overview["changes"].as_array().unwrap();
+    assert_eq!(
+        &rows[..changes.len()],
+        only_changes["changes"].as_array().unwrap()
+    );
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["changed"], i < changes.len());
+        if let Some(original) = changes.get(i) {
+            let mut row = row.clone();
+            row.as_object_mut().unwrap().remove("changed");
+            assert_eq!(&row, original);
+        }
+    }
+    assert_eq!(
+        rows.iter().filter(|row| row["kind"] == "check").count(),
+        PROBES.len()
+    );
+    assert_eq!(
+        overview["changed_checks"].as_array().unwrap().len(),
+        PROBES.len()
+    );
+    assert_eq!(change(&overview, "uptime check status")["kind"], "check");
+    assert_eq!(
+        change(&only_changes, "dmesg check or sampling changed")["kind"],
+        "check"
+    );
+    assert!(change(&only_changes, "Peak device busy time")["after"]["value"].is_null());
+    let text = compare(
+        path,
+        &[
+            "--scope", "overview", "--query", "runnable", "--format", "text",
+        ],
+    );
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Triage checks and findings · 1"));
+    assert!(text.contains("Peak runnable tasks"));
+    assert!(!text.contains("Operation not permitted"));
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

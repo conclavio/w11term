@@ -210,6 +210,9 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_endpoint: bool) -> Vec<C
         .into_iter()
         .map(|((command, uid), intervals, peaks)| {
             let matched = peaks[0].zip(peaks[1]).filter(|_| qualified);
+            let delta = matched.and_then(|(before, after)| {
+                TriageDelta::from_measurements(before.cpu, after.cpu, Metric::ProcessCpu)
+            });
             Change {
                 probe,
                 kind: Kind::Process(ProcessChange {
@@ -220,9 +223,8 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_endpoint: bool) -> Vec<C
                     intervals,
                     reported,
                 }),
-                delta: matched.and_then(|(before, after)| {
-                    TriageDelta::from_measurements(before.cpu, after.cpu, Metric::ProcessCpu)
-                }),
+                delta,
+                changed: delta.is_some() || peaks[0].is_some() != peaks[1].is_some(),
             }
         })
         .collect()

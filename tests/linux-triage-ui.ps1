@@ -230,6 +230,38 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Select-TriageView 'All checks and findings' 'Triage checks and findings'
+    $null = Wait-Until 'switching to all findings keeps the selected change' {
+        (Find-Element "Before${dot}52% user + system") -and (Find-Element "After${dot}84% user + system")
+    }
+    $queryPattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $queryField = [System.Windows.Automation.ControlType]::Edit
+    (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('vmstat runnable')
+    $null = Wait-Until 'both captures keep their own evidence for the same runnable count' {
+        (Find-Element "Peak runnable tasks${dot}Both 3") -and
+        (Find-Element "Before${dot}3") -and (Find-Element "After${dot}3") -and
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'changes only excludes the equal reading and clears its evidence' {
+        (Find-Element 'No matching triage comparisons.') -and !(Find-Element "Before${dot}3")
+    }
+    (Wait-CheckBox 'Changes only' On).Toggle()
+    $null = Wait-Until 'the equal reading returns without retyping the query' {
+        Find-Element "Peak runnable tasks${dot}Both 3"
+    }
+    (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('vmstat')
+    $null = Wait-Until 'all findings includes checks with unchanged sampling and status' {
+        Find-Element "vmstat check status${dot}Both OK${dot}Exit 0"
+    }
+    (Find-Element 'Filter triage comparisons' $queryField).GetCurrentPattern($queryPattern).SetValue('')
+    $null = Wait-Until 'clearing the query restores all probes' { Find-Element 'top check or sampling changed' }
+    Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
+    Select-TriageView 'Summary changes' 'Triage report changes'
+    $null = Wait-Until 'summary retains the selected change without unchanged findings' {
+        (Find-Element "After${dot}84% user + system") -and !(Find-Element "Peak runnable tasks${dot}Both 3")
+    }
     Click ('Export comparison' + [char]0x2026)
     $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
     $null = Wait-Until 'enter the triage comparison export path' {

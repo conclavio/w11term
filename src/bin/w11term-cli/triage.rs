@@ -29,12 +29,12 @@ pub(super) const SEARCH_HELP: &str = concat!(
     "Results include one-based source line numbers in stdout or stderr."
 );
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
 pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
 pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
     "w11term-cli compare-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY\n",
     "  [--endpoint USER@HOST:PORT] [--format json|text|bundle] [--output-file PATH]\n",
-    "  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
+    "  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
     "  Without --endpoint, report fleet collection status in Before order, followed by After-only hosts.\n",
     "  Scope, filtering, and bundle export require --endpoint."
 );
@@ -286,11 +286,14 @@ impl<'a> CompareOptions<'a> {
         parsed.scope = match scope {
             None => None,
             Some("summary") => Some(Scope::Summary),
+            Some("overview") => Some(Scope::Overview),
             Some("disks") => Some(Scope::Disks),
             Some("interfaces") => Some(Scope::Interfaces),
             Some("cpus") => Some(Scope::Cpus),
             Some("processes") => Some(Scope::Processes),
-            Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
+            Some(_) => {
+                bail!("--scope requires summary, overview, disks, interfaces, cpus, or processes")
+            }
         };
         Ok(parsed)
     }
