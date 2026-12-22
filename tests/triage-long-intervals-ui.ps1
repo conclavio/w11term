@@ -19,6 +19,32 @@ $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profil
 try {
     $window = Wait-AnalysisWindow
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'after.json'))
+    Click 'Show evidence for Peak CPU busy'
+    $reportGroup = "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed${dot}Report peak"
+    $null = Wait-Until 'a single report has an interactive chart and just the measured peak row' {
+        (Find-Element 'CPU busy by interval') -and (Find-Element $reportGroup $button) -and
+            (Find-Element "Evidence${dot}vmstat output line 301") -and (Count-Readings) -eq 1
+    }
+    Click $reportGroup
+    $null = Wait-Until 'the last group opens its original peak, with the fields and nearby rows' {
+        (Find-Element "Interval 299${dot}vmstat${dot}stdout line 301") -and
+            (Find-Element '301: 1 0 90 0 10') -and (Test-TriageReading 'r b us sy id' '1 0 90 0 10')
+    }
+    Click 'Previous source line'
+    $null = Wait-Until 'a neighboring source row loses the interval and the peak guide' {
+        (Find-Element "vmstat${dot}stdout line 300") -and !(Find-Element 'CPU busy = us (user) + sy (system)')
+    }
+    Click 'Back to triage finding'
+    $null = Wait-Until 'return from the source restores the same selected finding' {
+        (Find-Element "Selected finding${dot}Peak CPU busy") -and (Find-Element $reportGroup $button)
+    }
+    Click "vmstat intervals 257$([char]0x2013)264${dot}Peak 75.0%${dot}8 of 8 reported intervals observed"
+    $null = Wait-Until 'a different group opens its own measured row with headers' {
+        (Find-Element "Interval 262${dot}vmstat${dot}stdout line 264") -and
+            (Find-Element '264: 1 0 75 0 25') -and (Test-TriageReading 'r b us sy id' '1 0 75 0 25')
+    }
+    Click 'Go back in active view'
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'before.json'),'--compare-with',(Join-Path $State 'after.json'))
     Set-Field 'Filter triage comparisons' 'vmstat busy'
     Set-NativeExpansion 'CPU busy by interval' $true

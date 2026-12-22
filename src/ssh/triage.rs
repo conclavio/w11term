@@ -985,6 +985,70 @@ mod tests {
     }
 
     #[test]
+    fn single_finding_timeline_tracks_the_peak_device_across_gaps() {
+        use crate::triage_comparison::{FindingTimeline, Intervals};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let disk = &mut report.collection.samples[5];
+        disk.stdout.text =
+            "Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n".into();
+        disk.status = SampleStatus::OutputLimit;
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::DeviceBusy))
+            .unwrap();
+        assert!(FindingTimeline::new(&report, 2, index).is_none());
+        let timeline = FindingTimeline::new(&report, 5, index).unwrap();
+        let series = timeline.series().unwrap();
+        assert_eq!(series.reported(), 3);
+        assert_eq!(series.value_at(1), Some((0.0, 2)));
+        assert_eq!(series.value_at(2), None);
+        assert_eq!(series.value_at(3), Some((80.0, 9)));
+        assert!(
+            series
+                .coverage_label("iostat")
+                .contains("sda · 2 of 3 intervals · Mean 40.0% · Incomplete probe")
+        );
+        let Intervals::Metric(series) = series else {
+            panic!()
+        };
+        assert_eq!(series.observations[1].text, "sda 80");
+        assert!(series.observations[1].peak);
+    }
+
+    #[test]
+    fn a_report_chart_omits_the_boot_average_and_never_charts_a_single_sample() {
+        use crate::triage_comparison::FindingTimeline;
+        for (tail, chart) in [("", false), ("1 0 35 10 55\n", true)] {
+            let mut report = report_fixture(StreamLimit::Kib16);
+            report.collection.samples[2].stdout.text =
+                format!("r b us sy id\n1 0 90 10 0\n1 0 10 10 80\n{tail}");
+            let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+            let index = report
+                .findings
+                .iter()
+                .position(|f| f.metric() == Some(Metric::CpuBusy))
+                .unwrap();
+            let timeline = FindingTimeline::new(&report, 2, index);
+            assert_eq!(timeline.is_some(), chart);
+            if let Some(timeline) = timeline {
+                let series = timeline.series().unwrap();
+                assert_eq!(series.value_at(1), Some((20.0, 3)));
+                assert_eq!(series.value_at(2), Some((45.0, 4)));
+                assert!(
+                    series
+                        .readings(false)
+                        .nth(1)
+                        .unwrap()
+                        .label
+                        .contains("Peak")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn proc_interface_evidence_survives_reload_without_becoming_a_sar_rate() {
         use crate::triage_comparison::{Comparison, check_complete};
         const HEADER: &str = concat!(

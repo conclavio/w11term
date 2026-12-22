@@ -10,7 +10,8 @@ use w11term::ssh::{
 };
 pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
-    Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
+    Comparison as TriageComparison, FindingTimeline, Scope, local_sample_output, local_window,
+    status_label,
 };
 use w11term::triage_search::{Location, Stream};
 
@@ -70,6 +71,7 @@ pub enum Action {
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
+    InspectFindingInterval(Weak<FindingTimeline>, usize),
     CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
@@ -820,6 +822,61 @@ impl Panel {
             ));
         }
         self.findings_view(report, app, fields, ctx);
+        if let Some(sample) = collection.samples.get(self.sample)
+            && let Some(Focus::Finding { index, line }) = self.evidence_line()
+            && let Some(finding) = report.findings.get(index)
+            && finding.sample_id == sample.id
+            && finding.evidence_anchor() == Some(line)
+        {
+            if self.search.is_none()
+                && let Some(chart) = self
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.finding_chart(&sample.id, ctx))
+            {
+                fields.push(chart);
+            }
+            let pairs = finding.evidence_pairs();
+            if !pairs.is_empty() {
+                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
+            }
+            let mut row = |n: usize, label: String| {
+                if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
+                    fields.push(detail(format!("evidence-label-{n}"), label));
+                    let key = format!("evidence-{n}");
+                    fields.push(
+                        reading::view(
+                            &key,
+                            report,
+                            self.sample,
+                            n,
+                            (!self.original_timestamps).then_some(text),
+                            finding.metric(),
+                        )
+                        .unwrap_or_else(|| {
+                            KeyedView::new(
+                                key,
+                                TextBlock::new()
+                                    .text(self.sample_stdout(
+                                        report,
+                                        &log_text::preview(text.trim().into(), None),
+                                    ))
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            )
+                        }),
+                    );
+                }
+            };
+            if pairs.is_empty() {
+                row(line, format!("Evidence · {} output line {line}", sample.id));
+            } else {
+                for &[before, after] in pairs {
+                    row(before, format!("Before · Line {before}"));
+                    row(after, format!("After · Line {after}"));
+                }
+            }
+        }
         self.profile_table(app.profile_connection(), fields, ctx);
         fields.push(KeyedView::new(
             "openrouter",
@@ -889,52 +946,6 @@ impl Panel {
             ),
         ));
         fields.extend(tool_help);
-        if let Some(Focus::Finding { index, line }) = self.evidence_line()
-            && let Some(finding) = report.findings.get(index)
-            && finding.sample_id == sample.id
-            && finding.evidence_anchor() == Some(line)
-        {
-            let pairs = finding.evidence_pairs();
-            if !pairs.is_empty() {
-                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
-            }
-            let mut row = |n: usize, label: String| {
-                if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
-                    fields.push(detail(format!("evidence-label-{n}"), label));
-                    let key = format!("evidence-{n}");
-                    fields.push(
-                        reading::view(
-                            &key,
-                            report,
-                            self.sample,
-                            n,
-                            (!self.original_timestamps).then_some(text),
-                            finding.metric(),
-                        )
-                        .unwrap_or_else(|| {
-                            KeyedView::new(
-                                key,
-                                TextBlock::new()
-                                    .text(self.sample_stdout(
-                                        report,
-                                        &log_text::preview(text.trim().into(), None),
-                                    ))
-                                    .text_wrapping(TextWrapping::Wrap)
-                                    .is_text_selection_enabled(true),
-                            )
-                        }),
-                    );
-                }
-            };
-            if pairs.is_empty() {
-                row(line, format!("Evidence · {} output line {line}", sample.id));
-            } else {
-                for &[before, after] in pairs {
-                    row(before, format!("Before · Line {before}"));
-                    row(after, format!("After · Line {after}"));
-                }
-            }
-        }
         for ((key, label, output), pages) in [
             ("stdout", "Output", &sample.stdout),
             ("stderr", "Standard error", &sample.stderr),
@@ -1579,6 +1590,9 @@ impl TerminalApp {
             }
             Action::StepSource(step) => panel.step_source(&step),
             Action::BackToSample if panel.comparison.is_none() => panel.back_to_sample(),
+            Action::InspectFindingInterval(owner, interval) => {
+                panel.inspect_finding_interval(&owner, interval);
+            }
             Action::InspectComparison(request) if panel.open && panel.pending.is_none() => {
                 if let Some(view) = &mut panel.comparison {
                     view.inspect(request);

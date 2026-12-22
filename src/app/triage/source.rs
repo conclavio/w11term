@@ -47,6 +47,8 @@ pub(super) struct Selection {
     pub(super) focus: Focus,
     pub(super) search: Option<Box<find::Search>>,
     reading: Option<(Focus, TriageMetric)>,
+    timeline: Option<Arc<FindingTimeline>>,
+    return_to_finding: Option<(Focus, usize)>,
     starts: Arc<[usize]>,
 }
 
@@ -85,6 +87,8 @@ impl Selection {
                 starts,
                 search: None,
                 reading: None,
+                timeline: None,
+                return_to_finding: None,
             })
     }
 
@@ -97,6 +101,21 @@ impl Selection {
     fn active_metric(&self) -> Option<TriageMetric> {
         let (focus, metric) = self.reading?;
         (focus == self.focus).then_some(metric)
+    }
+
+    pub(super) fn finding_chart(
+        &self,
+        probe: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let timeline = self.timeline.as_ref()?;
+        let owner = Arc::downgrade(timeline);
+        let inspect = ctx.callback(move |interval: Option<usize>| {
+            interval.map_or(Message::ControlIdle, |n| {
+                message(Action::InspectFindingInterval(owner.clone(), n))
+            })
+        });
+        compare::interval_chart::finding(&timeline.series()?, probe, &inspect)
     }
 
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
@@ -214,10 +233,48 @@ impl Panel {
             let Content::Report { report, .. } = self.content.as_ref()? else {
                 return None;
             };
-            let source = Selection::for_report(report, self.sample, focus)?;
+            let mut source = Selection::for_report(report, self.sample, focus)?;
+            if let Focus::Finding { index, .. } = focus {
+                source.timeline = FindingTimeline::new(report, self.sample, index).map(Arc::new);
+            }
             source.reveal(&mut self.output_pages);
             Some(source)
         });
+    }
+
+    pub(super) fn inspect_finding_interval(
+        &mut self,
+        owner: &Weak<FindingTimeline>,
+        interval: usize,
+    ) {
+        let Some((report, sample, Some(anchor @ Focus::Finding { index, .. }))) =
+            self.report_selection()
+        else {
+            return;
+        };
+        let Some(timeline) = self.source.as_ref().and_then(|s| s.timeline.as_ref()) else {
+            return;
+        };
+        if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
+            return;
+        }
+        let Some((_, line)) = timeline.series().and_then(|s| s.value_at(interval)) else {
+            return;
+        };
+        let metric = report.findings[index].metric();
+        self.select_sample(sample, Some(Focus::Stdout(line)));
+        if let Some(selection) = &mut self.source {
+            selection.mark_reading(metric);
+            selection.return_to_finding = Some((anchor, interval));
+        }
+    }
+
+    pub(super) fn restore_finding(&mut self) -> bool {
+        let Some((anchor, _)) = self.source.as_ref().and_then(|s| s.return_to_finding) else {
+            return false;
+        };
+        self.select_sample(self.sample, Some(anchor));
+        true
     }
 
     pub(super) fn step_source(&mut self, step: &Step) {
@@ -288,6 +345,10 @@ pub(super) fn view(
     let mut title = format!("{} · {}", sample.id, focus.label());
     if let Some(side) = comparison_side {
         title = format!("{side} · {title}");
+    } else if let Some((_, interval)) = selection.return_to_finding
+        && selection.active_metric().is_some()
+    {
+        title = format!("Interval {interval} · {title}");
     }
     if !matches!(focus, Focus::Stderr(_))
         && let Some(source) = sample.fallback_source()
@@ -296,6 +357,8 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
+    } else if selection.return_to_finding.is_some() {
+        "Back to triage finding"
     } else if selection.search.is_some() {
         "Back to triage search"
     } else {

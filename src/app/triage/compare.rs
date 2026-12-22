@@ -12,7 +12,7 @@ use w11term::triage_comparison::{
     compact_local_window, coverage_summary,
 };
 
-mod interval_chart;
+pub(super) mod interval_chart;
 mod list_page;
 mod review_intervals;
 
