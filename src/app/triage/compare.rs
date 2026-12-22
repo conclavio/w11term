@@ -16,7 +16,7 @@ mod list_page;
 mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
-const MAX_MEASUREMENT_INTERVALS: usize = 256;
+const MAX_INLINE_INTERVALS: usize = 256;
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
 
 fn interval_title(metric: TriageMetric) -> &'static str {
@@ -301,10 +301,13 @@ impl Comparison {
         let [Some(a), Some(b)] = [0, 1].map(|side| self.model.intervals(change, side)) else {
             return None;
         };
-        if matches!(a, Intervals::Metric(_))
-            && a.reported().max(b.reported()) > MAX_MEASUREMENT_INTERVALS
+        let count = a.reported().max(b.reported());
+        if count > MAX_INLINE_INTERVALS
+            && (!self.intervals_expanded
+                || !matches!(self.selected_interval, Some(n) if (1..=count).contains(&n)))
         {
-            // A citation must be able to reopen the interval picker.
+            // Opening the overview of a large import must not silently add
+            // thousands of individual readings to the Analysis draft.
             return None;
         }
         Some([a, b])
@@ -844,22 +847,7 @@ impl Comparison {
             return View::empty();
         };
         let count = before.reported().max(after.reported());
-        // The standard checks collect only a handful of readings. Never
-        // construct thousands of native controls for an imported report.
-        if count > MAX_MEASUREMENT_INTERVALS && matches!(before, Intervals::Metric(_)) {
-            return StackPanel::new().spacing(10.0).children((
-                interval_chart::view(&before, &after, None, None),
-                columns(
-                    TextBlock::new()
-                        .text(before.coverage_label(SIDES[0]))
-                        .into(),
-                    TextBlock::new().text(after.coverage_label(SIDES[1])).into(),
-                ),
-                TextBlock::new()
-                    .text("Export the comparison for individual readings beyond 256 intervals.")
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
-        }
+        let long = count > MAX_INLINE_INTERVALS;
         let picker = match before {
             Intervals::Process(_) => "Process CPU interval",
             Intervals::Metric(_) => "Measurement interval",
@@ -873,8 +861,10 @@ impl Comparison {
                 interval,
             ))
         });
-        StackPanel::new().spacing(10.0).children((
-            interval_chart::view(&before, &after, selected, idle.then_some(&pick)),
+        let chart = interval_chart::view(&before, &after, selected, idle.then_some(&pick));
+        let controls = if long {
+            interval_chart::navigator(count, selected, idle, pick)
+        } else {
             ComboBox::new()
                 .automation_name(picker)
                 .is_enabled(idle)
@@ -888,12 +878,31 @@ impl Comparison {
                     if let Some(index) = index.filter(|&index| index <= count) {
                         let _ = pick.call((index > 0).then_some(index));
                     }
-                }),
+                })
+                .into()
+        };
+        // A long chart always covers the whole series. Only create controls
+        // for one selected pair, including for imported pidstat timelines.
+        let detail = if long && selected.is_none() {
+            columns(
+                TextBlock::new()
+                    .text(before.coverage_label(SIDES[0]))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                TextBlock::new()
+                    .text(after.coverage_label(SIDES[1]))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            )
+        } else {
             columns(
                 self.interval_column(index, before, 0, selected, local_timestamps, ctx),
                 self.interval_column(index, after, 1, selected, local_timestamps, ctx),
-            ),
-        ))
+            )
+        };
+        StackPanel::new()
+            .spacing(10.0)
+            .children((chart, controls, detail))
     }
 
     fn interval_column(
@@ -908,10 +917,7 @@ impl Comparison {
         let change = &self.model.changes()[index];
         let report = &self.model.reports()[side];
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
-        for row in intervals
-            .readings(local_timestamps)
-            .filter(|row| selected.is_none_or(|interval| interval == row.interval))
-        {
+        for row in intervals.readings_for(local_timestamps, selected) {
             let key = format!("interval-{}", row.interval);
             // Keep the unfiltered list compact. Only the paired selection
             // has inspection actions, and only on sides with a real sample.

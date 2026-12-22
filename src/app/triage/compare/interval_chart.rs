@@ -5,6 +5,59 @@ const MAX_COLUMNS: usize = 40;
 
 type Pick = windows_reactor::Callback<Option<usize>>;
 
+pub(super) fn navigator(count: usize, selected: Option<usize>, idle: bool, pick: Pick) -> View {
+    let step = |name: &'static str, glyph: &'static str, target: Option<usize>| {
+        let pick = pick.clone();
+        title_tools::button(name)
+            .is_enabled(idle && target.is_some())
+            .on_click(move || {
+                let _ = pick.call(target);
+            })
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(name))
+    };
+    let previous = selected.map(|n| n - 1).filter(|&n| n != 0);
+    let next = Some(selected.unwrap_or(0) + 1).filter(|&n| n <= count);
+    let enter = pick.clone();
+    let clear = pick.clone();
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(6.0)
+        .children((
+            step("Previous interval", "\u{e76b}", previous),
+            TextBlock::new()
+                .text("Interval")
+                .vertical_alignment(VerticalAlignment::Center),
+            NumberBox::new()
+                .automation_name("Go to interval")
+                .width(102.0)
+                .minimum(1.0)
+                .maximum(count as f64)
+                .value(selected.map(|n| n as f64))
+                .is_enabled(idle)
+                .on_value_changed(move |number: Option<f64>| {
+                    let target = number.map(|n| (n.round() as usize).clamp(1, count));
+                    if selected != target {
+                        let _ = enter.call(target);
+                    }
+                })
+                .tooltip_with(title_tools::below(
+                    "Enter an interval number and press Enter",
+                )),
+            TextBlock::new()
+                .text(format!("of {count}"))
+                .vertical_alignment(VerticalAlignment::Center),
+            step("Next interval", "\u{e76c}", next),
+            title_tools::button("Clear interval selection")
+                .is_enabled(idle && selected.is_some())
+                .on_click(move || {
+                    let _ = clear.call(None);
+                })
+                .content(FontIcon::new().glyph("\u{e711}"))
+                .tooltip_with(title_tools::below("Return to the chart overview")),
+        ))
+}
+
 pub(super) fn view(
     before: &Intervals<'_>,
     after: &Intervals<'_>,
@@ -218,7 +271,7 @@ impl Plot {
                 let target = (selected_interval != Some(column.target)).then_some(column.target);
                 let hint = match target {
                     Some(n) => format!("Compare interval {n}"),
-                    None => "Show all intervals".to_owned(),
+                    None => "Clear interval selection".to_owned(),
                 };
                 let tooltip = title_tools::below(format!("{label}\n{hint}"));
                 slot.children((

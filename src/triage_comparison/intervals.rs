@@ -204,7 +204,30 @@ impl<'a> Intervals<'a> {
     }
 
     pub fn readings(&self, local: bool) -> impl Iterator<Item = Reading<'a>> + '_ {
-        (0..self.count()).map(move |index| match self {
+        self.readings_for(local, None)
+    }
+
+    /// A selected ordinal can be absent on one side of a comparison.
+    /// Search by interval before allocating labels or formatting clocks.
+    pub fn readings_for(
+        &self,
+        local: bool,
+        selected: Option<usize>,
+    ) -> impl Iterator<Item = Reading<'a>> + '_ {
+        let range = if let Some(interval) = selected {
+            let index = match self {
+                Self::Process(series) => series
+                    .observations
+                    .binary_search_by_key(&interval, |row| row.interval),
+                Self::Metric(series) => series
+                    .observations
+                    .binary_search_by_key(&interval, |row| row.interval),
+            };
+            index.map_or(0..0, |i| i..i + 1)
+        } else {
+            0..self.count()
+        };
+        range.map(move |index| match self {
             Self::Process(series) => {
                 let row = &series.observations[index];
                 Reading {
