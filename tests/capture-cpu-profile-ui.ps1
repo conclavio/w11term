@@ -78,6 +78,23 @@ try {
     Wait-Focus $localPane
     Wait-Disabled $profileWorker
     Wait-Disabled $traceWorker
+    if ($measurement -eq 'peak CPU') {
+        Click-CaptureButton 'Show recorded CPU for PID 42'
+        $null = Wait-Until 'the original capture stays available away from its SSH pane' {
+            (Find-Element "Interval 1${dot}pidstat${dot}stdout line 2") -and
+                (Find-Element "PID 42 interval 1${dot}80.0% CPU${dot}Selected" $button) -and
+                !(Find-Element "PID 42 interval 2${dot}Process not observed" $button)
+        }
+        Click-CaptureButton 'Next reading'
+        $null = Wait-Until 'skip an unobserved interval and keep the measured zero' {
+            (Find-Element "Interval 3${dot}pidstat${dot}stdout line 5") -and
+                (Find-Element "PID 42 interval 3${dot}0.0% CPU${dot}Selected" $button) -and
+                !(Find-Element 'Next reading' $button).Current.IsEnabled
+        }
+        Click-CaptureButton 'Back to triage report'
+        Wait-Disabled $profileWorker
+        Wait-Disabled $traceWorker
+    }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
     Click-CaptureButton $traceWorker

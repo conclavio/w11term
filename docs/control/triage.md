@@ -36,6 +36,10 @@ In a single report, **CPU** shows the peak busy time, I/O wait, and steal time o
 
 **Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty.
 
+Choose **Show recorded CPU** beside a PID, or select its row in a saved report. The chart opens at its peak and follows only rows with the same PID, UID and command. It reads the existing capture, even after you switch panes or the process exits. A matching PID and name alone cannot establish that a process survived between samples.
+
+Select a bar for its original `pidstat` row with column headings. **Previous reading** and **Next reading** skip intervals in which the process was absent. A line at zero means the process was observed at 0% CPU. In long captures each bar opens the first highest reading in its group. **Jump to peak** returns to the first maximum across the report. A single interval, kernel counter pair or `top` snapshot opens directly at the recorded row.
+
 On the original SSH connection, select the process row to profile CPU, the information icon to [inspect the live process in SSH Health](../guide/processes.md), or the trace icon to review a syscall capture. Before inspection, w11term checks that the name matches and the process was already running when triage began. It also checks the recorded start time when available. If the process has exited or its identity cannot be verified, the report stays open.
 
 Choose **Back to Linux triage** in the inspector to return to the same report and sample without repeating the checks. In a saved report, selecting a process opens its recorded evidence. Live actions are unavailable.

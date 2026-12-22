@@ -20,6 +20,29 @@ try {
     $window = Wait-AnalysisWindow
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'after.json'))
+    Click "Inspect render worker${dot}PID 42${dot}90.0% peak CPU"
+    $null = Wait-Until 'the saved CPU ranking opens the exact process and its recorded peak' {
+        (Find-Element "Interval 299${dot}pidstat${dot}stdout line 300") -and
+            (Find-Element 'PID 42 process CPU chart') -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 42 90.0 render worker' '00:04:59') -and
+            !(Find-Element 'Show recorded CPU for PID 42' $button)
+    }
+    Click "PID 42 intervals 257$([char]0x2013)264${dot}Peak 75.0% CPU${dot}8 of 8 reported intervals observed"
+    $null = Wait-Until 'an earlier group follows the same PID with the correct line and clock' {
+        (Find-Element "Interval 262${dot}pidstat${dot}stdout line 263") -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 42 75.0 render worker' '00:04:22')
+    }
+    Click 'Previous reading'
+    $null = Wait-Until 'a lower process reading still shows the calculation' {
+        (Find-Element "Interval 261${dot}pidstat${dot}stdout line 262") -and
+            (Find-Element '%CPU = process CPU usage (100% is one logical CPU)') -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 42 40.0 render worker' '00:04:21')
+    }
+    Click 'Jump to peak'
+    $null = Wait-Until 'the recorded process peak stays the original first maximum' {
+        Find-Element "Interval 299${dot}pidstat${dot}stdout line 300"
+    }
+    Click 'Back to triage report'
     Click 'Show evidence for Peak CPU busy'
     $reportGroup = "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed${dot}Report peak"
     $null = Wait-Until 'a single report has an interactive chart and just the measured peak row' {

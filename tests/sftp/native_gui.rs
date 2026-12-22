@@ -512,6 +512,8 @@ async fn record_cpu_profile_from_triage(top_fallback: bool) {
         "09:40:00 UID PID %usr %system %guest %wait %CPU CPU Command\n",
         "09:40:01 1000 42 78.00 2.00 0.00 0.00 80.00 1 worker\n",
         "09:40:01 1000 80 1.00 0.00 0.00 0.00 1.00 1 helper\n",
+        "09:40:02 1000 80 2.00 0.00 0.00 0.00 2.00 1 helper\n",
+        "09:40:03 1000 42 0.00 0.00 0.00 0.00 0.00 1 worker\n",
     ));
     let top = if top_fallback {
         "42 worker 20 0 100m 48m 5m R 80.0 0.5 1:20.00 worker\n"

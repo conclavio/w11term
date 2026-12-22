@@ -8,9 +8,14 @@ struct Position {
     line: usize,
 }
 
+enum Origin {
+    Finding(Focus),
+    Process(compare::interval_chart::ProcessPlot),
+}
+
 pub(super) struct Cursor {
-    pub(super) anchor: Focus,
-    rows: Vec<Position>,
+    origin: Origin,
+    rows: Arc<[Position]>,
     labels: Option<Vec<String>>,
     selected: usize,
     peak: usize,
@@ -38,12 +43,45 @@ impl Cursor {
             })
             .collect();
         Some(Self {
-            anchor,
+            origin: Origin::Finding(anchor),
             rows,
             labels,
             selected,
             peak,
         })
+    }
+
+    pub(super) fn process(history: processes::History) -> Self {
+        let origin = Origin::Process(compare::interval_chart::ProcessPlot::new(&history));
+        let labels = (history.rows.len() <= compare::MAX_INLINE_INTERVALS).then(|| {
+            history
+                .rows
+                .iter()
+                .map(|r| format!("Interval {} · {:.1}% CPU", r.interval, r.cpu))
+                .collect()
+        });
+        let rows = history
+            .rows
+            .into_iter()
+            .map(|r| Position {
+                interval: r.interval,
+                line: r.line,
+            })
+            .collect();
+        Self {
+            origin,
+            rows,
+            labels,
+            selected: history.peak,
+            peak: history.peak,
+        }
+    }
+
+    pub(super) fn finding(&self) -> Option<Focus> {
+        match self.origin {
+            Origin::Finding(anchor) => Some(anchor),
+            Origin::Process(_) => None,
+        }
     }
 
     pub(super) fn line(&self) -> usize {
@@ -55,6 +93,30 @@ impl Cursor {
     }
 
     fn view(&self, source: &Selection, ctx: &ViewContext<TerminalApp>) -> View {
+        let controls = self.controls(source, ctx);
+        let Origin::Process(plot) = &self.origin else {
+            return controls;
+        };
+        let rows = self.rows.clone();
+        let owner = Arc::downgrade(&source.starts);
+        let from = source.focus;
+        let pick = ctx.callback(move |interval: Option<usize>| {
+            let Some(index) =
+                interval.and_then(|n| rows.binary_search_by_key(&n, |r| r.interval).ok())
+            else {
+                return Message::ControlIdle;
+            };
+            message(Action::StepSource(Step {
+                owner: owner.clone(),
+                from,
+                destination: Destination::Reading(index),
+            }))
+        });
+        let chart = plot.view(self.interval(), &pick);
+        StackPanel::new().spacing(4.0).children((chart, controls))
+    }
+
+    fn controls(&self, source: &Selection, ctx: &ViewContext<TerminalApp>) -> View {
         let count = self.rows.len();
         if count < 2 {
             return View::empty();
