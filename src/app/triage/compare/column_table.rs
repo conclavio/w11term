@@ -61,6 +61,7 @@ impl Comparison {
         &self,
         index: usize,
         idle: bool,
+        width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         if !self.model.has_columns(index) {
@@ -72,7 +73,7 @@ impl Comparison {
                 index,
                 self.selected_interval.filter(|_| self.intervals_expanded),
             ) {
-            self.column_table(index, table, idle, ctx)
+            self.column_table(index, table, idle, width, ctx)
         } else {
             View::empty()
         };
@@ -100,6 +101,7 @@ impl Comparison {
         index: usize,
         table: ColumnComparison<'_>,
         idle: bool,
+        width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let change = &self.model.changes()[index];
@@ -151,9 +153,18 @@ impl Comparison {
                     .collect::<Vec<_>>();
                 reading::inputs(self.model.observation_metric(change, side), &fields)
             });
+            // On narrow panels give the explanation a second line, preserving
+            // the horizontal space for the values and the signed difference.
+            let wide = width >= 570.0;
             let mut cells = vec![KeyedView::new(
                 "heading",
-                row(["Field", "Before", "After", "Change"], true, false),
+                row(
+                    ["Field", "Before", "After", "Change"],
+                    wide.then_some("Meaning"),
+                    wide,
+                    true,
+                    false,
+                ),
             )];
             for (i, field) in table.fields.iter().enumerate() {
                 let highlighted = inputs.iter().any(|names| names.contains(&field.name));
@@ -170,6 +181,8 @@ impl Comparison {
                             &after,
                             field.delta.as_deref().unwrap_or("—"),
                         ],
+                        field.meaning.as_deref(),
+                        wide,
                         false,
                         highlighted,
                     ),
@@ -183,11 +196,22 @@ impl Comparison {
                 rows.push(detail("units", units));
             }
         }
-        StackPanel::new().spacing(6.0).keyed_children(rows)
+        // A WinUI expander centers its content at its desired width. Reserve
+        // room for the panel insets, scrollbar and expander padding.
+        StackPanel::new()
+            .min_width((width - 96.0).clamp(0.0, 960.0))
+            .spacing(6.0)
+            .keyed_children(rows)
     }
 }
 
-fn row([name, before, after, delta]: [&str; 4], heading: bool, highlighted: bool) -> View {
+fn row(
+    [name, before, after, delta]: [&str; 4],
+    meaning: Option<&str>,
+    wide: bool,
+    heading: bool,
+    highlighted: bool,
+) -> View {
     let cell = |column, text: &str| {
         let mut cell = TextBlock::new()
             .grid_column(column)
@@ -204,6 +228,26 @@ fn row([name, before, after, delta]: [&str; 4], heading: bool, highlighted: bool
         }
         cell
     };
+    let mut columns = vec![GridLength::Star(3.0); 4];
+    let mut cells = vec![
+        KeyedView::new("field", cell(0, name)),
+        KeyedView::new("before", cell(1, before)),
+        KeyedView::new("after", cell(2, after)),
+        KeyedView::new("change", cell(3, delta)),
+    ];
+    if wide {
+        columns.push(GridLength::Star(6.4));
+    }
+    if let Some(meaning) = meaning {
+        let mut label = cell(if wide { 4 } else { 0 }, meaning);
+        if !wide {
+            label = label.grid_row(1).grid_column_span(4);
+        }
+        if !heading {
+            label = label.foreground(Color::rgb(186, 204, 220));
+        }
+        cells.push(KeyedView::new("meaning", label));
+    }
     Border::new()
         .background(if heading {
             Color::rgb(42, 47, 54)
@@ -215,18 +259,9 @@ fn row([name, before, after, delta]: [&str; 4], heading: bool, highlighted: bool
         .padding(Thickness::xy(8.0, 4.0))
         .content(
             Grid::new()
-                .columns([
-                    GridLength::Star(4.0),
-                    GridLength::Star(3.0),
-                    GridLength::Star(3.0),
-                    GridLength::Star(3.0),
-                ])
-                .column_spacing(8.0)
-                .children((
-                    cell(0, name),
-                    cell(1, before),
-                    cell(2, after),
-                    cell(3, delta),
-                )),
+                .columns(columns)
+                .rows([GridLength::Auto, GridLength::Auto])
+                .column_spacing(if wide { 8.0 } else { 4.0 })
+                .keyed_children(cells),
         )
 }

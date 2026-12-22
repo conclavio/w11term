@@ -297,6 +297,8 @@ try {
     Set-NativeExpansion 'Compare columns' $true
     $null = Wait-Until 'vmstat column changes use the original summary rows' {
         (Find-Element "Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
+        (Find-Element 'User CPU incl. nice (%)') -and (Find-Element 'CPU I/O wait (%)') -and
+        (Find-Element 'Tasks blocked on I/O') -and
         (Find-Element "us${dot}Before 40${dot}After 70${dot}Change +30 pp") -and
         (Find-Element "sy${dot}Before 12${dot}After 14${dot}Change +2 pp") -and
         (Find-Element "id${dot}Before 46${dot}After 14${dot}Change -32 pp")
@@ -307,9 +309,9 @@ try {
         if (!(Find-Element 'Copied column comparison')) { return }
         $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
         $copy.StartsWith("Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
-            $copy.Contains('| Field | Before | After | Change |') -and
-            $copy.Contains('| us | 40 | 70 | +30 pp |') -and
-            $copy.Contains('| sy | 12 | 14 | +2 pp |') -and
+            $copy.Contains('| Field | Before | After | Change | Meaning |') -and
+            $copy.Contains('| us | 40 | 70 | +30 pp | User CPU incl. nice (%) |') -and
+            $copy.Contains('| sy | 12 | 14 | +2 pp | Kernel CPU (%) |') -and
             $copy.EndsWith('pp = percentage points') -and
             $copy -notmatch 'SHA256:|vmstat 1|iostat|pidstat|@|127\.0\.0\.1'
     }
@@ -611,6 +613,13 @@ try {
         (Find-Element "Interval 2${dot}70.0% $([char]0x2192) 20.0%${dot}-50.0 pp") -and
         (Find-Element "After interval 2${dot}20.0%${dot}Selected")
     }
+    Set-NativeExpansion 'Compare columns' $true
+    $null = Wait-Until 'mpstat columns explain the recorded CPU and distinguish the interrupt fields' {
+        (Find-Element 'Logical CPU') -and (Find-Element 'Kernel CPU excl. IRQs (%)') -and
+        (Find-Element 'Hardware interrupts (%)') -and (Find-Element 'Software interrupts (%)') -and
+        !(Find-Element 'Tasks blocked on I/O')
+    }
+    Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After mpstat interval 2 stdout line 4'
     $null = Wait-Until 'inspection after swapping follows the current side and original clock' {
         (Find-Element "After${dot}Interval 2${dot}mpstat${dot}stdout line 4") -and
