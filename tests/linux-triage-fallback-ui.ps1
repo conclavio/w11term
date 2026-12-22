@@ -115,6 +115,7 @@ try {
     Invoke-Button (Wait-Until 'CPU interval finding' { Find-Element 'Show evidence for /proc/stat fallback' $button })
     $null = Wait-Until 'both aggregate and busiest CPU readings have their own numbered evidence rows' {
         $labels = Get-NativeTextLabels
+        ($labels -ccontains "mpstat${dot}2 pairs") -and
         ($labels -ccontains "Evidence${dot}mpstat") -and
             ($labels -ccontains "Before${dot}Line 1") -and ($labels -ccontains "After${dot}Line 3") -and
             ($labels -ccontains 'cpu 1 0 0 1 0 0 0 0 0 0') -and ($labels -ccontains 'cpu 4 0 0 2 0 0 0 0 0 0') -and

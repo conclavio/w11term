@@ -83,8 +83,14 @@ function Show-KernelCheck {
 }
 
 function Show-CpuEvidence {
+    $null = Wait-Until 'aligned findings include values and source lines' {
+        (Find-Element 'Finding') -and (Find-Element 'Value') -and (Find-Element 'Source') -and
+        (Find-Element '52% user + system') -and (Find-Element "vmstat${dot}line 3") -and
+        (Find-Element "uptime${dot}line 1")
+    }
     Click 'Show evidence for Peak CPU busy'
     $null = Wait-Until 'finding opens the exact live vmstat row' {
+        (Find-Element "Selected finding${dot}Peak CPU busy") -and
         (Find-Element 'CPU busy = us (user) + sy (system)') -and
         (Find-Element "Evidence${dot}vmstat output line 3") -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1')
     }
@@ -168,6 +174,8 @@ try {
     Show-CpuEvidence
     Click 'Show evidence for Peak runnable tasks'
     $null = Wait-Until 'another finding on the same vmstat line changes its explanation' {
+        (Find-Element "Selected finding${dot}Peak runnable tasks") -and
+        !(Find-Element "Selected finding${dot}Peak CPU busy") -and
         (Find-Element "Evidence${dot}vmstat output line 3") -and
         (Find-Element 'r = tasks running or ready to run') -and
         !(Find-Element 'CPU busy = us (user) + sy (system)')

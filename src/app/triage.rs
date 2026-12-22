@@ -19,6 +19,7 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod find;
+mod findings;
 mod pages;
 mod processes;
 pub(super) mod reading;
@@ -1106,23 +1107,8 @@ impl Panel {
             .iter()
             .enumerate()
             .filter(|(_, finding)| finding.resource == self.resource);
-        let mut has_findings = false;
+        fields.push(findings::table(findings.clone(), self.evidence_line(), ctx));
         for (index, finding) in findings {
-            has_findings = true;
-            fields.push(KeyedView::new(
-                format!("finding-{index}"),
-                Button::new()
-                    .automation_name(format!("Show evidence for {}", finding.label))
-                    .on_click(ctx.callback(move |_| message(Action::Finding(index))))
-                    .content(
-                        TextBlock::new()
-                            .text(display_output(&format!(
-                                "{} · {}",
-                                finding.label, finding.value
-                            )))
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-            ));
             if let Some(origin) = self.profile_source
                 && let Some(report) = self.report_source()
                 && let Some(name) = Self::capture_interface(finding)
@@ -1140,12 +1126,6 @@ impl Panel {
                         .content(label),
                 ));
             }
-        }
-        if !has_findings {
-            fields.push(detail(
-                "no-findings",
-                "No recognized measurements for this resource.",
-            ));
         }
     }
 }
