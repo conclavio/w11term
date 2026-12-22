@@ -85,6 +85,7 @@ function Show-KernelCheck {
 function Show-CpuEvidence {
     Click 'Show evidence for Peak CPU busy'
     $null = Wait-Until 'finding opens the exact live vmstat row' {
+        (Find-Element 'CPU busy = us (user) + sy (system)') -and
         (Find-Element "Evidence${dot}vmstat output line 3") -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1')
     }
 }
@@ -165,6 +166,12 @@ try {
     }
     Click 'Open Linux performance triage activity'
     Show-CpuEvidence
+    Click 'Show evidence for Peak runnable tasks'
+    $null = Wait-Until 'another finding on the same vmstat line changes its explanation' {
+        (Find-Element "Evidence${dot}vmstat output line 3") -and
+        (Find-Element 'r = tasks running or ready to run') -and
+        !(Find-Element 'CPU busy = us (user) + sy (system)')
+    }
     Show-KernelCheck
     Click 'Save report'
     $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
@@ -240,6 +247,7 @@ try {
     $null = Wait-Until 'both captures keep their own evidence for the same runnable count' {
         (Find-Element "Peak runnable tasks${dot}Both 3") -and
         (Find-Element "Before${dot}3") -and (Find-Element "After${dot}3") -and
+        (Find-Element 'r = tasks running or ready to run') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
@@ -325,6 +333,7 @@ try {
     Select-TriageChange "sda${dot}Peak device busy time${dot}+6.0 pp"
     $null = Wait-Until 'selected disk keeps its own paired source rows' {
         (Find-Element "Before${dot}20.0%") -and (Find-Element "After${dot}26.0%") -and
+        (Find-Element '%util = time with I/O in progress') -and
         (Test-TriageReading 'Device r/s await aqu-sz %util' 'sda 3 2.00 0.50 20') -and (Test-TriageReading 'Device r/s await aqu-sz %util' 'sda 3 3.00 0.60 26')
     }
     Select-TriageChange "sdb${dot}Peak device busy time${dot}+66.0 pp"
@@ -384,6 +393,7 @@ try {
     Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
     $null = Wait-Until 'logical CPU comparison shows each peak interval' {
         (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
+        (Find-Element 'CPU busy = 100% - %idle - %iowait - %steal') -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 20 0 20 3 0 0 2 0 0 55' $beforeTime) -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
     }
@@ -398,6 +408,7 @@ try {
     Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
     $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Find-Element '%CPU = process CPU usage (100% is one logical CPU)') -and
         (Test-TriageReading 'UID PID %CPU Command' '1000 32 40.0 render worker' $beforeTime) -and (Test-TriageReading 'UID PID %CPU Command' '1000 88 105.0 render worker' $afterTime)
     }
     $null = Wait-Until 'process interval expander is exposed to UI Automation' {
@@ -523,6 +534,8 @@ try {
         if (!$field -or !$field.Current.IsEnabled) { return }
         $preview = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
         $preview.Contains('Linux performance triage comparison') -and
+            $preview.Contains("Before vmstat fields${dot}CPU busy = us (user) + sy (system)") -and
+            $preview.Contains("After vmstat fields${dot}CPU busy = us (user) + sy (system)") -and
             $preview.Contains('Before vmstat stdout line 3: 3 0 0 8 40 12 46 1 1') -and
             $preview.Contains('After vmstat stdout line 3: 3 0 0 8 70 14 14 1 1') -and
             $preview.Contains('Before dmesg: Permission denied') -and

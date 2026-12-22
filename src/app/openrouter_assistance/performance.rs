@@ -455,13 +455,25 @@ fn excerpt(
         "{} · Offsets from collection start",
         timing(report, index)
     );
+    if let Some(Focus::Finding {
+        index: finding_index,
+        line,
+    }) = line
+        && let Some(finding) = report.findings.get(finding_index)
+        && finding.sample_id == sample.id
+        && finding.evidence_anchor() == Some(line)
+        && let Some(note) =
+            crate::app::triage::reading::explanation(report, index, line, finding.metric())
+    {
+        let _ = writeln!(text, "Selected reading · {note}");
+    }
     if sample.stdout.text.is_empty() && sample.stderr.text.is_empty() {
         text.push_str("No output was captured.\n");
     }
     // Reserve space for both streams so a long stdout cannot hide a short error.
     let (out, err) = match line {
         Some(Focus::Stderr(n)) => (None, Some(n)),
-        Some(Focus::Stdout(n) | Focus::Finding(n)) => (Some(n), None),
+        Some(Focus::Stdout(n) | Focus::Finding { line: n, .. }) => (Some(n), None),
         None => (None, None),
     };
     let streams = [
@@ -749,7 +761,16 @@ pub(super) mod tests {
         let small = excerpt(&source, 2, None, 16 * 1024).unwrap();
         assert!(small.len() <= 16 * 1024 && small.contains("[Later lines omitted]"));
         assert!(small.contains("vmstat stderr excerpt\n1: first\n2: second"));
-        let near = excerpt(&source, 2, Some(Focus::Finding(4010)), 16 * 1024).unwrap();
+        let near = excerpt(
+            &source,
+            2,
+            Some(Focus::Finding {
+                index: 0,
+                line: 4010,
+            }),
+            16 * 1024,
+        )
+        .unwrap();
         assert!(near.contains("[Earlier lines omitted]\n4005: row\n"));
         assert!(near.contains("4010: row\n") && !near.contains("雪"));
         assert!(excerpt(&source, 10, None, openrouter::MAX_INPUT).is_none());

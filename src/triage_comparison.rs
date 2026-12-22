@@ -422,6 +422,19 @@ impl Comparison {
         self.stdout_lines[probe][side].get(text, line)
     }
 
+    pub fn observation_metric(
+        &self,
+        change: &Change,
+        side: usize,
+    ) -> Option<crate::ssh::TriageMetric> {
+        match &change.kind {
+            Kind::Check => None,
+            Kind::Finding(indices) => self.reports[side].findings[indices[side]?].metric(),
+            Kind::Named(reading) => Some(reading.metric),
+            Kind::Process(_) => Some(crate::ssh::TriageMetric::ProcessCpu),
+        }
+    }
+
     pub fn observation_line(&self, change: &Change, side: usize) -> Option<(usize, &str)> {
         let report = &self.reports[side];
         let line = match &change.kind {

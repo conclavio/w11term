@@ -222,6 +222,10 @@ impl Finding {
         &self.pairs
     }
 
+    pub fn metric(&self) -> Option<Metric> {
+        self.measurement.as_ref().map(|m| m.metric)
+    }
+
     /// Keep the sample view's single focus line stable across navigation.
     pub fn evidence_anchor(&self) -> Option<usize> {
         self.stdout_line
