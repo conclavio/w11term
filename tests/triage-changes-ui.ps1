@@ -117,6 +117,35 @@ try {
         (Test-TriageReading 'Device r/s %util' 'private-volume 2 19') -and (Test-TriageReading 'Device r/s %util' 'private-volume 2 85') -and
             !(Find-Element $attach $button) -and !(Find-Element 'Inspect attached triage change 2' $button)
     }
+    Set-NativeExpansion 'Device busy time by interval' $true
+    Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
+    $measurement = 'Attach selected measurement interval'
+    $null = Wait-Until 'missing device and measured zero are distinct' {
+        (Find-Element "Before${dot}Interval 2${dot}No valid reading") -and
+        (Find-Element "After interval 2${dot}0.0%${dot}Selected") -and
+        (Find-Element $measurement $button)
+    }
+    Set-Field 'Ask a follow-up' 'What happened in the second interval?'
+    Click $measurement
+    $null = Wait-Until 'only the selected measurement and coverage are staged' {
+        $text = Get-Draft
+        $text -and $text.Contains('[triage-extra:2] iostat interval 2') -and
+            !$text.Contains('private-volume') -and !$text.Contains('Mean') -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Select-NativeComboItem 'Triage comparison view' 'Processes' -Close
+    Click 'Review follow-up'
+    $null = Wait-Until 'interval attachment requires review' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-interval'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'new response has both citations' { Find-Element ('Cited evidence' + $dot + '2') }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click ('Inspect attached iostat interval 2' + $dot + 'change 2')
+    $null = Wait-Until 'interval citation restores the local chart without offering a duplicate' {
+        (Find-Element "Before${dot}Interval 2${dot}No valid reading") -and
+        (Test-TriageReading 'Device r/s %util' 'private-volume 2 0') -and
+        !(Find-Element $measurement $button)
+    }
     Click 'Inspect pidstat interval 2'
     $null = Wait-Until 'initial interval link still works after attaching disk evidence' {
         Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01'

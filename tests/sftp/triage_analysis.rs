@@ -66,8 +66,14 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
         } else {
             "09:00:02 0 101 9.0 newcomer\n"
         };
-        report["collection"]["samples"][5]["stdout"]["text"] =
-            json!(format!("Device r/s %util\nprivate-volume 2 {busy}\n"));
+        let tail = if filename == "before.json" {
+            ""
+        } else {
+            "private-volume 2 0\n"
+        };
+        report["collection"]["samples"][5]["stdout"]["text"] = json!(format!(
+            "Device r/s %util\nprivate-volume 2 {busy}\nDevice r/s %util\n{tail}"
+        ));
         let mut processes = format!(
             "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n{appeared}"
         );
@@ -89,7 +95,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
     let root = dir.to_path_buf();
     let server = std::thread::spawn(move || {
         let mut previous = Vec::new();
-        for approval in ["approved", "approved-change"] {
+        for approval in ["approved", "approved-change", "approved-interval"] {
             let (mut client, _) = listener.accept().unwrap();
             assert!(root.join(approval).is_file());
             client
@@ -125,7 +131,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
             let reply = if previous.is_empty() {
                 previous = turns.clone();
                 "See [triage:1] [triage:3] [triage:01] [triage:1] [triage:999]"
-            } else {
+            } else if approval == "approved-change" {
                 assert_eq!(turns[..previous.len()], previous);
                 assert!(!request["messages"].to_string().contains("private-volume"));
                 let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
@@ -138,7 +144,19 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
                 );
                 assert!(!extra.contains("worker") && !extra.contains("PID"));
                 assert_eq!(turns.last().unwrap()["content"], "Was this sustained?");
+                previous = turns.clone();
                 "Check both [triage:3] and [triage-extra:1] [triage-extra:1] [triage-extra:2]"
+            } else {
+                assert_eq!(turns[..previous.len()], previous);
+                assert!(!request["messages"].to_string().contains("private-volume"));
+                let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+                assert!(extra.contains("[triage-extra:2] iostat interval 2 · Device busy time · Before No valid reading · After 0.0% (stdout line 4)"), "{extra}");
+                assert!(!extra.contains("interval 1") && !extra.contains("Mean"));
+                assert_eq!(
+                    turns.last().unwrap()["content"],
+                    "What happened in the second interval?"
+                );
+                "Return to [triage-extra:2] and [triage:3]"
             };
             let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();

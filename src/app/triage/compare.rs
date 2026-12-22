@@ -5,9 +5,10 @@ use crate::app::openrouter_assistance::{
 };
 use std::fmt::Write as _;
 use w11term::ssh::TriageMetric;
+#[cfg(test)]
+use w11term::triage_comparison::ProcessIntervals;
 use w11term::triage_comparison::{
-    Change, Filter, Intervals, ProcessIntervals, SIDES, check_complete, check_status,
-    coverage_summary,
+    Change, Filter, Intervals, SIDES, check_complete, check_status, coverage_summary,
 };
 
 mod interval_chart;
@@ -15,6 +16,7 @@ mod list_page;
 mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
+const MAX_MEASUREMENT_INTERVALS: usize = 256;
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
 
 fn interval_title(metric: TriageMetric) -> &'static str {
@@ -87,13 +89,19 @@ impl Panel {
         if view.inspection.is_some() {
             return None;
         }
-        let scope = view.model.scope();
+        let index = view.selected?;
+        let change = view.model.changes().get(index)?;
+        let interval = view.selected_interval.filter(|&n| {
+            view.intervals_expanded
+                && n > 0
+                && view
+                    .review_pair(change)
+                    .is_some_and(|[a, b]| n <= a.reported().max(b.reported()))
+        });
         Some(Selection {
-            scope,
-            index: view.selected?,
-            interval: view
-                .selected_interval
-                .filter(|_| scope == Scope::Processes && view.intervals_expanded),
+            scope: view.model.scope(),
+            index,
+            interval,
         })
     }
 
@@ -101,20 +109,18 @@ impl Panel {
         if self.selected_change()? != selection {
             return None;
         }
-        let model = &self.comparison.as_ref()?.model;
+        let view = self.comparison.as_ref()?;
+        let model = &view.model;
         let change = model.changes().get(selection.index)?;
         if let Some(n) = selection.interval {
-            let before = model.process_intervals(change, 0)?;
-            let after = model.process_intervals(change, 1)?;
-            if n == 0 || n > before.reported.max(after.reported) {
-                return None;
-            }
+            let [before, after] = view.review_pair(change)?;
+            let probe = &model.reports()[0].target.probes[change.probe].id;
             return Some(format!(
-                "pidstat interval {n} · Before {} · After {} · {} · {}",
-                review_intervals::reading(&before, n),
-                review_intervals::reading(&after, n),
-                before.coverage_label("Before"),
-                after.coverage_label("After")
+                "{} · {} · {}{}",
+                review_intervals::line(probe, n, &before, &after),
+                review_intervals::coverage(&before, SIDES[0]),
+                review_intervals::coverage(&after, SIDES[1]),
+                review_intervals::resource_note(&before, &after)
             ));
         }
         Some(model.change_measurement(change))
@@ -223,6 +229,24 @@ impl Comparison {
     fn interval_metric(&self) -> Option<TriageMetric> {
         self.model
             .interval_metric(self.model.changes().get(self.selected?)?)
+    }
+
+    fn review_pair(&self, change: &Change) -> Option<[Intervals<'_>; 2]> {
+        // Keep the existing process timeline. Other measurements are
+        // opt-in by expanding the chart in the comparison.
+        if self.model.scope() != Scope::Processes && !self.intervals_expanded {
+            return None;
+        }
+        let [Some(a), Some(b)] = [0, 1].map(|side| self.model.intervals(change, side)) else {
+            return None;
+        };
+        if matches!(a, Intervals::Metric(_))
+            && a.reported().max(b.reported()) > MAX_MEASUREMENT_INTERVALS
+        {
+            // A citation must be able to reopen the interval picker.
+            return None;
+        }
+        Some([a, b])
     }
 
     pub(super) fn expand_intervals(&mut self, visit: &Arc<()>, expanded: bool) {
@@ -552,15 +576,15 @@ impl Comparison {
                 break;
             }
             if self.selected == Some(index)
-                && let [Some(before), Some(after)] =
-                    [0, 1].map(|side| self.model.process_intervals(change, side))
+                && let Some(pair) = self.review_pair(change)
             {
                 let interval = self.selected_interval.filter(|_| self.intervals_expanded);
                 review_intervals::append(
                     &mut source,
                     &mut preview,
                     index,
-                    [before, after],
+                    &probe.id,
+                    pair,
                     interval,
                 );
             }
@@ -777,7 +801,7 @@ impl Comparison {
         let count = before.reported().max(after.reported());
         // The standard checks collect only a handful of readings. Never
         // construct thousands of native controls for an imported report.
-        if count > 256 && matches!(before, Intervals::Metric(_)) {
+        if count > MAX_MEASUREMENT_INTERVALS && matches!(before, Intervals::Metric(_)) {
             return StackPanel::new().spacing(10.0).children((
                 interval_chart::view(&before, &after, None),
                 columns(
