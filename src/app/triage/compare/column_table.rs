@@ -119,22 +119,39 @@ impl Comparison {
             &table,
             [0, 1].map(|side| self.model.observation_metric(change, side)),
             width,
-            idle,
             feedback,
-            move || Action::CopyComparisonColumns(target.clone()),
-            ctx,
+            None,
+            copy_button(
+                idle,
+                move || Action::CopyComparisonColumns(target.clone()),
+                ctx,
+            ),
         )
     }
+}
+
+pub(in crate::app::triage) fn copy_button(
+    idle: bool,
+    copy: impl Fn() -> Action + 'static,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    title_tools::button("Copy column comparison")
+        .grid_column(2)
+        .is_enabled(idle)
+        .on_click(ctx.callback(move |_| message(copy())))
+        .content(FontIcon::new().glyph("\u{e8c8}"))
+        .tooltip_with(title_tools::below(
+            "Copy this table and its source line numbers as plain text",
+        ))
 }
 
 pub(in crate::app::triage) fn table_view(
     table: &ColumnComparison<'_>,
     metrics: [Option<TriageMetric>; 2],
     width: f64,
-    idle: bool,
     feedback: Option<&'static str>,
-    copy: impl Fn() -> Action + 'static,
-    ctx: &ViewContext<TerminalApp>,
+    review: Option<View>,
+    copy: View,
 ) -> View {
     let labels = table.labels();
     let mut rows = Vec::new();
@@ -144,20 +161,14 @@ pub(in crate::app::triage) fn table_view(
         rows.push(KeyedView::new(
             "source-and-copy",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .children((
                     TextBlock::new()
                         .text(table.caption())
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
-                    title_tools::button("Copy column comparison")
-                        .grid_column(1)
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(copy())))
-                        .content(FontIcon::new().glyph("\u{e8c8}"))
-                        .tooltip_with(title_tools::below(
-                            "Copy this table and its source line numbers as plain text",
-                        )),
+                    review.unwrap_or_else(View::empty),
+                    copy,
                 )),
         ));
         if let Some(status) = feedback {

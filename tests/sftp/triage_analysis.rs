@@ -406,3 +406,93 @@ fn native_triage_visible_lines_start_a_scoped_analysis() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+#[ignore = "reviews two pinned readings and attaches another pair through a loopback provider"]
+fn native_triage_reviews_only_pinned_measurements() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let mut report = sample_report();
+    report["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "00:00:00 UID PID %CPU Command\n",
+        "00:00:01 7721 58327 15.0 private-worker\n",
+        "00:00:02 7721 58327 29.0 private-worker\n",
+        "00:00:03 7721 58327 35.0 private-worker\n",
+        "00:00:04 7721 58327 95.0 private-worker\n",
+    ));
+    fs::write(dir.join("sample.json"), report.to_string()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approvals = dir.to_owned();
+    let server = std::thread::spawn(move || {
+        let answers = [
+            "See [pidstat:stdout:5] vs [pidstat:stdout:2]. Omitted [pidstat:stdout:3].",
+            "Second pair [pidstat:stdout:4]. Omitted [pidstat:stdout:3].",
+        ];
+        for (index, answer) in answers.iter().enumerate() {
+            let (mut client, _) = listener.accept().unwrap();
+            assert!(
+                approvals.join(format!("approved-{index}")).is_file(),
+                "Sent before review"
+            );
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3 + index * 3);
+            let evidence = messages[1 + index * 3]["content"].as_str().unwrap();
+            let rows: Vec<_> = evidence
+                .lines()
+                .filter_map(|s| s.split_once(": ")?.0.parse::<usize>().ok())
+                .collect();
+            assert!(evidence.contains("pidstat stdout excerpt"));
+            assert!(evidence.contains("Current minus Pinned"));
+            assert!(evidence.contains("| Field | Pinned | Current | Change | Meaning |"));
+            if index == 0 {
+                assert_eq!(rows, [5, 2]);
+                assert!(evidence.contains("| %CPU | 95.0 | 15.0 | -80 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("35.0"));
+                assert_eq!(messages[2]["content"], "Was the first interval quieter?");
+            } else {
+                assert_eq!(rows, [5, 4]);
+                assert!(evidence.contains("| %CPU | 95.0 | 35.0 | -60 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("15.0"));
+                assert_eq!(messages[5]["content"], "Compare with the third reading.");
+            }
+            for hidden in [
+                "private-",
+                "SHA256:fixture",
+                "7721",
+                "58327",
+                "29.0",
+                "00:00:",
+                "unrelated data",
+                "sample ready",
+            ] {
+                assert!(
+                    !request["messages"].to_string().contains(hidden),
+                    "unexpected {hidden}"
+                );
+            }
+            let reply = json!({"model":"fixture/model","choices":[{"message":{"content":answer}}]})
+                .to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+        listener
+    });
+    super::super::drive_gui("triage-pinned-analysis-ui.ps1", dir);
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

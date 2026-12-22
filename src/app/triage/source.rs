@@ -60,6 +60,16 @@ pub(super) struct Selection {
 pub(crate) struct VisibleLines {
     owner: Weak<[usize]>,
     focus: Focus,
+    // Present only for the explicit comparison action, never for nearby lines.
+    pinned: Option<usize>,
+}
+
+impl VisibleLines {
+    fn matches(&self, current: &Self) -> bool {
+        self.focus == current.focus
+            && self.pinned == current.pinned
+            && self.owner.ptr_eq(&current.owner)
+    }
 }
 
 #[derive(Clone)]
@@ -167,12 +177,12 @@ impl Selection {
         Some(VisibleLines {
             owner: Arc::downgrade(&self.starts),
             focus: self.focus,
+            pinned: None,
         })
     }
 
     fn quote(&self, target: &VisibleLines, text: &str) -> Option<String> {
-        let current = self.visible_lines()?;
-        if target.focus != current.focus || !target.owner.ptr_eq(&current.owner) {
+        if !target.matches(&self.visible_lines()?) {
             return None;
         }
         let mut rows = String::new();
@@ -219,15 +229,23 @@ impl Panel {
         self.source.as_ref()?.visible_lines()
     }
 
+    pub(in crate::app) fn pinned_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        self.source.as_ref()?.pinned_lines()
+    }
+
     pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<String> {
         let (report, index, _) = self.report_selection()?;
+        let selection = self.source.as_ref()?;
+        if target.pinned.is_some() {
+            return selection.quote_pinned(report, index, target);
+        }
         let sample = report.collection.samples.get(index)?;
         let (stream, output) = match target.focus {
             Focus::Stdout(_) => ("stdout", &sample.stdout),
             Focus::Stderr(_) => ("stderr", &sample.stderr),
             Focus::Finding { .. } => return None,
         };
-        let selection = self.source.as_ref()?;
         let rows = selection.quote(target, &output.text)?;
         let mut context = String::new();
         if let Focus::Stdout(line) = target.focus
@@ -383,7 +401,7 @@ pub(super) fn view(
     index: usize,
     selection: &Selection,
     comparison_side: Option<&str>,
-    attach: View,
+    actions: SampleActions,
     panel_width: f64,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -497,7 +515,7 @@ pub(super) fn view(
                                     .font_weight(FontWeight::SEMI_BOLD)
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .text_wrapping(TextWrapping::Wrap),
-                                attach,
+                                actions.sample,
                                 StackPanel::new()
                                     .grid_column(2)
                                     .orientation(Orientation::Horizontal)
@@ -518,7 +536,13 @@ pub(super) fn view(
                         StackPanel::new().spacing(2.0).keyed_children(
                             reading
                                 .into_iter()
-                                .chain(selection.pinned_table(report, index, panel_width, ctx))
+                                .chain(selection.pinned_table(
+                                    report,
+                                    index,
+                                    panel_width,
+                                    actions.pinned,
+                                    ctx,
+                                ))
                                 .chain(rows)
                                 .collect::<Vec<_>>(),
                         ),
