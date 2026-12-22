@@ -56,9 +56,8 @@ impl Process {
             return None;
         }
         let mut rows: Vec<Reading> = Vec::new();
-        let mut reported = 0;
-        for (interval, row) in report.pidstat_intervals() {
-            reported = interval;
+        let (reported, intervals) = report.pidstat_intervals();
+        for (interval, row) in intervals {
             if row.pid != self.pid || row.uid != uid || row.command != self.command {
                 continue;
             }

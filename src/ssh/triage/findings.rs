@@ -467,15 +467,12 @@ fn add_measurement(
 }
 
 fn lines(sample: &Sample) -> impl Iterator<Item = (usize, &str)> {
+    // A row cut inside its last column still has the right number of cells.
     sample
-        .stdout
-        .text
+        .complete_stdout()
         .split_inclusive('\n')
         .enumerate()
-        .filter_map(|(index, line)| {
-            (!sample.stdout.at_byte_limit || line.ends_with('\n'))
-                .then_some((index + 1, line.trim_end_matches(['\n', '\r'])))
-        })
+        .map(|(index, line)| (index + 1, line.trim_end_matches(['\n', '\r'])))
 }
 
 fn numeric(value: &str) -> Option<f64> {
@@ -731,8 +728,9 @@ const VMSTAT_METRICS: [(Metric, Resource, &str); 7] = [
 fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
     match metric {
         Metric::CpuBusy => {
+            // vmstat rounds each column, so a saturated sample can add up to 101.
             let value = row.value("us")? + row.value("sy")?;
-            (value <= 100.0).then_some(value)
+            (value <= 101.0).then_some(value.min(100.0))
         }
         Metric::RunnableTasks => row.value("r").filter(|n| n.fract() == 0.0),
         Metric::BlockedTasks => row.value("b").filter(|n| n.fract() == 0.0),
@@ -1564,6 +1562,82 @@ mod tests {
             ram.reading_columns(2).unwrap().last(),
             Some(&("available", "4"))
         );
+    }
+
+    #[test]
+    fn a_batch_of_rows_reads_the_same_columns_as_single_lookups() {
+        for (id, text) in [
+            (
+                "iostat",
+                "Device r/s await\nsda 1 7\navg-cpu: %user %idle\n1 99\nDevice: await r/s\nsdb 5 9\nsdc 1\n",
+            ),
+            (
+                "vmstat",
+                "procs --cpu--\nr b us sy id\n1 2 3 4 93\nr b us\n1 2 3 4 5\nr b us sy id\n3 4 5 6 89",
+            ),
+            (
+                "sar-tcp",
+                "11:00:00 retrans/s isegerr/s\n11:00:02 1 2\n11:00:03 active/s passive/s\n11:00:04 3 4\n",
+            ),
+            (
+                "pidstat",
+                "10:00:00 UID PID %CPU Command\n10:00:01 9 35 42.0 two  words\n\nAverage: 9 35 42.0 two\n",
+            ),
+            ("top", "PID %CPU COMMAND\n42 10 one\n43 20 two\n"),
+            ("dmesg", "one\ntwo\n"),
+        ] {
+            let probe = sample(id, text);
+            let rows = 0..=text.lines().count() + 1;
+            let single: Vec<_> = rows.clone().map(|n| probe.reading_columns(n)).collect();
+            assert_eq!(probe.reading_columns_at(rows.clone()), single, "{id}");
+            let odd = rows.filter(|n| n % 2 == 1);
+            let expected: Vec<_> = odd.clone().map(|n| single[n].clone()).collect();
+            assert_eq!(probe.reading_columns_at(odd), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn rounded_vmstat_columns_keep_a_saturated_sample() {
+        let peak = |row: &str| {
+            let text = format!("r b us sy id\n0 0 1 1 98\n2 0 60 10 30\n{row}\n");
+            let findings = collect(vec![sample("vmstat", &text)]);
+            let busy = finding(&findings, "Peak CPU busy");
+            (busy.value.clone(), busy.stdout_line)
+        };
+        assert_eq!(
+            peak("3 0 94 7 0"),
+            ("100% user + system".to_owned(), Some(4))
+        );
+        assert_eq!(
+            peak("3 0 94 8 0"),
+            ("70% user + system".to_owned(), Some(3))
+        );
+    }
+
+    #[test]
+    fn an_interrupted_check_never_reads_its_cut_final_row() {
+        let text = concat!(
+            "10:00:03 CPU %usr %sys %iowait %steal %idle\n",
+            "10:00:04 5 10.00 0.00 0.00 0.00 90.00\n",
+            "10:00:05 5 0.00 0.00 0.00 0.00 9",
+        );
+        // Resource comparisons read rows even when the check has no summary.
+        let last = |status| {
+            let mut cpu = sample("mpstat", text);
+            cpu.status = status;
+            let last = rows(&cpu, Table::LogicalCpu).last().unwrap().line;
+            (last, cpu.reading_columns(3).is_some())
+        };
+        // A finished check can omit its last newline.
+        assert_eq!(last(SampleStatus::Ok), (3, true));
+        for status in [
+            SampleStatus::Incomplete,
+            SampleStatus::TimedOut,
+            SampleStatus::OutputLimit,
+            SampleStatus::Failed,
+        ] {
+            assert_eq!(last(status), (2, false));
+        }
     }
 
     fn collect(samples: Vec<Sample>) -> Vec<Finding> {

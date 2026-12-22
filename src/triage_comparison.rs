@@ -291,6 +291,7 @@ impl Comparison {
     pub fn with_scope(&self, scope: Scope) -> Self {
         let mut comparison = Self::build(self.reports.clone(), self.paths.clone(), scope);
         comparison.archive_names = self.archive_names.clone();
+        comparison.bundle_position = self.position_in(&comparison);
         comparison
     }
 
