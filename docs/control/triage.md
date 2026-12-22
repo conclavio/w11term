@@ -236,6 +236,8 @@ After a reply about this report, use the paperclip beside the match count to att
 
 To start a new analysis with only the rows in the inspection view, choose **Review visible triage lines**. The editable draft includes the numbered excerpt and its check, stream and status. Changing the input limit cannot expand the excerpt into a full report. Add your question and review the text before sending. After a reply, use the paperclip to add another excerpt.
 
+For a chart reading, the draft or follow-up also identifies the interval and labels the highlighted values. For example, `Interval 3 · CPU busy = us (user) + sy (system) · us=25 · sy=2` explains a row even when its header is outside the excerpt. Moving to a different source line drops that explanation. A shortened row or ambiguous layout keeps the plain excerpt.
+
 For more context, choose **Inspect triage match**. In that view the paperclip attaches just the numbered rows on screen, including up to two lines on each side of the active row from that stream. Long rows keep the same visible excerpts. Moving to another row or going back leaves the staged text unchanged. The original local output may include values redacted from an earlier request. Check the new attachment before sending.
 
 Use `search-linux-triage` to search the captured output of all ten checks on Windows, with the GUI closed and no SSH connection. The search treats the query as literal text, ignores case and uses the original timestamps. Supply one nonblank line of up to 256 UTF-8 bytes. Each matching line appears once, in check order with standard output before standard error.
