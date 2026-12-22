@@ -24,9 +24,9 @@ fn set_windows_times(file: &fs::File, accessed: u32, modified: u32) {
     .unwrap();
 }
 
-// A separate Windows reader can update atime while OPENDIR is capturing
-// children. Discard a snapshot only if the original handles show that the
-// fixture changed. Never use the SFTP response to decide whether to retry.
+// Another Windows reader can update atime between STAT, OPEN and FSTAT,
+// or while OPENDIR captures children. Only the original Windows handles can
+// invalidate a snapshot. Never retry based on the SFTP reply.
 fn stable_snapshot<T>(files: &[(&fs::File, u32, u32)], mut snapshot: impl FnMut() -> T) -> T {
     for _ in 0..4 {
         for &(file, accessed, modified) in files {
@@ -39,7 +39,7 @@ fn stable_snapshot<T>(files: &[(&fs::File, u32, u32)], mut snapshot: impl FnMut(
             return captured;
         }
     }
-    panic!("Windows access times changed during four consecutive directory snapshots");
+    panic!("Windows access times changed during four consecutive metadata snapshots");
 }
 
 fn wire_reply(export: &mut Export, request: impl Into<Packet>) -> Packet {
@@ -82,33 +82,48 @@ fn read_only_share_reports_file_and_directory_times_in_sftp_v3_replies() {
         ("notes", &notes, 2_200_000_101, 2_200_000_209, 3, 0o100444),
     ];
     for (name, file, accessed, modified, size, mode) in entries {
-        set_windows_times(file, accessed, modified);
-        for request in [
-            Packet::from(Stat {
-                id: ID,
-                path: name.into(),
-            }),
-            Lstat {
-                id: ID,
-                path: name.into(),
-            }
-            .into(),
-        ] {
-            check_attributes(
-                &stat_reply(&mut export, request),
-                accessed,
-                modified,
-                size,
-                mode,
+        let seed = [(file, accessed, modified)];
+        let replies = stable_snapshot(&seed, || {
+            let stat = stat_reply(
+                &mut export,
+                Stat {
+                    id: ID,
+                    path: name.into(),
+                },
             );
+            let lstat = stat_reply(
+                &mut export,
+                Lstat {
+                    id: ID,
+                    path: name.into(),
+                },
+            );
+            [stat, lstat]
+        });
+        for attrs in replies {
+            check_attributes(&attrs, accessed, modified, size, mode);
         }
-        let open_request = if name == "logs" {
-            opendir(name)
+
+        let attrs = if name == "logs" {
+            // OPENDIR snapshots the directory timestamp before listing it.
+            // The listing itself can update the Windows access time.
+            set_windows_times(file, accessed, modified);
+            let handle = handle(wire_reply(&mut export, opendir(name)));
+            stat_reply(&mut export, Fstat { id: ID, handle })
         } else {
-            open(name, OpenFlags::READ)
+            // File FSTAT reads live metadata. Seed after OPEN and verify
+            // through the original Windows handle while both are still open.
+            let handle = handle(wire_reply(&mut export, open(name, OpenFlags::READ)));
+            stable_snapshot(&seed, || {
+                stat_reply(
+                    &mut export,
+                    Fstat {
+                        id: ID,
+                        handle: handle.clone(),
+                    },
+                )
+            })
         };
-        let handle = handle(wire_reply(&mut export, open_request));
-        let attrs = stat_reply(&mut export, Fstat { id: ID, handle });
         check_attributes(&attrs, accessed, modified, size, mode);
     }
 
@@ -160,22 +175,43 @@ fn directory_snapshot_reseeds_only_when_windows_access_times_change() {
 }
 
 #[test]
+fn fstat_discards_a_snapshot_if_windows_changed_the_access_time_after_open() {
+    let (folder, mut export) = fixture();
+    let notes = create_file(&folder.path().join("notes"), b"abc");
+    let handle = handle(wire_reply(&mut export, open("notes", OpenFlags::READ)));
+    let mut attempts = 0;
+    let attrs = stable_snapshot(&[(&notes, 2_200_000_101, 2_200_000_209)], || {
+        attempts += 1;
+        if attempts == 1 {
+            notes
+                .set_times(fs::FileTimes::new().set_accessed(seeded_time(1_700_000_000)))
+                .unwrap();
+        }
+        stat_reply(
+            &mut export,
+            Fstat {
+                id: ID,
+                handle: handle.clone(),
+            },
+        )
+    });
+    assert!(attempts > 1);
+    check_attributes(&attrs, 2_200_000_101, 2_200_000_209, 3, 0o100444);
+}
+
+#[test]
 fn read_only_file_handle_observes_timestamp_changes_made_on_windows() {
     let (folder, mut export) = fixture();
     let notes = create_file(&folder.path().join("notes"), b"hello");
-    set_windows_times(&notes, 2_200_000_011, 2_200_000_023);
     let handle = handle(wire_reply(&mut export, open("notes", OpenFlags::READ)));
     let stat = || Fstat {
         id: ID,
         handle: handle.clone(),
     };
-    check_attributes(
-        &stat_reply(&mut export, stat()),
-        2_200_000_011,
-        2_200_000_023,
-        5,
-        0o100444,
-    );
+    let attrs = stable_snapshot(&[(&notes, 2_200_000_011, 2_200_000_023)], || {
+        stat_reply(&mut export, stat())
+    });
+    check_attributes(&attrs, 2_200_000_011, 2_200_000_023, 5, 0o100444);
 
     set_windows_times(&notes, 2_200_000_071, 2_200_000_089);
     status(
