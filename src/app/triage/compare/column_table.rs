@@ -105,108 +105,133 @@ impl Comparison {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let change = &self.model.changes()[index];
-        let mut rows = Vec::new();
-        if table.fields.is_empty() {
-            rows.push(detail("source", table.caption()));
-        } else {
-            let target = CopyColumns {
-                page: Arc::downgrade(&self.page.rows),
-                index,
-                interval: table.interval,
-            };
-            rows.push(KeyedView::new(
-                "source-and-copy",
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .children((
-                        TextBlock::new()
-                            .text(table.caption())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        title_tools::button("Copy column comparison")
-                            .grid_column(1)
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::CopyComparisonColumns(target.clone()))
-                            }))
-                            .content(FontIcon::new().glyph("\u{e8c8}"))
-                            .tooltip_with(title_tools::below(
-                                "Copy this table and its source line numbers as plain text",
-                            )),
-                    )),
-            ));
-            if let Some((copied, status)) = &self.column_feedback
-                && copied.matches(self, index, table.interval)
-            {
-                rows.push(detail("copy-feedback", *status));
-            }
-        }
-        if let Some(issue) = table.issue {
-            rows.push(detail("issue", format!("{issue} · Changes unavailable")));
-        }
-        if !table.fields.is_empty() {
-            let inputs = [0, 1].map(|side| {
-                let fields = table
-                    .fields
-                    .iter()
-                    .filter_map(|f| Some((f.name, f.values[side]?)))
-                    .collect::<Vec<_>>();
-                reading::inputs(self.model.observation_metric(change, side), &fields)
-            });
-            // On narrow panels give the explanation a second line, preserving
-            // the horizontal space for the values and the signed difference.
-            let wide = width >= 570.0;
-            let mut cells = vec![KeyedView::new(
-                "heading",
-                row(
-                    ["Field", "Before", "After", "Change"],
-                    wide.then_some("Meaning"),
-                    wide,
-                    true,
-                    false,
-                ),
-            )];
-            for (i, field) in table.fields.iter().enumerate() {
-                let highlighted = inputs.iter().any(|names| names.contains(&field.name));
-                let name = display_output(field.name);
-                let [before, after] = field
-                    .values
-                    .map(|value| display_output(value.unwrap_or("—")));
-                cells.push(KeyedView::new(
-                    format!("column-{i}"),
-                    row(
-                        [
-                            &name,
-                            &before,
-                            &after,
-                            field.delta.as_deref().unwrap_or("—"),
-                        ],
-                        field.meaning.as_deref(),
-                        wide,
-                        false,
-                        highlighted,
-                    ),
-                ));
-            }
-            rows.push(KeyedView::new(
-                "table",
-                StackPanel::new().spacing(1.0).keyed_children(cells),
-            ));
-            if let Some(units) = table.units() {
-                rows.push(detail("units", units));
-            }
-        }
-        // A WinUI expander centers its content at its desired width. Reserve
-        // room for the panel insets, scrollbar and expander padding.
-        StackPanel::new()
-            .min_width((width - 96.0).clamp(0.0, 960.0))
-            .spacing(6.0)
-            .keyed_children(rows)
+        let target = CopyColumns {
+            page: Arc::downgrade(&self.page.rows),
+            index,
+            interval: table.interval,
+        };
+        let feedback = self.column_feedback.as_ref().and_then(|(copied, status)| {
+            copied
+                .matches(self, index, table.interval)
+                .then_some(*status)
+        });
+        table_view(
+            &table,
+            [0, 1].map(|side| self.model.observation_metric(change, side)),
+            width,
+            idle,
+            feedback,
+            move || Action::CopyComparisonColumns(target.clone()),
+            ctx,
+        )
     }
+}
+
+pub(in crate::app::triage) fn table_view(
+    table: &ColumnComparison<'_>,
+    metrics: [Option<TriageMetric>; 2],
+    width: f64,
+    idle: bool,
+    feedback: Option<&'static str>,
+    copy: impl Fn() -> Action + 'static,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let labels = table.labels();
+    let mut rows = Vec::new();
+    if table.fields.is_empty() {
+        rows.push(detail("source", table.caption()));
+    } else {
+        rows.push(KeyedView::new(
+            "source-and-copy",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(table.caption())
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    title_tools::button("Copy column comparison")
+                        .grid_column(1)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| message(copy())))
+                        .content(FontIcon::new().glyph("\u{e8c8}"))
+                        .tooltip_with(title_tools::below(
+                            "Copy this table and its source line numbers as plain text",
+                        )),
+                )),
+        ));
+        if let Some(status) = feedback {
+            rows.push(detail("copy-feedback", status));
+        }
+    }
+    if let Some(issue) = table.issue {
+        rows.push(detail("issue", format!("{issue} · Changes unavailable")));
+    }
+    if !table.fields.is_empty() {
+        let inputs = [0, 1].map(|side| {
+            let fields = table
+                .fields
+                .iter()
+                .filter_map(|f| Some((f.name, f.values[side]?)))
+                .collect::<Vec<_>>();
+            reading::inputs(metrics[side], &fields)
+        });
+        // On narrow panels give the explanation a second line, preserving
+        // the horizontal space for the values and the signed difference.
+        let wide = width >= 570.0;
+        let mut cells = vec![KeyedView::new(
+            "heading",
+            row(
+                ["Field", labels[0], labels[1], "Change"],
+                labels,
+                wide.then_some("Meaning"),
+                wide,
+                true,
+                false,
+            ),
+        )];
+        for (i, field) in table.fields.iter().enumerate() {
+            let highlighted = inputs.iter().any(|names| names.contains(&field.name));
+            let name = display_output(field.name);
+            let [before, after] = field
+                .values
+                .map(|value| display_output(value.unwrap_or("—")));
+            cells.push(KeyedView::new(
+                format!("column-{i}"),
+                row(
+                    [
+                        &name,
+                        &before,
+                        &after,
+                        field.delta.as_deref().unwrap_or("—"),
+                    ],
+                    labels,
+                    field.meaning.as_deref(),
+                    wide,
+                    false,
+                    highlighted,
+                ),
+            ));
+        }
+        rows.push(KeyedView::new(
+            "table",
+            StackPanel::new().spacing(1.0).keyed_children(cells),
+        ));
+        if let Some(units) = table.units() {
+            rows.push(detail("units", units));
+        }
+    }
+    // A WinUI expander centers its content at its desired width. Reserve
+    // room for the panel insets, scrollbar and expander padding.
+    StackPanel::new()
+        .min_width((width - 96.0).clamp(0.0, 960.0))
+        .spacing(6.0)
+        .keyed_children(rows)
 }
 
 fn row(
     [name, before, after, delta]: [&str; 4],
+    [left, right]: [&str; 2],
     meaning: Option<&str>,
     wide: bool,
     heading: bool,
@@ -223,7 +248,7 @@ fn row(
         }
         if column == 0 && !heading {
             cell = cell.automation_name(format!(
-                "{name} · Before {before} · After {after} · Change {delta}"
+                "{name} · {left} {before} · {right} {after} · Change {delta}"
             ));
         }
         cell

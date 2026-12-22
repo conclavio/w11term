@@ -6,6 +6,7 @@ mod meaning;
 
 pub struct ColumnComparison<'a> {
     probe: &'a str,
+    readings: Option<[usize; 2]>,
     pub interval: Option<usize>,
     pub lines: [Option<usize>; 2],
     pub issue: Option<&'static str>,
@@ -20,6 +21,14 @@ pub struct ColumnChange<'a> {
 }
 
 impl ColumnComparison<'_> {
+    pub fn labels(&self) -> [&'static str; 2] {
+        if self.readings.is_some() {
+            ["Pinned", "Current"]
+        } else {
+            super::SIDES
+        }
+    }
+
     pub fn caption(&self) -> String {
         let source = self
             .interval
@@ -27,6 +36,12 @@ impl ColumnComparison<'_> {
         let [a, b] = self
             .lines
             .map(|n| n.map_or_else(|| "missing".into(), |n| format!("line {n}")));
+        if let Some([first, second]) = self.readings {
+            return format!(
+                "{} · Pinned interval {first} ({a}) · Current interval {second} ({b})",
+                crate::diagnostic_text::approval_text(self.probe)
+            );
+        }
         format!(
             "{source} · {} · Before {a} · After {b}",
             crate::diagnostic_text::approval_text(self.probe)
@@ -51,7 +66,8 @@ impl ColumnComparison<'_> {
         if let Some(issue) = self.issue {
             write!(text, "\r\n{issue} · Changes unavailable").ok()?;
         }
-        text.push_str("\r\n\r\n| Field | Before | After | Change | Meaning |\r\n| --- | --- | --- | --- | --- |");
+        let [left, right] = self.labels();
+        write!(text, "\r\n\r\n| Field | {left} | {right} | Change | Meaning |\r\n| --- | --- | --- | --- | --- |").ok()?;
         let cell = |s: &str| {
             crate::diagnostic_text::approval_text(&s.replace('\\', "\\\\")).replace('|', "\\|")
         };
@@ -101,8 +117,7 @@ impl Comparison {
         let change = &self.changes[index];
         let probe = change.probe;
         let reports = self.reports.each_ref().map(|r| r.as_ref());
-        let id = reports[0].collection.samples[probe].id.as_str();
-        let commands = reports.map(|r| r.target.probes[probe].command.as_str());
+
         let pair = selected.and_then(|n| {
             let pair = self.interval_pair(change)?;
             pair.sides
@@ -114,11 +129,64 @@ impl Comparison {
             Some((n, pair)) => pair.sides[side].value_at(*n).map(|(_, line)| line),
             None => self.observation_line(change, side).map(|(line, _)| line),
         });
+        ColumnComparison::align(
+            reports,
+            probe,
+            lines,
+            pair.map(|(n, _)| n),
+            None,
+            probe_comparison_issue(reports, probe, self.same_endpoint()),
+        )
+    }
+}
+
+impl<'a> ColumnComparison<'a> {
+    /// Both (interval, line) positions come from a single observed series.
+    /// Keep their selection order even when the pinned reading came later.
+    pub fn within_report(
+        report: &'a super::TriageReport,
+        probe: usize,
+        positions: [(usize, usize); 2],
+    ) -> Option<Self> {
+        if positions.iter().any(|&(n, line)| n == 0 || line == 0)
+            || positions[0].0 == positions[1].0
+            || positions[0].1 == positions[1].1
+            || report
+                .collection
+                .samples
+                .get(probe)?
+                .fallback_source()
+                .is_some()
+        {
+            return None;
+        }
+        let sources = [report; 2];
+        Self::align(
+            sources,
+            probe,
+            positions.map(|(_, line)| Some(line)),
+            None,
+            Some(positions.map(|(n, _)| n)),
+            probe_comparison_issue(sources, probe, true),
+        )
+    }
+
+    fn align(
+        reports: [&'a super::TriageReport; 2],
+        probe: usize,
+        lines: [Option<usize>; 2],
+        interval: Option<usize>,
+        readings: Option<[usize; 2]>,
+        issue: Option<&'static str>,
+    ) -> Option<Self> {
+        let id = reports[0].collection.samples[probe].id.as_str();
+        let commands = reports.map(|r| r.target.probes[probe].command.as_str());
         let mut table = ColumnComparison {
             probe: id,
-            interval: pair.map(|(n, _)| n),
+            interval,
+            readings,
             lines,
-            issue: probe_comparison_issue(reports, probe, self.same_endpoint()),
+            issue,
             fields: Vec::new(),
         };
         // Preserve Before order, then append names only present in After.
@@ -164,6 +232,7 @@ impl Comparison {
                 "mpstat" => &["CPU"],
                 "iostat" => &["Device"],
                 "sar-dev" => &["IFACE"],
+                "pidstat" if readings.is_some() => &["UID", "Command", "PID"],
                 "pidstat" => &["UID", "Command"],
                 _ => &[],
             };
@@ -253,6 +322,7 @@ mod tests {
     fn copy_preserves_gaps_and_keeps_untrusted_fields_inside_one_cell() {
         let mut table = ColumnComparison {
             probe: "pidstat",
+            readings: None,
             interval: Some(3),
             lines: [None, Some(9)],
             issue: Some("No paired reading"),

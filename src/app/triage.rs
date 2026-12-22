@@ -69,6 +69,7 @@ pub enum Action {
     Find(find::Event),
     OutputPage(pages::Turn),
     StepSource(source::Step),
+    ReadingAction(source::ReadingAction),
     BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
@@ -476,6 +477,7 @@ impl Panel {
                 &inspection.selection,
                 Some(&inspection.context()),
                 View::empty(),
+                panel_width,
                 ctx,
             );
         }
@@ -483,7 +485,7 @@ impl Panel {
             && let Some(source) = &self.source
             && !matches!(source.focus, Focus::Finding { .. })
         {
-            return source::view(report, index, source, None, attachments.0, ctx);
+            return source::view(report, index, source, None, attachments.0, panel_width, ctx);
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -1619,6 +1621,11 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::StepSource(step) => panel.step_source(&step),
+            Action::ReadingAction(request)
+                if panel.pending.is_none() && panel.comparison.is_none() =>
+            {
+                panel.apply_reading_action(request)
+            }
             Action::BackToSample if panel.comparison.is_none() => panel.back_to_sample(),
             Action::InspectFindingInterval(owner, interval) => {
                 panel.inspect_finding_interval(&owner, interval);

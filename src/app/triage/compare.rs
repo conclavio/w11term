@@ -12,7 +12,7 @@ use w11term::triage_comparison::{
     compact_local_window, coverage_summary,
 };
 
-mod column_table;
+pub(super) mod column_table;
 pub use column_table::CopyColumns;
 pub(super) mod interval_chart;
 mod list_page;
