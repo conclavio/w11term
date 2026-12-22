@@ -75,12 +75,64 @@ pub struct Inspect {
     change: usize,
     side: usize,
     focus: Focus,
+    interval: Option<usize>,
+}
+
+impl Inspect {
+    fn heading(
+        self,
+        key: String,
+        label: String,
+        probe: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let interval = self
+            .interval
+            .map(|n| format!(" interval {n}"))
+            .unwrap_or_default();
+        let action = format!(
+            "Inspect {} {probe}{interval} {}",
+            SIDES[self.side],
+            self.focus.label()
+        );
+        KeyedView::new(
+            key,
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(label)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    title_tools::button(&action)
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| message(Action::InspectComparison(self.clone()))),
+                        )
+                        .content(FontIcon::new().glyph("\u{e8a5}"))
+                        .tooltip_with(title_tools::below("Inspect this reading with nearby lines")),
+                )),
+        )
+    }
 }
 
 pub(super) struct Inspection {
     pub side: usize,
     pub probe: usize,
     pub selection: source::Selection,
+    interval: Option<(usize, Focus)>,
+}
+
+impl Inspection {
+    pub(super) fn context(&self) -> String {
+        let side = SIDES[self.side];
+        if let Some((interval, focus)) = self.interval
+            && self.selection.focus == focus
+        {
+            return format!("{side} · Interval {interval}");
+        }
+        side.to_owned()
+    }
 }
 
 impl Panel {
@@ -189,6 +241,9 @@ impl Comparison {
         if !target.page.ptr_eq(&Arc::downgrade(&self.page.rows))
             || self.selected != Some(target.change)
             || self.inspection.is_some()
+            || target
+                .interval
+                .is_some_and(|n| !self.intervals_expanded || self.selected_interval != Some(n))
         {
             return;
         }
@@ -201,6 +256,7 @@ impl Comparison {
                 side: target.side,
                 probe,
                 selection,
+                interval: target.interval.map(|n| (n, target.focus)),
             });
         }
     }
@@ -350,34 +406,15 @@ impl Comparison {
         let report = &self.model.reports()[side];
         let probe = &report.target.probes[change.probe];
         let sample = &report.collection.samples[change.probe];
-        let heading = |key: String, label: String, focus: Focus| {
-            let action = format!("Inspect {} {} {}", SIDES[side], probe.id, focus.label());
-            let target = Inspect {
+        let heading = |key, label, focus| {
+            Inspect {
                 page: Arc::downgrade(&self.page.rows),
                 change: index,
                 side,
                 focus,
-            };
-            KeyedView::new(
-                key,
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .children((
-                        TextBlock::new()
-                            .text(label)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        title_tools::button(&action)
-                            .grid_column(1)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::InspectComparison(target.clone()))
-                            }))
-                            .content(FontIcon::new().glyph("\u{e8a5}"))
-                            .tooltip_with(title_tools::below(
-                                "Inspect this reading with nearby lines",
-                            )),
-                    )),
-            )
+                interval: None,
+            }
+            .heading(key, label, &probe.id, ctx)
         };
         let mut fields = vec![
             detail(
@@ -853,29 +890,51 @@ impl Comparison {
                     }
                 }),
             columns(
-                self.interval_column(change, before, 0, selected, local_timestamps),
-                self.interval_column(change, after, 1, selected, local_timestamps),
+                self.interval_column(index, before, 0, selected, local_timestamps, ctx),
+                self.interval_column(index, after, 1, selected, local_timestamps, ctx),
             ),
         ))
     }
 
     fn interval_column(
         &self,
-        change: &Change,
+        index: usize,
         intervals: Intervals<'_>,
         side: usize,
         selected: Option<usize>,
         local_timestamps: bool,
+        ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let change = &self.model.changes()[index];
+        let report = &self.model.reports()[side];
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
         for row in intervals
             .readings(local_timestamps)
             .filter(|row| selected.is_none_or(|interval| interval == row.interval))
         {
-            fields.push(detail(format!("interval-{}", row.interval), row.label));
+            let key = format!("interval-{}", row.interval);
+            // Keep the unfiltered list compact. Only the paired selection
+            // has inspection actions, and only on sides with a real sample.
+            fields.push(if selected.is_some() {
+                Inspect {
+                    page: Arc::downgrade(&self.page.rows),
+                    change: index,
+                    side,
+                    focus: Focus::Stdout(row.stdout_line),
+                    interval: Some(row.interval),
+                }
+                .heading(
+                    key,
+                    row.label,
+                    &report.target.probes[change.probe].id,
+                    ctx,
+                )
+            } else {
+                detail(key, row.label)
+            });
             fields.push(reading_view(
                 &format!("source-{}", row.interval),
-                &self.model.reports()[side],
+                report,
                 change.probe,
                 row.stdout_line,
                 row.text,

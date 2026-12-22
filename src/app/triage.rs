@@ -469,7 +469,7 @@ impl Panel {
                 &view.model.reports()[inspection.side],
                 inspection.probe,
                 &inspection.selection,
-                Some(w11term::triage_comparison::SIDES[inspection.side]),
+                Some(&inspection.context()),
                 View::empty(),
                 ctx,
             );

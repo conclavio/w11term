@@ -301,12 +301,30 @@ try {
         (Find-Element "After interval 1${dot}84.0%" $button) -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
     }
+    if (Find-Element 'Inspect After vmstat interval 2 stdout line 4' $button) { throw 'All intervals should only list data' }
     Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
     $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
         (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
         (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
         (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
+    }
+    Click 'Inspect After vmstat interval 2 stdout line 4'
+    $null = Wait-Until 'a non-peak interval opens its own numbered line and guide' {
+        (Find-Element "After${dot}Interval 2${dot}vmstat${dot}stdout line 4") -and
+        (Find-Element '4: 1 0 0 0 10 6 84 0 0') -and (Find-Element 'CPU busy = us (user) + sy (system)') -and
+        (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
+    }
+    Click 'Previous source line'
+    $null = Wait-Until 'stepping away clears the interval label and guide' {
+        (Find-Element "After${dot}vmstat${dot}stdout line 3") -and
+        !(Find-Element 'CPU busy = us (user) + sy (system)')
+    }
+    Click 'Back to triage comparison'
+    $null = Wait-Until 'Back restores the selected interval including the missing side' {
+        (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
+        (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
+        (Find-Element 'Inspect After vmstat interval 2 stdout line 4' $button)
     }
     Set-NativeExpansion 'CPU busy by interval' $false
     Select-TriageView 'All checks and findings' 'Triage checks and findings'
@@ -515,6 +533,12 @@ try {
         (Find-Element "Before interval 2${dot}70.0%${dot}Selected") -and
         (Find-Element "After interval 2${dot}20.0%${dot}Selected")
     }
+    Click 'Inspect After mpstat interval 2 stdout line 4'
+    $null = Wait-Until 'inspection after swapping follows the current side and original clock' {
+        (Find-Element "After${dot}Interval 2${dot}mpstat${dot}stdout line 4") -and
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' '09:00:01')
+    }
+    Click 'Back to triage comparison'
     Set-NativeExpansion 'Logical CPU busy by interval' $false
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in CPU view' { Find-Element "Before${dot}40.0%" }
@@ -552,6 +576,13 @@ try {
         (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4") -and
         !(Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
     }
+    Click 'Inspect Before pidstat interval 2 stdout line 4'
+    $null = Wait-Until 'process reading uses the recorded interval PID and complete command' {
+        (Find-Element "Before${dot}Interval 2${dot}pidstat${dot}stdout line 4") -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01') -and
+        (Find-Element '%CPU = process CPU usage (100% is one logical CPU)')
+    }
+    Click 'Back to triage comparison'
     Click "Before interval 3${dot}Process not observed"
     $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
         (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
