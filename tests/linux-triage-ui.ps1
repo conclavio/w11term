@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+. (Join-Path $PSScriptRoot 'support/sidebar-divider.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'triage-columns.txt'
@@ -16,6 +17,33 @@ $afterReport = Join-Path $State 'after triage.json'
 $comparisonReport = Join-Path $State 'saved triage comparison.txt'
 $command = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $streamLimit = 'Triage limit per stream'
+
+function Assert-TriageColumnResize {
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $original = $root.Current.BoundingRectangle.Width / $scale
+    foreach ($width in 1010, 665, 1010) {
+        Resize-SidebarFixture $width
+        $search = @{ scroll = $null }
+        $null = Wait-Until "vmstat field and explanation occupy separate cells at $width DIPs" {
+            $wide = $width -gt 665
+            if ([bool](Find-Element 'Meaning') -ne $wide) { return }
+            $label = Find-Element 'Running or ready tasks'
+            Move-NativeControlIntoView $label $search -HalfPage
+            if (!$label -or $label.Current.IsOffscreen) { return }
+            $field = Find-Element "r${dot}Before 3${dot}After 3${dot}Change 0" -Visible
+            if (!$field) { return }
+            $a = $field.Current.BoundingRectangle
+            $b = $label.Current.BoundingRectangle
+            if ($wide) {
+                $b.Left -ge $a.Right -and [Math]::Abs($a.Top - $b.Top) -le 2
+            } else {
+                $b.Top -ge $a.Bottom - 1 -and $b.Width -gt 2 * $a.Width
+            }
+        }
+    }
+    Resize-SidebarFixture $original
+}
 
 function Wait-TriageLimit([int]$KiB) {
     $total = 2 * 10 * $KiB
@@ -303,6 +331,7 @@ try {
         (Find-Element "sy${dot}Before 12${dot}After 14${dot}Change +2 pp") -and
         (Find-Element "id${dot}Before 46${dot}After 14${dot}Change -32 pp")
     }
+    Assert-TriageColumnResize
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Opening columns copied without a click' }
     Click 'Copy column comparison'
     $null = Wait-Until 'copy includes the summary rows and source labels only' {

@@ -246,16 +246,19 @@ fn row(
         if heading || highlighted {
             cell = cell.font_weight(FontWeight::SEMI_BOLD);
         }
-        if column == 0 && !heading {
-            cell = cell.automation_name(format!(
-                "{name} · {left} {before} · {right} {after} · Change {delta}"
-            ));
-        }
         cell
     };
+    // In compact mode the explanation also starts in column zero. Only
+    // the field name should announce the pair of values and their delta.
+    let mut field = cell(0, name);
+    if !heading {
+        field = field.automation_name(format!(
+            "{name} · {left} {before} · {right} {after} · Change {delta}"
+        ));
+    }
     let mut columns = vec![GridLength::Star(3.0); 4];
     let mut cells = vec![
-        KeyedView::new("field", cell(0, name)),
+        KeyedView::new("field", field),
         KeyedView::new("before", cell(1, before)),
         KeyedView::new("after", cell(2, after)),
         KeyedView::new("change", cell(3, delta)),
