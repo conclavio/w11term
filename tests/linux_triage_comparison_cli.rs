@@ -2026,6 +2026,119 @@ fn reports(path: &Path, after: Value) {
     fs::write(path.join("after report.json"), after.to_string()).unwrap();
 }
 
+fn column_reports(after: Value) -> w11term::triage_comparison::Comparison {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+    let dir = tempfile::tempdir().unwrap();
+    reports(dir.path(), after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    Comparison::new(sources, [None, None])
+}
+
+fn column_index(model: &w11term::triage_comparison::Comparison, name: &str) -> usize {
+    model
+        .changes()
+        .iter()
+        .position(|change| model.title(change) == name)
+        .unwrap()
+}
+
+#[test]
+fn columns_align_by_name_with_gaps_and_follow_the_selected_interval() {
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b sy id us wa st gu\n99 0 0 10 90 0 0 0\n",
+        "1 0 3 90 7 0 0 0\n2 0 12 10 78 0 0 0\n"
+    ));
+    let model = column_reports(after);
+    let cpu = "Peak CPU busy";
+    let index = column_index(&model, cpu);
+    let peak = model.compare_columns(index, None).unwrap();
+    assert_eq!(peak.issue, None);
+    assert_eq!(peak.lines, [Some(3), Some(4)]);
+    assert_eq!(
+        peak.fields.iter().map(|f| f.name).collect::<Vec<_>>(),
+        ["r", "b", "si", "so", "us", "sy", "id", "wa", "st", "gu"]
+    );
+    assert_eq!(peak.fields[2].values, [Some("0"), None]);
+    assert!(peak.fields[2].delta.is_none());
+    assert_eq!(peak.fields[4].delta.as_deref(), Some("+38 pp"));
+    assert_eq!(peak.fields[9].values, [None, Some("0")]);
+    let first = model.compare_columns(index, Some(1)).unwrap();
+    assert_eq!(first.interval, Some(1));
+    assert_eq!(first.lines, [Some(3), Some(3)]);
+    assert_eq!(first.fields[4].delta.as_deref(), Some("-33 pp"));
+    let second = model.compare_columns(index, Some(2)).unwrap();
+    assert_eq!(second.issue, Some("No paired reading"));
+    assert_eq!(second.lines, [None, Some(4)]);
+    assert!(
+        second
+            .fields
+            .iter()
+            .all(|f| f.values[0].is_none() && f.delta.is_none())
+    );
+    assert_eq!(
+        model.compare_columns(index, Some(3)).unwrap().interval,
+        None
+    );
+    let swapped = model.swapped();
+    let reversed = swapped
+        .compare_columns(column_index(&swapped, cpu), None)
+        .unwrap();
+    assert_eq!(
+        reversed
+            .fields
+            .iter()
+            .find(|f| f.name == "us")
+            .unwrap()
+            .delta
+            .as_deref(),
+        Some("-38 pp")
+    );
+    assert!(!model.has_columns(usize::MAX));
+}
+
+#[test]
+fn columns_preserve_sources_but_withhold_incompatible_changes() {
+    let disk = "Peak device busy time";
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device: %util await wMB/s\nsda 75 9.99 7\n");
+    let model = column_reports(after.clone());
+    let table = model
+        .compare_columns(column_index(&model, disk), None)
+        .unwrap();
+    assert_eq!(table.issue, None);
+    assert_eq!(table.fields[0].values, [Some("sda"); 2]);
+    assert_eq!(table.fields[1].values, [Some("3"), None]);
+    assert_eq!(table.fields[2].delta.as_deref(), Some("+0.15"));
+    assert_eq!(table.fields[3].delta.as_deref(), Some("+55 pp"));
+    let check = |after, issue| {
+        let model = column_reports(after);
+        let index = column_index(&model, disk);
+        for interval in [None, Some(1)] {
+            let table = model.compare_columns(index, interval).unwrap();
+            assert_eq!(table.issue, Some(issue));
+            assert!(table.fields.iter().all(|f| f.delta.is_none()));
+        }
+    };
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util r/s\nsda 3 9.99 75 2\n");
+    check(after.clone(), "Duplicate column headings");
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsdb 3 9.99 75\n");
+    check(after, "Different resources");
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][5]["status"] = json!("output-limit");
+    check(after.clone(), "Incomplete probe");
+    after["target"]["probes"][5]["sampling"] = json!("Different intervals");
+    check(after.clone(), "Different sampling settings");
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other-fixture-key");
+    check(after, "Different SSH targets");
+}
+
 #[test]
 fn bundle_tracks_the_selected_resource_across_reordering_and_cli_filters() {
     use std::sync::Arc;

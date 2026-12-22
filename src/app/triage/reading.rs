@@ -4,6 +4,13 @@ use w11term::{ssh::TriageMetric, triage_comparison::local_observation_time};
 mod guide;
 use guide::guide;
 
+pub(super) fn inputs(metric: Option<TriageMetric>, fields: &[(&str, &str)]) -> Vec<&'static str> {
+    metric
+        .and_then(|m| guide(m, fields))
+        .map(|g| g.inputs)
+        .unwrap_or_default()
+}
+
 pub(in crate::app) fn explanation(
     report: &TriageReport,
     probe: usize,

@@ -293,6 +293,13 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Set-NativeExpansion 'Compare columns' $true
+    $null = Wait-Until 'vmstat column changes use the original summary rows' {
+        (Find-Element "Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
+        (Find-Element "us${dot}Before 40${dot}After 70${dot}Change +30 pp") -and
+        (Find-Element "sy${dot}Before 12${dot}After 14${dot}Change +2 pp") -and
+        (Find-Element "id${dot}Before 46${dot}After 14${dot}Change -32 pp")
+    }
     Click 'Inspect After vmstat stdout line 3'
     $null = Wait-Until 'inspect keeps the measured columns and the original numbered output' {
         (Find-Element "After${dot}vmstat${dot}stdout line 3") -and
@@ -324,6 +331,7 @@ try {
     $null = Wait-Until 'clicking the bar pairs the same interval on both sides' {
         (Find-Element "Before interval 1${dot}52.0%${dot}Selected" $button) -and
         (Find-Element "After interval 1${dot}84.0%${dot}Selected" $button) -and
+        (Find-Element "Interval 1${dot}vmstat${dot}Before line 3${dot}After line 3") -and
         (Find-Element "Interval 1${dot}52.0% $([char]0x2192) 84.0%${dot}+32.0 pp") -and
         !(Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
     }
@@ -338,10 +346,14 @@ try {
     $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
         (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
         (Find-Element "Interval 2${dot}No paired reading") -and
+        (Find-Element "Interval 2${dot}vmstat${dot}Before missing${dot}After line 4") -and
+        (Find-Element "No paired reading${dot}Changes unavailable") -and
+        (Find-Element "us${dot}Before $([char]0x2014)${dot}After 10${dot}Change $([char]0x2014)") -and
         (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
         (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
     }
+    Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After vmstat interval 2 stdout line 4'
     $null = Wait-Until 'a non-peak interval opens its own numbered line and guide' {
         (Find-Element "After${dot}Interval 2${dot}vmstat${dot}stdout line 4") -and

@@ -12,6 +12,7 @@ use w11term::triage_comparison::{
     compact_local_window, coverage_summary,
 };
 
+mod column_table;
 pub(super) mod interval_chart;
 mod list_page;
 mod review_intervals;
@@ -66,6 +67,7 @@ pub struct Comparison {
     selected: Option<usize>,
     swapped: bool,
     intervals_expanded: bool,
+    columns_expanded: bool,
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
 }
@@ -236,6 +238,7 @@ impl Comparison {
             selected,
             swapped: false,
             intervals_expanded: saved.is_some_and(|p| p.expanded),
+            columns_expanded: false,
             selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
         }
@@ -489,6 +492,11 @@ impl Comparison {
         } else if !self.model.observation_pairs(change, 1 - side).is_empty() {
             fields.push(detail("check-status", check_status(report, change.probe)));
             fields.push(detail("unmatched", "No matching counter pair"));
+        } else if !self.model.scope().includes_checks()
+            || self.model.observation_metric(change, 1 - side).is_some()
+        {
+            fields.push(detail("check-status", check_status(report, change.probe)));
+            fields.push(detail("unmatched", "No matching reading"));
         } else {
             fields.push(detail("check-status", check_status(report, change.probe)));
             for (key, label, output) in [
@@ -898,6 +906,9 @@ impl Comparison {
                             ),
                         ]),
                 ));
+            }
+            if let Some(table) = self.column_expander(index, ctx) {
+                fields.push(table);
             }
         }
         fields
