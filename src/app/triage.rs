@@ -92,7 +92,7 @@ pub enum Action {
     Resource(usize),
     Finding(usize),
     InspectFindingInterval(Weak<FindingTimeline>, usize),
-    PeakList(Weak<FindingTimeline>, source::PeakAction),
+    PeakList(Weak<FindingTimeline>, source::ListAction),
     CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),

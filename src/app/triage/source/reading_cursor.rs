@@ -3,6 +3,9 @@
 use super::*;
 use w11term::triage_comparison::{ColumnComparison, Intervals};
 
+mod peers;
+use peers::Peers;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Position {
     interval: usize,
@@ -29,12 +32,13 @@ impl PinnedPair {
         let (mut cursor, resource, metric) = match self.anchor {
             Focus::Finding { index, .. } => {
                 let finding = report.findings.get(index)?;
-                let timeline = FindingTimeline::new(report, self.sample, index)?;
+                let timeline = Arc::new(FindingTimeline::new(report, self.sample, index)?);
                 (
-                    Cursor::new(
+                    Cursor::from_timeline(
                         self.anchor,
-                        &timeline.series_for_line(self.current.line)?,
+                        &timeline,
                         self.current.interval,
+                        Some(self.current.line),
                         &report.collection.samples.get(self.sample)?.id,
                     )?,
                     finding.resource,
@@ -83,6 +87,7 @@ impl Panel {
 
 pub(super) struct Cursor {
     finding: Option<Focus>,
+    peers: Option<Peers>,
     plot: compare::interval_chart::ReadingPlot,
     rows: Arc<[Position]>,
     labels: Option<Vec<String>>,
@@ -93,6 +98,24 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    pub(super) fn from_timeline(
+        anchor: Focus,
+        timeline: &Arc<FindingTimeline>,
+        interval: usize,
+        resource_line: Option<usize>,
+        probe: &str,
+    ) -> Option<Self> {
+        let series = match resource_line {
+            Some(line) => timeline.series_for_line(line)?,
+            None => timeline.series()?,
+        };
+        let mut cursor = Self::new(anchor, &series, interval, probe)?;
+        if let Intervals::Metric(metric) = &series {
+            cursor.peers = Peers::new(timeline, probe, metric.format());
+        }
+        Some(cursor)
+    }
+
     pub(super) fn new(
         anchor: Focus,
         series: &Intervals<'_>,
@@ -120,6 +143,7 @@ impl Cursor {
             .collect();
         Some(Self {
             finding: Some(anchor),
+            peers: None,
             plot: compare::interval_chart::ReadingPlot::measurement(probe, series)?,
             rows,
             labels,
@@ -149,6 +173,7 @@ impl Cursor {
             .collect();
         Self {
             finding: None,
+            peers: None,
             plot,
             rows,
             labels,
@@ -308,10 +333,20 @@ impl Selection {
         }
         cursor.selected = index;
         cursor.feedback = None;
+        if let Some(peers) = &mut cursor.peers {
+            peers.reset();
+        }
         self.focus = Focus::Stdout(row.line);
         self.mark_reading(Some(metric));
         true
     }
+}
+
+#[derive(Clone, Copy)]
+enum Command {
+    TogglePin,
+    Copy,
+    Resources(ListAction),
 }
 
 /// Each chart has its own immutable list of observed positions. A delayed
@@ -321,21 +356,21 @@ pub struct ReadingAction {
     rows: Weak<[Position]>,
     selected: usize,
     pinned: Option<usize>,
-    copy: bool,
+    command: Command,
 }
 
 impl Cursor {
-    fn request(&self, copy: bool) -> ReadingAction {
+    fn request(&self, command: Command) -> ReadingAction {
         ReadingAction {
             rows: Arc::downgrade(&self.rows),
             selected: self.selected,
             pinned: self.pinned,
-            copy,
+            command,
         }
     }
 
     fn accepts(&self, request: &ReadingAction) -> bool {
-        self.rows.len() > 1
+        (self.rows.len() > 1 || matches!(request.command, Command::Resources(_)))
             && request.rows.ptr_eq(&Arc::downgrade(&self.rows))
             && request.selected == self.selected
             && request.pinned == self.pinned
@@ -366,7 +401,20 @@ impl Panel {
         let Some(cursor) = source.cursor.as_mut().filter(|c| c.accepts(&request)) else {
             return;
         };
-        if request.copy {
+        if let Command::Resources(action) = request.command {
+            let Some(next) = cursor.resource_action(action, &report.collection.samples[sample].id)
+            else {
+                return;
+            };
+            let metric = source.active_metric();
+            let peak_page = source.peak_page;
+            self.select_sample(sample, Some(Focus::Stdout(next.line())));
+            if let Some(selection) = &mut self.source {
+                selection.mark_reading(metric);
+                selection.peak_page = peak_page;
+                selection.cursor = Some(Box::new(next));
+            }
+        } else if matches!(request.command, Command::Copy) {
             let Some(text) = cursor
                 .comparison(&report, sample)
                 .and_then(|t| t.copy_text())
@@ -380,6 +428,9 @@ impl Panel {
         } else {
             cursor.pinned = cursor.pinned.is_none().then_some(cursor.selected);
             cursor.feedback = None;
+            if let Some(peers) = &mut cursor.peers {
+                peers.reset();
+            }
         }
     }
 }
@@ -397,7 +448,7 @@ impl Selection {
         } else {
             ("Pin interval as baseline", "\u{e718}")
         };
-        let request = cursor.request(false);
+        let request = cursor.request(Command::TogglePin);
         title_tools::button(title)
             .on_click(ctx.callback(move |_| message(Action::ReadingAction(request.clone()))))
             .content(FontIcon::new().glyph(glyph))
@@ -494,7 +545,7 @@ impl Selection {
         }
         let table = cursor.comparison(report, sample)?;
         let review = review.filter(|_| table.has_measurements());
-        let target = cursor.request(true);
+        let target = cursor.request(Command::Copy);
         Some(KeyedView::new(
             "pinned-table",
             compare::column_table::table_view(
@@ -582,13 +633,13 @@ mod tests {
     #[test]
     fn pinned_readings_belong_to_one_cursor_selection_and_baseline() {
         let mut active = cursor(3, 1).unwrap();
-        let request = active.request(false);
+        let request = active.request(Command::TogglePin);
         assert!(active.accepts(&request));
         assert!(!cursor(3, 1).unwrap().accepts(&request));
         active.pinned = Some(0);
         assert!(!active.accepts(&request));
         active.selected = 1;
-        let copy = active.request(true);
+        let copy = active.request(Command::Copy);
         assert!(active.accepts(&copy));
         active.selected = 2;
         assert!(!active.accepts(&copy));
