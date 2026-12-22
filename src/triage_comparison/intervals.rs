@@ -60,11 +60,13 @@ impl Comparison {
                 return self.process_intervals(change, side).map(Intervals::Process);
             }
             Metric::CpuBusy
+            | Metric::SystemIoWait
+            | Metric::SystemSteal
             | Metric::LogicalCpuBusy
             | Metric::LogicalCpuIoWait
             | Metric::LogicalCpuSteal
             | Metric::DeviceBusy => "%",
-            Metric::RunnableTasks => "tasks",
+            Metric::RunnableTasks | Metric::BlockedTasks => "tasks",
             Metric::SwapIn
             | Metric::SwapOut
             | Metric::InterfaceReceive
@@ -131,12 +133,14 @@ impl MetricIntervals<'_> {
     pub fn value_label(&self, value: f64) -> String {
         match self.metric {
             Metric::CpuBusy
+            | Metric::SystemIoWait
+            | Metric::SystemSteal
             | Metric::LogicalCpuBusy
             | Metric::LogicalCpuIoWait
             | Metric::LogicalCpuSteal
             | Metric::DeviceBusy => format!("{value:.1}%"),
-            Metric::RunnableTasks if value == 1.0 => "1 task".into(),
-            Metric::RunnableTasks | Metric::SwapIn | Metric::SwapOut => {
+            Metric::RunnableTasks | Metric::BlockedTasks if value == 1.0 => "1 task".into(),
+            Metric::RunnableTasks | Metric::BlockedTasks | Metric::SwapIn | Metric::SwapOut => {
                 format!("{value:.1} {}", self.unit)
             }
             Metric::TcpRetransmits | Metric::TcpInputErrors => format!("{value:.2}/s"),

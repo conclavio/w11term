@@ -2036,6 +2036,50 @@ fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
 }
 
 #[test]
+fn vmstat_blocked_tasks_wait_and_steal_have_separate_sources_and_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n",
+        "1 99 0 0 0 0 0 50 50\n",
+        "2 5 0 0 40 12 39 8 1\n",
+        "1 0 0 0 40 12 41 2 5\n",
+    ));
+    reports(dir.path(), after);
+    let output = compare(dir.path(), &["--query", "vmstat"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (title, delta, delta_unit, unit, mean, line) in [
+        ("Peak blocked tasks", 5.0, "tasks", "tasks", 2.5, 3usize),
+        (
+            "Peak system I/O wait",
+            7.0,
+            "percentage_points",
+            "%",
+            5.0,
+            3,
+        ),
+        (
+            "Peak system steal time",
+            4.0,
+            "percentage_points",
+            "%",
+            3.0,
+            4,
+        ),
+    ] {
+        let row = change(&report, title);
+        assert_eq!(row["delta"], json!({"amount":delta,"unit":delta_unit}));
+        let series = &row["after"]["intervals"];
+        assert_eq!(series["unit"], unit);
+        assert_eq!(series["mean"], mean);
+        assert_eq!(series["reported"], 2);
+        assert_eq!(row["after"]["evidence"]["stdout_line"], line);
+        assert_eq!(series["observations"][line - 3]["peak"], true);
+    }
+}
+
+#[test]
 fn vmstat_intervals_keep_gaps_skip_boot_and_link_each_peak_to_its_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();

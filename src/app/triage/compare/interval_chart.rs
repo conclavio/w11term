@@ -15,6 +15,9 @@ pub(super) fn view(before: &Intervals<'_>, after: &Intervals<'_>, selected: Opti
             let note = match series.metric {
                 TriageMetric::CpuBusy
                 | TriageMetric::RunnableTasks
+                | TriageMetric::BlockedTasks
+                | TriageMetric::SystemIoWait
+                | TriageMetric::SystemSteal
                 | TriageMetric::SwapIn
                 | TriageMetric::SwapOut => "Excludes the since-boot row",
                 TriageMetric::DeviceBusy | TriageMetric::DiskQueue | TriageMetric::IoLatency => {
