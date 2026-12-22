@@ -10,6 +10,18 @@ impl Sample {
             return None;
         }
         let id = self.id.as_str();
+        if id == "uptime" {
+            let reading = super::uptime_reading(self)?;
+            return (line == reading.line).then(|| {
+                vec![
+                    ("Time", reading.clock),
+                    ("Up", reading.up),
+                    ("1m", reading.averages[0].0),
+                    ("5m", reading.averages[1].0),
+                    ("15m", reading.averages[2].0),
+                ]
+            });
+        }
         let timed = match id {
             "mpstat" | "pidstat" | "sar-dev" | "sar-tcp" => true,
             "vmstat" | "iostat" | "free" => false,

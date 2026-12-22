@@ -47,6 +47,7 @@ macro_rules! budget_help {
             $usage,
             "\n",
             "[--max-cpu-busy-increase-pp N] [--max-available-memory-drop-mib N]\n",
+            "[--max-load-1m-increase N] [--max-load-5m-increase N] [--max-load-15m-increase N]\n",
             "[--max-process-cpu-increase-pp UID:COMMAND=N]\n",
             "[--max-logical-cpu-busy-increase-pp CPU=N] [--max-logical-cpu-io-wait-increase-pp CPU=N]\n",
             "[--max-logical-cpu-steal-increase-pp CPU=N]\n",

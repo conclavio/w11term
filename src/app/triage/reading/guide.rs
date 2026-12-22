@@ -11,6 +11,18 @@ pub(super) fn guide(metric: TriageMetric, fields: &[(&str, &str)]) -> Option<Gui
     use TriageMetric::*;
     let has = |name: &str| fields.iter().any(|&(key, _)| key == name);
     let (note, inputs): (&str, &[&'static str]) = match metric {
+        Load1m => (
+            "1m = load average over 1 minute (runnable or uninterruptible tasks)",
+            &["1m"],
+        ),
+        Load5m => (
+            "5m = load average over 5 minutes (runnable or uninterruptible tasks)",
+            &["5m"],
+        ),
+        Load15m => (
+            "15m = load average over 15 minutes (runnable or uninterruptible tasks)",
+            &["15m"],
+        ),
         CpuBusy => ("CPU busy = us (user) + sy (system)", &["us", "sy"]),
         RunnableTasks => ("r = tasks running or ready to run", &["r"]),
         SwapIn => ("si = swap read into memory (KiB/s)", &["si"]),

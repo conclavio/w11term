@@ -46,7 +46,11 @@ impl Comparison {
         let metric = self
             .observation_metric(change, 0)
             .or_else(|| self.observation_metric(change, 1))?;
-        (metric != Metric::AvailableMemory).then_some(metric)
+        (!matches!(
+            metric,
+            Metric::AvailableMemory | Metric::Load1m | Metric::Load5m | Metric::Load15m
+        ))
+        .then_some(metric)
     }
 
     pub fn intervals<'a>(&'a self, change: &Change, side: usize) -> Option<Intervals<'a>> {
@@ -69,7 +73,9 @@ impl Comparison {
             Metric::DiskQueue => "requests",
             Metric::IoLatency => "ms",
             Metric::TcpRetransmits | Metric::TcpInputErrors => "/s",
-            Metric::AvailableMemory => return None,
+            Metric::AvailableMemory | Metric::Load1m | Metric::Load5m | Metric::Load15m => {
+                return None;
+            }
         };
         let report = &self.reports[side];
         let sample = &report.collection.samples[change.probe];

@@ -1812,6 +1812,71 @@ fn sar_retrseg_compares_against_saved_retrans_and_checks_the_budget() {
 }
 
 #[test]
+fn uptime_comparison_and_saved_limits_keep_each_load_window_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut before = fixture(false);
+    let mut after = fixture(true);
+    before["collection"]["samples"][0]["stdout"]["text"] =
+        json!("\n 12:34:56 up 8 days, 1 user, load average: 1.25, 1.50, 3.25\n");
+    after["collection"]["samples"][0]["stdout"]["text"] =
+        json!("12:36:00 up 8 days, 2 users, load average: 2.00, 1.50, 3.00\n");
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--query", "uptime load"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 2);
+    let short = change(&report, "Load average (1 min)");
+    assert_eq!(short["before"]["evidence"]["stdout_line"], 2);
+    assert_eq!(short["after"]["evidence"]["stdout_line"], 1);
+    assert_eq!(
+        short["delta"],
+        json!({"amount":0.75, "unit":"load_average"})
+    );
+    assert!(short["before"].get("intervals").is_none());
+    assert_eq!(
+        change(&report, "Load average (15 min)")["delta"]["amount"],
+        -0.25
+    );
+    let output = compare(path, &["--scope", "overview", "--query", "uptime load"]);
+    let overview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(change(&overview, "Load average (5 min)")["changed"], false);
+
+    let flags = [
+        "--max-load-1m-increase",
+        "0.74",
+        "--max-load-5m-increase",
+        "0",
+        "--max-load-15m-increase",
+        "0",
+    ];
+    let budget = checked(path, &flags, 2);
+    for (i, metric, observed) in [
+        (0, "load_1m", 0.75),
+        (1, "load_5m", 0.0),
+        (2, "load_15m", 0.0),
+    ] {
+        let limit = &budget["limits"][i];
+        assert_eq!(limit["metric"], metric);
+        assert_eq!(limit["observed"], observed);
+        assert_eq!(limit["unit"], "load_average");
+        assert_eq!(limit["before"]["stdout_line"], 2);
+    }
+    let save = [flags.as_slice(), &["--output-file", "load.json"]].concat();
+    let result = save_budget_settings(path, &save);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(checked(path, &["--settings-file", "load.json"], 2), budget);
+    checked(path, &["--max-load-1m-increase", "0.75"], 0);
+
+    after["collection"]["samples"][0]["stdout"]["text"] =
+        json!("12:36:00 up 1 min, load average: 1.00, 2.00");
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let missing = checked(path, &["--max-load-5m-increase", "1"], 1);
+    assert_eq!(missing["limits"][0]["reason"], "measurement_unavailable");
+}
+
+#[test]
 fn triage_limits_show_unchanged_values_and_qualify_each_probe_independently() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
