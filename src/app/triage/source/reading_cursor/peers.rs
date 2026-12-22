@@ -8,7 +8,7 @@ pub(super) struct Peers {
     format: MetricFormat,
     kind: &'static str,
     title: &'static str,
-    page: Option<usize>,
+    list: resources::ListState,
     readings: OnceLock<Vec<ResourceReading>>,
     missing_pin: Option<usize>,
 }
@@ -30,7 +30,7 @@ impl Peers {
             format,
             kind,
             title,
-            page: None,
+            list: resources::ListState::default(),
             readings: OnceLock::new(),
             missing_pin: None,
         })
@@ -38,7 +38,7 @@ impl Peers {
 
     pub(super) fn reset(&mut self) {
         self.readings.take();
-        self.page = self.page.map(|_| 0);
+        self.list.reset_rows();
         self.missing_pin = None;
     }
 }
@@ -48,47 +48,27 @@ impl Cursor {
         let interval = self.interval();
         let pinned = self.pinned.map(|i| self.rows[i].interval);
         let peers = self.peers.as_mut()?;
-        match action {
-            ListAction::Expand(expanded) => {
-                peers.page = expanded.then_some(peers.page.unwrap_or(0));
-                if !expanded {
-                    peers.readings.take();
-                }
-            }
-            ListAction::Page { from, to } => {
-                if peers.page == Some(from)
-                    && to < peers.readings.get()?.len().div_ceil(resources::PAGE)
-                {
-                    peers.page = Some(to);
-                }
-            }
-            ListAction::Inspect(index) => {
-                let row = peers.readings.get()?.get(index)?;
-                if peers.page != Some(index / resources::PAGE)
-                    || self.rows[self.selected].line == row.stdout_line
-                {
-                    return None;
-                }
-                let mut next = Self::from_timeline(
-                    self.finding?,
-                    &peers.timeline,
-                    interval,
-                    Some(row.stdout_line),
-                    probe,
-                )?;
-                // Only the ordinal travels between resources. Look up the
-                // destination's own baseline or explicitly clear the pin.
-                next.pinned =
-                    pinned.and_then(|n| next.rows.binary_search_by_key(&n, |r| r.interval).ok());
-                let list = next.peers.as_mut()?;
-                list.page = peers.page;
-                if next.pinned.is_none() {
-                    list.missing_pin = pinned;
-                }
-                return Some(next);
-            }
+        let index = peers.list.update(action)?;
+        let row = peers.readings.get()?.get(index)?;
+        if self.rows[self.selected].line == row.stdout_line {
+            return None;
         }
-        None
+        let mut next = Self::from_timeline(
+            self.finding?,
+            &peers.timeline,
+            interval,
+            Some(row.stdout_line),
+            probe,
+        )?;
+        // Only the ordinal travels between resources. Look up the
+        // destination's own baseline or explicitly clear the pin.
+        next.pinned = pinned.and_then(|n| next.rows.binary_search_by_key(&n, |r| r.interval).ok());
+        let next_peers = next.peers.as_mut()?;
+        next_peers.list = peers.list.clone();
+        if next.pinned.is_none() {
+            next_peers.missing_pin = pinned;
+        }
+        Some(next)
     }
 }
 
@@ -107,7 +87,7 @@ impl Selection {
             "{} {interval}",
             peers.title.replace("this interval", "interval")
         );
-        let readings = if peers.page.is_some() {
+        let readings = if peers.list.expanded() {
             let rows = peers
                 .readings
                 .get_or_init(|| peers.timeline.resources_at(interval, pinned));
@@ -139,42 +119,47 @@ impl Selection {
                     "Current",
                     if pinned.is_some() { "Change" } else { "Peak" },
                 ],
-                page: peers.page,
-                count: readings.len(),
+                state: &peers.list,
+                total: peaks.len(),
             }
-            .view(ctx, event, |index| {
-                let row = &readings[index];
-                let resource = &peaks[row.resource];
-                let name = display_output(&resource.name);
-                let value = peers.format.value_label(row.value);
-                let selected = cursor.line() == row.stdout_line;
-                let verb = if selected { "Selected" } else { "Inspect" };
-                let mut label = format!("{verb} {kind} {name} · Interval {interval} · {value}");
-                let detail = if let Some(n) = pinned {
-                    if let Some(before) = row.baseline {
-                        let delta = row.change.map_or_else(|| "0".into(), |d| d.to_string());
-                        label.push_str(&format!(
-                            " · Pinned {} · Change {delta}",
-                            peers.format.value_label(before)
-                        ));
-                        delta
+            .view(
+                ctx,
+                event,
+                readings.iter().map(|r| peaks[r.resource].name.as_str()),
+                |index| {
+                    let row = &readings[index];
+                    let resource = &peaks[row.resource];
+                    let name = display_output(&resource.name);
+                    let value = peers.format.value_label(row.value);
+                    let selected = cursor.line() == row.stdout_line;
+                    let verb = if selected { "Selected" } else { "Inspect" };
+                    let mut label = format!("{verb} {kind} {name} · Interval {interval} · {value}");
+                    let detail = if let Some(n) = pinned {
+                        if let Some(before) = row.baseline {
+                            let delta = row.change.map_or_else(|| "0".into(), |d| d.to_string());
+                            label.push_str(&format!(
+                                " · Pinned {} · Change {delta}",
+                                peers.format.value_label(before)
+                            ));
+                            delta
+                        } else {
+                            label.push_str(&format!(
+                                " · No reading at interval {n} · Selecting clears the pin"
+                            ));
+                            "—".to_owned()
+                        }
                     } else {
-                        label.push_str(&format!(
-                            " · No reading at interval {n} · Selecting clears the pin"
-                        ));
-                        "—".to_owned()
+                        let peak = peers.format.value_label(resource.value);
+                        label.push_str(&format!(" · Peak {peak}"));
+                        peak
+                    };
+                    resources::Entry {
+                        cells: [name, value, detail],
+                        label,
+                        selected,
                     }
-                } else {
-                    let peak = peers.format.value_label(resource.value);
-                    label.push_str(&format!(" · Peak {peak}"));
-                    peak
-                };
-                resources::Entry {
-                    cells: [name, value, detail],
-                    label,
-                    selected,
-                }
-            }),
+                },
+            ),
         )
     }
 }

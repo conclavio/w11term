@@ -28,6 +28,8 @@ When several resources report a measurement, expand **Peaks by CPU**, **Peaks by
 
 To see which resources were busy **at the same time**, choose a chart reading and expand **CPUs at this interval**, **Devices at this interval** or **Interfaces at this interval**. The rows show only resources recorded at that interval, highest value first. The count tells you how many had a reading. Select a row to switch charts without changing the interval.
 
+On hosts with more than eight resources, filter either table before paging. Use exact CPU numbers or ranges such as `1, 4-7` (up to 64 entries), or type part of a device or interface name in any letter case. The two filters are independent. The interval filter stays in place as you step through readings or switch resources. Clear the field to see the full ranking again.
+
 With a baseline pinned, the last column shows each resource’s own change since that interval. A dash means the resource had no reading at the pinned interval. Selecting it clears the pin and explains why. Otherwise the selected resource keeps both interval numbers. These tables are local and add nothing to an analysis draft.
 
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.

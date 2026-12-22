@@ -2,14 +2,10 @@
 use super::*;
 use w11term::triage_comparison::{MetricIntervals, ResourcePeak};
 
-pub(super) const PAGE: usize = 8;
-
-#[derive(Clone, Copy)]
-pub enum ListAction {
-    Expand(bool),
-    Page { from: usize, to: usize },
-    Inspect(usize),
-}
+mod list;
+pub use list::ListAction;
+pub(super) use list::ListState;
+use list::PAGE;
 
 impl Panel {
     pub(in crate::app::triage) fn peak_list(
@@ -37,23 +33,11 @@ impl Panel {
         if peaks.len() < 2 {
             return;
         }
-        match action {
-            ListAction::Expand(show) => {
-                source.peak_page = show.then_some(source.peak_page.unwrap_or(0));
-            }
-            ListAction::Page { from, to } => {
-                if source.peak_page == Some(from) && to < peaks.len().div_ceil(PAGE) {
-                    source.peak_page = Some(to);
-                }
-            }
-            ListAction::Inspect(index) => {
-                if source.peak_page == Some(index / PAGE)
-                    && let Some(peak) = peaks.get(index)
-                {
-                    let (interval, line) = (peak.interval, peak.stdout_line);
-                    self.inspect_reading(owner, interval, Some(line));
-                }
-            }
+        if let Some(index) = source.peak_list.update(action)
+            && let Some(peak) = peaks.get(index)
+        {
+            let (interval, line) = (peak.interval, peak.stdout_line);
+            self.inspect_reading(owner, interval, Some(line));
         }
     }
 }
@@ -62,7 +46,7 @@ pub(super) fn view(
     timeline: &Arc<FindingTimeline>,
     probe: &str,
     metric: &MetricIntervals<'_>,
-    page: Option<usize>,
+    state: &ListState,
     ctx: &ViewContext<TerminalApp>,
 ) -> Option<KeyedView> {
     let (title, kind) = match probe {
@@ -81,9 +65,9 @@ pub(super) fn view(
         title,
         heading: format!("{title} · {}", peaks.len()),
         headers: [kind, "Peak", "Interval"],
-        page,
-        count: peaks.len(),
-    }.view(ctx, move |action| message(Action::PeakList(owner.clone(),action)), |index| {
+        state,
+        total: peaks.len(),
+    }.view(ctx, move |action| message(Action::PeakList(owner.clone(),action)), peaks.iter().map(|p| p.name.as_str()), |index| {
         let ResourcePeak { name, value, interval, observed, .. } = &peaks[index];
         let name = display_output(name);
         let value = metric.value_label(*value);
@@ -95,13 +79,13 @@ pub(super) fn view(
     }))
 }
 
-pub(super) struct Table {
+pub(super) struct Table<'a> {
     pub peaks: bool,
     pub title: &'static str,
     pub heading: String,
     pub headers: [&'static str; 3],
-    pub page: Option<usize>,
-    pub count: usize,
+    pub state: &'a ListState,
+    pub total: usize,
 }
 
 pub(super) struct Entry {
@@ -110,11 +94,12 @@ pub(super) struct Entry {
     pub selected: bool,
 }
 
-impl Table {
-    pub(super) fn view(
+impl Table<'_> {
+    pub(super) fn view<'a>(
         self,
         ctx: &ViewContext<TerminalApp>,
         event: impl Fn(ListAction) -> Message + Clone + 'static,
+        names: impl ExactSizeIterator<Item = &'a str>,
         entry: impl Fn(usize) -> Entry,
     ) -> KeyedView {
         let Self {
@@ -122,15 +107,56 @@ impl Table {
             title,
             heading,
             headers,
-            page,
-            count,
+            state,
+            total,
         } = self;
-        let click = |action| {
+        let click = |action: ListAction| {
             let event = event.clone();
-            ctx.callback(move |_| event(action))
+            ctx.callback(move |_| event(action.clone()))
         };
         let mut fields = Vec::new();
-        if let Some(page) = page {
+        if let Some(page) = state.page {
+            let cpu = headers[0] == "CPU";
+            let observed = names.len();
+            let indices = state.indices(cpu, names);
+            let count = indices.len();
+            if total > PAGE {
+                let change = event.clone();
+                let hint = match headers[0] {
+                    "CPU" => "CPU numbers, e.g. 2, 5-8",
+                    "Device" => "Filter by device name",
+                    _ => "Filter by interface name",
+                };
+                let label = if peaks {
+                    format!("Filter {} peaks", headers[0])
+                } else {
+                    format!("Filter {title}")
+                };
+                fields.push(KeyedView::new(
+                    "filter",
+                    TextBox::new()
+                        .automation_name(label)
+                        .placeholder_text(hint)
+                        .text(&state.query)
+                        .on_text_changed(
+                            ctx.callback(move |query| change(ListAction::Filter(query))),
+                        ),
+                ));
+                if !state.query.trim().is_empty() {
+                    let summary = if count == 0 {
+                        "No matching readings. Edit or clear the filter.".to_owned()
+                    } else {
+                        format!("{count} of {observed} match")
+                    };
+                    fields.push(KeyedView::new(
+                        "matches",
+                        TextBlock::new()
+                            .font_size(12.0)
+                            .text(summary)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+            }
             let first = page * PAGE;
             let end = (first + PAGE).min(count);
             if count > PAGE {
@@ -173,8 +199,10 @@ impl Table {
                         )),
                 ));
             }
-            fields.push(KeyedView::new("headers", row(headers, true, false, peaks)));
-            for index in first..end {
+            if count > 0 {
+                fields.push(KeyedView::new("headers", row(headers, true, false, peaks)));
+            }
+            for &index in &indices[first..end] {
                 let Entry {
                     cells,
                     label,
@@ -201,7 +229,7 @@ impl Table {
             Expander::new()
                 .automation_name(title)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
-                .is_expanded(page.is_some())
+                .is_expanded(state.expanded())
                 .on_is_expanded_changed(ctx.callback(move |show| event(ListAction::Expand(show))))
                 .slots([
                     SlotView::new(ExpanderSlot::Header, TextBlock::new().text(heading)),

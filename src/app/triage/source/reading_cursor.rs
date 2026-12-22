@@ -342,7 +342,7 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Command {
     TogglePin,
     Copy,
@@ -407,11 +407,11 @@ impl Panel {
                 return;
             };
             let metric = source.active_metric();
-            let peak_page = source.peak_page;
+            let peak_list = source.peak_list.clone();
             self.select_sample(sample, Some(Focus::Stdout(next.line())));
             if let Some(selection) = &mut self.source {
                 selection.mark_reading(metric);
-                selection.peak_page = peak_page;
+                selection.peak_list = peak_list;
                 selection.cursor = Some(Box::new(next));
             }
         } else if matches!(request.command, Command::Copy) {
