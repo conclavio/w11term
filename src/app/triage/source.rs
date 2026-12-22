@@ -341,7 +341,7 @@ impl Panel {
         }
         let Some(cursor) = timeline
             .series()
-            .and_then(|s| Cursor::new(anchor, &s, interval))
+            .and_then(|s| Cursor::new(anchor, &s, interval, &report.collection.samples[sample].id))
         else {
             return;
         };

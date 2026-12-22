@@ -68,6 +68,7 @@ try {
     Click 'Next reading'
     $null = Wait-Until 'next reading stops at the final observed row' {
         (Find-Element "Interval 300${dot}vmstat${dot}stdout line 302") -and
+            (Find-Element "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed${dot}Selected interval 300${dot}Pinned interval 299" $button) -and
             !(Find-Element 'Next reading' $button).Current.IsEnabled
     }
     $readings = (Find-Element 'Go to report reading').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
@@ -85,6 +86,10 @@ try {
             $copy.Contains('| us | 90 | 10 | -80 pp |') -and !$copy.Contains('pidstat')
     }
     Click 'Clear pinned interval'
+    $null = Wait-Until 'unpin removes the marker without changing groups' {
+        (Find-Element "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed" $button) -and
+            (Find-Element "vmstat intervals 257$([char]0x2013)264${dot}Peak 75.0%${dot}8 of 8 reported intervals observed${dot}Selected interval 258" $button)
+    }
     $null = Wait-Until 'clearing the baseline leaves the current interval in place' {
         (Find-Element 'Pin interval as baseline' $button) -and
         (Find-Element "Interval 258${dot}vmstat${dot}stdout line 260") -and
@@ -124,6 +129,10 @@ try {
     $null = Select-NativeComboItem 'Report interval' "Interval 3${dot}80.0%" -Close
     $null = Wait-Until 'picker keeps the original ordinal and peak disk' {
         (Find-Element "Interval 3${dot}iostat${dot}stdout line 9") -and
+            (Find-Element "iostat interval 1${dot}0.0%${dot}Pinned" $button) -and
+            (Find-Element "iostat interval 2${dot}No valid reading") -and
+            !(Find-Element "iostat interval 2${dot}No valid reading" $button) -and
+            (Find-Element "iostat interval 3${dot}80.0%${dot}Selected" $button) -and
             (Find-Element "iostat${dot}Pinned interval 1 (line 2)${dot}Current interval 3 (line 9)") -and
             (Find-Element "%util${dot}Pinned 0${dot}Current 80${dot}Change +80 pp") -and
             (Test-TriageReading 'Device %util' 'sda 80')
@@ -132,6 +141,7 @@ try {
     Click 'Next source line'
     $null = Wait-Until 'line movement still permits inspecting another device without the peak label' {
         (Find-Element "iostat${dot}stdout line 3") -and (Find-Element '3: sdb 75') -and
+            !(Find-Element 'iostat measurement chart') -and
             !(Find-Element 'Clear pinned interval' $button) -and !(Find-Element 'Copy column comparison' $button) -and
             !(Find-Element 'Jump to peak' $button)
     }

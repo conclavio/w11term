@@ -106,6 +106,8 @@ try {
     Click "Inspect pidstat${dot}stdout line 4"
     $null = Wait-Until 'the Current citation restores the follow-up pair and process controls' {
         (Find-Element "Interval 3${dot}pidstat${dot}stdout line 4") -and
+            (Find-Element "PID 58327 interval 4${dot}95.0% CPU${dot}Pinned" $button) -and
+            (Find-Element "PID 58327 interval 3${dot}35.0% CPU${dot}Selected" $button) -and
             (Find-Element '4: 00:00:03 7721 58327 35.0 private-worker') -and
             (Find-Element "%CPU${dot}Pinned 95.0${dot}Current 35.0${dot}Change -60 pp") -and
             (Find-Element 'Jump to peak' $button)
@@ -114,7 +116,7 @@ try {
     Click 'Show evidence for Peak CPU busy'
     Click "vmstat interval 2${dot}80.0%${dot}Peak"
     Click 'Pin interval as baseline'
-    Click 'Previous reading'
+    Click "vmstat interval 1${dot}10.0%"
     Click $attach
     Set-Field 'Ask a follow-up' 'And the CPU intervals?'
     Click 'Review follow-up'
@@ -128,6 +130,8 @@ try {
     Click $restore
     $null = Wait-Until 'the CPU pair and finding navigation reopen after closing the drawer' {
         (Find-Element "Interval 1${dot}vmstat${dot}stdout line 3") -and
+            (Find-Element "vmstat interval 1${dot}10.0%${dot}Selected" $button) -and
+            (Find-Element "vmstat interval 2${dot}80.0%${dot}Pinned" $button) -and
             (Find-Element "us${dot}Pinned 80${dot}Current 10${dot}Change -70 pp") -and
             (Find-Element 'Back to triage finding' $button) -and !(Find-Element $restore $button)
     }
