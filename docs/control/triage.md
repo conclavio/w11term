@@ -77,13 +77,17 @@ Expand the interval chart under a `vmstat` finding to see whether a peak lasted.
 
 Click a column in either chart to compare that interval on both sides. The entire column responds, including a zero marker or an empty slot. Click the same column again or choose **All intervals** to clear the selection. For a grouped column, the tooltip shows which interval will open. Each side uses its own peak. Ties follow the report summary, which uses the first peak for processes and the last for other measurements. An empty group opens its first interval.
 
+Selecting an interval shows the two readings and their difference directly above the tables. For example, if CPU 2 rose from 20% to 70% in interval 2, the chart shows **Interval 2 · 20.0% → 70.0% · +50.0 pp**. The summary still compares the highest readings in each report. **pp** means percentage points. Swapping reports reverses the change.
+
+An interval needs two observed readings from the same SSH target, sampling settings and resource, with both checks complete. Otherwise the chart explains why there is no difference to show. A missing reading never counts as zero. Process comparisons use the same command and user grouping as the process list. The PIDs can differ.
+
 With one interval selected, use the inspect icon beside a reading to see its original numbered output. The heading shows the side and interval on the selected line. **Back to triage comparison** returns to the same chart and interval. Missing readings have no source action.
 
 The same charts are available for logical CPU, disk, interface and TCP peaks. Each summary chart follows the CPU, disk or interface that contributed its peak and labels it above the mean. The two sides may name different resources. Use **Logical CPUs**, **Disk devices** or **Network interfaces** to follow a specific resource on both sides. With `mpstat` and `sar`, each new sample clock starts an interval. Aggregate CPU rows and final averages contribute no readings. With `iostat -z`, a device may be omitted from a sample. The chart keeps its place and leaves the value blank.
 
 For more than 256 intervals, the Windows viewer starts with a chart overview. Click a column or enter an interval number and press **Enter**. The arrows move one interval at a time, including gaps. **Clear interval selection** returns to the overview. The chart keeps the full time range. The viewer loads just the selected pair of rows. Analysis includes interval details only for that selection. Use the text or JSON export for every reading.
 
-Text and JSON comparisons also include the series. Each side’s `intervals` object records the metric, unit, interval count, probe completeness, mean and observations with their original line numbers. For imported series longer than 256 intervals, use the export for individual readings. The charts still cover the entire series.
+Text and JSON comparisons also include the series. Each side’s `intervals` object records the metric, unit, interval count, probe completeness, mean and observations with their original line numbers.
 
 Choose **All checks and findings** to inspect a high reading that stayed high or a check whose status stayed the same. Changes appear first, followed by matching findings and check statuses. **Both** shows the value shared by the reports. Select it to see each side’s own evidence. For example, the same CPU busy percentage can come from a different mix of user and system time. **Changes only** narrows this view to the same rows as **Summary changes**.
 
