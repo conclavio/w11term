@@ -2027,6 +2027,141 @@ fn reports(path: &Path, after: Value) {
 }
 
 #[test]
+fn bundle_tracks_the_selected_resource_across_reordering_and_cli_filters() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{BundlePosition, Comparison, Filter, Scope},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&path.join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]).with_scope(Scope::Disks);
+    let filter = Filter::default();
+    let index = model
+        .changes()
+        .iter()
+        .position(|c| model.title(c) == "sda · Peak device busy time")
+        .unwrap();
+    let mut bytes = Vec::new();
+    let position = BundlePosition {
+        index,
+        expanded: true,
+        interval: Some(1),
+    };
+    model
+        .write_bundle_at(&filter, Some(position), &mut bytes)
+        .unwrap();
+    let mut data: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["version"], 1);
+    assert!(data["selection"].get("index").is_none());
+    let name = "saved.w11triage";
+    let file = path.join(name);
+    let reload = |data: &Value| {
+        fs::write(&file, data.to_string()).unwrap();
+        Comparison::load_bundle(&file).unwrap().0
+    };
+    assert_eq!(reload(&data).bundle_position(), Some(position));
+    data["sources"][1]["report"]["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nloop0 4 1.25 80\nsda 3 9.99 75\n");
+    let reopened = reload(&data);
+    let moved = reopened.bundle_position().unwrap();
+    assert_ne!(moved.index, position.index);
+    assert_eq!(
+        reopened.title(&reopened.changes()[moved.index]),
+        "sda · Peak device busy time"
+    );
+    assert_eq!(moved.interval, Some(1));
+
+    for (output, options, preserve) in [
+        ("copied.w11triage", &[][..], true),
+        ("hidden.w11triage", &["--query", "loop0"][..], false),
+        ("other.w11triage", &["--scope", "summary"][..], false),
+    ] {
+        let result = cli(path)
+            .args([
+                "compare-linux-triage",
+                name,
+                "--format",
+                "bundle",
+                "--output-file",
+                output,
+            ])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let copy = Comparison::load_bundle(&path.join(output)).unwrap().0;
+        assert_eq!(copy.bundle_position(), preserve.then_some(moved));
+    }
+    for n in [0, 999_999] {
+        data["selection"]["interval"] = json!(n);
+        assert_eq!(
+            reload(&data).bundle_position(),
+            Some(BundlePosition {
+                interval: None,
+                ..moved
+            })
+        );
+    }
+    data["selection"]["row"]["name"] = json!("missing");
+    assert_eq!(reload(&data).bundle_position(), None);
+    data.as_object_mut().unwrap().remove("selection");
+    assert_eq!(reload(&data).bundle_position(), None);
+}
+
+#[test]
+fn bundle_reopens_a_gap_and_remembers_a_collapsed_chart() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{BundlePosition, Comparison, Filter},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b us sy id\n0 0 0 0 100\n1 0 10 20 70\n2 0 40 50 10\n");
+    reports(path, after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&path.join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let index = model
+        .changes()
+        .iter()
+        .position(|c| model.title(c) == "Peak CPU busy")
+        .unwrap();
+    let file = path.join("gap.w11triage");
+    for expanded in [true, false] {
+        let position = BundlePosition {
+            index,
+            expanded,
+            interval: Some(2),
+        };
+        model
+            .write_bundle_at(
+                &Filter::default(),
+                Some(position),
+                fs::File::create(&file).unwrap(),
+            )
+            .unwrap();
+        let (loaded, _) = Comparison::load_bundle(&file).unwrap();
+        assert_eq!(loaded.bundle_position(), Some(position));
+        assert_eq!(
+            loaded
+                .interval_pair(&loaded.changes()[index])
+                .unwrap()
+                .change_label(2),
+            "Interval 2 · No paired reading"
+        );
+    }
+}
+
+#[test]
 fn selected_intervals_compare_matching_readings_only() {
     use std::sync::Arc;
     use w11term::{ssh::TriageReport, triage_comparison::Comparison};
