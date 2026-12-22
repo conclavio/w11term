@@ -16,6 +16,44 @@ fn native_triage_kernel_comparison_preserves_readings_on_swap() {
     super::super::drive_gui("triage-counter-comparison-ui.ps1", dir);
 }
 
+#[test]
+#[ignore = "navigates long system and process comparisons without building a control per sample"]
+fn native_triage_navigates_long_interval_comparisons() {
+    use std::fmt::Write as _;
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (name, count) in [("before", 297), ("after", 300)] {
+        let mut report = sample_report();
+        let mut vmstat = String::from("r b us sy id\n0 0 0 0 100\n");
+        let mut pidstat = String::from("00:00:00 UID PID %CPU Command\n");
+        for n in 1..=count {
+            let busy = match (name, n) {
+                (_, 299) => 90, // Unpaired spike.
+                ("before", 260) => 50,
+                ("after", 261) => 40,
+                // The highest bar in this group is equal on both sides.
+                (_, 262) => 75,
+                _ => 10,
+            };
+            writeln!(vmstat, "1 0 {busy} 0 {}", 100 - busy).unwrap();
+            writeln!(
+                pidstat,
+                "00:{:02}:{:02} 1000 42 {busy}.0 render worker",
+                n / 60,
+                n % 60
+            )
+            .unwrap();
+        }
+        report["collection"]["samples"][2]["stdout"]["text"] = json!(vmstat);
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(pidstat);
+        report["collection"]["samples"][5]["stdout"]["text"] =
+            json!("Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n");
+        fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
+    }
+    super::super::drive_gui("triage-long-intervals-ui.ps1", dir);
+}
+
 fn sample_report() -> Value {
     let ids = [
         "uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev", "sar-tcp",
@@ -66,8 +104,14 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
         } else {
             "09:00:02 0 101 9.0 newcomer\n"
         };
-        report["collection"]["samples"][5]["stdout"]["text"] =
-            json!(format!("Device r/s %util\nprivate-volume 2 {busy}\n"));
+        let tail = if filename == "before.json" {
+            ""
+        } else {
+            "private-volume 2 0\n"
+        };
+        report["collection"]["samples"][5]["stdout"]["text"] = json!(format!(
+            "Device r/s %util\nprivate-volume 2 {busy}\nDevice r/s %util\n{tail}"
+        ));
         let mut processes = format!(
             "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n{appeared}"
         );
@@ -89,7 +133,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
     let root = dir.to_path_buf();
     let server = std::thread::spawn(move || {
         let mut previous = Vec::new();
-        for approval in ["approved", "approved-change"] {
+        for approval in ["approved", "approved-change", "approved-interval"] {
             let (mut client, _) = listener.accept().unwrap();
             assert!(root.join(approval).is_file());
             client
@@ -125,7 +169,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
             let reply = if previous.is_empty() {
                 previous = turns.clone();
                 "See [triage:1] [triage:3] [triage:01] [triage:1] [triage:999]"
-            } else {
+            } else if approval == "approved-change" {
                 assert_eq!(turns[..previous.len()], previous);
                 assert!(!request["messages"].to_string().contains("private-volume"));
                 let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
@@ -138,7 +182,19 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
                 );
                 assert!(!extra.contains("worker") && !extra.contains("PID"));
                 assert_eq!(turns.last().unwrap()["content"], "Was this sustained?");
+                previous = turns.clone();
                 "Check both [triage:3] and [triage-extra:1] [triage-extra:1] [triage-extra:2]"
+            } else {
+                assert_eq!(turns[..previous.len()], previous);
+                assert!(!request["messages"].to_string().contains("private-volume"));
+                let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+                assert!(extra.contains("[triage-extra:2] iostat interval 2 · Device busy time · Before No valid reading · After 0.0% (stdout line 4)"), "{extra}");
+                assert!(!extra.contains("interval 1") && !extra.contains("Mean"));
+                assert_eq!(
+                    turns.last().unwrap()["content"],
+                    "What happened in the second interval?"
+                );
+                "Return to [triage-extra:2] and [triage:3]"
             };
             let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();

@@ -17,11 +17,17 @@ pub enum Destination {
     Health,
 }
 
-pub(super) fn row(content: View, action: View, saved: bool) -> View {
+/// Below this panel width, three icons beside a row leave no room for a name.
+const INLINE_ACTIONS_WIDTH: f64 = 360.0;
+
+pub(super) fn row(content: View, action: View, saved: bool, panel_width: f64) -> View {
+    if !saved && panel_width < INLINE_ACTIONS_WIDTH {
+        return StackPanel::new().spacing(4.0).children((content, action));
+    }
     Grid::new()
         .columns([
             GridLength::STAR,
-            GridLength::Pixel(if saved { 0.0 } else { 76.0 }),
+            GridLength::Pixel(if saved { 0.0 } else { 104.0 }),
         ])
         .column_spacing(4.0)
         .children((content, action))
@@ -34,7 +40,7 @@ impl TerminalApp {
         (panel.open
             && panel.resource == TriageResource::Cpu
             && panel.report_source().is_some()
-            && matches!(panel.evidence_line(), None | Some(Focus::Finding(_)))
+            && matches!(panel.evidence_line(), None | Some(Focus::Finding { .. }))
             && self.profile_connection() == Some(source))
         .then_some(source)
     }

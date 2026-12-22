@@ -595,12 +595,17 @@ try {
     Click 'Approve tool sync'
     $null = Wait-Until 'snapshot approved in the editor' { Find-Element 'Approved tool bundle: portable' }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Approving the draft persisted unsaved changes' }
-    Click 'Save profile changes'
-    $null = Wait-Until 'snapshot becomes the saved profile bundle and retains the PATH preference' {
-        $scope = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.tool_bundle
-        [FixtureDialog]::SameFile($manifest, $scope.bundle) -and $scope.name -ceq 'portable' -and $scope.home -ceq '/' -and
-            $scope.fingerprint -ceq $originalProfile.host_key -and $scope.add_to_path.shell -ceq 'bash'
+    $null = Wait-ProfileControl 'Save profile changes' $button -Invoke
+    $null = Wait-Until 'the editor confirms saving the approved snapshot' { Find-Element 'Changes saved.' }
+    $catalog = Wait-Until 'the saved profile catalog is readable' { Read-AtomicFixtureJson $profiles }
+    $scope = $catalog.profiles.'palette-ssh'.tool_bundle
+    if (!$scope -or ![FixtureDialog]::SameFile($manifest, $scope.bundle) -or $scope.name -cne 'portable') {
+        throw 'The saved profile did not select the approved snapshot'
     }
+    if ($scope.home -cne '/' -or $scope.fingerprint -cne $originalProfile.host_key) {
+        throw 'The saved snapshot changed the SFTP home or host key'
+    }
+    if ($scope.add_to_path.shell -cne 'bash') { throw 'The saved snapshot lost its Bash PATH preference' }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
     Open-CommandReference

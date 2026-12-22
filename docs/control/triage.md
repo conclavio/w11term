@@ -20,15 +20,35 @@ From an open report, focus a connected SSH pane for the same verified endpoint a
 
 Findings summarize observed CPU activity and runnable tasks, available memory and swapping, disk activity and queueing, network traffic and TCP errors, and kernel-log evidence. Peaks use the collected interval rows and exclude the first vmstat row and sar averages. Missing or denied samples appear under their resource. The same findings are saved in the JSON report and can be derived when opening an earlier capture. [Linux performance checklist](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf) · [iostat metrics](https://github.com/sysstat/sysstat/blob/master/man/iostat.in) · [sar metrics](https://github.com/sysstat/sysstat/blob/master/man/sar.in)
 
+In **Findings by resource**, each row shows the measurement, its value and its source. Choose a row to highlight it and open the evidence below. A single pair lists both output lines. When a reading combines several pairs of counters, the source shows how many pairs you can inspect. A check without a relevant output line shows just the check name.
+
+Select a peak in a single report to see its interval chart above the evidence. The lighter bar marks the peak. For a per-CPU, disk or interface finding, the chart follows the same resource throughout. A gap means there was no valid reading for that interval. A short line at the bottom represents a measured zero. The `vmstat` chart starts after the since-boot row.
+
+Choose a bar to inspect its numbered output and column headings. **Back to triage finding** returns to the same selection. Long captures group intervals into at most 40 bars. Each group opens its highest reading. Snapshots and checks with only one interval keep the single evidence row.
+
+Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.
+
+The up and down arrows still move by source line, including headings and other devices. The interval label and reading controls return when you move back to the selected row.
+
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
+**Load average (1 min)**, **Load average (5 min)** and **Load average (15 min)** show the three windows from the same `uptime` reading. Choose one to highlight its column and inspect the other two. A high short-term reading alongside a lower long-term reading can help you spot a recent rise. Linux load counts runnable tasks and tasks in uninterruptible sleep, including some waiting for I/O. Interpret it alongside the number of CPUs, CPU busy time and I/O wait. [Linux uptime manual](https://man7.org/linux/man-pages/man1/uptime.1.html)
+
 **Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty.
+
+Choose **Show recorded CPU** beside a PID, or select its row in a saved report. The chart opens at its peak and follows only rows with the same PID, UID and command. It reads the existing capture, even after you switch panes or the process exits. A matching PID and name alone cannot establish that a process survived between samples.
+
+Select a bar for its original `pidstat` row with column headings. **Previous reading** and **Next reading** skip intervals in which the process was absent. A line at zero means the process was observed at 0% CPU. In long captures each bar opens the first highest reading in its group. **Jump to peak** returns to the first maximum across the report. A single interval, kernel counter pair or `top` snapshot opens directly at the recorded row.
+
+The `top` snapshot uses the recorded column order. The ranking and the inspector read the same `PID`, `%CPU` and `COMMAND` fields, including process names with spaces. An idle row can still be inspected in the original output. If a row is incomplete or the layout is unrecognized, the source viewer keeps the original line without guessing its labels.
 
 On the original SSH connection, select the process row to profile CPU, the information icon to [inspect the live process in SSH Health](../guide/processes.md), or the trace icon to review a syscall capture. Before inspection, w11term checks that the name matches and the process was already running when triage began. It also checks the recorded start time when available. If the process has exited or its identity cannot be verified, the report stays open.
 
 Choose **Back to Linux triage** in the inspector to return to the same report and sample without repeating the checks. In a saved report, selecting a process opens its recorded evidence. Live actions are unavailable.
 
 If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
+
+Under **Network**, `sar -n TCP,ETCP` supplies **Peak TCP retransmits** from `retrseg/s` or `retrans/s` and **Peak TCP input errors** from `isegerr/s`. The readings keep the original column names. Reopen a saved report to recalculate the peaks from captured output without reconnecting.
 
 ### When a Linux utility is missing
 
@@ -46,6 +66,8 @@ For the checks below, the collector reads counters twice, about two seconds apar
 | `iostat` | `/proc/diskstats` | Activity on the busiest observed device |
 | `sar -n DEV` | `/proc/net/dev` | Bytes received and sent, errors and drops on the busiest non-loopback interface |
 | `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
+
+Reports and comparisons pair each recognized fallback row with its column names. For example, the [CPU counters](https://man7.org/linux/man-pages/man5/proc_stat.5.html) are ticks and the [disk counters](https://docs.kernel.org/admin-guide/iostats.html) distinguish sectors from milliseconds. In process rows, **User_1** and **System_1** are CPU ticks at the first reading, **User_2** and **System_2** at the second. Network columns use **RX** for received traffic and **TX** for sent traffic. Inspect a reading to see the original numbered lines.
 
 The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
 
@@ -65,13 +87,45 @@ To inspect, trace or profile a process after switching panes, choose **Return to
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
 
+The comparison toolbar stays visible as you scroll. Use **Back** to return to the report or batch comparison, or **Home** for the diagnostics overview. Clear **Local time** to see the original sample clocks. The four icons beside it swap the reports, export a text comparison, save a bundle and open the OpenRouter review. Hover over an icon for its name.
+
+When the SSH account, host, port and host key match, the comparison shows them once above both reports. Otherwise both identities stay visible with a warning. Comparison times share the date and UTC offset only when both are the same at the start and finish. Widen the panel to fit the view picker, search and **Changes only** on one row.
+
+The `vmstat` findings under **CPU** distinguish **runnable tasks** (`r`) from **blocked tasks** (`b`) waiting for I/O. Each sample reports a whole count. A fractional task count in imported output leaves a gap for that field. The mean across samples can be fractional. **System I/O wait** (`wa`) and **system steal time** (`st`) are system-wide percentages. Compare them with the per-CPU peaks in `mpstat` to see whether a spike was concentrated on one CPU. A missing field has no reading. [Linux vmstat manual](https://man7.org/linux/man-pages/man8/vmstat.8.html)
+
+Expand the interval chart under a `vmstat` finding to see whether a peak lasted. This works for CPU busy, runnable or blocked tasks, system I/O wait, system steal time, swap in and swap out. Both charts use the same scale. Interval 1 is the first live reading after the since-boot row. The charts align by sample number, even when the captures started at different times. **Mean** uses only valid readings. A blank bar means a reading was unavailable, while a bottom marker indicates a measured zero. Choose an interval for its original rows and column headers. **Peak** marks the row used by the summary.
+
+Click a column in either chart to compare that interval on both sides. The entire column responds, including a zero marker or an empty slot. Click the same column again or choose **All intervals** to clear the selection. For a grouped column, the tooltip shows which interval will open. Each side uses its own peak. Ties follow the report summary, which uses the first peak for processes and the last for other measurements. An empty group opens its first interval.
+
+Selecting an interval shows the two readings and their difference directly above the tables. For example, if CPU 2 rose from 20% to 70% in interval 2, the chart shows **Interval 2 · 20.0% → 70.0% · +50.0 pp**. The summary still compares the highest readings in each report. **pp** means percentage points. Swapping reports reverses the change.
+
+An interval needs two observed readings from the same SSH target, sampling settings and resource, with both checks complete. Otherwise the chart explains why there is no difference to show. A missing reading never counts as zero. Process comparisons use the same command and user grouping as the process list. The PIDs can differ.
+
+Choose **Largest increase** or **Largest decrease** next to the chart scale to jump to the interval with the biggest change in that direction. These shortcuts compare paired readings, including those inside grouped bars. They skip gaps and changes too small to display. Ties open the earliest interval. A shortcut appears only when a matching change exists.
+
+With one interval selected, use the inspect icon beside a reading to see its original numbered output. The heading shows the side and interval on the selected line. **Back to triage comparison** returns to the same chart and interval. Missing readings have no source action.
+
+The same charts are available for logical CPU, disk, interface and TCP peaks. Each summary chart follows the CPU, disk or interface that contributed its peak and labels it above the mean. The two sides may name different resources. Use **Logical CPUs**, **Disk devices** or **Network interfaces** to follow a specific resource on both sides. With `mpstat` and `sar`, each new sample clock starts an interval. Aggregate CPU rows and final averages contribute no readings. With `iostat -z`, a device may be omitted from a sample. The chart keeps its place and leaves the value blank.
+
+For more than 256 intervals, the Windows viewer starts with a chart overview. Click a column or enter an interval number and press **Enter**. The arrows move one interval at a time, including gaps. **Clear interval selection** returns to the overview. The chart keeps the full time range. The viewer loads just the selected pair of rows. Analysis includes interval details only for that selection. Use the text or JSON export for every reading.
+
+Text and JSON comparisons also include the series. Each side’s `intervals` object records the metric, unit, interval count, probe completeness, mean and observations with their original line numbers.
+
+Choose **All checks and findings** to inspect a high reading that stayed high or a check whose status stayed the same. Changes appear first, followed by matching findings and check statuses. **Both** shows the value shared by the reports. Select it to see each side’s own evidence. For example, the same CPU busy percentage can come from a different mix of user and system time. **Changes only** narrows this view to the same rows as **Summary changes**.
+
+Use `--scope overview` in `compare-linux-triage` or with `--endpoint` in `compare-linux-triage-batches`. For example, `--scope overview --query "vmstat busy"` finds peak CPU even if it stayed the same. JSON keeps matching rows in `changes` and their source checks in `changed_checks`. Each overview row has a `changed` flag. The default `summary` scope still omits matching values.
+
 For a kernel counter change, **Before** and **After** identify the reports. Inside each report, **Reading 1** and **Reading 2** show the source lines used to calculate the change during that capture. For example, the two `/proc/diskstats` lines follow the same device even when the kernel lists devices in a different order. Swapping reports keeps each pair in capture order. The comparison review draft includes the selected pairs and leaves out unrelated rows. A side without a matching pair is marked as missing.
 
 Linux triage shows collection and probe times in the viewing machine’s Windows time zone. **Windows local timestamps** also converts dated `dmesg` messages and clock times in `uptime`, `top`, `mpstat`, `pidstat`, and `sar` output when the date is known. Clear the checkbox to see the original probe output. Text comparison exports show local collection times and recognized observation times alongside the original, numbered evidence. Saved reports and JSON exports retain the recorded Unix times and source text. [dmesg timestamp formats](https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.1/sys-utils/dmesg.1.adoc)
 
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
-Choose the inspect icon beside a reading in either column to see that report’s original output with numbered lines. The header identifies the side, check and line. Use the up and down arrows to move through the captured stream. Both the toolbar Back arrow and **Back to triage comparison** return to the selected change with the filter and report order intact. Inspecting adjacent lines leaves them out of the selected reading sent for review.
+Both columns show the field names captured with the selected reading. This works for `vmstat`, `mpstat`, `pidstat`, `iostat`, `free` and `sar`, even if the two reports use different column orders. Wide tables continue below with their own headers. If the report has no matching header, w11term shows the original line.
+
+For a measured finding, the explanation above each table identifies the highlighted columns. For example, `vmstat` CPU busy adds user time (`us`) and system time (`sy`). A logical CPU in `mpstat` subtracts idle, I/O wait and steal time from 100%. Selecting a different metric updates the explanation even when both peaks came from the same row. The sample and comparison Analysis previews include the same field explanation for selected readings.
+
+Choose the inspect icon beside a reading in either column to see that report’s original output with numbered lines. The header identifies the side, check and line. Use the up and down arrows to move through the captured stream. Above the numbered lines, recognized data rows show their own column names and recorded clock. The highlighted calculation follows the original comparison line only. Moving to a neighboring sample updates the columns and values. Header lines, errors and unrecognized text stay in their original form. Both the toolbar Back arrow and **Back to triage comparison** return to the selected change with the filter and report order intact. Inspecting adjacent lines leaves them out of the selected reading sent for review.
 
 Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or displayed value. All words must match somewhere in the row, regardless of case or word order. **Changes only** keeps summary changes, one-sided observations, and paired observations with a reported delta. The selection stays in place while it still matches. Swapping reports keeps the filters. Text and JSON exports use the matching rows and include their source probe output. Use `--query TEXT` and `--changes-only` for the same filters in `compare-linux-triage`.
 
@@ -89,11 +143,13 @@ Expand **Process CPU by interval** for the selected process to see the busiest i
 
 The two CPU charts share a scale and align by reported interval number. Each bar shows the CPU reading for its interval, with a bottom marker for a measured zero. Hover over an empty column to see whether the process was unobserved or the capture had already ended. Dense captures group adjacent intervals and show the peak of each group, with the exact readings underneath.
 
-Use the interval picker beneath the charts to highlight the same reported interval on both sides and show its exact readings or explain missing data. In a dense chart, the highlight marks the group that contains that interval. The selected interval stays in place when you swap reports. Choose **All intervals** to see every reading again.
+Click a column or use the interval picker beneath the charts to highlight the same reported interval on both sides and show its exact readings or explain missing data. In a dense chart, the highlight marks the group that contains that interval. The selected interval stays in place when you swap reports. Choose **All intervals** to see every reading again.
 
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
 
-Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` file. It embeds both reports in the displayed order and restores the comparison scope, search, and **Changes only** setting. Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
+Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` file. It embeds both reports in the displayed order and restores the comparison scope, search, and **Changes only** setting. Windows also remembers the selected row, the chart’s expanded or collapsed state, and the chosen interval. It opens the page containing that row, even when the row order changes. Older bundles or a selection that no longer matches the filter open on the first available row. An interval outside both reports falls back to the chart overview. A search can use up to 4,096 UTF-8 bytes in a bundle. If an older bundle has a longer one, it opens with the search cleared.
+
+Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
 
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.
 
@@ -112,6 +168,7 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
 
 - `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
+- `--max-load-1m-increase`, `--max-load-5m-increase` and `--max-load-15m-increase` limit the increase in the corresponding load average. For example, `--max-load-5m-increase 0.50` permits an increase of half a task on average. These limits need two recognized `uptime` readings. A fallback snapshot alone leaves the check inconclusive.
 - `--max-process-cpu-increase-pp UID:COMMAND=N` limits the increase in peak CPU for a recorded command and numeric UID, in percentage points.
 - `--max-logical-cpu-busy-increase-pp CPU=N`, `--max-logical-cpu-io-wait-increase-pp CPU=N`, and `--max-logical-cpu-steal-increase-pp CPU=N` limit changes in the corresponding peak for one numeric logical CPU ID, in percentage points.
 - `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
@@ -143,7 +200,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 
@@ -184,6 +241,8 @@ Selecting another sample or paging manually also ends the search. Search stays l
 After a reply about this report, use the paperclip beside the match count to attach just the highlighted excerpt to your follow-up. The paperclip beside **Triage samples** still attaches a broader sample. The shorter attachment includes the check, status, stream, original line number and displayed text. Changing the search leaves your draft intact. Edit or redact it before reviewing and sending. The conversation can still include evidence shared in previous requests.
 
 To start a new analysis with only the rows in the inspection view, choose **Review visible triage lines**. The editable draft includes the numbered excerpt and its check, stream and status. Changing the input limit cannot expand the excerpt into a full report. Add your question and review the text before sending. After a reply, use the paperclip to add another excerpt.
+
+For a chart reading, the draft or follow-up also identifies the interval and labels the highlighted values. For example, `Interval 3 · CPU busy = us (user) + sy (system) · us=25 · sy=2` explains a row even when its header is outside the excerpt. Moving to a different source line drops that explanation. A shortened row or ambiguous layout keeps the plain excerpt.
 
 For more context, choose **Inspect triage match**. In that view the paperclip attaches just the numbered rows on screen, including up to two lines on each side of the active row from that stream. Long rows keep the same visible excerpts. Moving to another row or going back leaves the staged text unchanged. The original local output may include values redacted from an earlier request. Check the new attachment before sending.
 

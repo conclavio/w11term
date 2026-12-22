@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $output = Join-Path $State 'profile from triage.folded'
@@ -76,6 +77,31 @@ try {
     }
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
+    Wait-Disabled $profileWorker
+    Wait-Disabled $traceWorker
+    if ($measurement -eq 'peak CPU') {
+        Click-CaptureButton 'Show recorded CPU for PID 42'
+        $null = Wait-Until 'the original capture stays available away from its SSH pane' {
+            (Find-Element "Interval 1${dot}pidstat${dot}stdout line 2") -and
+                (Find-Element "PID 42 interval 1${dot}80.0% CPU${dot}Selected" $button) -and
+                !(Find-Element "PID 42 interval 2${dot}Process not observed" $button)
+        }
+        Click-CaptureButton 'Next reading'
+        $null = Wait-Until 'skip an unobserved interval and keep the measured zero' {
+            (Find-Element "Interval 3${dot}pidstat${dot}stdout line 5") -and
+                (Find-Element "PID 42 interval 3${dot}0.0% CPU${dot}Selected" $button) -and
+                !(Find-Element 'Next reading' $button).Current.IsEnabled
+        }
+    } else {
+        Click-CaptureButton 'Show recorded CPU for PID 42'
+        $null = Wait-Until 'the fallback CPU snapshot has a labeled row without an interval chart' {
+            (Find-Element "top${dot}stdout line 4") -and
+                (Find-Element '%CPU = process CPU usage in the top snapshot') -and
+                (Test-TriageReading 'PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND' '42 worker 20 0 100m 48m 5m R 80.0 0.5 1:20.00 worker' -Wrapped) -and
+                !(Find-Element 'Next reading' $button)
+        }
+    }
+    Click-CaptureButton 'Back to triage report'
     Wait-Disabled $profileWorker
     Wait-Disabled $traceWorker
     $null = Control @('focus-pane','--pane',"$remotePane")

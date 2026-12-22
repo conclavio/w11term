@@ -84,13 +84,10 @@ function Find-VerifiedRaw([string]$Path) {
 
 function Save-LaunchedReport([string]$Path) {
     Click-LaunchButton ('Save capture report' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save CPU profile report'
-    $null = Wait-Until 'choose the command capture report destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, [IO.Path]::GetFileName($Path)) -or
-            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
+    Save-ComparisonDialog 'Save CPU profile report' $Path
+    $null = Wait-Until 'command capture report is saved at the chosen path' {
+        [IO.File]::Exists($Path) -and (Find-Element 'Saved CPU profile report')
     }
-    $null = Wait-Until 'confirm the command capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'command capture report is saved' { Find-Element 'Saved CPU profile report' }
 }
 
 function Save-CpuSettings([string]$Path) {

@@ -4,16 +4,53 @@ use crate::app::openrouter_assistance::{
     triage_changes::{Selection, Source},
 };
 use std::fmt::Write as _;
+use w11term::ssh::TriageMetric;
+#[cfg(test)]
+use w11term::triage_comparison::ProcessIntervals;
 use w11term::triage_comparison::{
-    Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
+    BundlePosition, Change, Filter, Intervals, SIDES, check_complete, check_status,
+    compact_local_window, coverage_summary,
 };
 
-mod interval_chart;
+pub(super) mod interval_chart;
 mod list_page;
 mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
+pub(super) const MAX_INLINE_INTERVALS: usize = 256;
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
+
+fn interval_title(metric: TriageMetric) -> &'static str {
+    match metric {
+        TriageMetric::ProcessCpu => "Process CPU by interval",
+        TriageMetric::CpuBusy => "CPU busy by interval",
+        TriageMetric::RunnableTasks => "Runnable tasks by interval",
+        TriageMetric::BlockedTasks => "Blocked tasks by interval",
+        TriageMetric::SystemIoWait => "System I/O wait by interval",
+        TriageMetric::SystemSteal => "System steal time by interval",
+        TriageMetric::SwapIn => "Swap in by interval",
+        TriageMetric::SwapOut => "Swap out by interval",
+        TriageMetric::LogicalCpuBusy => "Logical CPU busy by interval",
+        TriageMetric::LogicalCpuIoWait => "I/O wait by interval",
+        TriageMetric::LogicalCpuSteal => "Steal time by interval",
+        TriageMetric::DeviceBusy => "Device busy time by interval",
+        TriageMetric::DiskQueue => "Disk queue by interval",
+        TriageMetric::IoLatency => "I/O latency by interval",
+        TriageMetric::InterfaceReceive => "Receive rate by interval",
+        TriageMetric::InterfaceTransmit => "Transmit rate by interval",
+        TriageMetric::InterfaceTraffic => "Interface traffic by interval",
+        TriageMetric::TcpRetransmits => "TCP retransmits by interval",
+        TriageMetric::TcpInputErrors => "TCP input errors by interval",
+        _ => "Readings by interval",
+    }
+}
+
+fn unobserved(series: &Intervals<'_>) -> &'static str {
+    match series {
+        Intervals::Process(_) => NOT_OBSERVED,
+        Intervals::Metric(_) => "No valid reading",
+    }
+}
 
 pub enum EditFilter {
     Query(String),
@@ -39,12 +76,64 @@ pub struct Inspect {
     change: usize,
     side: usize,
     focus: Focus,
+    interval: Option<usize>,
+}
+
+impl Inspect {
+    fn heading(
+        self,
+        key: String,
+        label: String,
+        probe: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let interval = self
+            .interval
+            .map(|n| format!(" interval {n}"))
+            .unwrap_or_default();
+        let action = format!(
+            "Inspect {} {probe}{interval} {}",
+            SIDES[self.side],
+            self.focus.label()
+        );
+        KeyedView::new(
+            key,
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(label)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    title_tools::button(&action)
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| message(Action::InspectComparison(self.clone()))),
+                        )
+                        .content(FontIcon::new().glyph("\u{e8a5}"))
+                        .tooltip_with(title_tools::below("Inspect this reading with nearby lines")),
+                )),
+        )
+    }
 }
 
 pub(super) struct Inspection {
     pub side: usize,
     pub probe: usize,
     pub selection: source::Selection,
+    interval: Option<(usize, Focus)>,
+}
+
+impl Inspection {
+    pub(super) fn context(&self) -> String {
+        let side = SIDES[self.side];
+        if let Some((interval, focus)) = self.interval
+            && self.selection.focus == focus
+        {
+            return format!("{side} · Interval {interval}");
+        }
+        side.to_owned()
+    }
 }
 
 impl Panel {
@@ -56,13 +145,19 @@ impl Panel {
         if view.inspection.is_some() {
             return None;
         }
-        let scope = view.model.scope();
+        let index = view.selected?;
+        let change = view.model.changes().get(index)?;
+        let interval = view.selected_interval.filter(|&n| {
+            view.intervals_expanded
+                && n > 0
+                && view
+                    .review_pair(change)
+                    .is_some_and(|[a, b]| n <= a.reported().max(b.reported()))
+        });
         Some(Selection {
-            scope,
-            index: view.selected?,
-            interval: view
-                .selected_interval
-                .filter(|_| scope == Scope::Processes && view.intervals_expanded),
+            scope: view.model.scope(),
+            index,
+            interval,
         })
     }
 
@@ -70,20 +165,18 @@ impl Panel {
         if self.selected_change()? != selection {
             return None;
         }
-        let model = &self.comparison.as_ref()?.model;
+        let view = self.comparison.as_ref()?;
+        let model = &view.model;
         let change = model.changes().get(selection.index)?;
         if let Some(n) = selection.interval {
-            let before = model.process_intervals(change, 0)?;
-            let after = model.process_intervals(change, 1)?;
-            if n == 0 || n > before.reported.max(after.reported) {
-                return None;
-            }
+            let [before, after] = view.review_pair(change)?;
+            let probe = &model.reports()[0].target.probes[change.probe].id;
             return Some(format!(
-                "pidstat interval {n} · Before {} · After {} · {} · {}",
-                review_intervals::reading(&before, n),
-                review_intervals::reading(&after, n),
-                before.coverage_label("Before"),
-                after.coverage_label("After")
+                "{} · {} · {}{}",
+                review_intervals::line(probe, n, &before, &after),
+                review_intervals::coverage(&before, SIDES[0]),
+                review_intervals::coverage(&after, SIDES[1]),
+                review_intervals::resource_note(&before, &after)
             ));
         }
         Some(model.change_measurement(change))
@@ -130,7 +223,10 @@ impl Comparison {
     pub(super) fn restore(model: TriageComparison, filter: Filter) -> Self {
         let model = Arc::new(model);
         let filtered = model.matching_rows(&filter);
-        let selected = filtered.first().copied();
+        let saved = model
+            .bundle_position()
+            .filter(|p| filtered.contains(&p.index));
+        let selected = saved.map(|p| p.index).or_else(|| filtered.first().copied());
         Self {
             model,
             filter,
@@ -139,26 +235,40 @@ impl Comparison {
             filtered,
             selected,
             swapped: false,
-            intervals_expanded: false,
-            selected_interval: None,
+            intervals_expanded: saved.is_some_and(|p| p.expanded),
+            selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
         }
+    }
+
+    pub(super) fn bundle_position(&self) -> Option<BundlePosition> {
+        Some(BundlePosition {
+            index: self.selected?,
+            expanded: self.intervals_expanded,
+            interval: self.selected_interval,
+        })
     }
 
     pub(super) fn inspect(&mut self, target: Inspect) {
         if !target.page.ptr_eq(&Arc::downgrade(&self.page.rows))
             || self.selected != Some(target.change)
             || self.inspection.is_some()
+            || target
+                .interval
+                .is_some_and(|n| !self.intervals_expanded || self.selected_interval != Some(n))
         {
             return;
         }
-        let probe = self.model.changes()[target.change].probe;
+        let change = &self.model.changes()[target.change];
+        let probe = change.probe;
         let report = &self.model.reports()[target.side];
-        if let Some(selection) = source::Selection::for_report(report, probe, target.focus) {
+        if let Some(mut selection) = source::Selection::for_report(report, probe, target.focus) {
+            selection.mark_reading(self.model.observation_metric(change, target.side));
             self.inspection = Some(Inspection {
                 side: target.side,
                 probe,
                 selection,
+                interval: target.interval.map(|n| (n, target.focus)),
             });
         }
     }
@@ -189,21 +299,50 @@ impl Comparison {
         self.refresh_visible();
     }
 
+    fn interval_metric(&self) -> Option<TriageMetric> {
+        self.model
+            .interval_metric(self.model.changes().get(self.selected?)?)
+    }
+
+    fn review_pair(&self, change: &Change) -> Option<[Intervals<'_>; 2]> {
+        // Keep the existing process timeline. Other measurements are
+        // opt-in by expanding the chart in the comparison.
+        if self.model.scope() != Scope::Processes && !self.intervals_expanded {
+            return None;
+        }
+        let [Some(a), Some(b)] = [0, 1].map(|side| self.model.intervals(change, side)) else {
+            return None;
+        };
+        let count = a.reported().max(b.reported());
+        if count > MAX_INLINE_INTERVALS
+            && (!self.intervals_expanded
+                || !matches!(self.selected_interval, Some(n) if (1..=count).contains(&n)))
+        {
+            // Opening the overview of a large import must not silently add
+            // thousands of individual readings to the Analysis draft.
+            return None;
+        }
+        Some([a, b])
+    }
+
     pub(super) fn expand_intervals(&mut self, visit: &Arc<()>, expanded: bool) {
-        if Arc::ptr_eq(&self.visit, visit) && self.model.scope() == Scope::Processes {
+        if Arc::ptr_eq(&self.visit, visit) && self.interval_metric().is_some() {
             self.intervals_expanded = expanded;
         }
     }
 
     pub(super) fn select_interval(
         &mut self,
-        revision: &Arc<TriageComparison>,
+        page: &Arc<[usize]>,
+        change: usize,
         interval: Option<usize>,
     ) {
-        if Arc::ptr_eq(&self.model, revision)
-            && self.model.scope() == Scope::Processes
+        // Retired bars and pickers can still deliver queued events when
+        // another change, filter or report order has replaced the chart.
+        if Arc::ptr_eq(&self.page.rows, page)
+            && self.selected == Some(change)
+            && self.interval_metric().is_some()
             && self.intervals_expanded
-            && self.selected.is_some()
         {
             self.selected_interval = interval;
         }
@@ -220,8 +359,12 @@ impl Comparison {
 
     pub(super) fn set_scope(&mut self, revision: &Arc<TriageComparison>, scope: Scope) {
         if Arc::ptr_eq(&self.model, revision) && self.model.scope() != scope {
+            if !self.model.scope().includes_checks() || !scope.includes_checks() {
+                self.selected = None;
+                self.selected_interval = None;
+                self.intervals_expanded = false;
+            }
             self.model = Arc::new(self.model.with_scope(scope));
-            self.selected = None;
             self.refresh_visible();
         }
     }
@@ -249,16 +392,19 @@ impl Comparison {
         self.swapped.then(|| self.model.before_source())
     }
 
-    fn source(&self, side: usize) -> View {
+    fn source(&self, side: usize, shared_target: bool) -> View {
         let report = &self.model.reports()[side];
         let name = self.model.source_name(side);
-        let mut fields = vec![
-            detail("file", display_output(&format!("{} · {name}", SIDES[side]))),
-            detail("target", display_output(&endpoint(&report.target))),
-            detail("coverage", coverage_summary(report)),
-        ];
+        let mut fields = vec![detail(
+            "file",
+            display_output(&format!("{} · {name}", SIDES[side])),
+        )];
+        if !shared_target {
+            fields.push(detail("target", display_output(&endpoint(&report.target))));
+        }
+        fields.push(detail("coverage", coverage_summary(report)));
         let collection = &report.collection;
-        if let Some(time) = local_window(
+        if let Some(time) = compact_local_window(
             Some(collection.started_unix_ms),
             Some(collection.finished_unix_ms),
         ) {
@@ -278,34 +424,15 @@ impl Comparison {
         let report = &self.model.reports()[side];
         let probe = &report.target.probes[change.probe];
         let sample = &report.collection.samples[change.probe];
-        let heading = |key: String, label: String, focus: Focus| {
-            let action = format!("Inspect {} {} {}", SIDES[side], probe.id, focus.label());
-            let target = Inspect {
+        let heading = |key, label, focus| {
+            Inspect {
                 page: Arc::downgrade(&self.page.rows),
                 change: index,
                 side,
                 focus,
-            };
-            KeyedView::new(
-                key,
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .children((
-                        TextBlock::new()
-                            .text(label)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
-                        title_tools::button(&action)
-                            .grid_column(1)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::InspectComparison(target.clone()))
-                            }))
-                            .content(FontIcon::new().glyph("\u{e8a5}"))
-                            .tooltip_with(title_tools::below(
-                                "Inspect this reading with nearby lines",
-                            )),
-                    )),
-            )
+                interval: None,
+            }
+            .heading(key, label, &probe.id, ctx)
         };
         let mut fields = vec![
             detail(
@@ -320,7 +447,7 @@ impl Comparison {
                     .map_or_else(|| display_output(&probe.sampling), fallback_label),
             ),
         ];
-        if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
+        if let Some(time) = compact_local_window(sample.started_unix_ms, sample.finished_unix_ms) {
             fields.push(detail("sample-time", time));
         }
         let pairs = self.model.observation_pairs(change, side);
@@ -333,7 +460,15 @@ impl Comparison {
                         format!("Reading {reading} · {} output line {line}", probe.id),
                         Focus::Stdout(line),
                     ));
-                    fields.push(selectable(&format!("reading-{line}"), row.text));
+                    fields.push(reading_view(
+                        &format!("reading-{line}"),
+                        report,
+                        change.probe,
+                        line,
+                        row.text,
+                        false,
+                        None,
+                    ));
                 }
             }
         } else if let Some((line, evidence)) = self.model.observation_line(change, side) {
@@ -342,12 +477,15 @@ impl Comparison {
                 format!("{} output line {line}", probe.id),
                 Focus::Stdout(line),
             ));
-            let evidence = if local_timestamps {
-                local_sample_output(report, change.probe, evidence)
-            } else {
-                evidence.into()
-            };
-            fields.push(selectable("evidence", &evidence));
+            fields.push(reading_view(
+                "evidence",
+                report,
+                change.probe,
+                line,
+                evidence,
+                local_timestamps,
+                self.model.observation_metric(change, side),
+            ));
         } else if !self.model.observation_pairs(change, 1 - side).is_empty() {
             fields.push(detail("check-status", check_status(report, change.probe)));
             fields.push(detail("unmatched", "No matching counter pair"));
@@ -434,13 +572,21 @@ impl Comparison {
                         }
                     }
                 } else if let Some((line, text)) = self.model.observation_line(change, side) {
+                    if let Some(note) = reading::explanation(
+                        report,
+                        change.probe,
+                        line,
+                        self.model.observation_metric(change, side),
+                    ) {
+                        let _ = writeln!(preview, "{label} {} fields · {note}", probe.id);
+                    }
                     let _ = writeln!(
                         preview,
                         "{label} {} stdout line {line}: {}",
                         probe.id,
                         clip(text, 512),
                     );
-                } else if self.model.scope() != Scope::Summary
+                } else if !self.model.scope().includes_checks()
                     || !self.model.observation_pairs(change, 1 - side).is_empty()
                 {
                     // A missing resource has no source line. A general excerpt here
@@ -502,15 +648,15 @@ impl Comparison {
                 break;
             }
             if self.selected == Some(index)
-                && let [Some(before), Some(after)] =
-                    [0, 1].map(|side| self.model.process_intervals(change, side))
+                && let Some(pair) = self.review_pair(change)
             {
                 let interval = self.selected_interval.filter(|_| self.intervals_expanded);
                 review_intervals::append(
                     &mut source,
                     &mut preview,
                     index,
-                    [before, after],
+                    &probe.id,
+                    pair,
                     interval,
                 );
             }
@@ -518,112 +664,161 @@ impl Comparison {
         (preview, source)
     }
 
-    pub fn fields(
+    pub(super) fn toolbar(
         &self,
         idle: bool,
         export_idle: bool,
         local_timestamps: bool,
-        back_label: &str,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Vec<KeyedView> {
+    ) -> View {
+        use title_tools::toolbar_button;
+
         let swap_revision = self.model.clone();
-        let swap = ctx.callback(move |_| message(Action::SwapComparison(swap_revision.clone())));
-        let mut fields = vec![
-            KeyedView::new(
-                "compare-back",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(Action::BackFromComparison)))
-                    .content(back_label),
-            ),
-            KeyedView::new(
-                "compare-swap",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(swap)
-                    .content("Swap reports"),
-            ),
-            KeyedView::new(
-                "compare-export",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(idle && export_idle)
-                            .on_click(ctx.callback(|_| message(Action::ExportComparison)))
-                            .content("Export comparison…"),
-                        Button::new()
-                            .is_enabled(idle && export_idle)
-                            .on_click(ctx.callback(|_| message(Action::SaveComparisonBundle)))
-                            .content("Save bundle…"),
-                    )),
-            ),
-            KeyedView::new(
-                "compare-openrouter",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(Action::OpenRouterComparison)))
-                    .content("Review comparison with OpenRouter…"),
-            ),
-            KeyedView::new("compare-sources", columns(self.source(0), self.source(1))),
-        ];
-        let scope_revision = self.model.clone();
-        fields.push(KeyedView::new(
-            "compare-scope",
-            ComboBox::new()
-                .automation_name("Triage comparison view")
-                .is_enabled(idle)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(Scope::CHOICES.map(|(label, _)| label))
-                .selected_index(
-                    Scope::CHOICES
-                        .iter()
-                        .position(|(_, scope)| *scope == self.model.scope()),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+            CheckBox::new()
+                .min_width(0.0)
+                .automation_name("Windows local timestamps")
+                .is_checked(local_timestamps)
+                .on_is_checked_changed(
+                    ctx.callback(|local| message(Action::LocalTimestamps(local))),
                 )
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index.and_then(|index| Scope::CHOICES.get(index)).map_or(
-                        Message::ControlIdle,
-                        |(_, scope)| {
-                            message(Action::ComparisonScope(scope_revision.clone(), *scope))
-                        },
-                    )
-                })),
-        ));
+                .content(
+                    TextBlock::new()
+                        .text("Local time")
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+                .tooltip_with(title_tools::below(
+                    "Show sample times in the Windows time zone. Clear to see the original clocks.",
+                )),
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .children((
+                    toolbar_button(
+                        "Swap reports",
+                        "\u{e8ab}",
+                        idle,
+                        ctx.callback(move |_| {
+                            message(Action::SwapComparison(swap_revision.clone()))
+                        }),
+                    ),
+                    toolbar_button(
+                        "Export comparison…",
+                        "\u{e72d}",
+                        idle && export_idle,
+                        ctx.callback(|_| message(Action::ExportComparison)),
+                    ),
+                    toolbar_button(
+                        "Save bundle…",
+                        "\u{e74e}",
+                        idle && export_idle,
+                        ctx.callback(|_| message(Action::SaveComparisonBundle)),
+                    ),
+                    toolbar_button(
+                        "Review comparison with OpenRouter…",
+                        "\u{e8f2}",
+                        idle,
+                        ctx.callback(|_| message(Action::OpenRouterComparison)),
+                    ),
+                )),
+        ))
+    }
+
+    fn filters(&self, idle: bool, width: f64, ctx: &ViewContext<TerminalApp>) -> View {
+        // Allow room for the longest view name, the search box and the checkbox.
+        // Keep the same controls when resizing so the edit retains focus.
+        let wide = width >= 560.0;
+        let scope_revision = self.model.clone();
         let search_visit = self.visit.clone();
         let toggle_visit = self.visit.clone();
-        fields.push(KeyedView::new(
-            "compare-filter",
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
-                    TextBox::new()
-                        .automation_name("Filter triage comparisons")
-                        .automation_id(crate::input::TRIAGE_COMPARISON_FILTER_TAG)
-                        .is_enabled(idle)
-                        .placeholder_text("Filter comparisons")
-                        .text(&self.filter.query)
-                        .on_text_changed(ctx.callback(move |query| {
-                            message(Action::ComparisonFilter(
-                                search_visit.clone(),
-                                EditFilter::Query(query),
-                            ))
-                        })),
-                    CheckBox::new()
-                        .grid_column(1)
-                        .automation_name("Changes only")
-                        .is_enabled(idle)
-                        .is_checked(self.filter.changes_only)
-                        .on_is_checked_changed(ctx.callback(move |value| {
-                            message(Action::ComparisonFilter(
-                                toggle_visit.clone(),
-                                EditFilter::ChangesOnly(value),
-                            ))
-                        }))
-                        .content("Changes only"),
-                )),
-        ));
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(8.0)
+            .row_spacing(if wide { 0.0 } else { 8.0 })
+            .children((
+                ComboBox::new()
+                    .grid_column_span(if wide { 1 } else { 2 })
+                    .automation_name("Triage comparison view")
+                    .is_enabled(idle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .items_source(Scope::CHOICES.map(|(label, _)| label))
+                    .selected_index(
+                        Scope::CHOICES
+                            .iter()
+                            .position(|(_, scope)| *scope == self.model.scope()),
+                    )
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.and_then(|index| Scope::CHOICES.get(index)).map_or(
+                            Message::ControlIdle,
+                            |(_, scope)| {
+                                message(Action::ComparisonScope(scope_revision.clone(), *scope))
+                            },
+                        )
+                    })),
+                Grid::new()
+                    .grid_row(if wide { 0 } else { 1 })
+                    .grid_column(if wide { 1 } else { 0 })
+                    .grid_column_span(if wide { 1 } else { 2 })
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("Filter triage comparisons")
+                            .automation_id(crate::input::TRIAGE_COMPARISON_FILTER_TAG)
+                            .is_enabled(idle)
+                            .placeholder_text("Filter comparisons")
+                            .text(&self.filter.query)
+                            .on_text_changed(ctx.callback(move |query| {
+                                message(Action::ComparisonFilter(
+                                    search_visit.clone(),
+                                    EditFilter::Query(query),
+                                ))
+                            })),
+                        CheckBox::new()
+                            .grid_column(1)
+                            .automation_name("Changes only")
+                            .is_enabled(idle)
+                            .is_checked(self.filter.changes_only)
+                            .on_is_checked_changed(ctx.callback(move |value| {
+                                message(Action::ComparisonFilter(
+                                    toggle_visit.clone(),
+                                    EditFilter::ChangesOnly(value),
+                                ))
+                            }))
+                            .content("Changes only"),
+                    )),
+            ))
+    }
+
+    pub fn fields(
+        &self,
+        idle: bool,
+        local_timestamps: bool,
+        width: f64,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let shared = self.model.same_endpoint();
+        let target = if shared {
+            let plan = &self.model.reports()[0].target;
+            display_output(&format!(
+                "{} · Host key {}",
+                w11term::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port),
+                plan.host_key_fingerprint,
+            ))
+        } else {
+            "Different SSH targets or host keys · Check both sources".to_owned()
+        };
+        let mut fields = vec![
+            detail("compare-target", target),
+            KeyedView::new(
+                "compare-sources",
+                columns(self.source(0, shared), self.source(1, shared)),
+            ),
+            KeyedView::new("compare-filter", self.filters(idle, width, ctx)),
+        ];
         if self.filtered.is_empty() {
             fields.push(detail("compare-empty", self.model.empty_result_message()));
             return fields;
@@ -661,6 +856,8 @@ impl Comparison {
                         let mut title = self.model.title(change);
                         if let Some(delta) = change.delta {
                             let _ = write!(title, " · {delta}");
+                        } else if self.model.scope() == Scope::Overview && !change.changed {
+                            let _ = write!(title, " · Both {}", self.model.value(change, 0));
                         }
                         KeyedView::new(
                             index.to_string(),
@@ -673,9 +870,7 @@ impl Comparison {
                     }),
                 ),
         ));
-        if let Some(index) = self.selected
-            && let Some(change) = self.model.changes().get(index)
-        {
+        if let Some(index) = self.selected.filter(|&i| i < self.model.changes().len()) {
             fields.push(KeyedView::new(
                 "compare-evidence",
                 columns(
@@ -683,25 +878,23 @@ impl Comparison {
                     self.evidence(index, 1, local_timestamps, ctx),
                 ),
             ));
-            if self.model.scope() == Scope::Processes {
+            if let Some(metric) = self.interval_metric() {
+                let title = interval_title(metric);
                 let visit = self.visit.clone();
                 fields.push(KeyedView::new(
-                    "compare-process-intervals",
+                    "compare-intervals",
                     Expander::new()
-                        .automation_name("Process CPU by interval")
+                        .automation_name(title)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .is_expanded(self.intervals_expanded)
                         .on_is_expanded_changed(ctx.callback(move |expanded| {
                             message(Action::ComparisonIntervalsExpanded(visit.clone(), expanded))
                         }))
                         .slots([
-                            SlotView::new(
-                                ExpanderSlot::Header,
-                                TextBlock::new().text("Process CPU by interval"),
-                            ),
+                            SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
                             SlotView::new(
                                 ExpanderSlot::Content,
-                                self.interval_view(change, idle, local_timestamps, ctx),
+                                self.interval_view(index, idle, local_timestamps, ctx),
                             ),
                         ]),
                 ));
@@ -712,7 +905,7 @@ impl Comparison {
 
     fn interval_view(
         &self,
-        change: &Change,
+        index: usize,
         idle: bool,
         local_timestamps: bool,
         ctx: &ViewContext<TerminalApp>,
@@ -720,18 +913,38 @@ impl Comparison {
         if !self.intervals_expanded {
             return View::empty();
         }
-        let [Some(before), Some(after)] =
-            [0, 1].map(|side| self.model.process_intervals(change, side))
-        else {
+        let change = &self.model.changes()[index];
+        let Some(pair) = self.model.interval_pair(change) else {
             return View::empty();
         };
-        let count = before.reported.max(after.reported);
-        let selected = self.selected_interval.filter(|&interval| interval <= count);
-        let revision = self.model.clone();
-        StackPanel::new().spacing(10.0).children((
-            interval_chart::view(&before, &after, selected),
+        let count = pair.sides[0].reported().max(pair.sides[1].reported());
+        let selected = self.selected_interval.filter(|&n| (1..=count).contains(&n));
+        let change_label = selected.map_or_else(View::empty, |n| {
+            TextBlock::new()
+                .text(pair.change_label(n))
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        });
+        let long = count > MAX_INLINE_INTERVALS;
+        let picker = match &pair.sides[0] {
+            Intervals::Process(_) => "Process CPU interval",
+            Intervals::Metric(_) => "Measurement interval",
+        };
+        let page = self.page.rows.clone();
+        let pick = ctx.callback(move |interval: Option<usize>| {
+            message(Action::ComparisonIntervalSelected(
+                page.clone(),
+                index,
+                interval,
+            ))
+        });
+        let chart = interval_chart::view(&pair, selected, idle.then_some(&pick));
+        let [before, after] = pair.sides;
+        let controls = if long {
+            interval_chart::navigator(count, selected, idle, pick)
+        } else {
             ComboBox::new()
-                .automation_name("Process CPU interval")
+                .automation_name(picker)
                 .is_enabled(idle)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(
@@ -739,53 +952,89 @@ impl Comparison {
                         .chain((1..=count).map(|interval| format!("Interval {interval}"))),
                 )
                 .selected_index(selected.unwrap_or(0))
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index
-                        .filter(|&index| index <= count)
-                        .map_or(Message::ControlIdle, |index| {
-                            message(Action::ComparisonIntervalSelected(
-                                revision.clone(),
-                                (index > 0).then_some(index),
-                            ))
-                        })
-                })),
+                .on_selection_changed(move |index: Option<usize>| {
+                    if let Some(index) = index.filter(|&index| index <= count) {
+                        let _ = pick.call((index > 0).then_some(index));
+                    }
+                })
+                .into()
+        };
+        // A long chart always covers the whole series. Only create controls
+        // for one selected pair, including for imported pidstat timelines.
+        let detail = if long && selected.is_none() {
             columns(
-                self.interval_column(change, before, 0, selected, local_timestamps),
-                self.interval_column(change, after, 1, selected, local_timestamps),
-            ),
-        ))
+                TextBlock::new()
+                    .text(before.coverage_label(SIDES[0]))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                TextBlock::new()
+                    .text(after.coverage_label(SIDES[1]))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            )
+        } else {
+            columns(
+                self.interval_column(index, before, 0, selected, local_timestamps, ctx),
+                self.interval_column(index, after, 1, selected, local_timestamps, ctx),
+            )
+        };
+        StackPanel::new()
+            .spacing(10.0)
+            .children((chart, controls, change_label, detail))
     }
 
     fn interval_column(
         &self,
-        change: &Change,
-        intervals: ProcessIntervals<'_>,
+        index: usize,
+        intervals: Intervals<'_>,
         side: usize,
         selected: Option<usize>,
         local_timestamps: bool,
+        ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let change = &self.model.changes()[index];
+        let report = &self.model.reports()[side];
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
-        for row in intervals
-            .observations
-            .into_iter()
-            .filter(|row| selected.is_none_or(|interval| interval == row.interval))
-        {
-            fields.push(detail(
-                format!("interval-{}", row.interval),
-                row.label(local_timestamps),
-            ));
-            let evidence = if local_timestamps {
-                local_sample_output(&self.model.reports()[side], change.probe, row.text)
+        let rows: Vec<_> = intervals.readings_for(local_timestamps, selected).collect();
+        // Intervals are in output order, so one pass finds every header.
+        let sample = &report.collection.samples[change.probe];
+        let tables = sample.reading_columns_at(rows.iter().map(|row| row.stdout_line));
+        let metric = self.model.observation_metric(change, side);
+        for (row, columns) in rows.into_iter().zip(tables) {
+            let key = format!("interval-{}", row.interval);
+            // Keep the unfiltered list compact. Only the paired selection
+            // has inspection actions, and only on sides with a real sample.
+            fields.push(if selected.is_some() {
+                Inspect {
+                    page: Arc::downgrade(&self.page.rows),
+                    change: index,
+                    side,
+                    focus: Focus::Stdout(row.stdout_line),
+                    interval: Some(row.interval),
+                }
+                .heading(
+                    key,
+                    row.label,
+                    &report.target.probes[change.probe].id,
+                    ctx,
+                )
             } else {
-                row.text.into()
-            };
-            fields.push(selectable(&format!("source-{}", row.interval), &evidence));
+                detail(key, row.label)
+            });
+            let key = format!("source-{}", row.interval);
+            fields.push(match columns {
+                Some(columns) => {
+                    let clock = local_timestamps.then_some(row.text);
+                    reading::table(&key, sample, &columns, clock, metric)
+                }
+                None => raw_reading(&key, report, change.probe, row.text, local_timestamps),
+            });
         }
         if let Some(interval) = selected
             && fields.len() == 1
         {
-            let status = if interval <= intervals.reported {
-                NOT_OBSERVED
+            let status = if interval <= intervals.reported() {
+                unobserved(&intervals)
             } else {
                 OUTSIDE_INTERVALS
             };
@@ -806,6 +1055,34 @@ fn columns(before: View, after: View) -> View {
             Border::new().content(before),
             Border::new().grid_column(1).content(after),
         ))
+}
+
+fn reading_view(
+    key: &str,
+    report: &TriageReport,
+    probe: usize,
+    line: usize,
+    raw: &str,
+    local: bool,
+    metric: Option<w11term::ssh::TriageMetric>,
+) -> KeyedView {
+    reading::view(key, report, probe, line, local.then_some(raw), metric)
+        .unwrap_or_else(|| raw_reading(key, report, probe, raw, local))
+}
+
+fn raw_reading(
+    key: &str,
+    report: &TriageReport,
+    probe: usize,
+    raw: &str,
+    local: bool,
+) -> KeyedView {
+    let text = if local {
+        local_sample_output(report, probe, raw)
+    } else {
+        raw.into()
+    };
+    selectable(key, &text)
 }
 
 fn selectable(key: &str, output: &str) -> KeyedView {

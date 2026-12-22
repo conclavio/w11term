@@ -1,10 +1,15 @@
 //! Local inspection of one numbered report row. No new collection or network request.
 use super::*;
 use std::borrow::Cow;
+use w11term::ssh::TriageMetric;
+
+mod reading_cursor;
+use reading_cursor::Cursor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
-    Finding(usize),
+    // Multiple findings can peak on the same physical line.
+    Finding { index: usize, line: usize },
     Stdout(usize),
     Stderr(usize),
 }
@@ -12,14 +17,14 @@ pub(crate) enum Focus {
 impl Focus {
     pub(in crate::app) fn label(self) -> String {
         match self {
-            Self::Finding(n) | Self::Stdout(n) => format!("stdout line {n}"),
+            Self::Finding { line: n, .. } | Self::Stdout(n) => format!("stdout line {n}"),
             Self::Stderr(n) => format!("stderr line {n}"),
         }
     }
 
     fn number(self) -> usize {
         match self {
-            Self::Stdout(n) | Self::Finding(n) | Self::Stderr(n) => n,
+            Self::Stdout(n) | Self::Finding { line: n, .. } | Self::Stderr(n) => n,
         }
     }
 
@@ -44,6 +49,9 @@ impl Focus {
 pub(super) struct Selection {
     pub(super) focus: Focus,
     pub(super) search: Option<Box<find::Search>>,
+    reading: Option<(Focus, TriageMetric)>,
+    timeline: Option<Arc<FindingTimeline>>,
+    cursor: Option<Box<Cursor>>,
     starts: Arc<[usize]>,
 }
 
@@ -57,7 +65,13 @@ pub(crate) struct VisibleLines {
 pub struct Step {
     owner: Weak<[usize]>,
     from: Focus,
-    next: bool,
+    destination: Destination,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Line { next: bool },
+    Reading(usize),
 }
 
 impl Selection {
@@ -81,7 +95,36 @@ impl Selection {
                 focus,
                 starts,
                 search: None,
+                reading: None,
+                timeline: None,
+                cursor: None,
             })
+    }
+
+    // Highlight the fields that produced the original comparison only on
+    // its own line. Neighbors can be different CPUs or entirely new tables.
+    pub(super) fn mark_reading(&mut self, metric: Option<TriageMetric>) {
+        self.reading = metric.map(|m| (self.focus, m));
+    }
+
+    fn active_metric(&self) -> Option<TriageMetric> {
+        let (focus, metric) = self.reading?;
+        (focus == self.focus).then_some(metric)
+    }
+
+    pub(super) fn finding_chart(
+        &self,
+        probe: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let timeline = self.timeline.as_ref()?;
+        let owner = Arc::downgrade(timeline);
+        let inspect = ctx.callback(move |interval: Option<usize>| {
+            interval.map_or(Message::ControlIdle, |n| {
+                message(Action::InspectFindingInterval(owner.clone(), n))
+            })
+        });
+        compare::interval_chart::finding(&timeline.series()?, probe, &inspect)
     }
 
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
@@ -117,7 +160,7 @@ impl Selection {
     fn visible_lines(&self) -> Option<VisibleLines> {
         // The numbered source view can come from search, a citation, or
         // opening a saved report at a line. Findings use the sample view.
-        if matches!(self.focus, Focus::Finding(_)) {
+        if matches!(self.focus, Focus::Finding { .. }) {
             return None;
         }
         Some(VisibleLines {
@@ -143,7 +186,7 @@ impl Selection {
         Step {
             owner: Arc::downgrade(&self.starts),
             from: self.focus,
-            next,
+            destination: Destination::Line { next },
         }
     }
 
@@ -151,15 +194,19 @@ impl Selection {
         if self.focus != step.from || !step.owner.ptr_eq(&Arc::downgrade(&self.starts)) {
             return false;
         }
+        let next = match step.destination {
+            Destination::Line { next } => next,
+            Destination::Reading(index) => return self.select_reading(index),
+        };
         let n = self.focus.number();
-        let to = if step.next { n + 1 } else { n - 1 };
+        let to = if next { n + 1 } else { n - 1 };
         if !(1..=self.starts.len()).contains(&to) {
             return false;
         }
         self.focus = match self.focus {
             Focus::Stderr(_) => Focus::Stderr(to),
             Focus::Stdout(_) => Focus::Stdout(to),
-            Focus::Finding(_) => return false,
+            Focus::Finding { .. } => return false,
         };
         true
     }
@@ -177,16 +224,30 @@ impl Panel {
         let (stream, output) = match target.focus {
             Focus::Stdout(_) => ("stdout", &sample.stdout),
             Focus::Stderr(_) => ("stderr", &sample.stderr),
-            Focus::Finding(_) => return None,
+            Focus::Finding { .. } => return None,
         };
-        let rows = self.source.as_ref()?.quote(target, &output.text)?;
+        let selection = self.source.as_ref()?;
+        let rows = selection.quote(target, &output.text)?;
+        let mut context = String::new();
+        if let Focus::Stdout(line) = target.focus
+            && let Some(cursor) = &selection.cursor
+            && let Some(metric) = selection.active_metric()
+            && selection
+                .rows(&output.text)
+                .any(|(n, row)| n == line && matches!(row, Cow::Borrowed(_)))
+            && let Some(fields) = sample.reading_columns(line)
+            && let Some(summary) = reading::interval_summary(cursor.interval(), metric, &fields)
+        {
+            context = summary;
+            context.push('\n');
+        }
         let warning = if output.at_byte_limit {
             "[Capture byte limit reached]\n"
         } else {
             ""
         };
         Some(format!(
-            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{}{warning}{rows}",
+            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
             sample.id,
             status_label(sample.status),
             target.focus.label(),
@@ -199,10 +260,82 @@ impl Panel {
             let Content::Report { report, .. } = self.content.as_ref()? else {
                 return None;
             };
-            let source = Selection::for_report(report, self.sample, focus)?;
+            let mut source = Selection::for_report(report, self.sample, focus)?;
+            if let Focus::Finding { index, .. } = focus {
+                source.timeline = FindingTimeline::new(report, self.sample, index).map(Arc::new);
+            }
             source.reveal(&mut self.output_pages);
             Some(source)
         });
+    }
+
+    pub(super) fn inspect_process(&mut self, pid: NonZeroU32, owner: &Weak<TriageReport>) {
+        let Some((report, _, None | Some(Focus::Finding { .. }))) = self.report_selection() else {
+            return;
+        };
+        if self.resource != TriageResource::Cpu
+            || self.trace.pending.is_some()
+            || !owner.ptr_eq(&Arc::downgrade(report))
+        {
+            return;
+        }
+        let Some(process) = self.busy_processes.iter().find(|p| p.pid == pid) else {
+            return;
+        };
+        let (probe, line) = process.evidence();
+        let Some(index) = report.collection.samples.iter().position(|s| s.id == probe) else {
+            return;
+        };
+        let history = process.history(report, index);
+        let metric = process.cpu_metric();
+        self.select_sample(index, Some(Focus::Stdout(line)));
+        if let Some(selection) = &mut self.source {
+            selection.mark_reading(metric);
+            selection.cursor = history.map(|h| Box::new(Cursor::process(h)));
+        }
+    }
+
+    pub(super) fn inspect_finding_interval(
+        &mut self,
+        owner: &Weak<FindingTimeline>,
+        interval: usize,
+    ) {
+        let Some((report, sample, Some(anchor @ Focus::Finding { index, .. }))) =
+            self.report_selection()
+        else {
+            return;
+        };
+        let Some(timeline) = self.source.as_ref().and_then(|s| s.timeline.as_ref()) else {
+            return;
+        };
+        if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
+            return;
+        }
+        let Some(cursor) = timeline
+            .series()
+            .and_then(|s| Cursor::new(anchor, &s, interval))
+        else {
+            return;
+        };
+        let metric = report.findings[index].metric();
+        self.select_sample(sample, Some(Focus::Stdout(cursor.line())));
+        if let Some(selection) = &mut self.source {
+            selection.mark_reading(metric);
+            selection.cursor = Some(Box::new(cursor));
+        }
+    }
+
+    pub(super) fn restore_finding(&mut self) -> bool {
+        let Some(anchor) = self
+            .source
+            .as_ref()
+            .and_then(|s| s.cursor.as_ref())
+            .and_then(|c| c.finding())
+        else {
+            return false;
+        };
+        self.select_sample(self.sample, Some(anchor));
+        true
     }
 
     pub(super) fn step_source(&mut self, step: &Step) {
@@ -273,6 +406,10 @@ pub(super) fn view(
     let mut title = format!("{} · {}", sample.id, focus.label());
     if let Some(side) = comparison_side {
         title = format!("{side} · {title}");
+    } else if let Some(cursor) = &selection.cursor
+        && selection.active_metric().is_some()
+    {
+        title = format!("Interval {} · {title}", cursor.interval());
     }
     if !matches!(focus, Focus::Stderr(_))
         && let Some(source) = sample.fallback_source()
@@ -281,17 +418,37 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
+    } else if selection
+        .cursor
+        .as_ref()
+        .and_then(|c| c.finding())
+        .is_some()
+    {
+        "Back to triage finding"
     } else if selection.search.is_some() {
         "Back to triage search"
     } else {
         "Back to triage report"
     };
     let mut shortened = false;
+    let mut reading = None;
     let rows: Vec<_> = selection
         .numbered(text)
         .map(|(line, label, clipped)| {
             let active = line == number;
             shortened |= clipped;
+            if active && !clipped && matches!(focus, Focus::Stdout(_)) {
+                // Keep the recorded clock and numbered lines intact. The
+                // analysis guide uses only inputs visible on the active row.
+                reading = reading::view(
+                    "source-reading",
+                    report,
+                    index,
+                    line,
+                    None,
+                    selection.active_metric(),
+                );
+            }
             let content = TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap)
@@ -347,6 +504,7 @@ pub(super) fn view(
                                         button("Next source line", "\u{e70d}", true),
                                     )),
                             )),
+                        selection.reading_controls(ctx),
                         TextBlock::new()
                             .text(display_output(&probe.command))
                             .text_wrapping(TextWrapping::Wrap)
@@ -354,7 +512,9 @@ pub(super) fn view(
                         TextBlock::new()
                             .text(notice)
                             .text_wrapping(TextWrapping::Wrap),
-                        StackPanel::new().spacing(2.0).keyed_children(rows),
+                        StackPanel::new()
+                            .spacing(2.0)
+                            .keyed_children(reading.into_iter().chain(rows).collect::<Vec<_>>()),
                     )),
                 ),
             ),
@@ -364,6 +524,20 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_comparison_guide_follows_only_the_original_line() {
+        let mut selection = Selection::new("old\npeak\nnew", Focus::Stdout(2)).unwrap();
+        assert!(selection.active_metric().is_none());
+        selection.mark_reading(Some(TriageMetric::CpuBusy));
+        assert!(selection.apply(&selection.step(true)));
+        assert!(selection.active_metric().is_none());
+        assert!(selection.apply(&selection.step(false)));
+        assert!(matches!(
+            selection.active_metric(),
+            Some(TriageMetric::CpuBusy)
+        ));
+    }
 
     #[test]
     fn preview_keeps_even_a_match_crossing_the_cut_in_view() {
@@ -384,7 +558,7 @@ mod tests {
         );
         let mut source = Selection::new(&text, Focus::Stderr(4)).unwrap();
         assert!(
-            Selection::new(&text, Focus::Finding(4))
+            Selection::new(&text, Focus::Finding { index: 0, line: 4 })
                 .unwrap()
                 .visible_lines()
                 .is_none()

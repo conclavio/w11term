@@ -102,10 +102,17 @@ pub struct Citation {
 
 impl Citation {
     pub(super) fn label(self) -> String {
+        let probe = match self.selection.scope {
+            Scope::Processes => "pidstat",
+            Scope::Cpus => "mpstat",
+            Scope::Interfaces => "sar-dev",
+            Scope::Disks => "iostat",
+            Scope::Summary | Scope::Overview => "triage",
+        };
         match (self.extra, self.selection.interval) {
-            (true, Some(n)) => format!("attached pidstat interval {n} · change {}", self.number),
+            (true, Some(n)) => format!("attached {probe} interval {n} · change {}", self.number),
             (true, None) => format!("attached triage change {}", self.number),
-            (false, Some(n)) => format!("pidstat interval {n}"),
+            (false, Some(n)) => format!("{probe} interval {n}"),
             (false, None) => format!("triage change {}", self.number),
         }
     }

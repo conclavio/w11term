@@ -30,7 +30,9 @@ pub use batch_comparison::{
     TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetIssue,
     TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
-pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
+pub(crate) use findings::{
+    CpuRows, DiskRows, InterfaceRows, IntervalIndex, NamedPeaks, PeakReading, Unit,
+};
 pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
@@ -358,14 +360,24 @@ impl Report {
             .find_map(|&(_, probe, _)| (body == quote(probe)).then_some(probe))
     }
 
-    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
-        let output = self
-            .collection
+    fn pidstat_sample(&self) -> Option<&Sample> {
+        self.collection
             .samples
             .iter()
             .find(|sample| sample.id == "pidstat" && sample.fallback_source().is_none())
-            .map_or("", pidstat::complete_stdout);
-        pidstat::parse(output)
+    }
+
+    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
+        pidstat::parse(self.pidstat_sample().map_or("", Sample::complete_stdout))
+    }
+
+    /// Number all reported intervals before filtering by process, including
+    /// those without an active task. Returns the total and the numbered rows.
+    pub fn pidstat_intervals(&self) -> (usize, Vec<(usize, pidstat::PidstatRow<'_>)>) {
+        self.pidstat_sample()
+            .map_or_else(Default::default, |sample| {
+                pidstat::intervals(sample.complete_stdout(), !sample.ended_early())
+            })
     }
 
     /// One measured interval from kernel counters. It has no UID or series
@@ -748,6 +760,28 @@ pub struct Sample {
 }
 
 impl Sample {
+    // Failed or bounded collections can stop partway through a process name.
+    // A complete capture may legitimately end without a trailing newline.
+    fn complete_stdout(&self) -> &str {
+        let text = self.stdout.text.as_str();
+        if self.ended_early() && !text.ends_with('\n') {
+            text.rsplit_once('\n').map_or("", |(complete, _)| complete)
+        } else {
+            text
+        }
+    }
+
+    fn ended_early(&self) -> bool {
+        self.stdout.at_byte_limit
+            || matches!(
+                self.status,
+                SampleStatus::Incomplete
+                    | SampleStatus::TimedOut
+                    | SampleStatus::OutputLimit
+                    | SampleStatus::Failed
+            )
+    }
+
     /// Only a missing program can have substitute output. Its original exit
     /// status and stderr are retained alongside the kernel readings.
     pub fn fallback_source(&self) -> Option<&'static str> {
@@ -980,6 +1014,70 @@ mod tests {
         report.target.probes[3].fallback_source = Some("/proc/stat".into());
         report.collection = parse(paired_wire().as_bytes(), StreamLimit::Kib16).unwrap();
         report.validate_loaded().unwrap()
+    }
+
+    #[test]
+    fn single_finding_timeline_tracks_the_peak_device_across_gaps() {
+        use crate::triage_comparison::{FindingTimeline, Intervals};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let disk = &mut report.collection.samples[5];
+        disk.stdout.text =
+            "Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n".into();
+        disk.status = SampleStatus::OutputLimit;
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::DeviceBusy))
+            .unwrap();
+        assert!(FindingTimeline::new(&report, 2, index).is_none());
+        let timeline = FindingTimeline::new(&report, 5, index).unwrap();
+        let series = timeline.series().unwrap();
+        assert_eq!(series.reported(), 3);
+        assert_eq!(series.value_at(1), Some((0.0, 2)));
+        assert_eq!(series.value_at(2), None);
+        assert_eq!(series.value_at(3), Some((80.0, 9)));
+        assert!(
+            series
+                .coverage_label("iostat")
+                .contains("sda · 2 of 3 intervals · Mean 40.0% · Incomplete probe")
+        );
+        let Intervals::Metric(series) = series else {
+            panic!()
+        };
+        assert_eq!(series.observations[1].text, "sda 80");
+        assert!(series.observations[1].peak);
+    }
+
+    #[test]
+    fn a_report_chart_omits_the_boot_average_and_never_charts_a_single_sample() {
+        use crate::triage_comparison::FindingTimeline;
+        for (tail, chart) in [("", false), ("1 0 35 10 55\n", true)] {
+            let mut report = report_fixture(StreamLimit::Kib16);
+            report.collection.samples[2].stdout.text =
+                format!("r b us sy id\n1 0 90 10 0\n1 0 10 10 80\n{tail}");
+            let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+            let index = report
+                .findings
+                .iter()
+                .position(|f| f.metric() == Some(Metric::CpuBusy))
+                .unwrap();
+            let timeline = FindingTimeline::new(&report, 2, index);
+            assert_eq!(timeline.is_some(), chart);
+            if let Some(timeline) = timeline {
+                let series = timeline.series().unwrap();
+                assert_eq!(series.value_at(1), Some((20.0, 3)));
+                assert_eq!(series.value_at(2), Some((45.0, 4)));
+                assert!(
+                    series
+                        .readings(false)
+                        .nth(1)
+                        .unwrap()
+                        .label
+                        .contains("Peak")
+                );
+            }
+        }
     }
 
     #[test]

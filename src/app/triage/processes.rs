@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
-use w11term::ssh::{TriagePidstatRow, TriageReport, TriageSampleStatus};
+use w11term::ssh::{TriagePidstatRow, TriageReport};
 
 const MAX_PROCESSES: usize = 5;
 
 #[derive(Clone, Copy)]
 enum Source {
-    Pidstat(usize),
+    Pidstat { line: usize, uid: u32 },
     Paired { line: usize, start_ticks: u64 },
     Snapshot(usize),
 }
@@ -17,13 +17,75 @@ pub(super) struct Process {
     source: Source,
 }
 
+pub(super) struct History {
+    pub pid: NonZeroU32,
+    pub uid: u32,
+    pub command: String,
+    pub reported: usize,
+    pub complete: bool,
+    pub peak: usize,
+    pub rows: Vec<Reading>,
+}
+
+pub(super) struct Reading {
+    pub interval: usize,
+    pub line: usize,
+    pub cpu: f64,
+}
+
 impl Process {
     /// Probe ID and one-based stdout line of the displayed CPU reading.
     pub(super) fn evidence(&self) -> (&'static str, usize) {
         match self.source {
-            Source::Pidstat(line) | Source::Paired { line, .. } => ("pidstat", line),
+            Source::Pidstat { line, .. } | Source::Paired { line, .. } => ("pidstat", line),
             Source::Snapshot(line) => ("top", line),
         }
+    }
+
+    pub(super) fn cpu_metric(&self) -> Option<w11term::ssh::TriageMetric> {
+        matches!(self.source, Source::Pidstat { .. } | Source::Snapshot(_))
+            .then_some(w11term::ssh::TriageMetric::ProcessCpu)
+    }
+
+    pub(super) fn history(&self, report: &TriageReport, index: usize) -> Option<History> {
+        let Source::Pidstat { line, uid } = self.source else {
+            return None;
+        };
+        let sample = report.collection.samples.get(index)?;
+        if sample.id != "pidstat" {
+            return None;
+        }
+        let mut rows: Vec<Reading> = Vec::new();
+        let (reported, intervals) = report.pidstat_intervals();
+        for (interval, row) in intervals {
+            if row.pid != self.pid || row.uid != uid || row.command != self.command {
+                continue;
+            }
+            let reading = Reading {
+                interval,
+                line: row.line,
+                cpu: row.cpu,
+            };
+            // Duplicate rows at a clock have the same tie rule as the ranking.
+            if let Some(prev) = rows.last_mut().filter(|r| r.interval == interval) {
+                if row.cpu > prev.cpu {
+                    *prev = reading;
+                }
+            } else {
+                rows.push(reading);
+            }
+        }
+        let peak = rows.iter().position(|r| r.line == line)?;
+        (reported > 1).then(|| History {
+            pid: self.pid,
+            uid,
+            command: self.command.clone(),
+            reported,
+            complete: w11term::triage_comparison::check_complete(report, index)
+                && sample.exit_status == Some(0),
+            peak,
+            rows,
+        })
     }
 
     pub(super) fn start_ticks(&self) -> Option<u64> {
@@ -35,7 +97,7 @@ impl Process {
 
     pub(super) fn column(&self) -> &'static str {
         match self.source {
-            Source::Pidstat(_) => "Peak CPU",
+            Source::Pidstat { .. } => "Peak CPU",
             Source::Paired { .. } => "Interval CPU",
             Source::Snapshot(_) => "top CPU",
         }
@@ -47,7 +109,7 @@ impl Process {
 
     pub(super) fn cpu_label(&self) -> String {
         let measurement = match self.source {
-            Source::Pidstat(_) => "peak CPU",
+            Source::Pidstat { .. } => "peak CPU",
             Source::Paired { .. } => "interval CPU",
             Source::Snapshot(_) => "CPU in top snapshot",
         };
@@ -78,41 +140,19 @@ pub(super) fn busy_processes(report: &TriageReport) -> Vec<Process> {
             })
             .collect();
     }
-    parse_top(sample_text(report, "top"))
-}
-
-fn sample_text<'a>(report: &'a TriageReport, id: &str) -> &'a str {
-    let Some(sample) = report
-        .collection
-        .samples
-        .iter()
-        .find(|sample| sample.id == id)
-    else {
-        return "";
-    };
-    complete_lines(
-        &sample.stdout.text,
-        sample.status,
-        sample.stdout.at_byte_limit,
-    )
-}
-
-fn complete_lines(output: &str, status: TriageSampleStatus, at_byte_limit: bool) -> &str {
-    let may_end_mid_row = at_byte_limit
-        || matches!(
-            status,
-            TriageSampleStatus::Incomplete
-                | TriageSampleStatus::TimedOut
-                | TriageSampleStatus::OutputLimit
-                | TriageSampleStatus::Failed
-        );
-    if may_end_mid_row && !output.ends_with('\n') {
-        output
-            .rsplit_once('\n')
-            .map_or("", |(complete, _)| complete)
-    } else {
-        output
+    let mut processes = BTreeMap::new();
+    if let Some(snapshot) = report.collection.samples.iter().find(|s| s.id == "top") {
+        for row in snapshot.top_rows().filter(|r| r.cpu > 0.0) {
+            record_peak(
+                &mut processes,
+                row.pid,
+                row.cpu,
+                row.command,
+                Source::Snapshot(row.line),
+            );
+        }
     }
+    rank(processes)
 }
 
 fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Process> {
@@ -123,72 +163,13 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
             row.pid,
             row.cpu,
             row.command,
-            Source::Pidstat(row.line),
+            Source::Pidstat {
+                line: row.line,
+                uid: row.uid,
+            },
         );
     }
     rank(processes)
-}
-
-fn parse_top(output: &str) -> Vec<Process> {
-    let mut lines = output
-        .lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line.split_ascii_whitespace().collect::<Vec<_>>()));
-    let Some((columns, pid, cpu, command)) = lines.find_map(|(_, fields)| {
-        let index = |name: &str| fields.iter().position(|field| *field == name);
-        Some((
-            fields.len(),
-            index("PID")?,
-            index("%CPU")?,
-            index("COMMAND")?,
-        ))
-    }) else {
-        return Vec::new();
-    };
-    let mut processes = BTreeMap::new();
-    for (line, fields) in lines.take_while(|(_, fields)| !fields.is_empty()) {
-        let Some(extra) = fields.len().checked_sub(columns) else {
-            continue;
-        };
-        // COMMAND can span multiple words before the next fixed-width field.
-        let field = |index: usize| {
-            fields
-                .get(index + if index > command { extra } else { 0 })
-                .copied()
-        };
-        record(
-            &mut processes,
-            field(pid),
-            field(cpu),
-            &fields[command..=command + extra],
-            Source::Snapshot(line),
-        );
-    }
-    rank(processes)
-}
-
-fn record(
-    processes: &mut BTreeMap<NonZeroU32, Process>,
-    pid: Option<&str>,
-    cpu: Option<&str>,
-    command: &[&str],
-    source: Source,
-) {
-    let Some(pid) = pid
-        .and_then(|value| value.parse::<NonZeroU32>().ok())
-        .filter(|pid| i32::try_from(pid.get()).is_ok())
-    else {
-        return;
-    };
-    let Some(cpu) = cpu
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-    else {
-        return;
-    };
-    if !command.is_empty() {
-        record_peak(processes, pid, cpu, command.join(" "), source);
-    }
 }
 
 fn record_peak(
@@ -226,9 +207,13 @@ fn rank(processes: BTreeMap<NonZeroU32, Process>) -> Vec<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::parse_triage_pidstat;
+    use w11term::ssh::{TriageSampleStatus, parse_triage_pidstat};
 
     fn paired_report(output: &str) -> TriageReport {
+        process_report(output, Some("/proc/PID/stat"))
+    }
+
+    fn process_report(output: &str, fallback: Option<&str>) -> TriageReport {
         let probe = serde_json::json!({"id":"uptime", "command":"uptime", "sampling":""});
         serde_json::from_value(serde_json::json!({
             "version": 1,
@@ -242,7 +227,7 @@ mod tests {
                 "samples": [{
                     "id": "pidstat", "status": "missing", "exit_status": 127,
                     "started_unix_ms": 1000, "finished_unix_ms": 3000,
-                    "fallback_source": "/proc/PID/stat",
+                    "fallback_source": fallback,
                     "stdout": {"text": output, "at_byte_limit": false},
                     "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
                 }, {
@@ -311,6 +296,42 @@ mod tests {
     }
 
     #[test]
+    fn history_tracks_only_the_peak_identity_and_keeps_gaps_zeroes_and_first_ties() {
+        let mut report = process_report("", None);
+        let sample = &mut report.collection.samples[0];
+        sample.status = TriageSampleStatus::OutputLimit;
+        sample.stdout.at_byte_limit = true;
+        sample.stdout.text = concat!(
+            "23:59:58 UID PID %CPU Command\n",
+            "23:59:59 1000 42 0.0 two words\n",
+            "00:00:00 1000 43 200.0 two words\n",
+            "00:00:01 1001 42 50.0 two words\n",
+            "00:00:02 1000 42 30.0 other\n",
+            "00:00:03 1000 42 5.0 two words\n",
+            "00:00:03 1000 42 125.0 two words\n",
+            "00:00:04 1000 42 125.0 two words\n",
+            "Average: 1000 42 200.0 two words\n",
+            "00:00:05 1000 42 220.0 two words"
+        )
+        .into();
+        let processes = busy_processes(&report);
+        let worker = processes.iter().find(|r| r.pid.get() == 42).unwrap();
+        let history = worker.history(&report, 0).unwrap();
+        assert!(!history.complete);
+        assert_eq!(history.reported, 6);
+        assert_eq!(history.peak, 1);
+        assert_eq!(
+            history
+                .rows
+                .iter()
+                .map(|r| (r.interval, r.line, r.cpu))
+                .collect::<Vec<_>>(),
+            [(1, 2, 0.0), (5, 7, 125.0), (6, 8, 125.0)]
+        );
+        assert!(worker.history(&report, 1).is_none());
+    }
+
+    #[test]
     fn ranks_observed_top_rows_and_skips_a_truncated_command() {
         let output = concat!(
             "top - 09:40:00 up 13 days,  1 user\n",
@@ -325,11 +346,10 @@ mod tests {
             "later tie root 120.3 42 1.0\n",
             "truncated test 500.0 33 0.1",
         );
-        let processes = parse_top(complete_lines(
-            output,
-            TriageSampleStatus::OutputLimit,
-            false,
-        ));
+        let mut report = paired_report("");
+        report.collection.samples[1].stdout.text = output.into();
+        report.collection.samples[1].status = TriageSampleStatus::OutputLimit;
+        let processes = busy_processes(&report);
         assert_eq!(processes.len(), 2);
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");
@@ -339,9 +359,11 @@ mod tests {
         assert_eq!(processes[0].evidence(), ("top", 5));
         assert_eq!(processes[1].pid.get(), 80);
         assert_eq!(processes[1].evidence(), ("top", 9));
-        let capped = parse_top(complete_lines(output, TriageSampleStatus::Ok, true));
-        assert_eq!(capped.len(), 2);
-        let full = parse_top(complete_lines(output, TriageSampleStatus::Ok, false));
+        report.collection.samples[1].status = TriageSampleStatus::Ok;
+        report.collection.samples[1].stdout.at_byte_limit = true;
+        assert_eq!(busy_processes(&report).len(), 2);
+        report.collection.samples[1].stdout.at_byte_limit = false;
+        let full = busy_processes(&report);
         assert_eq!(full[0].pid.get(), 33);
         assert_eq!(full[0].evidence(), ("top", 11));
     }

@@ -10,7 +10,8 @@ use w11term::ssh::{
 };
 pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
-    Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
+    Comparison as TriageComparison, FindingTimeline, Scope, local_sample_output, local_window,
+    status_label,
 };
 use w11term::triage_search::{Location, Stream};
 
@@ -19,8 +20,10 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod find;
+mod findings;
 mod pages;
 mod processes;
+pub(super) mod reading;
 mod source;
 mod trace;
 use flame_graph::Connection;
@@ -58,7 +61,7 @@ pub enum Action {
     ComparisonPage(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
-    ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
+    ComparisonIntervalSelected(Arc<[usize]>, usize, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
     Find(find::Event),
@@ -68,6 +71,7 @@ pub enum Action {
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
+    InspectFindingInterval(Weak<FindingTimeline>, usize),
     CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
@@ -313,7 +317,7 @@ impl Panel {
                 return search.close();
             }
             if self.report_selection().is_some_and(
-                |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding(_))),
+                |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding { .. })),
             ) {
                 return message(Action::BackToSample);
             }
@@ -453,6 +457,7 @@ impl Panel {
     fn view(
         &self,
         app: &TerminalApp,
+        panel_width: f64,
         export_idle: bool,
         attachments: (View, Option<View>),
         tool_help: Option<KeyedView>,
@@ -467,14 +472,14 @@ impl Panel {
                 &view.model.reports()[inspection.side],
                 inspection.probe,
                 &inspection.selection,
-                Some(w11term::triage_comparison::SIDES[inspection.side]),
+                Some(&inspection.context()),
                 View::empty(),
                 ctx,
             );
         }
         if let Some((report, index, _)) = self.report_selection()
             && let Some(source) = &self.source
-            && !matches!(source.focus, Focus::Finding(_))
+            && !matches!(source.focus, Focus::Finding { .. })
         {
             return source::view(report, index, source, None, attachments.0, ctx);
         }
@@ -537,7 +542,10 @@ impl Panel {
                     .content("Stop and keep report"),
             ));
         }
-        if self.repeat.is_none() && matches!(self.content, Some(Content::Report { .. })) {
+        if self.comparison.is_none()
+            && self.repeat.is_none()
+            && matches!(self.content, Some(Content::Report { .. }))
+        {
             fields.push(KeyedView::new(
                 "local-timestamps",
                 CheckBox::new()
@@ -550,17 +558,9 @@ impl Panel {
             ));
         }
         match (&self.comparison, &self.content, &self.repeat) {
-            (Some(comparison), content, _) => fields.extend(comparison.fields(
-                idle,
-                export_idle,
-                !self.original_timestamps,
-                if matches!(content, Some(Content::BatchComparison { .. })) {
-                    "Back to batch comparison"
-                } else {
-                    "Back to report"
-                },
-                ctx,
-            )),
+            (Some(comparison), _, _) => {
+                fields.extend(comparison.fields(idle, !self.original_timestamps, panel_width, ctx));
+            }
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
                 let plan = &review.plan;
@@ -722,26 +722,40 @@ impl Panel {
             }
             (None, None, None) => (),
         }
-        let back_to_batch = self.comparison.is_none()
-            && self.repeat.is_none()
-            && (self.batch_return.is_some()
-                || matches!(self.content, Some(Content::BatchComparison { .. })));
+        let close = send(|| Action::Close);
+        let heading = if let Some(comparison) = &self.comparison {
+            let back = if matches!(self.content, Some(Content::BatchComparison { .. })) {
+                "Back to batch comparison"
+            } else {
+                "Back to report"
+            };
+            StackPanel::new().spacing(4.0).children((
+                diagnostics::capture_header(
+                    LABEL,
+                    "Close performance triage",
+                    close,
+                    idle.then(|| (back, send(|| Action::BackFromComparison))),
+                    ctx,
+                ),
+                comparison.toolbar(idle, export_idle, !self.original_timestamps, ctx),
+            ))
+        } else {
+            let back_to_batch = self.repeat.is_none()
+                && (self.batch_return.is_some()
+                    || matches!(self.content, Some(Content::BatchComparison { .. })));
+            diagnostics::header_with_action(
+                LABEL,
+                "Close performance triage",
+                close,
+                None,
+                back_to_batch.then(|| ("Back to batch", send(|| Action::BackToBatch))),
+                ctx,
+            )
+        };
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .keyed_children([
-                KeyedView::new(
-                    "heading",
-                    Border::new()
-                        .margin(12.0)
-                        .content(diagnostics::header_with_action(
-                            LABEL,
-                            "Close performance triage",
-                            send(|| Action::Close),
-                            None,
-                            back_to_batch.then(|| ("Back to batch", send(|| Action::BackToBatch))),
-                            ctx,
-                        )),
-                ),
+                KeyedView::new("heading", Border::new().margin(12.0).content(heading)),
                 KeyedView::new(
                     "body",
                     Border::new().grid_row(1).padding(12.0).content(
@@ -808,7 +822,67 @@ impl Panel {
             ));
         }
         self.findings_view(report, app, fields, ctx);
-        self.profile_table(app.profile_connection(), fields, ctx);
+        if let Some(sample) = collection.samples.get(self.sample)
+            && let Some(Focus::Finding { index, line }) = self.evidence_line()
+            && let Some(finding) = report.findings.get(index)
+            && finding.sample_id == sample.id
+            && finding.evidence_anchor() == Some(line)
+        {
+            if self.search.is_none()
+                && let Some(chart) = self
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.finding_chart(&sample.id, ctx))
+            {
+                fields.push(chart);
+            }
+            let pairs = finding.evidence_pairs();
+            if !pairs.is_empty() {
+                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
+            }
+            let mut row = |n: usize, label: String| {
+                if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
+                    fields.push(detail(format!("evidence-label-{n}"), label));
+                    let key = format!("evidence-{n}");
+                    fields.push(
+                        reading::view(
+                            &key,
+                            report,
+                            self.sample,
+                            n,
+                            (!self.original_timestamps).then_some(text),
+                            finding.metric(),
+                        )
+                        .unwrap_or_else(|| {
+                            KeyedView::new(
+                                key,
+                                TextBlock::new()
+                                    .text(self.sample_stdout(
+                                        report,
+                                        &log_text::preview(text.trim().into(), None),
+                                    ))
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            )
+                        }),
+                    );
+                }
+            };
+            if pairs.is_empty() {
+                row(line, format!("Evidence · {} output line {line}", sample.id));
+            } else {
+                for &[before, after] in pairs {
+                    row(before, format!("Before · Line {before}"));
+                    row(after, format!("After · Line {after}"));
+                }
+            }
+        }
+        self.profile_table(
+            app.profile_connection(),
+            app.triage_view_width(),
+            fields,
+            ctx,
+        );
         fields.push(KeyedView::new(
             "openrouter",
             Button::new()
@@ -877,39 +951,6 @@ impl Panel {
             ),
         ));
         fields.extend(tool_help);
-        if let Some(Focus::Finding(line)) = self.evidence_line() {
-            let pairs = report
-                .findings
-                .iter()
-                .find(|f| f.sample_id == sample.id && f.evidence_anchor() == Some(line))
-                .map_or(&[][..], |f| f.evidence_pairs());
-            if !pairs.is_empty() {
-                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
-            }
-            let mut row = |n: usize, label: String| {
-                if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
-                    fields.push(detail(format!("evidence-label-{n}"), label));
-                    fields.push(KeyedView::new(
-                        format!("evidence-{n}"),
-                        TextBlock::new()
-                            .text(self.sample_stdout(
-                                report,
-                                &log_text::preview(text.trim().into(), None),
-                            ))
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ));
-                }
-            };
-            if pairs.is_empty() {
-                row(line, format!("Evidence · {} output line {line}", sample.id));
-            } else {
-                for &[before, after] in pairs {
-                    row(before, format!("Before · Line {before}"));
-                    row(after, format!("After · Line {after}"));
-                }
-            }
-        }
         for ((key, label, output), pages) in [
             ("stdout", "Output", &sample.stdout),
             ("stderr", "Standard error", &sample.stderr),
@@ -955,6 +996,7 @@ impl Panel {
     fn profile_table(
         &self,
         active: Option<Connection>,
+        panel_width: f64,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -975,10 +1017,10 @@ impl Panel {
                 "Select a process to inspect its CPU reading in the saved report."
             } else if ready {
                 self.trace.notice.as_deref().unwrap_or(
-                    "Select a row to profile CPU. Use the icons to inspect the process or trace syscalls.",
+                    "Select a row to profile CPU. Use the icons for recorded readings, SSH Health or syscall tracing.",
                 )
             } else {
-                "Live process actions require the shell that collected this report."
+                "Recorded readings are available. Return to the original shell for live process actions."
             },
         ));
         fields.push(KeyedView::new(
@@ -987,6 +1029,7 @@ impl Panel {
                 health::ranking_row("PID", "Name", first.column(), true),
                 View::empty(),
                 saved,
+                panel_width,
             ),
         ));
         for process in &self.busy_processes {
@@ -1017,6 +1060,7 @@ impl Panel {
                 let tool = |label: String, glyph: &'static str, destination| {
                     let owner = owner.clone();
                     title_tools::button(&label)
+                        .width(32.0)
                         .is_enabled(ready && self.trace.pending.is_none())
                         .on_click(ctx.callback(move |_| {
                             message(Action::Lookup(pid, owner.clone(), destination))
@@ -1024,11 +1068,21 @@ impl Panel {
                         .content(FontIcon::new().glyph(glyph))
                         .tooltip_with(title_tools::below(label))
                 };
+                let inspect_label = format!("Show recorded CPU for PID {pid}");
+                let recorded = owner.clone();
                 let tools = StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
                     .spacing(4.0)
                     .children((
+                        title_tools::button(&inspect_label)
+                            .width(32.0)
+                            .is_enabled(self.trace.pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::InspectProcess(pid, recorded.clone()))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e9d2}"))
+                            .tooltip_with(title_tools::below(inspect_label)),
                         tool(
                             format!("Inspect PID {pid} in SSH Health"),
                             "\u{e946}",
@@ -1052,7 +1106,7 @@ impl Panel {
             };
             fields.push(KeyedView::new(
                 format!("profile-pid-{pid}"),
-                trace::row(content, action, saved),
+                trace::row(content, action, saved, panel_width),
             ));
         }
     }
@@ -1091,23 +1145,8 @@ impl Panel {
             .iter()
             .enumerate()
             .filter(|(_, finding)| finding.resource == self.resource);
-        let mut has_findings = false;
+        fields.push(findings::table(findings.clone(), self.evidence_line(), ctx));
         for (index, finding) in findings {
-            has_findings = true;
-            fields.push(KeyedView::new(
-                format!("finding-{index}"),
-                Button::new()
-                    .automation_name(format!("Show evidence for {}", finding.label))
-                    .on_click(ctx.callback(move |_| message(Action::Finding(index))))
-                    .content(
-                        TextBlock::new()
-                            .text(display_output(&format!(
-                                "{} · {}",
-                                finding.label, finding.value
-                            )))
-                            .text_wrapping(TextWrapping::Wrap),
-                    ),
-            ));
             if let Some(origin) = self.profile_source
                 && let Some(report) = self.report_source()
                 && let Some(name) = Self::capture_interface(finding)
@@ -1125,12 +1164,6 @@ impl Panel {
                         .content(label),
                 ));
             }
-        }
-        if !has_findings {
-            fields.push(detail(
-                "no-findings",
-                "No recognized measurements for this resource.",
-            ));
         }
     }
 }
@@ -1226,24 +1259,37 @@ impl TerminalApp {
         ))
     }
 
-    pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let width = if self.triage.comparison.is_some() {
+    fn triage_panel_width(&self) -> f64 {
+        if self.triage.comparison.is_some() {
             (self.workspace_width() * 0.67).clamp(265.0, 1000.0)
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
-        };
+        }
+    }
+
+    /// A diagnostics window without tabs gives the panel all of its space.
+    fn triage_view_width(&self) -> f64 {
+        if self.diagnostics_window_is_empty() {
+            self.workspace_width()
+        } else {
+            self.triage_panel_width()
+        }
+    }
+
+    pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let panel = if let Some(draft) = &self.triage.trace.draft {
             draft.view(self, ctx)
         } else {
             self.triage.view(
                 self,
+                self.triage_view_width(),
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
                 self.triage_tool_help(ctx),
                 ctx,
             )
         };
-        self.diagnostics_layout(content, "triage", panel, width)
+        self.diagnostics_layout(content, "triage", panel, self.triage_panel_width())
     }
 
     fn can_prepare_triage_capture(&self, origin: LiveReport) -> bool {
@@ -1570,13 +1616,16 @@ impl TerminalApp {
             }
             Action::StepSource(step) => panel.step_source(&step),
             Action::BackToSample if panel.comparison.is_none() => panel.back_to_sample(),
+            Action::InspectFindingInterval(owner, interval) => {
+                panel.inspect_finding_interval(&owner, interval);
+            }
             Action::InspectComparison(request) if panel.open && panel.pending.is_none() => {
                 if let Some(view) = &mut panel.comparison {
                     view.inspect(request);
                 }
             }
             Action::Close => {
-                if !matches!(panel.evidence_line(), Some(Focus::Finding(_))) {
+                if !matches!(panel.evidence_line(), Some(Focus::Finding { .. })) {
                     panel.source = None;
                 }
                 panel.set_open(false);
@@ -1608,7 +1657,7 @@ impl TerminalApp {
             Action::OutputPage(turn)
                 if matches!(
                     panel.report_selection(),
-                    Some((_, _, None | Some(Focus::Finding(_))))
+                    Some((_, _, None | Some(Focus::Finding { .. })))
                 ) =>
             {
                 for pages in &mut panel.output_pages {
@@ -1623,23 +1672,7 @@ impl TerminalApp {
                     panel.resource = *resource;
                 }
             }
-            Action::InspectProcess(pid, owner) => {
-                if panel.profile_source.is_none()
-                    && panel.resource == TriageResource::Cpu
-                    && let Some((report, _, None | Some(Focus::Finding(_)))) =
-                        panel.report_selection()
-                    && owner.ptr_eq(&Arc::downgrade(report))
-                    && let Some((probe, line)) = panel
-                        .busy_processes
-                        .iter()
-                        .find(|process| process.pid == pid)
-                        .map(processes::Process::evidence)
-                    && let Some(index) =
-                        report.collection.samples.iter().position(|s| s.id == probe)
-                {
-                    panel.inspect_source(index, Focus::Stdout(line));
-                }
-            }
+            Action::InspectProcess(pid, owner) => panel.inspect_process(pid, &owner),
             Action::Finding(index) if panel.comparison.is_none() => {
                 if let Some(Content::Report { report, .. }) = &panel.content
                     && let Some(finding) = report.findings.get(index)
@@ -1649,7 +1682,12 @@ impl TerminalApp {
                         .iter()
                         .position(|sample| sample.id == finding.sample_id)
                 {
-                    panel.select_sample(sample, finding.evidence_anchor().map(Focus::Finding));
+                    panel.select_sample(
+                        sample,
+                        finding
+                            .evidence_anchor()
+                            .map(|line| Focus::Finding { index, line }),
+                    );
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {
@@ -1688,9 +1726,10 @@ impl TerminalApp {
                 if let Some(view) = panel.comparison.as_ref() {
                     let comparison = view.model.clone();
                     let filter = view.filter.clone();
+                    let position = view.bundle_position();
                     self.begin_text_export(
                         text_export::Subject::TriageComparisonBundle,
-                        move |output| comparison.write_bundle(&filter, output),
+                        move |output| comparison.write_bundle_at(&filter, position, output),
                         ctx,
                     );
                 }
@@ -1715,9 +1754,11 @@ impl TerminalApp {
                     comparison.expand_intervals(&visit, expanded);
                 }
             }
-            Action::ComparisonIntervalSelected(revision, interval) if panel.pending.is_none() => {
+            Action::ComparisonIntervalSelected(page, change, interval)
+                if panel.pending.is_none() =>
+            {
                 if let Some(comparison) = &mut panel.comparison {
-                    comparison.select_interval(&revision, interval);
+                    comparison.select_interval(&page, change, interval);
                 }
             }
             Action::ComparisonScope(marker, scope) if panel.pending.is_none() => {

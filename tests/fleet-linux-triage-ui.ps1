@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR = Join-Path $State 'after batch inputs'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR)
@@ -307,7 +308,8 @@ try {
     $change.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $null = Wait-Until 'the drill-down shows the distinct original and After evidence' {
         (Find-Element "Before${separator}52% user + system") -and (Find-Element "After${separator}84% user + system") -and
-            (Find-Element $beforeEvidence) -and (Find-Element $afterEvidence)
+            (Test-TriageReading 'r b si so us sy id wa st' $beforeEvidence) -and
+            (Test-TriageReading 'r b si so us sy id wa st' $afterEvidence)
     }
     Invoke-Button (Find-Element 'Back to batch comparison' $button)
     $null = Wait-Until 'Back restores the normalized batch union and its budget verdict' {

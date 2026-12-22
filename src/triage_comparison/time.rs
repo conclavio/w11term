@@ -1,12 +1,39 @@
 use crate::ssh::{TriageReport, triage::Sample};
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use std::borrow::Cow;
 
 pub fn local_window(start: Option<u64>, finish: Option<u64>) -> Option<String> {
-    let format = |value: Option<u64>| {
-        format_stamp(epoch_millis(value?)?, &Local, "%Y-%m-%d %H:%M:%S%.3f %:z")
-    };
-    match (format(start), format(finish)) {
+    window_text(local_time(start), local_time(finish), false)
+}
+
+/// Keep both clocks in a comparison column without repeating the date
+/// and UTC offset unless one of them changes during the capture.
+pub fn compact_local_window(start: Option<u64>, finish: Option<u64>) -> Option<String> {
+    window_text(local_time(start), local_time(finish), true)
+}
+
+fn local_time(millis: Option<u64>) -> Option<DateTime<FixedOffset>> {
+    local_stamp(epoch_millis(millis?)?, &Local)
+}
+
+fn window_text(
+    start: Option<DateTime<FixedOffset>>,
+    finish: Option<DateTime<FixedOffset>>,
+    compact: bool,
+) -> Option<String> {
+    if compact
+        && let (Some(a), Some(b)) = (start, finish)
+        && a.offset() == b.offset()
+        && a.date_naive() == b.date_naive()
+    {
+        return Some(format!(
+            "{} – {}",
+            a.format("%Y-%m-%d %H:%M:%S%.3f"),
+            b.format("%H:%M:%S%.3f %:z"),
+        ));
+    }
+    let full = |t: DateTime<FixedOffset>| t.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string();
+    match (start.map(full), finish.map(full)) {
         (Some(start), Some(finish)) => Some(format!("Started {start} · Finished {finish}")),
         (Some(start), None) => Some(format!("Started {start}")),
         (None, Some(finish)) => Some(format!("Finished {finish}")),
@@ -18,7 +45,7 @@ pub fn local_sample_output<'a>(report: &TriageReport, probe: usize, text: &'a st
     sample_output(&report.collection.samples[probe], text, &Local)
 }
 
-pub(super) fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
+pub fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
     let clock = OutputClock::new(sample)?;
     let (_, _, stamp) = clock.stamp(row)?;
     format_stamp(stamp, &Local, ROW_FORMAT)
@@ -48,10 +75,14 @@ fn sample_output<'a>(sample: &Sample, text: &'a str, zone: &impl TimeZone) -> Co
 
 const ROW_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
-fn format_stamp(stamp: DateTime<Utc>, zone: &impl TimeZone, format: &str) -> Option<String> {
+fn local_stamp(stamp: DateTime<Utc>, zone: &impl TimeZone) -> Option<DateTime<FixedOffset>> {
     let local = stamp.with_timezone(zone).fixed_offset();
     local.naive_utc().checked_add_offset(*local.offset())?;
-    Some(local.format(format).to_string())
+    Some(local)
+}
+
+fn format_stamp(stamp: DateTime<Utc>, zone: &impl TimeZone, format: &str) -> Option<String> {
+    Some(local_stamp(stamp, zone)?.format(format).to_string())
 }
 
 fn epoch_millis(value: u64) -> Option<DateTime<Utc>> {
@@ -143,7 +174,31 @@ impl SampleClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
+
+    #[test]
+    fn compact_comparison_clocks_preserve_date_and_offset_changes() {
+        let stamp = |s| Some(DateTime::parse_from_rfc3339(s).unwrap());
+        let a = stamp("2026-11-01T01:59:59.123-07:00");
+        let b = stamp("2026-11-01T01:59:59.987-07:00");
+        assert_eq!(
+            window_text(a, b, true).unwrap(),
+            "2026-11-01 01:59:59.123 – 01:59:59.987 -07:00"
+        );
+        for end in [
+            stamp("2026-11-01T01:00:01.250-08:00"),
+            stamp("2026-11-02T00:00:01.250-07:00"),
+            None,
+        ] {
+            let full = window_text(a, end, false).unwrap();
+            assert!(full.starts_with("Started 2026-11-01 01:59:59.123 -07:00"));
+            assert_eq!(window_text(a, end, true).as_deref(), Some(full.as_str()));
+        }
+        assert_eq!(
+            window_text(None, b, true).unwrap(),
+            "Finished 2026-11-01 01:59:59.987 -07:00"
+        );
+        assert!(compact_local_window(Some(u64::MAX), None).is_none());
+    }
 
     fn sample(id: &str, start: &str, finish: &str) -> Sample {
         let millis = |time| {

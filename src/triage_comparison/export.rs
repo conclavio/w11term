@@ -81,10 +81,10 @@ impl Comparison {
                 writeln!(output, "Delta · {delta}")?;
             }
             for (side, label) in SIDES.into_iter().enumerate() {
-                if let Some(intervals) = self.process_intervals(change, side) {
+                if let Some(intervals) = self.intervals(change, side) {
                     writeln!(output, "{}", intervals.coverage_label(label))?;
-                    for observation in intervals.observations {
-                        writeln!(output, "  {}", observation.label(true))?;
+                    for row in intervals.readings(true) {
+                        writeln!(output, "  {}", row.label)?;
                     }
                 }
             }
@@ -92,6 +92,7 @@ impl Comparison {
 
         let source = match scope {
             Scope::Summary => "Source output for changed checks",
+            Scope::Overview => "Source output for checks and findings",
             Scope::Disks => "Source output for disk measurements",
             Scope::Interfaces => "Source output for interface measurements",
             Scope::Cpus => "Source output for logical CPU measurements",

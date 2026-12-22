@@ -1,6 +1,6 @@
 use super::{
-    Change, Comparison, EvidencePair, Filter, Kind, Observation, ProcessIntervals, Scope,
-    check_complete, complete_checks,
+    Change, Comparison, EvidencePair, Filter, Intervals, Kind, Observation, Scope, check_complete,
+    complete_checks,
 };
 use crate::ssh::{TriageDelta, TriageReport, TriageSampleStatus, triage::Metric};
 use serde::Serialize;
@@ -61,6 +61,7 @@ impl Comparison {
                 };
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
+                    changed: (self.scope == Scope::Overview).then_some(change.changed),
                     kind: match &change.kind {
                         Kind::Check => "check",
                         Kind::Finding(_) | Kind::Named(_) | Kind::Process(_) => "observation",
@@ -136,7 +137,7 @@ impl Comparison {
             evidence,
             evidence_pairs: self.observation_pairs(change, side),
             pid,
-            intervals: self.process_intervals(change, side),
+            intervals: self.intervals(change, side),
         }
     }
 }
@@ -170,6 +171,8 @@ struct Source<'a> {
 struct ChangeReport<'a> {
     probe_id: &'a str,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     disk: Option<DiskDetails<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,7 +224,7 @@ struct ChangeSide<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    intervals: Option<ProcessIntervals<'a>>,
+    intervals: Option<Intervals<'a>>,
 }
 
 #[derive(Serialize)]

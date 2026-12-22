@@ -1,4 +1,4 @@
-use super::{Change, Comparison, Kind};
+use super::Comparison;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -16,12 +16,14 @@ impl Filter {
 impl Comparison {
     pub fn matching_rows(&self, filter: &Filter) -> Vec<usize> {
         let query = filter.query.to_lowercase();
-        let words: Vec<_> = query.split_whitespace().collect();
+        let mut words: Vec<_> = query.split_whitespace().collect();
+        words.sort_unstable();
+        words.dedup();
         self.changes
             .iter()
             .enumerate()
             .filter_map(|(index, change)| {
-                if filter.changes_only && !is_change(change) {
+                if filter.changes_only && !change.changed {
                     return None;
                 }
                 if words.is_empty() {
@@ -53,13 +55,4 @@ impl Comparison {
             "No matching triage comparisons."
         }
     }
-}
-
-fn is_change(change: &Change) -> bool {
-    change.delta.is_some()
-        || match &change.kind {
-            Kind::Check | Kind::Finding(_) => true,
-            Kind::Named(reading) => reading.line(0).is_some() != reading.line(1).is_some(),
-            Kind::Process(reading) => reading.peaks[0].is_some() != reading.peaks[1].is_some(),
-        }
 }

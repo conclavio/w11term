@@ -69,10 +69,10 @@ impl Target {
         self,
         ctx: &ViewContext<TerminalApp>,
     ) -> KeyedView {
-        let label = if self.selection.interval.is_some() {
-            "Attach selected process interval"
-        } else {
-            "Attach selected triage change"
+        let label = match (self.selection.interval, self.selection.scope) {
+            (None, _) => "Attach selected triage change",
+            (Some(_), Scope::Processes) => "Attach selected process interval",
+            (Some(_), _) => "Attach selected measurement interval",
         };
         KeyedView::new(
             "attach-triage-change",

@@ -1776,6 +1776,107 @@ fn checks_numeric_triage_limits_and_writes_a_failed_report_without_replacing_it(
 }
 
 #[test]
+fn sar_retrseg_compares_against_saved_retrans_and_checks_the_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][8]["stdout"]["text"] = json!(concat!(
+        "22:31:46 active/s passive/s iseg/s oseg/s\n",
+        "22:31:47 0.00 0.00 150.00 200.00\n",
+        "22:31:46 atmptf/s estres/s retrseg/s isegerr/s orsts/s\n",
+        "22:31:47 0.00 0.00 0.30 0.50 0.00\n",
+    ));
+    reports(path, after);
+    let output = compare(path, &["--query", "sar-tcp", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["changes"].as_array().unwrap().len(), 2);
+    let retransmits = change(&result, "Peak TCP retransmits");
+    assert_eq!(retransmits["before"]["value"], "0.10/s");
+    assert_eq!(retransmits["after"]["value"], "0.30/s");
+    assert_eq!(retransmits["after"]["evidence"]["stdout_line"], 4);
+    assert_eq!(
+        change(&result, "Peak TCP input errors")["after"]["value"],
+        "0.50/s"
+    );
+    let budget = checked(
+        path,
+        &["--max-tcp-retransmits-increase-per-second", "0.19"],
+        2,
+    );
+    let limit = &budget["limits"][0];
+    assert_eq!(limit["outcome"], "exceeded");
+    assert_eq!(limit["observed"], 0.2);
+    assert_eq!(limit["after"]["stdout_line"], 4);
+    assert_eq!(limit["after"]["text"], "22:31:47 0.00 0.00 0.30 0.50 0.00");
+}
+
+#[test]
+fn uptime_comparison_and_saved_limits_keep_each_load_window_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut before = fixture(false);
+    let mut after = fixture(true);
+    before["collection"]["samples"][0]["stdout"]["text"] =
+        json!("\n 12:34:56 up 8 days, 1 user, load average: 1.25, 1.50, 3.25\n");
+    after["collection"]["samples"][0]["stdout"]["text"] =
+        json!("12:36:00 up 8 days, 2 users, load average: 2.00, 1.50, 3.00\n");
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--query", "uptime load"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 2);
+    let short = change(&report, "Load average (1 min)");
+    assert_eq!(short["before"]["evidence"]["stdout_line"], 2);
+    assert_eq!(short["after"]["evidence"]["stdout_line"], 1);
+    assert_eq!(
+        short["delta"],
+        json!({"amount":0.75, "unit":"load_average"})
+    );
+    assert!(short["before"].get("intervals").is_none());
+    assert_eq!(
+        change(&report, "Load average (15 min)")["delta"]["amount"],
+        -0.25
+    );
+    let output = compare(path, &["--scope", "overview", "--query", "uptime load"]);
+    let overview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(change(&overview, "Load average (5 min)")["changed"], false);
+
+    let flags = [
+        "--max-load-1m-increase",
+        "0.74",
+        "--max-load-5m-increase",
+        "0",
+        "--max-load-15m-increase",
+        "0",
+    ];
+    let budget = checked(path, &flags, 2);
+    for (i, metric, observed) in [
+        (0, "load_1m", 0.75),
+        (1, "load_5m", 0.0),
+        (2, "load_15m", 0.0),
+    ] {
+        let limit = &budget["limits"][i];
+        assert_eq!(limit["metric"], metric);
+        assert_eq!(limit["observed"], observed);
+        assert_eq!(limit["unit"], "load_average");
+        assert_eq!(limit["before"]["stdout_line"], 2);
+    }
+    let save = [flags.as_slice(), &["--output-file", "load.json"]].concat();
+    let result = save_budget_settings(path, &save);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(checked(path, &["--settings-file", "load.json"], 2), budget);
+    checked(path, &["--max-load-1m-increase", "0.75"], 0);
+
+    after["collection"]["samples"][0]["stdout"]["text"] =
+        json!("12:36:00 up 1 min, load average: 1.00, 2.00");
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let missing = checked(path, &["--max-load-5m-increase", "1"], 1);
+    assert_eq!(missing["limits"][0]["reason"], "measurement_unavailable");
+}
+
+#[test]
 fn triage_limits_show_unchanged_values_and_qualify_each_probe_independently() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -1925,6 +2026,317 @@ fn reports(path: &Path, after: Value) {
     fs::write(path.join("after report.json"), after.to_string()).unwrap();
 }
 
+#[test]
+fn bundle_tracks_the_selected_resource_across_reordering_and_cli_filters() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{BundlePosition, Comparison, Filter, Scope},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&path.join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]).with_scope(Scope::Disks);
+    let filter = Filter::default();
+    let index = model
+        .changes()
+        .iter()
+        .position(|c| model.title(c) == "sda · Peak device busy time")
+        .unwrap();
+    let mut bytes = Vec::new();
+    let position = BundlePosition {
+        index,
+        expanded: true,
+        interval: Some(1),
+    };
+    model
+        .write_bundle_at(&filter, Some(position), &mut bytes)
+        .unwrap();
+    let mut data: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["version"], 1);
+    assert!(data["selection"].get("index").is_none());
+    let name = "saved.w11triage";
+    let file = path.join(name);
+    let reload = |data: &Value| {
+        fs::write(&file, data.to_string()).unwrap();
+        Comparison::load_bundle(&file).unwrap().0
+    };
+    assert_eq!(reload(&data).bundle_position(), Some(position));
+    data["sources"][1]["report"]["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nloop0 4 1.25 80\nsda 3 9.99 75\n");
+    let reopened = reload(&data);
+    let moved = reopened.bundle_position().unwrap();
+    assert_ne!(moved.index, position.index);
+    assert_eq!(
+        reopened.title(&reopened.changes()[moved.index]),
+        "sda · Peak device busy time"
+    );
+    assert_eq!(moved.interval, Some(1));
+
+    for (output, options, preserve) in [
+        ("copied.w11triage", &[][..], true),
+        ("hidden.w11triage", &["--query", "loop0"][..], false),
+        ("other.w11triage", &["--scope", "summary"][..], false),
+    ] {
+        let result = cli(path)
+            .args([
+                "compare-linux-triage",
+                name,
+                "--format",
+                "bundle",
+                "--output-file",
+                output,
+            ])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let copy = Comparison::load_bundle(&path.join(output)).unwrap().0;
+        assert_eq!(copy.bundle_position(), preserve.then_some(moved));
+    }
+    for n in [0, 999_999] {
+        data["selection"]["interval"] = json!(n);
+        assert_eq!(
+            reload(&data).bundle_position(),
+            Some(BundlePosition {
+                interval: None,
+                ..moved
+            })
+        );
+    }
+    // Another view keeps the row if it is listed there under the same identity.
+    let current = reload(&data);
+    assert_eq!(
+        current.with_scope(Scope::Disks).bundle_position(),
+        current.bundle_position()
+    );
+    assert_eq!(current.with_scope(Scope::Summary).bundle_position(), None);
+    for (field, value) in [
+        ("/selection", json!("unknown")),
+        ("/selection/interval", json!(-1)),
+        ("/selection/row/metric", json!("future")),
+        ("/selection/row/kind", json!("future")),
+    ] {
+        let mut data = data.clone();
+        *data.pointer_mut(field).unwrap() = value;
+        assert_eq!(reload(&data).bundle_position(), None, "{field}");
+    }
+    let mut newer = data.clone();
+    newer["version"] = json!(1000);
+    newer["scope"] = json!("future");
+    fs::write(&file, newer.to_string()).unwrap();
+    let error = Comparison::load_bundle(&file).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Unsupported Linux triage comparison bundle"
+    );
+    data["selection"]["row"]["name"] = json!("missing");
+    assert_eq!(reload(&data).bundle_position(), None);
+    data.as_object_mut().unwrap().remove("selection");
+    assert_eq!(reload(&data).bundle_position(), None);
+}
+
+#[test]
+fn bundle_reopens_a_gap_and_remembers_a_collapsed_chart() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{BundlePosition, Comparison, Filter, Scope},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b us sy id\n0 0 0 0 100\n1 0 10 20 70\n2 0 40 50 10\n");
+    reports(path, after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&path.join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let index = model
+        .changes()
+        .iter()
+        .position(|c| model.title(c) == "Peak CPU busy")
+        .unwrap();
+    let file = path.join("gap.w11triage");
+    for expanded in [true, false] {
+        let position = BundlePosition {
+            index,
+            expanded,
+            interval: Some(2),
+        };
+        model
+            .write_bundle_at(
+                &Filter::default(),
+                Some(position),
+                fs::File::create(&file).unwrap(),
+            )
+            .unwrap();
+        let (loaded, _) = Comparison::load_bundle(&file).unwrap();
+        assert_eq!(loaded.bundle_position(), Some(position));
+        // Changing the view on export must not lose the selected finding.
+        let all = loaded.with_scope(Scope::Overview);
+        let kept = all.bundle_position().unwrap();
+        assert_eq!(all.title(&all.changes()[kept.index]), "Peak CPU busy");
+        assert_eq!((kept.expanded, kept.interval), (expanded, Some(2)));
+        assert_eq!(
+            loaded
+                .interval_pair(&loaded.changes()[index])
+                .unwrap()
+                .change_label(2),
+            "Interval 2 · No paired reading"
+        );
+    }
+}
+
+#[test]
+fn selected_intervals_compare_matching_readings_only() {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+
+    let dir = tempfile::tempdir().unwrap();
+    let label = |after: Value, title: &str, n: usize| {
+        reports(dir.path(), after);
+        let sources = ["before report.json", "after report.json"]
+            .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+        let model = Comparison::new(sources, [None, None]);
+        let change = model
+            .changes()
+            .iter()
+            .find(|c| model.title(c) == title)
+            .unwrap();
+        model.interval_pair(change).unwrap().change_label(n)
+    };
+    let cpu = "Peak CPU busy";
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n0 0 0 0 1 0 99 0 0\n",
+        "1 0 0 0 0 0 100 0 0\n1 0 0 0 80 10 10 0 0\n"
+    ));
+    assert_eq!(
+        label(after.clone(), cpu, 1),
+        "Interval 1 · 52.0% → 0.0% · -52.0 pp"
+    );
+    assert_eq!(
+        label(after.clone(), cpu, 2),
+        "Interval 2 · No paired reading"
+    );
+    after["collection"]["samples"][2]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][2]["status"] = json!("output-limit");
+    assert_eq!(label(after, cpu, 1), "Interval 1 · Incomplete probe");
+
+    let mut after = fixture(true);
+    after["target"]["probes"][2]["sampling"] = json!("Different intervals");
+    assert_eq!(
+        label(after.clone(), cpu, 1),
+        "Interval 1 · Different sampling settings"
+    );
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other-fixture-key");
+    assert_eq!(label(after, cpu, 1), "Interval 1 · Different SSH targets");
+
+    let mut after = fixture(true);
+    let disk = "Peak device busy time";
+    assert_eq!(
+        label(after.clone(), disk, 1),
+        "Interval 1 · 20.0% → 75.0% · +55.0 pp"
+    );
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsdb 3 9.99 75\n");
+    assert_eq!(
+        label(after.clone(), disk, 1),
+        "Interval 1 · Different resources"
+    );
+    // With -z, an idle report has headers and no devices to compare.
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nDevice r/s await %util\n");
+    assert_eq!(label(after, disk, 1), "Interval 1 · No paired reading");
+}
+
+#[test]
+fn an_idle_pidstat_interval_does_not_shift_later_pairs() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{Comparison, Scope},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let head = "UID PID %CPU Command";
+    let block = |second: &str| {
+        json!(format!(
+            "00:00:00 {head}\n00:00:01 0 1 5.0 a\n\n00:00:01 {head}\n{second}\n00:00:02 {head}\n00:00:03 0 1 90.0 a\n"
+        ))
+    };
+    let load = |name: &str, second: &str| {
+        let mut report = fixture(true);
+        report["collection"]["samples"][4]["stdout"]["text"] = block(second);
+        let path = dir.path().join(name);
+        fs::write(&path, report.to_string()).unwrap();
+        Arc::new(TriageReport::load(&path).unwrap())
+    };
+    let sources = [
+        load("idle.json", ""),
+        load("busy.json", "00:00:02 0 1 10.0 a\n"),
+    ];
+    let model = Comparison::new(sources, [None, None]).with_scope(Scope::Processes);
+    let pair = model.interval_pair(&model.changes()[0]).unwrap();
+    assert_eq!(pair.change_label(2), "Interval 2 · No paired reading");
+    assert_eq!(
+        pair.change_label(3),
+        "Interval 3 · 90.0% → 90.0% · Unchanged"
+    );
+    assert!(pair.sides.iter().all(|side| side.reported() == 3));
+}
+
+#[test]
+fn a_filter_is_bounded_and_ignores_repeated_words() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{Comparison, Filter},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    reports(dir.path(), fixture(true));
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let filter = |query: String| Filter {
+        query,
+        changes_only: false,
+    };
+    let once = model.matching_rows(&filter("cpu busy".into()));
+    assert!(!once.is_empty());
+    assert_eq!(
+        model.matching_rows(&filter("busy CPU cpu busy ".into())),
+        once
+    );
+
+    let limit = w11term::search::MAX_QUERY_BYTES;
+    let mut bytes = Vec::new();
+    model
+        .write_bundle(&filter("a".repeat(limit)), &mut bytes)
+        .unwrap();
+    let long = "a".repeat(limit + 1);
+    let error = model
+        .write_bundle(&filter(long.clone()), &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("exceeds 4096 UTF-8 bytes"));
+    let mut data: Value = serde_json::from_slice(&bytes).unwrap();
+    let file = dir.path().join("long.w11triage");
+    fs::write(&file, data.to_string()).unwrap();
+    assert_eq!(Comparison::load_bundle(&file).unwrap().1.query.len(), limit);
+    // Earlier builds accepted longer filters. Their reports must still open.
+    data["filter"]["query"] = json!(long);
+    data["filter"]["changes_only"] = json!(true);
+    fs::write(&file, data.to_string()).unwrap();
+    let (_, filter) = Comparison::load_bundle(&file).unwrap();
+    assert_eq!((filter.query.as_str(), filter.changes_only), ("", true));
+}
+
 fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
     report["changes"]
         .as_array()
@@ -1932,6 +2344,189 @@ fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
         .iter()
         .find(|change| change["title"] == title)
         .unwrap_or_else(|| panic!("Missing {title}: {report}"))
+}
+
+#[test]
+fn vmstat_blocked_tasks_wait_and_steal_have_separate_sources_and_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n",
+        "1 99 0 0 0 0 0 50 50\n",
+        "2 5 0 0 40 12 39 8 1\n",
+        "1 0 0 0 40 12 41 2 5\n",
+    ));
+    reports(dir.path(), after);
+    let output = compare(dir.path(), &["--query", "vmstat"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (title, delta, delta_unit, unit, mean, line) in [
+        ("Peak blocked tasks", 5.0, "tasks", "tasks", 2.5, 3usize),
+        (
+            "Peak system I/O wait",
+            7.0,
+            "percentage_points",
+            "%",
+            5.0,
+            3,
+        ),
+        (
+            "Peak system steal time",
+            4.0,
+            "percentage_points",
+            "%",
+            3.0,
+            4,
+        ),
+    ] {
+        let row = change(&report, title);
+        assert_eq!(row["delta"], json!({"amount":delta,"unit":delta_unit}));
+        let series = &row["after"]["intervals"];
+        assert_eq!(series["unit"], unit);
+        assert_eq!(series["mean"], mean);
+        assert_eq!(series["reported"], 2);
+        assert_eq!(row["after"]["evidence"]["stdout_line"], line);
+        assert_eq!(series["observations"][line - 3]["peak"], true);
+    }
+}
+
+#[test]
+fn vmstat_task_changes_keep_counts_whole_and_means_fractional() {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b us sy id\n0 0 0 0 100\n",
+        "2 1 40 12 48\n1 0 30 15 55\n",
+    ));
+    reports(dir.path(), after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let cases = [
+        (
+            "Peak runnable tasks",
+            "3 tasks → 2 tasks · -1 task",
+            "Mean 1.5 tasks",
+        ),
+        (
+            "Peak blocked tasks",
+            "0 tasks → 1 task · +1 task",
+            "Mean 0.5 tasks",
+        ),
+    ];
+    for (title, expected, mean) in cases {
+        let row = model
+            .changes()
+            .iter()
+            .find(|c| model.title(c) == title)
+            .unwrap();
+        let pair = model.interval_pair(row).unwrap();
+        assert_eq!(pair.change_label(1), format!("Interval 1 · {expected}"));
+        assert!(pair.sides[1].coverage_label("After").ends_with(mean));
+        assert!(expected.ends_with(&row.delta.unwrap().to_string()));
+    }
+    let output = compare(dir.path(), &["--query", "vmstat"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        change(&report, "Peak runnable tasks")["delta"],
+        json!({"amount": -1.0, "unit": "tasks"})
+    );
+    assert_eq!(
+        change(&report, "Peak blocked tasks")["delta"],
+        json!({"amount": 1.0, "unit": "tasks"})
+    );
+}
+
+#[test]
+fn vmstat_intervals_keep_gaps_skip_boot_and_link_each_peak_to_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    let sample = &mut after["collection"]["samples"][2];
+    sample["status"] = json!("output-limit");
+    sample["stdout"]["at_byte_limit"] = json!(true);
+    sample["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n",
+        "99 0 42 42 95 4 1 0 ?\n", // damaged since-boot row
+        "2 0 0 4 40 10 50 0 0\n",
+        "3 0 1 ? 70 10 20 0 0\n", // unreadable second interval
+        "procs -----memory---- --swap-- -----cpu-----\n",
+        "r b so si sy us id wa st\n",
+        "4 0 2 5 10 60 30 0 0\n",
+        "1 0 3 0 20 50 30 0 0\n", // tied peak, summary selects last
+        "8 0 8 8 10 88 2 0 0",    // incomplete line at cap
+    ));
+    reports(path, after);
+    let output = compare(path, &["--scope", "overview"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = change(&report, "Peak CPU busy");
+    assert_eq!(cpu["before"]["intervals"]["mean"], 52.0);
+    assert_eq!(cpu["before"]["intervals"]["complete"], true);
+    assert!(cpu["delta"].is_null());
+    let series = &cpu["after"]["intervals"];
+    assert_eq!(series["unit"], "%");
+    assert_eq!(series["reported"], 4);
+    assert_eq!(series["complete"], false);
+    assert!((series["mean"].as_f64().unwrap() - 190.0 / 3.0).abs() < 1e-6);
+    let rows = series["observations"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["interval"], 1);
+    assert_eq!(rows[0]["value"], 50.0);
+    assert_eq!(rows[1]["interval"], 3);
+    assert_eq!(rows[1]["stdout_line"], 7);
+    assert_eq!(rows[1]["peak"], false);
+    assert_eq!(rows[2]["interval"], 4);
+    assert_eq!(rows[2]["peak"], true);
+    assert_eq!(
+        rows[2]["stdout_line"],
+        cpu["after"]["evidence"]["stdout_line"]
+    );
+    assert_eq!(rows[2]["text"], cpu["after"]["evidence"]["text"]);
+    for (name, unit, value) in [
+        ("Peak runnable tasks", "tasks", 4.0),
+        ("Peak swap in", "KiB/s", 5.0),
+        ("Peak swap out", "KiB/s", 2.0),
+    ] {
+        let intervals = &change(&report, name)["after"]["intervals"];
+        assert_eq!(intervals["unit"], unit);
+        assert_eq!(intervals["observations"][1]["value"], value);
+    }
+    assert!(
+        change(&report, "Available memory")["before"]
+            .get("intervals")
+            .is_none()
+    );
+    let output = compare(path, &["--query", "vmstat busy", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("After · 3 of 4 intervals · Mean 63.3% · Incomplete probe"));
+    assert!(text.contains("Interval 4 · 70.0% · Peak · vmstat output line 8"));
+    assert!(!text.contains("Interval 2 ·"));
+}
+
+#[test]
+fn one_sided_vmstat_does_not_treat_missing_data_as_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    let sample = &mut after["collection"]["samples"][2];
+    sample["status"] = json!("timed-out");
+    sample["exit_status"] = Value::Null;
+    reports(dir.path(), after);
+    let output = compare(dir.path(), &["--query", "vmstat busy"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = change(&report, "Peak CPU busy");
+    let series = &cpu["after"]["intervals"];
+    assert_eq!(series["reported"], 0);
+    assert_eq!(series["complete"], false);
+    assert_eq!(series["observations"], json!([]));
+    assert!(series["mean"].is_null());
+    assert!(cpu["delta"].is_null());
 }
 
 #[test]
@@ -2067,6 +2662,98 @@ fn swapping_preserves_identity_of_paired_and_one_sided_observations() {
             before.observation_line(change, 0)
         );
     }
+}
+
+#[test]
+fn interval_charts_follow_the_peak_resource_and_keep_gaps_in_each_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "11:59:58 PM CPU %idle %iowait %steal\n",
+        "11:59:59 PM all 0 0 0\n",
+        "11:59:59 PM 002 20 4 1\n",
+        "11:59:59 PM 3 45 0 0\n",
+        "12:00:00 AM all 0 0 0\n",
+        "12:00:00 AM 3 40 0 0\n",
+        "12:00:00 AM CPU %steal %iowait %idle\n",
+        "12:00:01 AM 2 5 10 60\n",
+        "12:00:01 AM 2 0 0 90\n",
+        "Average: 002 0 0 0\n",
+    ));
+    let mut after = fixture(true);
+    let samples = &mut after["collection"]["samples"];
+    samples[3]["stdout"]["text"] = json!(concat!(
+        "08:00:00 CPU %idle %iowait %steal\n",
+        "08:00:01 3 5 3 2\n",
+        "08:00:01 2 50 0 0\n",
+        "08:00:02 2 25 0 0\n",
+        "08:00:03 all 0 0 0\n",
+    ));
+    samples[5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 9.00 0.25 19\n",
+        "Device r/s await aqu-sz %util\n\n",
+        "Device: r/s await avgqu-sz %util\n",
+        "sdb 1 11.00 0.50 80\n",
+        "sda 1 2.00 0.05 0\n",
+    ));
+    samples[7]["stdout"]["text"] = json!(concat!(
+        "08:00:00 IFACE rxkB/s txkB/s\n",
+        "08:00:01 eth0 12 8\n",
+        "08:00:02 lo 0 0\n",
+        "08:00:03 eth0 1 9\n",
+        "Average: eth0 50 50\n",
+    ));
+    samples[8]["stdout"]["text"] = json!(concat!(
+        "08:00:00 active/s passive/s\n08:00:01 99 88\n",
+        "08:00:00 retrseg/s isegerr/s\n08:00:01 0.25 0\n",
+        "08:00:01 active/s passive/s\n08:00:02 100 100\n",
+        "08:00:01 isegerr/s retrans/s\n08:00:02 1 0.75\n",
+        "Average: 99 99\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let read = |scope| -> Value {
+        let result = compare(path, &["--scope", scope]);
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let summary = read("overview");
+    let peak = change(&summary, "Peak busy time");
+    assert!(peak["delta"].is_null());
+    let first = &peak["before"]["intervals"];
+    assert_eq!(first["subject"], "2");
+    assert_eq!(first["reported"], 3);
+    assert_eq!(first["mean"], 50.0);
+    assert_eq!(first["observations"].as_array().unwrap().len(), 2);
+    assert_eq!(first["observations"][0]["stdout_line"], 3);
+    assert_eq!(first["observations"][1]["interval"], 3);
+    assert_eq!(first["observations"][1]["value"], 25.0);
+    let second = &peak["after"]["intervals"];
+    assert_eq!(second["subject"], "3");
+    assert_eq!(second["reported"], 3);
+    assert_eq!(second["mean"], 90.0);
+    let cpus = read("cpus");
+    let cpu = change(&cpus, "CPU 2 · Peak busy time");
+    assert_eq!(&cpu["before"]["intervals"], first);
+    assert_eq!(cpu["after"]["intervals"]["subject"], "2");
+    assert_eq!(cpu["after"]["intervals"]["mean"], 62.5);
+    let disks = read("disks");
+    let disk = &change(&disks, "sda · Peak device busy time")["after"]["intervals"];
+    assert_eq!(disk["reported"], 3);
+    assert_eq!(disk["mean"], 9.5);
+    assert_eq!(disk["observations"][1]["interval"], 3);
+    assert_eq!(disk["observations"][1]["value"], 0.0);
+    let interfaces = read("interfaces");
+    let net = &change(&interfaces, "eth0 · Peak interface traffic")["after"]["intervals"];
+    assert_eq!(net["mean"], 15.0);
+    assert_eq!(net["observations"][1]["interval"], 3);
+    let tcp = &change(&summary, "Peak TCP retransmits")["after"]["intervals"];
+    assert_eq!(tcp["unit"], "/s");
+    assert_eq!(tcp["reported"], 2);
+    assert_eq!(tcp["mean"], 0.5);
+    assert_eq!(tcp["observations"][1]["stdout_line"], 8);
 }
 
 #[test]
@@ -2569,6 +3256,114 @@ fn triage_query_matches_summary_probe_and_status_and_limits_exported_checks() {
     assert_eq!(titles, ["dmesg check status", "dmesg coverage"]);
     assert_eq!(result["changed_checks"].as_array().unwrap().len(), 1);
     assert_eq!(result["changed_checks"][0]["id"], "dmesg");
+}
+
+#[test]
+fn overview_includes_steady_findings_with_both_source_lines_and_restores_the_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // Same total CPU, different user/system mix and line number.
+    let mut after = fixture(false);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b si so us sy id wa st\n99 1 42 42 95 4 1 0 0\n\n3 0 0 8 12 40 46 1 1\n");
+    reports(path, after);
+    let query = ["--scope", "overview", "--query", "vmstat cpu busy"];
+    let output = compare(path, &query);
+    assert!(output.status.success(), "{output:?}");
+    let overview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(overview["scope"], "overview");
+    assert_eq!(overview["changes"].as_array().unwrap().len(), 1);
+    let cpu = change(&overview, "Peak CPU busy");
+    assert_eq!(cpu["before"]["value"], "52% user + system");
+    assert_eq!(cpu["after"]["value"], cpu["before"]["value"]);
+    assert_eq!(cpu["before"]["evidence"]["stdout_line"], 3);
+    assert_eq!(cpu["after"]["evidence"]["stdout_line"], 4);
+    assert_ne!(
+        cpu["before"]["evidence"]["text"],
+        cpu["after"]["evidence"]["text"]
+    );
+    assert!(cpu["delta"].is_null());
+    assert_eq!(overview["changed_checks"].as_array().unwrap().len(), 1);
+    for args in [&[][..], &["--scope", "overview", "--changes-only"]] {
+        let output = compare(path, args);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["changes"], json!([]));
+    }
+    let name = "steady.w11triage";
+    let saved = compare(
+        path,
+        &[
+            query.as_slice(),
+            &["--format", "bundle", "--output-file", name],
+        ]
+        .concat(),
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let restored = cli(path)
+        .args(["compare-linux-triage", name])
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+    assert_eq!(restored.stdout, output.stdout);
+}
+
+#[test]
+fn overview_keeps_the_summary_prefix_including_recipe_and_one_sided_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    after["target"]["probes"][1]["sampling"] = json!("Changed interval");
+    after["collection"]["samples"][5]["stdout"]["text"] = json!("");
+    reports(path, after);
+    let read = |args: &[&str]| -> Value {
+        let output = compare(path, args);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let summary = read(&[]);
+    let overview = read(&["--scope", "overview"]);
+    let only_changes = read(&["--scope", "overview", "--changes-only"]);
+    assert_eq!(only_changes["changed_checks"], summary["changed_checks"]);
+    let changes = summary["changes"].as_array().unwrap();
+    let rows = overview["changes"].as_array().unwrap();
+    assert_eq!(
+        &rows[..changes.len()],
+        only_changes["changes"].as_array().unwrap()
+    );
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["changed"], i < changes.len());
+        if let Some(original) = changes.get(i) {
+            let mut row = row.clone();
+            row.as_object_mut().unwrap().remove("changed");
+            assert_eq!(&row, original);
+        }
+    }
+    assert_eq!(
+        rows.iter().filter(|row| row["kind"] == "check").count(),
+        PROBES.len()
+    );
+    assert_eq!(
+        overview["changed_checks"].as_array().unwrap().len(),
+        PROBES.len()
+    );
+    assert_eq!(change(&overview, "uptime check status")["kind"], "check");
+    assert_eq!(
+        change(&only_changes, "dmesg check or sampling changed")["kind"],
+        "check"
+    );
+    assert!(change(&only_changes, "Peak device busy time")["after"]["value"].is_null());
+    let text = compare(
+        path,
+        &[
+            "--scope", "overview", "--query", "runnable", "--format", "text",
+        ],
+    );
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Triage checks and findings · 1"));
+    assert!(text.contains("Peak runnable tasks"));
+    assert!(!text.contains("Operation not permitted"));
 }
 
 #[test]

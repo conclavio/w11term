@@ -5,6 +5,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
+mod columns;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Resource {
@@ -57,8 +59,17 @@ pub struct Finding {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    #[serde(rename = "load_1m")]
+    Load1m,
+    #[serde(rename = "load_5m")]
+    Load5m,
+    #[serde(rename = "load_15m")]
+    Load15m,
     CpuBusy,
     RunnableTasks,
+    BlockedTasks,
+    SystemIoWait,
+    SystemSteal,
     SwapIn,
     SwapOut,
     AvailableMemory,
@@ -79,8 +90,14 @@ pub enum Metric {
 impl Metric {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Load1m => "Load average (1 min)",
+            Self::Load5m => "Load average (5 min)",
+            Self::Load15m => "Load average (15 min)",
             Self::CpuBusy => "Peak CPU busy",
             Self::RunnableTasks => "Peak runnable tasks",
+            Self::BlockedTasks => "Peak blocked tasks",
+            Self::SystemIoWait => "Peak system I/O wait",
+            Self::SystemSteal => "Peak system steal time",
             Self::SwapIn => "Peak swap in",
             Self::SwapOut => "Peak swap out",
             Self::AvailableMemory => "Available memory",
@@ -101,7 +118,14 @@ impl Metric {
 
     pub(crate) fn probe(self) -> &'static str {
         match self {
-            Self::CpuBusy | Self::RunnableTasks | Self::SwapIn | Self::SwapOut => "vmstat",
+            Self::Load1m | Self::Load5m | Self::Load15m => "uptime",
+            Self::CpuBusy
+            | Self::RunnableTasks
+            | Self::BlockedTasks
+            | Self::SystemIoWait
+            | Self::SystemSteal
+            | Self::SwapIn
+            | Self::SwapOut => "vmstat",
             Self::AvailableMemory => "free",
             Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
             Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
@@ -113,13 +137,16 @@ impl Metric {
 
     pub(crate) fn unit(self) -> Unit {
         match self {
+            Self::Load1m | Self::Load5m | Self::Load15m => Unit::LoadAverage,
             Self::CpuBusy
+            | Self::SystemIoWait
+            | Self::SystemSteal
             | Self::DeviceBusy
             | Self::LogicalCpuBusy
             | Self::LogicalCpuIoWait
             | Self::LogicalCpuSteal
             | Self::ProcessCpu => Unit::Percent,
-            Self::RunnableTasks => Unit::Tasks,
+            Self::RunnableTasks | Self::BlockedTasks => Unit::Tasks,
             Self::SwapIn
             | Self::SwapOut
             | Self::InterfaceReceive
@@ -136,6 +163,7 @@ impl Metric {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Unit {
+    LoadAverage,
     #[serde(rename = "percentage_points")]
     Percent,
     Tasks,
@@ -149,6 +177,7 @@ pub(crate) enum Unit {
 impl Unit {
     fn delta_format(self) -> (&'static str, usize) {
         match self {
+            Self::LoadAverage => ("", 2),
             Self::Percent => (" pp", 1),
             Self::Tasks => (" tasks", 0),
             Self::Mebibytes => (" MiB", 0),
@@ -179,6 +208,11 @@ impl Delta {
 impl fmt::Display for Delta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (suffix, precision) = self.unit.delta_format();
+        let suffix = if matches!(self.unit, Unit::Tasks) && self.amount.abs() == 1.0 {
+            " task"
+        } else {
+            suffix
+        };
         write!(f, "{:+.precision$}{suffix}", self.amount)
     }
 }
@@ -218,6 +252,10 @@ impl Finding {
 
     pub fn evidence_pairs(&self) -> &[[usize; 2]] {
         &self.pairs
+    }
+
+    pub fn metric(&self) -> Option<Metric> {
+        self.measurement.as_ref().map(|m| m.metric)
     }
 
     /// Keep the sample view's single focus line stable across navigation.
@@ -353,6 +391,7 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
             continue;
         }
         match sample.id.as_str() {
+            "uptime" => uptime(sample, &mut summary),
             "vmstat" => vmstat(sample, &mut summary),
             "mpstat" => logical_cpus(sample, &mut summary),
             "free" => memory(sample, &mut summary),
@@ -428,20 +467,72 @@ fn add_measurement(
 }
 
 fn lines(sample: &Sample) -> impl Iterator<Item = (usize, &str)> {
+    // A row cut inside its last column still has the right number of cells.
     sample
-        .stdout
-        .text
+        .complete_stdout()
         .split_inclusive('\n')
         .enumerate()
-        .filter_map(|(index, line)| {
-            (!sample.stdout.at_byte_limit || line.ends_with('\n'))
-                .then_some((index + 1, line.trim_end_matches(['\n', '\r'])))
-        })
+        .map(|(index, line)| (index + 1, line.trim_end_matches(['\n', '\r'])))
 }
 
 fn numeric(value: &str) -> Option<f64> {
     let value: f64 = value.parse().ok()?;
     (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+// The collector runs uptime in the C locale. Recognize its one observation
+// without guessing at the variable day, hour and logged-in-user text.
+struct Uptime<'a> {
+    line: usize,
+    clock: &'a str,
+    up: &'a str,
+    averages: [(&'a str, f64); 3],
+}
+
+fn uptime_reading(sample: &Sample) -> Option<Uptime<'_>> {
+    let mut output = lines(sample).filter(|(_, row)| !row.trim_ascii().is_empty());
+    let (line, row) = output.next()?;
+    if row.len() > 2048 || output.next().is_some() || sample.fallback_source().is_some() {
+        return None;
+    }
+    let (clock, body) = row.trim_ascii().split_once(' ')?;
+    chrono::NaiveTime::parse_from_str(clock, "%H:%M:%S").ok()?;
+    let body = body.trim_ascii_start().strip_prefix("up ")?;
+    let (prefix, values) = body
+        .split_once("load average:")
+        .or_else(|| body.split_once("load averages:"))?;
+    let up = prefix.trim_ascii_end().strip_suffix(',')?.trim_ascii();
+    let mut values = values.split(',').map(str::trim_ascii);
+    let mut next = || {
+        let text = values.next()?;
+        Some((text, super::snapshots::load_average(text)?))
+    };
+    let averages = [next()?, next()?, next()?];
+    (!up.is_empty() && values.next().is_none()).then_some(Uptime {
+        line,
+        clock,
+        up,
+        averages,
+    })
+}
+
+fn uptime(sample: &Sample, summary: &mut Vec<Finding>) {
+    let Some(reading) = uptime_reading(sample) else {
+        return;
+    };
+    for (metric, (text, value)) in [Metric::Load1m, Metric::Load5m, Metric::Load15m]
+        .into_iter()
+        .zip(reading.averages)
+    {
+        add_measurement(
+            summary,
+            Resource::Cpu,
+            sample,
+            reading.line,
+            text.to_owned(),
+            Measurement::new(value, metric),
+        );
+    }
 }
 
 enum Table {
@@ -452,8 +543,33 @@ enum Table {
     LogicalCpu,
 }
 
+// Use the actual ETCP header for each interval. sysstat may label TCP
+// retransmissions retrseg/s, while older saved reports use retrans/s.
+const TCP_FIELDS: [(&[&str], Metric); 2] = [
+    (&["retrseg/s", "retrans/s"], Metric::TcpRetransmits),
+    (&["isegerr/s"], Metric::TcpInputErrors),
+];
+
+impl Table {
+    fn is_header(&self, cells: &[&str]) -> bool {
+        let Some(&first) = cells.first() else {
+            return false;
+        };
+        match self {
+            Self::Vmstat => first == "r" && cells.contains(&"id"),
+            Self::Device => matches!(first, "Device" | "Device:"),
+            Self::Interface => first == "IFACE",
+            Self::Tcp => TCP_FIELDS
+                .iter()
+                .any(|(names, _)| names.iter().any(|name| cells.contains(name))),
+            Self::LogicalCpu => first == "CPU",
+        }
+    }
+}
+
 struct Row<'a> {
     line: usize,
+    interval: usize,
     columns: Rc<[&'a str]>,
     cells: Vec<&'a str>,
 }
@@ -487,13 +603,20 @@ pub(super) fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'
 }
 
 fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
+    indexed_rows(sample, table).1
+}
+
+fn indexed_rows(sample: &Sample, table: Table) -> (usize, Vec<Row<'_>>) {
     // Comparison and budget views can query a named table directly even
     // when the original utility is missing. Counter pairs use other units.
     if sample.fallback_source().is_some() {
-        return Vec::new();
+        return (0, Vec::new());
     }
     let mut header = None::<Rc<[&str]>>;
     let mut result = Vec::new();
+    let mut reported = 0;
+    let mut boot = true;
+    let mut clock = None;
     for (line, text) in lines(sample) {
         let words: Vec<_> = text.split_ascii_whitespace().collect();
         let cells = if matches!(table, Table::Interface | Table::Tcp | Table::LogicalCpu) {
@@ -507,16 +630,33 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         let Some((first, rest)) = cells.split_first() else {
             continue;
         };
-        let is_header = match table {
-            Table::Vmstat => *first == "r" && cells.contains(&"id"),
-            Table::Device => matches!(*first, "Device" | "Device:"),
-            Table::Interface => *first == "IFACE",
-            Table::Tcp => cells.contains(&"retrans/s"),
-            Table::LogicalCpu => *first == "CPU",
-        };
-        if is_header {
+        if table.is_header(cells) {
+            // iostat -z may emit only a header for an idle interval.
+            if matches!(table, Table::Device) {
+                reported += 1;
+            }
             header = Some(Rc::from(cells));
             continue;
+        }
+        // A repeated vmstat banner has no sample. A replacement header
+        // without the expected fields must not reuse the preceding layout.
+        if matches!(table, Table::Vmstat) {
+            if *first == "procs" {
+                continue;
+            }
+            if *first == "r" {
+                header = None;
+                continue;
+            }
+            if header.is_some() && cells.iter().any(|cell| numeric(cell).is_some()) {
+                // Reserve the position before validating the fields. The
+                // first sample is since boot, even if a column is damaged.
+                if boot {
+                    boot = false;
+                    continue;
+                }
+                reported += 1;
+            }
         }
         // sar interleaves TCP and ETCP tables with independent headers.
         if matches!(table, Table::Tcp) && numeric(first).is_none() {
@@ -525,6 +665,16 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         let Some(columns) = header.as_ref() else {
             continue;
         };
+        if matches!(table, Table::LogicalCpu | Table::Interface | Table::Tcp) {
+            // Count consecutive observation clocks, including AM/PM. Header
+            // times and Average rows are not samples. "all" still establishes
+            // a slot if a CPU disappears or the capture ends mid-table.
+            let stamp = (words[0], (words.len() - cells.len() == 2).then(|| words[1]));
+            if clock != Some(stamp) {
+                reported += 1;
+                clock = Some(stamp);
+            }
+        }
         let numeric_cells = match table {
             Table::Device | Table::Interface if numeric(first).is_none() => rest,
             Table::LogicalCpu
@@ -540,12 +690,19 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         {
             result.push(Row {
                 line,
+                interval: reported,
                 columns: columns.clone(),
                 cells: cells.to_vec(),
             });
         }
     }
-    result
+    if matches!(table, Table::LogicalCpu) {
+        for row in &mut result {
+            let id = row.cells[0].trim_start_matches('0');
+            row.cells[0] = if id.is_empty() { "0" } else { id };
+        }
+    }
+    (reported, result)
 }
 
 fn peak<'a, 'text>(
@@ -557,41 +714,133 @@ fn peak<'a, 'text>(
         .max_by(|(_, a), (_, b)| a.total_cmp(b))
 }
 
+// Keep peaks and per-interval observations on the same set of columns.
+const VMSTAT_METRICS: [(Metric, Resource, &str); 7] = [
+    (Metric::CpuBusy, Resource::Cpu, "% user + system"),
+    (Metric::RunnableTasks, Resource::Cpu, ""),
+    (Metric::BlockedTasks, Resource::Cpu, ""),
+    (Metric::SystemIoWait, Resource::Cpu, "%"),
+    (Metric::SystemSteal, Resource::Cpu, "%"),
+    (Metric::SwapIn, Resource::Memory, " KiB/s"),
+    (Metric::SwapOut, Resource::Memory, " KiB/s"),
+];
+
+fn vmstat_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    match metric {
+        Metric::CpuBusy => {
+            // vmstat rounds each column, so a saturated sample can add up to 101.
+            let value = row.value("us")? + row.value("sy")?;
+            (value <= 101.0).then_some(value.min(100.0))
+        }
+        Metric::RunnableTasks => row.value("r").filter(|n| n.fract() == 0.0),
+        Metric::BlockedTasks => row.value("b").filter(|n| n.fract() == 0.0),
+        Metric::SystemIoWait => row.value("wa").filter(|n| *n <= 100.0),
+        Metric::SystemSteal => row.value("st").filter(|n| *n <= 100.0),
+        Metric::SwapIn => row.value("si"),
+        Metric::SwapOut => row.value("so"),
+        _ => None,
+    }
+}
+
+pub(crate) struct IntervalReading {
+    pub interval: usize,
+    pub line: usize,
+    pub value: f64,
+}
+
+/// One index per captured stdout, shared across all exported resources.
+/// Key by the exact same subject and metric used for peaks. Store line
+/// numbers so no captured text is duplicated in the index.
+#[derive(Default)]
+pub(crate) struct IntervalIndex {
+    pub reported: usize,
+    groups: BTreeMap<String, BTreeMap<Metric, Vec<IntervalReading>>>,
+}
+
+impl IntervalIndex {
+    pub fn readings(&self, subject: &str, metric: Metric) -> &[IntervalReading] {
+        self.groups
+            .get(subject)
+            .and_then(|group| group.get(&metric))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn new(sample: &Sample) -> Self {
+        match sample.id.as_str() {
+            "vmstat" => Self::build(
+                sample,
+                Table::Vmstat,
+                &VMSTAT_METRICS.map(|(metric, _, _)| metric),
+                vmstat_value,
+            ),
+            "mpstat" => Self::build(sample, Table::LogicalCpu, &CPU_METRICS, cpu_value),
+            "iostat" => Self::build(sample, Table::Device, &DISK_METRICS, disk_value),
+            "sar-dev" => Self::build(
+                sample,
+                Table::Interface,
+                &INTERFACE_METRICS,
+                interface_value,
+            ),
+            "sar-tcp" => Self::build(
+                sample,
+                Table::Tcp,
+                &[Metric::TcpRetransmits, Metric::TcpInputErrors],
+                tcp_value,
+            ),
+            _ => Self::default(),
+        }
+    }
+
+    fn build(
+        sample: &Sample,
+        table: Table,
+        metrics: &[Metric],
+        value: impl Fn(&Row<'_>, Metric) -> Option<f64>,
+    ) -> Self {
+        let named = matches!(table, Table::LogicalCpu | Table::Device | Table::Interface);
+        let (reported, rows) = indexed_rows(sample, table);
+        let mut index = Self {
+            reported,
+            ..Self::default()
+        };
+        for row in rows {
+            let subject = if named { row.cells[0] } else { "" };
+            let group = index.groups.entry(subject.to_owned()).or_default();
+            for &metric in metrics {
+                let Some(value) = value(&row, metric) else {
+                    continue;
+                };
+                let list = group.entry(metric).or_default();
+                let reading = IntervalReading {
+                    interval: row.interval,
+                    line: row.line,
+                    value,
+                };
+                // A duplicate subject within one clock contributes one
+                // observation, with the same last-on-tie rule as peak().
+                if let Some(last) = list.last_mut().filter(|p| p.interval == row.interval) {
+                    if value >= last.value {
+                        *last = reading;
+                    }
+                } else {
+                    list.push(reading);
+                }
+            }
+        }
+        index
+    }
+}
+
 fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
-    let rows = rows(sample, Table::Vmstat);
-    // vmstat 1 5 starts with averages since boot.
-    let live = rows.get(1..).unwrap_or_default();
-    if let Some((row, value)) = peak(live, |row| {
-        let value = row.value("us")? + row.value("sy")?;
-        (value <= 100.0).then_some(value)
-    }) {
-        add_measurement(
-            summary,
-            Resource::Cpu,
-            sample,
-            row.line,
-            format!("{value:.0}% user + system"),
-            Measurement::new(value, Metric::CpuBusy),
-        );
-    }
-    if let Some((row, value)) = peak(live, |row| row.value("r")) {
-        add_measurement(
-            summary,
-            Resource::Cpu,
-            sample,
-            row.line,
-            format!("{value:.0}"),
-            Measurement::new(value, Metric::RunnableTasks),
-        );
-    }
-    for (column, metric) in [("si", Metric::SwapIn), ("so", Metric::SwapOut)] {
-        if let Some((row, value)) = peak(live, |row| row.value(column)) {
+    let live = rows(sample, Table::Vmstat);
+    for (metric, resource, suffix) in VMSTAT_METRICS {
+        if let Some((row, value)) = peak(&live, |row| vmstat_value(row, metric)) {
             add_measurement(
                 summary,
-                Resource::Memory,
+                resource,
                 sample,
                 row.line,
-                format!("{value:.0} KiB/s"),
+                format!("{value:.0}{suffix}"),
                 Measurement::new(value, metric),
             );
         }
@@ -897,12 +1146,7 @@ pub(crate) struct CpuRows<'a>(Vec<Row<'a>>);
 
 impl<'a> CpuRows<'a> {
     pub fn new(sample: &'a Sample) -> Self {
-        let mut rows = rows(sample, Table::LogicalCpu);
-        for row in &mut rows {
-            let id = row.cells[0].trim_start_matches('0');
-            row.cells[0] = if id.is_empty() { "0" } else { id };
-        }
-        Self(rows)
+        Self(rows(sample, Table::LogicalCpu))
     }
 
     pub fn has_cpu(&self, id: &str) -> bool {
@@ -997,13 +1241,15 @@ fn interface_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
     }
 }
 
+fn tcp_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    let (names, _) = TCP_FIELDS.iter().find(|(_, field)| *field == metric)?;
+    names.iter().find_map(|name| row.value(name))
+}
+
 fn tcp(sample: &Sample, summary: &mut Vec<Finding>) {
     let rows = rows(sample, Table::Tcp);
-    for (column, metric) in [
-        ("retrans/s", Metric::TcpRetransmits),
-        ("isegerr/s", Metric::TcpInputErrors),
-    ] {
-        if let Some((row, value)) = peak(&rows, |row| row.value(column)) {
+    for (_, metric) in TCP_FIELDS {
+        if let Some((row, value)) = peak(&rows, |row| tcp_value(row, metric)) {
             add_measurement(
                 summary,
                 Resource::Network,
@@ -1085,6 +1331,312 @@ mod tests {
                 at_byte_limit: false,
                 base64: None,
             },
+        }
+    }
+
+    #[test]
+    fn top_ranking_and_columns_share_the_recorded_layout() {
+        let mut probe = sample(
+            "top",
+            concat!(
+                "top - 04:05:00 uptime\n\n",
+                " USER COMMAND %CPU PID %MEM TIME+\r\n",
+                " root two  words 125.5 42 0.4 01:23.00\r\n",
+                " daemon idle 0.0 81 1.2 00:00.00\r\n",
+                " root partial 67.0 99 1.2 00:05.00",
+            ),
+        );
+        probe.status = SampleStatus::OutputLimit;
+        let rows: Vec<_> = probe.top_rows().collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pid.get(), 42);
+        assert_eq!(rows[0].command, "two  words");
+        assert_eq!(rows[0].cpu, 125.5);
+        assert_eq!(
+            probe.reading_columns(rows[0].line).unwrap(),
+            [
+                ("USER", "root"),
+                ("COMMAND", "two  words"),
+                ("%CPU", "125.5"),
+                ("PID", "42"),
+                ("%MEM", "0.4"),
+                ("TIME+", "01:23.00"),
+            ]
+        );
+        assert_eq!(probe.reading_columns(5).unwrap()[2], ("%CPU", "0.0"));
+        for line in [0, 1, 3, 6] {
+            assert!(probe.reading_columns(line).is_none());
+        }
+    }
+
+    #[test]
+    fn top_tables_skip_unrecognized_or_invalid_rows() {
+        for output in [
+            "PID %CPU COMMAND\n0 20 root",
+            "PID %CPU COMMAND\n42 -10 root",
+            "PID %CPU COMMAND\n42 NaN root",
+            "PID %CPU COMMAND\n42 10",
+            "PID %CPU %CPU COMMAND\n42 10 20 root",
+            "PID %CPU NAME\n42 10 root",
+            "PID %CPU COMMAND\n\n42 10 root",
+        ] {
+            let probe = sample("top", output);
+            assert_eq!(probe.top_rows().count(), 0, "{output}");
+            assert!(probe.reading_columns(2).is_none());
+        }
+        assert_eq!(
+            sample("dmesg", "PID %CPU COMMAND\n42 10 root")
+                .top_rows()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn uptime_windows_keep_the_recorded_row_and_reject_ambiguous_snapshots() {
+        let row = " 09:08:07 up 12 days,  2:15,  3 users,  load average: 1.25, 0.50, 0.03";
+        let probe = sample("uptime", &format!("\n{row}\r\n"));
+        let cols = probe.reading_columns(2).unwrap();
+        assert_eq!(
+            cols,
+            [
+                ("Time", "09:08:07"),
+                ("Up", "12 days,  2:15,  3 users"),
+                ("1m", "1.25"),
+                ("5m", "0.50"),
+                ("15m", "0.03")
+            ]
+        );
+        assert!(probe.reading_columns(1).is_none());
+        let findings = collect(vec![probe]);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(finding(&findings, "Load average (5 min)").value, "0.50");
+        assert!(
+            findings
+                .iter()
+                .all(|reading| reading.stdout_line == Some(2))
+        );
+        for invalid in [
+            row.replace("09:08:07", "99:08:07"),
+            row.replace("1.25", "NaN"),
+            row.replace("0.50", "-0.50"),
+            row.replace("0.03", "3e-2"),
+            row.replace("0.03", "0.0"),
+            row.replace("0.03", "0.03, 0.04"),
+            row.replace(" up ", " unexpected "),
+            format!("{row}\n{row}"),
+        ] {
+            let sample = sample("uptime", &invalid);
+            assert!(sample.reading_columns(1).is_none());
+            assert!(collect(vec![sample]).is_empty());
+        }
+        let mut capped = sample("uptime", row);
+        capped.stdout.at_byte_limit = true;
+        assert!(collect(vec![capped]).is_empty());
+        let busybox = sample(
+            "uptime",
+            " 01:02:03 up 1 min, load average: 0.00, 0.00, 0.00",
+        );
+        assert_eq!(collect(vec![busybox]).len(), 3);
+    }
+
+    #[test]
+    fn vmstat_wait_and_steal_are_independent_of_task_counts_and_per_cpu_peaks() {
+        let probe = sample(
+            "vmstat",
+            concat!(
+                "r b us sy id wa st\n",
+                "8 99 0 0 0 85 15\n", // boot average
+                "3 2 20 4 60 12 4\n",
+                "r b us sy id st wa\n",
+                "0 3 10 4 72 9 5\n",
+                "4.5 1.5 2 8 80 123 150\n", // invalid fields
+                "r b us sy id\n",
+                "1 0 1 0 99\n",
+            ),
+        );
+        let series = IntervalIndex::new(&probe);
+        assert_eq!(series.reported, 4);
+        let report = collect(vec![probe]);
+        for (metric, value, line, count) in [
+            (Metric::RunnableTasks, "3", 3, 3),
+            (Metric::BlockedTasks, "3", 5, 3),
+            (Metric::SystemIoWait, "12%", 3, 2),
+            (Metric::SystemSteal, "9%", 5, 2),
+        ] {
+            let peak = finding(&report, metric.label());
+            assert_eq!(peak.value, value);
+            assert_eq!(peak.stdout_line, Some(line));
+            assert_eq!(series.readings("", metric).len(), count);
+        }
+        let no_wait = collect(vec![sample(
+            "vmstat",
+            "r b us sy id\n0 0 2 1 97\n1 0 1 0 99\n",
+        )]);
+        assert_eq!(finding(&no_wait, "Peak blocked tasks").value, "0");
+        assert!(
+            !no_wait
+                .iter()
+                .any(|f| matches!(f.metric(), Some(Metric::SystemIoWait | Metric::SystemSteal)))
+        );
+    }
+
+    #[test]
+    fn stepping_over_headers_never_presents_them_as_measurements() {
+        let cpu = sample(
+            "mpstat",
+            "09:00:00 CPU %usr %idle\n09:00:01 all 20 80\n09:00:01 CPU %idle %usr\n09:00:02 1 63 37",
+        );
+        assert_eq!(cpu.reading_columns(2).unwrap()[2], ("%usr", "20"));
+        assert!(cpu.reading_columns(3).is_none());
+        assert_eq!(cpu.reading_columns(4).unwrap()[2], ("%idle", "63"));
+        let vm = sample(
+            "vmstat",
+            "r b us sy id\n1 0 4 5 91\nr b us sy other\n2 0 3 6 91",
+        );
+        assert!(vm.reading_columns(3).is_none());
+        assert!(vm.reading_columns(4).is_none());
+        let disk = sample(
+            "iostat",
+            "Device r/s await\nDevice: await r/s\nno data available",
+        );
+        assert!(disk.reading_columns(2).is_none());
+        assert!(disk.reading_columns(3).is_none());
+        let idle = sample(
+            "iostat",
+            "Device r/s await\navg-cpu: %user %system %idle\n1 3 96\nDevice r/s await\nsda 6 2",
+        );
+        assert!(idle.reading_columns(3).is_none());
+        assert_eq!(idle.reading_columns(5).unwrap()[2], ("await", "2"));
+    }
+
+    #[test]
+    fn evidence_uses_each_rows_own_table_and_preserves_process_names() {
+        let disk = sample(
+            "iostat",
+            "Device r/s await\nsda 1 7\nDevice: await r/s\nsdb 5 9\n",
+        );
+        assert_eq!(
+            disk.reading_columns(2).unwrap(),
+            [("Device", "sda"), ("r/s", "1"), ("await", "7")]
+        );
+        assert_eq!(
+            disk.reading_columns(4).unwrap(),
+            [("Device:", "sdb"), ("await", "5"), ("r/s", "9")]
+        );
+        let process = sample(
+            "pidstat",
+            "10:59:59 PM UID PID %CPU Command\n11:00:00 PM 9 35 42.0 render  worker\n",
+        );
+        assert_eq!(
+            process.reading_columns(2).unwrap(),
+            [
+                ("Time", "11:00:00 PM"),
+                ("UID", "9"),
+                ("PID", "35"),
+                ("%CPU", "42.0"),
+                ("Command", "render  worker")
+            ]
+        );
+    }
+
+    #[test]
+    fn evidence_keeps_sar_tables_separate_and_rejects_missing_or_truncated_fields() {
+        let tcp = sample(
+            "sar-tcp",
+            "11:00:00 retrans/s isegerr/s\n11:00:02 1 2\n11:00:03 active/s passive/s\n11:00:04 3 4",
+        );
+        assert_eq!(tcp.reading_columns(2).unwrap()[1], ("retrans/s", "1"));
+        assert!(tcp.reading_columns(4).is_none());
+        let mut vm = sample(
+            "vmstat",
+            "procs --cpu--\nr b us sy id\n1 2 3 4 93\n1 2\n3 4 5 6 89",
+        );
+        assert_eq!(vm.reading_columns(3).unwrap()[3], ("sy", "4"));
+        assert!(vm.reading_columns(4).is_none());
+        vm.stdout.at_byte_limit = true;
+        assert!(vm.reading_columns(5).is_none());
+        assert!(sample("vmstat", "1 2 3 4 5").reading_columns(1).is_none());
+        let ram = sample("free", " total used available\nMem: 10 5 4\n");
+        assert_eq!(
+            ram.reading_columns(2).unwrap().last(),
+            Some(&("available", "4"))
+        );
+    }
+
+    #[test]
+    fn a_batch_of_rows_reads_the_same_columns_as_single_lookups() {
+        for (id, text) in [
+            (
+                "iostat",
+                "Device r/s await\nsda 1 7\navg-cpu: %user %idle\n1 99\nDevice: await r/s\nsdb 5 9\nsdc 1\n",
+            ),
+            (
+                "vmstat",
+                "procs --cpu--\nr b us sy id\n1 2 3 4 93\nr b us\n1 2 3 4 5\nr b us sy id\n3 4 5 6 89",
+            ),
+            (
+                "sar-tcp",
+                "11:00:00 retrans/s isegerr/s\n11:00:02 1 2\n11:00:03 active/s passive/s\n11:00:04 3 4\n",
+            ),
+            (
+                "pidstat",
+                "10:00:00 UID PID %CPU Command\n10:00:01 9 35 42.0 two  words\n\nAverage: 9 35 42.0 two\n",
+            ),
+            ("top", "PID %CPU COMMAND\n42 10 one\n43 20 two\n"),
+            ("dmesg", "one\ntwo\n"),
+        ] {
+            let probe = sample(id, text);
+            let rows = 0..=text.lines().count() + 1;
+            let single: Vec<_> = rows.clone().map(|n| probe.reading_columns(n)).collect();
+            assert_eq!(probe.reading_columns_at(rows.clone()), single, "{id}");
+            let odd = rows.filter(|n| n % 2 == 1);
+            let expected: Vec<_> = odd.clone().map(|n| single[n].clone()).collect();
+            assert_eq!(probe.reading_columns_at(odd), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn rounded_vmstat_columns_keep_a_saturated_sample() {
+        let peak = |row: &str| {
+            let text = format!("r b us sy id\n0 0 1 1 98\n2 0 60 10 30\n{row}\n");
+            let findings = collect(vec![sample("vmstat", &text)]);
+            let busy = finding(&findings, "Peak CPU busy");
+            (busy.value.clone(), busy.stdout_line)
+        };
+        assert_eq!(
+            peak("3 0 94 7 0"),
+            ("100% user + system".to_owned(), Some(4))
+        );
+        assert_eq!(
+            peak("3 0 94 8 0"),
+            ("70% user + system".to_owned(), Some(3))
+        );
+    }
+
+    #[test]
+    fn an_interrupted_check_never_reads_its_cut_final_row() {
+        let text = concat!(
+            "10:00:03 CPU %usr %sys %iowait %steal %idle\n",
+            "10:00:04 5 10.00 0.00 0.00 0.00 90.00\n",
+            "10:00:05 5 0.00 0.00 0.00 0.00 9",
+        );
+        // Resource comparisons read rows even when the check has no summary.
+        let last = |status| {
+            let mut cpu = sample("mpstat", text);
+            cpu.status = status;
+            let last = rows(&cpu, Table::LogicalCpu).last().unwrap().line;
+            (last, cpu.reading_columns(3).is_some())
+        };
+        // A finished check can omit its last newline.
+        assert_eq!(last(SampleStatus::Ok), (3, true));
+        for status in [
+            SampleStatus::Incomplete,
+            SampleStatus::TimedOut,
+            SampleStatus::OutputLimit,
+            SampleStatus::Failed,
+        ] {
+            assert_eq!(last(status), (2, false));
         }
     }
 
@@ -1230,6 +1782,44 @@ mod tests {
         assert_eq!(after.change_from(first, true).as_deref(), Some("+30.0 pp"));
         assert_eq!(after.change_from(first, false), None);
         assert_eq!(other.change_from(first, true), None);
+    }
+
+    #[test]
+    fn sar_etcp_tracks_the_recorded_retransmit_name_and_resets_between_tables() {
+        let sample = sample(
+            "sar-tcp",
+            concat!(
+                "22:31:46 active/s passive/s iseg/s oseg/s\n",
+                "22:31:47 8 9 700 800\n",
+                "22:31:46 atmptf/s estres/s retrseg/s isegerr/s orsts/s\n",
+                "22:31:47 0 0 3.50 0.25 0\n",
+                "22:31:47 active/s passive/s iseg/s oseg/s other/s\n",
+                "22:31:48 0 0 999 999 0\n",
+                "22:31:47 isegerr/s retrans/s\n",
+                "22:31:48 1.75 0.50\n",
+                "Average: 101 501\n",
+            ),
+        );
+        assert_eq!(sample.reading_columns(4).unwrap()[3], ("retrseg/s", "3.50"));
+        assert!(sample.reading_columns(6).is_none());
+        assert_eq!(sample.reading_columns(8).unwrap()[2], ("retrans/s", "0.50"));
+        let findings = collect(vec![sample]);
+        let retransmits = finding(&findings, "Peak TCP retransmits");
+        let errors = finding(&findings, "Peak TCP input errors");
+        assert_eq!(retransmits.value, "3.50/s");
+        assert_eq!(retransmits.stdout_line, Some(4));
+        assert_eq!(errors.value, "1.75/s");
+        assert_eq!(errors.stdout_line, Some(8));
+    }
+
+    #[test]
+    fn sar_input_errors_do_not_depend_on_retransmit_availability() {
+        let findings = collect(vec![sample(
+            "sar-tcp",
+            "11:00:00 AM atmptf/s isegerr/s\n11:00:01 AM 1 0.25\n11:00:02 AM 8\n",
+        )]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(finding(&findings, "Peak TCP input errors").value, "0.25/s");
     }
 
     #[test]
