@@ -30,6 +30,8 @@ Choose **Back to Linux triage** in the inspector to return to the same report an
 
 If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
 
+Under **Network**, `sar -n TCP,ETCP` supplies **Peak TCP retransmits** from `retrseg/s` or `retrans/s` and **Peak TCP input errors** from `isegerr/s`. The readings keep the original column names. Reopen a saved report to recalculate the peaks from captured output without reconnecting.
+
 ### When a Linux utility is missing
 
 If a command is absent, triage can still read the corresponding Linux kernel data. Select the **/proc** finding to inspect the original rows and the missing-command error.

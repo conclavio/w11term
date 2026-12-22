@@ -1776,6 +1776,42 @@ fn checks_numeric_triage_limits_and_writes_a_failed_report_without_replacing_it(
 }
 
 #[test]
+fn sar_retrseg_compares_against_saved_retrans_and_checks_the_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][8]["stdout"]["text"] = json!(concat!(
+        "22:31:46 active/s passive/s iseg/s oseg/s\n",
+        "22:31:47 0.00 0.00 150.00 200.00\n",
+        "22:31:46 atmptf/s estres/s retrseg/s isegerr/s orsts/s\n",
+        "22:31:47 0.00 0.00 0.30 0.50 0.00\n",
+    ));
+    reports(path, after);
+    let output = compare(path, &["--query", "sar-tcp", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["changes"].as_array().unwrap().len(), 2);
+    let retransmits = change(&result, "Peak TCP retransmits");
+    assert_eq!(retransmits["before"]["value"], "0.10/s");
+    assert_eq!(retransmits["after"]["value"], "0.30/s");
+    assert_eq!(retransmits["after"]["evidence"]["stdout_line"], 4);
+    assert_eq!(
+        change(&result, "Peak TCP input errors")["after"]["value"],
+        "0.50/s"
+    );
+    let budget = checked(
+        path,
+        &["--max-tcp-retransmits-increase-per-second", "0.19"],
+        2,
+    );
+    let limit = &budget["limits"][0];
+    assert_eq!(limit["outcome"], "exceeded");
+    assert_eq!(limit["observed"], 0.2);
+    assert_eq!(limit["after"]["stdout_line"], 4);
+    assert_eq!(limit["after"]["text"], "22:31:47 0.00 0.00 0.30 0.50 0.00");
+}
+
+#[test]
 fn triage_limits_show_unchanged_values_and_qualify_each_probe_independently() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
