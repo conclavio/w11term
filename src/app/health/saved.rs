@@ -1,5 +1,6 @@
 use super::*;
 use std::{io::BufWriter, path::PathBuf};
+pub(super) use title_tools::toolbar_button as comparison_button;
 use w11term::diagnostic_history::Kind;
 
 use super::resource_history::saved_view;
@@ -403,24 +404,6 @@ fn section_rows(section: &document::Section, changes_only: bool) -> View {
             },
         ))
         .into()
-}
-
-pub(super) fn comparison_button(
-    name: &str,
-    glyph: &str,
-    enabled: bool,
-    callback: Callback<()>,
-) -> View {
-    title_tools::button(name)
-        .width(32.0)
-        .height(32.0)
-        .is_enabled(enabled)
-        .on_click(callback)
-        .content(
-            FontIcon::new()
-                .glyph(glyph)
-                .tooltip_with(title_tools::below(name)),
-        )
 }
 
 fn metadata(header: &document::Header, source: &str, prefix: &str, include_host: bool) -> View {

@@ -252,6 +252,36 @@ try {
         (Find-Element "After${dot}OK${dot}Exit 0") -and
         (Find-Element 'Operation not permitted')
     }
+    $geometry = @{ last = 'navigation controls' }
+    try {
+        $null = Wait-Until 'comparison navigation and a single fixed row of tools at the window DPI' {
+            $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+            $back = Find-Element 'Back to report' $button -Visible
+            $homeButton = Find-Element 'Return to diagnostics overview' $button -Visible
+            $close = Find-Element 'Close performance triage' $button -Visible
+            $localTime = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            if (!$back -or !$homeButton -or !$close -or !$localTime) { return }
+            $nav = $back.Current.BoundingRectangle
+            $geometry.last = "Back $nav, Home $($homeButton.Current.BoundingRectangle), Close $($close.Current.BoundingRectangle), time $($localTime.Current.BoundingRectangle)"
+            if ([Math]::Abs($homeButton.Current.BoundingRectangle.Top - $nav.Top) -gt 2 -or
+                [Math]::Abs($close.Current.BoundingRectangle.Top - $nav.Top) -gt 2) { return }
+            $row = $localTime.Current.BoundingRectangle
+            if ($row.Top -lt $nav.Bottom) { return }
+            $right = $row.Right
+            $ellipsis = [char]0x2026
+            foreach ($name in @('Swap reports', "Export comparison$ellipsis", "Save bundle$ellipsis", "Review comparison with OpenRouter$ellipsis")) {
+                $tool = Find-Element $name $button -Visible
+                $geometry.last += ", $name $($tool.Current.BoundingRectangle)"
+                if (!$tool -or (Find-NativeVerticalScroll $tool)) { return }
+                $box = $tool.Current.BoundingRectangle
+                if ($box.Left -lt $right - 1 -or [Math]::Abs($box.Width - 32 * $scale) -gt 2 -or
+                    [Math]::Abs($box.Height - 32 * $scale) -gt 2 -or
+                    [Math]::Abs(($box.Top + $box.Bottom - $row.Top - $row.Bottom) / 2) -gt 2) { return }
+                $right = $box.Right
+            }
+            $true
+        }
+    } catch { throw "$_ ($($geometry.last))" }
     Select-TriageChange 'top check or sampling changed'
     $null = Wait-Until 'sampling changes are visible with the probe commands' {
         (Find-Element 'Updated interval sampling') -and (Find-Element "After${dot}Utility missing${dot}Exit 127")

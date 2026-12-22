@@ -539,7 +539,10 @@ impl Panel {
                     .content("Stop and keep report"),
             ));
         }
-        if self.repeat.is_none() && matches!(self.content, Some(Content::Report { .. })) {
+        if self.comparison.is_none()
+            && self.repeat.is_none()
+            && matches!(self.content, Some(Content::Report { .. }))
+        {
             fields.push(KeyedView::new(
                 "local-timestamps",
                 CheckBox::new()
@@ -552,17 +555,9 @@ impl Panel {
             ));
         }
         match (&self.comparison, &self.content, &self.repeat) {
-            (Some(comparison), content, _) => fields.extend(comparison.fields(
-                idle,
-                export_idle,
-                !self.original_timestamps,
-                if matches!(content, Some(Content::BatchComparison { .. })) {
-                    "Back to batch comparison"
-                } else {
-                    "Back to report"
-                },
-                ctx,
-            )),
+            (Some(comparison), _, _) => {
+                fields.extend(comparison.fields(idle, !self.original_timestamps, ctx));
+            }
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
                 let plan = &review.plan;
@@ -724,26 +719,40 @@ impl Panel {
             }
             (None, None, None) => (),
         }
-        let back_to_batch = self.comparison.is_none()
-            && self.repeat.is_none()
-            && (self.batch_return.is_some()
-                || matches!(self.content, Some(Content::BatchComparison { .. })));
+        let close = send(|| Action::Close);
+        let heading = if let Some(comparison) = &self.comparison {
+            let back = if matches!(self.content, Some(Content::BatchComparison { .. })) {
+                "Back to batch comparison"
+            } else {
+                "Back to report"
+            };
+            StackPanel::new().spacing(4.0).children((
+                diagnostics::capture_header(
+                    LABEL,
+                    "Close performance triage",
+                    close,
+                    idle.then(|| (back, send(|| Action::BackFromComparison))),
+                    ctx,
+                ),
+                comparison.toolbar(idle, export_idle, !self.original_timestamps, ctx),
+            ))
+        } else {
+            let back_to_batch = self.repeat.is_none()
+                && (self.batch_return.is_some()
+                    || matches!(self.content, Some(Content::BatchComparison { .. })));
+            diagnostics::header_with_action(
+                LABEL,
+                "Close performance triage",
+                close,
+                None,
+                back_to_batch.then(|| ("Back to batch", send(|| Action::BackToBatch))),
+                ctx,
+            )
+        };
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .keyed_children([
-                KeyedView::new(
-                    "heading",
-                    Border::new()
-                        .margin(12.0)
-                        .content(diagnostics::header_with_action(
-                            LABEL,
-                            "Close performance triage",
-                            send(|| Action::Close),
-                            None,
-                            back_to_batch.then(|| ("Back to batch", send(|| Action::BackToBatch))),
-                            ctx,
-                        )),
-                ),
+                KeyedView::new("heading", Border::new().margin(12.0).content(heading)),
                 KeyedView::new(
                     "body",
                     Border::new().grid_row(1).padding(12.0).content(

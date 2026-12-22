@@ -653,56 +653,78 @@ impl Comparison {
         (preview, source)
     }
 
-    pub fn fields(
+    pub(super) fn toolbar(
         &self,
         idle: bool,
         export_idle: bool,
         local_timestamps: bool,
-        back_label: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        use title_tools::toolbar_button;
+
+        let swap_revision = self.model.clone();
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+            CheckBox::new()
+                .min_width(0.0)
+                .automation_name("Windows local timestamps")
+                .is_checked(local_timestamps)
+                .on_is_checked_changed(
+                    ctx.callback(|local| message(Action::LocalTimestamps(local))),
+                )
+                .content(
+                    TextBlock::new()
+                        .text("Local time")
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+                .tooltip_with(title_tools::below(
+                    "Show sample times in the Windows time zone. Clear to see the original clocks.",
+                )),
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .children((
+                    toolbar_button(
+                        "Swap reports",
+                        "\u{e8ab}",
+                        idle,
+                        ctx.callback(move |_| {
+                            message(Action::SwapComparison(swap_revision.clone()))
+                        }),
+                    ),
+                    toolbar_button(
+                        "Export comparison…",
+                        "\u{e72d}",
+                        idle && export_idle,
+                        ctx.callback(|_| message(Action::ExportComparison)),
+                    ),
+                    toolbar_button(
+                        "Save bundle…",
+                        "\u{e74e}",
+                        idle && export_idle,
+                        ctx.callback(|_| message(Action::SaveComparisonBundle)),
+                    ),
+                    toolbar_button(
+                        "Review comparison with OpenRouter…",
+                        "\u{e8f2}",
+                        idle,
+                        ctx.callback(|_| message(Action::OpenRouterComparison)),
+                    ),
+                )),
+        ))
+    }
+
+    pub fn fields(
+        &self,
+        idle: bool,
+        local_timestamps: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let swap_revision = self.model.clone();
-        let swap = ctx.callback(move |_| message(Action::SwapComparison(swap_revision.clone())));
-        let mut fields = vec![
-            KeyedView::new(
-                "compare-back",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(Action::BackFromComparison)))
-                    .content(back_label),
-            ),
-            KeyedView::new(
-                "compare-swap",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(swap)
-                    .content("Swap reports"),
-            ),
-            KeyedView::new(
-                "compare-export",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(idle && export_idle)
-                            .on_click(ctx.callback(|_| message(Action::ExportComparison)))
-                            .content("Export comparison…"),
-                        Button::new()
-                            .is_enabled(idle && export_idle)
-                            .on_click(ctx.callback(|_| message(Action::SaveComparisonBundle)))
-                            .content("Save bundle…"),
-                    )),
-            ),
-            KeyedView::new(
-                "compare-openrouter",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(Action::OpenRouterComparison)))
-                    .content("Review comparison with OpenRouter…"),
-            ),
-            KeyedView::new("compare-sources", columns(self.source(0), self.source(1))),
-        ];
+        let mut fields = vec![KeyedView::new(
+            "compare-sources",
+            columns(self.source(0), self.source(1)),
+        )];
         let scope_revision = self.model.clone();
         fields.push(KeyedView::new(
             "compare-scope",

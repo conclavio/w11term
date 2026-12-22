@@ -138,6 +138,20 @@ pub(super) fn below(text: impl Into<String>) -> Tooltip {
     Tooltip::text(text).placement(TooltipPlacement::Bottom)
 }
 
+pub(super) fn toolbar_button(
+    name: &str,
+    glyph: &str,
+    enabled: bool,
+    callback: Callback<()>,
+) -> View {
+    button(name)
+        .width(32.0)
+        .height(32.0)
+        .is_enabled(enabled)
+        .on_click(callback)
+        .content(FontIcon::new().glyph(glyph).tooltip_with(below(name)))
+}
+
 pub(super) fn new_tab_button(items: Vec<MenuItem>, ctx: &ViewContext<TerminalApp>) -> View {
     View::component::<NewTabMenu>(NewTabInput {
         items,
