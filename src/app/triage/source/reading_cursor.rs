@@ -3,9 +3,77 @@
 use super::*;
 use w11term::triage_comparison::{ColumnComparison, Intervals};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Position {
     interval: usize,
     line: usize,
+}
+
+// Keep only local positions. Rebuild the series from the conversation's
+// original report so a link never retains the raw rows or the process name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) struct PinnedPair {
+    sample: usize,
+    anchor: Focus,
+    baseline: Position,
+    current: Position,
+}
+
+impl PinnedPair {
+    pub(in crate::app) fn is_current(self, sample: usize, focus: Focus) -> bool {
+        self.sample == sample && Focus::Stdout(self.current.line) == focus
+    }
+
+    fn resolve(self, panel: &Panel) -> Option<(Cursor, TriageResource, TriageMetric)> {
+        let (report, ..) = panel.report_selection()?;
+        let (mut cursor, resource, metric) = match self.anchor {
+            Focus::Finding { index, .. } => {
+                let finding = report.findings.get(index)?;
+                let timeline = FindingTimeline::new(report, self.sample, index)?;
+                (
+                    Cursor::new(self.anchor, &timeline.series()?, self.current.interval)?,
+                    finding.resource,
+                    finding.metric()?,
+                )
+            }
+            Focus::Stdout(peak) => {
+                let process = panel
+                    .busy_processes
+                    .iter()
+                    .find(|p| p.evidence() == ("pidstat", peak))?;
+                (
+                    Cursor::process(process.history(report, self.sample)?),
+                    TriageResource::Cpu,
+                    process.cpu_metric()?,
+                )
+            }
+            Focus::Stderr(_) => return None,
+        };
+        cursor.selected = cursor.rows.iter().position(|row| *row == self.current)?;
+        cursor.pinned = Some(cursor.rows.iter().position(|row| *row == self.baseline)?);
+        (self.current != self.baseline).then_some((cursor, resource, metric))
+    }
+}
+
+impl Panel {
+    pub(in crate::app) fn active_pair(&self) -> Option<PinnedPair> {
+        let (_, index, _) = self.report_selection()?;
+        self.source.as_ref()?.pair(index)
+    }
+
+    pub(in crate::app) fn restore_pinned_pair(&mut self, pair: PinnedPair) -> bool {
+        let Some((cursor, resource, metric)) = pair.resolve(self) else {
+            return false;
+        };
+        self.resource = resource;
+        self.select_sample(pair.sample, Some(Focus::Stdout(cursor.line())));
+        let Some(source) = &mut self.source else {
+            return false;
+        };
+        source.mark_reading(Some(metric));
+        source.cursor = Some(Box::new(cursor));
+        true
+    }
 }
 
 enum Origin {
@@ -346,12 +414,25 @@ impl Selection {
         })
     }
 
+    fn pair(&self, sample: usize) -> Option<PinnedPair> {
+        self.pinned_lines()?;
+        let cursor = self.cursor.as_ref()?;
+        Some(PinnedPair {
+            sample,
+            anchor: cursor
+                .finding()
+                .unwrap_or(Focus::Stdout(cursor.rows[cursor.peak].line)),
+            baseline: cursor.rows[cursor.pinned?],
+            current: cursor.rows[cursor.selected],
+        })
+    }
+
     pub(super) fn quote_pinned(
         &self,
         report: &TriageReport,
         index: usize,
         target: &VisibleLines,
-    ) -> Option<String> {
+    ) -> Option<Excerpt> {
         if !target.matches(&self.pinned_lines()?) {
             return None;
         }
@@ -382,7 +463,10 @@ impl Selection {
                 table.labels()[side]
             ));
         }
-        Some(text)
+        Some(Excerpt {
+            text,
+            pair: Some(self.pair(index)?),
+        })
     }
 
     pub(super) fn pinned_table(
@@ -423,6 +507,24 @@ impl Selection {
                 ),
             ),
         ))
+    }
+}
+
+#[cfg(test)]
+impl PinnedPair {
+    pub(in crate::app) fn for_test(line: usize) -> Self {
+        Self {
+            sample: 2,
+            anchor: Focus::Finding { index: 0, line: 5 },
+            baseline: Position {
+                interval: 3,
+                line: 5,
+            },
+            current: Position {
+                interval: line - 2,
+                line,
+            },
+        }
     }
 }
 

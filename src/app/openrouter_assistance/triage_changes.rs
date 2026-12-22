@@ -29,7 +29,7 @@ pub(in crate::app) struct Source {
 
 // A table is one reviewed citation. Normalize the line endings used by
 // the Windows editor, but reject edits to any value, unit or source line.
-fn table_digest(text: &str) -> [u8; 32] {
+pub(super) fn table_digest(text: &str) -> [u8; 32] {
     Sha256::digest(
         text.trim_end_matches(['\r', '\n'])
             .replace("\r\n", "\n")

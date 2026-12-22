@@ -67,6 +67,18 @@ try {
         !(Find-Element "Inspect pidstat${dot}stdout line 3" $button) -and
         (Find-Element $attach $button)
     }
+    $restore = 'Show pinned comparison'
+    Click "Inspect pidstat${dot}stdout line 5"
+    $null = Wait-Until 'the baseline citation remains an exact source link' {
+        (Find-Element "pidstat${dot}stdout line 5") -and (Find-Element $restore $button) -and
+            !(Find-Element 'Clear pinned interval' $button)
+    }
+    Click $restore
+    $null = Wait-Until 'the original process pair reopens in the reviewed order' {
+        (Find-Element "Interval 1${dot}pidstat${dot}stdout line 2") -and
+            (Find-Element "%CPU${dot}Pinned 95.0${dot}Current 15.0${dot}Change -80 pp") -and
+            (Find-Element $attach $button) -and !(Find-Element $restore $button)
+    }
     Set-Field 'Ask a follow-up' 'Compare with the third reading.'
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up awaits confirmation' { Find-Element 'Send reviewed request' $button }
@@ -92,8 +104,35 @@ try {
     }
     Set-NativeExpansion 'Cited evidence' $true
     Click "Inspect pidstat${dot}stdout line 4"
-    $null = Wait-Until 'the second citation opens the original local line' {
-        (Find-Element "pidstat${dot}stdout line 4") -and
-            (Find-Element '4: 00:00:03 7721 58327 35.0 private-worker')
+    $null = Wait-Until 'the Current citation restores the follow-up pair and process controls' {
+        (Find-Element "Interval 3${dot}pidstat${dot}stdout line 4") -and
+            (Find-Element '4: 00:00:03 7721 58327 35.0 private-worker') -and
+            (Find-Element "%CPU${dot}Pinned 95.0${dot}Current 35.0${dot}Change -60 pp") -and
+            (Find-Element 'Jump to peak' $button)
+    }
+    Click 'Back to triage report'
+    Click 'Show evidence for Peak CPU busy'
+    Click "vmstat interval 2${dot}80.0%${dot}Peak"
+    Click 'Pin interval as baseline'
+    Click 'Previous reading'
+    Click $attach
+    Set-Field 'Ask a follow-up' 'And the CPU intervals?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'the CPU question is ready for approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-2'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the answer needs no citations to reopen the last pair' {
+        Find-Element 'The last check showed lower user CPU.'
+    }
+    Click 'Close performance triage'
+    Click $restore
+    $null = Wait-Until 'the CPU pair and finding navigation reopen after closing the drawer' {
+        (Find-Element "Interval 1${dot}vmstat${dot}stdout line 3") -and
+            (Find-Element "us${dot}Pinned 80${dot}Current 10${dot}Change -70 pp") -and
+            (Find-Element 'Back to triage finding' $button) -and !(Find-Element $restore $button)
+    }
+    Click 'Back to triage finding'
+    $null = Wait-Until 'back returns to the reviewed CPU finding' {
+        Find-Element "Evidence${dot}vmstat output line 4"
     }
 } finally { Close-FixtureApp $app }

@@ -32,6 +32,8 @@ To compare two intervals in **one** report, open a chart reading and choose **Pi
 
 Use **Review pinned intervals** beside the table’s copy icon to compare just those two readings in Analysis. After a reply, the paperclip in the same place attaches a pair from this report to a follow-up. The preview includes both interval numbers, numbered source references, the calculation where available, and every recognized measurement with a numeric change. It excludes identities, process names, neighboring lines and other checks. The action appears only for a pair with comparable numeric fields.
 
+After a reply, **Show pinned comparison** in the Analysis heading restores the last reviewed pair, even if you cleared the pin or the reply has no citations. The button appears when you leave the pair. A citation to its **Current** line also restores the table. A citation to the **Pinned** line opens that exact source line. Restoring requires the original report and an unedited pair in the request. The link stays local and is omitted from saved transcripts.
+
 The review icon above the chart still quotes the surrounding lines. Both actions open editable drafts. Review and confirm before sending.
 
 The up and down arrows still move by source line, including headings and other devices. The interval label and reading controls return when you move back to the selected row.
