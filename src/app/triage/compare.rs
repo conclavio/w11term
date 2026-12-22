@@ -1006,7 +1006,12 @@ impl Comparison {
         let change = &self.model.changes()[index];
         let report = &self.model.reports()[side];
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
-        for row in intervals.readings_for(local_timestamps, selected) {
+        let rows: Vec<_> = intervals.readings_for(local_timestamps, selected).collect();
+        // Intervals are in output order, so one pass finds every header.
+        let sample = &report.collection.samples[change.probe];
+        let tables = sample.reading_columns_at(rows.iter().map(|row| row.stdout_line));
+        let metric = self.model.observation_metric(change, side);
+        for (row, columns) in rows.into_iter().zip(tables) {
             let key = format!("interval-{}", row.interval);
             // Keep the unfiltered list compact. Only the paired selection
             // has inspection actions, and only on sides with a real sample.
@@ -1027,15 +1032,14 @@ impl Comparison {
             } else {
                 detail(key, row.label)
             });
-            fields.push(reading_view(
-                &format!("source-{}", row.interval),
-                report,
-                change.probe,
-                row.stdout_line,
-                row.text,
-                local_timestamps,
-                self.model.observation_metric(change, side),
-            ));
+            let key = format!("source-{}", row.interval);
+            fields.push(match columns {
+                Some(columns) => {
+                    let clock = local_timestamps.then_some(row.text);
+                    reading::table(&key, sample, &columns, clock, metric)
+                }
+                None => raw_reading(&key, report, change.probe, row.text, local_timestamps),
+            });
         }
         if let Some(interval) = selected
             && fields.len() == 1
@@ -1073,14 +1077,23 @@ fn reading_view(
     local: bool,
     metric: Option<w11term::ssh::TriageMetric>,
 ) -> KeyedView {
-    reading::view(key, report, probe, line, local.then_some(raw), metric).unwrap_or_else(|| {
-        let text = if local {
-            local_sample_output(report, probe, raw)
-        } else {
-            raw.into()
-        };
-        selectable(key, &text)
-    })
+    reading::view(key, report, probe, line, local.then_some(raw), metric)
+        .unwrap_or_else(|| raw_reading(key, report, probe, raw, local))
+}
+
+fn raw_reading(
+    key: &str,
+    report: &TriageReport,
+    probe: usize,
+    raw: &str,
+    local: bool,
+) -> KeyedView {
+    let text = if local {
+        local_sample_output(report, probe, raw)
+    } else {
+        raw.into()
+    };
+    selectable(key, &text)
 }
 
 fn selectable(key: &str, output: &str) -> KeyedView {
