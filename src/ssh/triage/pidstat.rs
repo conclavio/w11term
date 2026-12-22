@@ -1,4 +1,4 @@
-use super::{Sample, SampleStatus, findings::clock_prefix};
+use super::findings::clock_prefix;
 use chrono::NaiveTime;
 use std::num::NonZeroU32;
 
@@ -55,22 +55,4 @@ pub fn parse(output: &str) -> impl Iterator<Item = PidstatRow<'_>> {
             clock,
         })
     })
-}
-
-pub(super) fn complete_stdout(sample: &Sample) -> &str {
-    let text = sample.stdout.text.as_str();
-    if (sample.stdout.at_byte_limit
-        || matches!(
-            sample.status,
-            SampleStatus::Incomplete
-                | SampleStatus::TimedOut
-                | SampleStatus::OutputLimit
-                | SampleStatus::Failed
-        ))
-        && !text.ends_with('\n')
-    {
-        text.rsplit_once('\n').map_or("", |(complete, _)| complete)
-    } else {
-        text
-    }
 }

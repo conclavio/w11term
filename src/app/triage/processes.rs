@@ -1,5 +1,5 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
-use w11term::ssh::{TriagePidstatRow, TriageReport, TriageSampleStatus};
+use w11term::ssh::{TriagePidstatRow, TriageReport};
 
 const MAX_PROCESSES: usize = 5;
 
@@ -43,7 +43,7 @@ impl Process {
     }
 
     pub(super) fn cpu_metric(&self) -> Option<w11term::ssh::TriageMetric> {
-        matches!(self.source, Source::Pidstat { .. })
+        matches!(self.source, Source::Pidstat { .. } | Source::Snapshot(_))
             .then_some(w11term::ssh::TriageMetric::ProcessCpu)
     }
 
@@ -141,41 +141,19 @@ pub(super) fn busy_processes(report: &TriageReport) -> Vec<Process> {
             })
             .collect();
     }
-    parse_top(sample_text(report, "top"))
-}
-
-fn sample_text<'a>(report: &'a TriageReport, id: &str) -> &'a str {
-    let Some(sample) = report
-        .collection
-        .samples
-        .iter()
-        .find(|sample| sample.id == id)
-    else {
-        return "";
-    };
-    complete_lines(
-        &sample.stdout.text,
-        sample.status,
-        sample.stdout.at_byte_limit,
-    )
-}
-
-fn complete_lines(output: &str, status: TriageSampleStatus, at_byte_limit: bool) -> &str {
-    let may_end_mid_row = at_byte_limit
-        || matches!(
-            status,
-            TriageSampleStatus::Incomplete
-                | TriageSampleStatus::TimedOut
-                | TriageSampleStatus::OutputLimit
-                | TriageSampleStatus::Failed
-        );
-    if may_end_mid_row && !output.ends_with('\n') {
-        output
-            .rsplit_once('\n')
-            .map_or("", |(complete, _)| complete)
-    } else {
-        output
+    let mut processes = BTreeMap::new();
+    if let Some(snapshot) = report.collection.samples.iter().find(|s| s.id == "top") {
+        for row in snapshot.top_rows().filter(|r| r.cpu > 0.0) {
+            record_peak(
+                &mut processes,
+                row.pid,
+                row.cpu,
+                row.command,
+                Source::Snapshot(row.line),
+            );
+        }
     }
+    rank(processes)
 }
 
 fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Process> {
@@ -193,68 +171,6 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
         );
     }
     rank(processes)
-}
-
-fn parse_top(output: &str) -> Vec<Process> {
-    let mut lines = output
-        .lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line.split_ascii_whitespace().collect::<Vec<_>>()));
-    let Some((columns, pid, cpu, command)) = lines.find_map(|(_, fields)| {
-        let index = |name: &str| fields.iter().position(|field| *field == name);
-        Some((
-            fields.len(),
-            index("PID")?,
-            index("%CPU")?,
-            index("COMMAND")?,
-        ))
-    }) else {
-        return Vec::new();
-    };
-    let mut processes = BTreeMap::new();
-    for (line, fields) in lines.take_while(|(_, fields)| !fields.is_empty()) {
-        let Some(extra) = fields.len().checked_sub(columns) else {
-            continue;
-        };
-        // COMMAND can span multiple words before the next fixed-width field.
-        let field = |index: usize| {
-            fields
-                .get(index + if index > command { extra } else { 0 })
-                .copied()
-        };
-        record(
-            &mut processes,
-            field(pid),
-            field(cpu),
-            &fields[command..=command + extra],
-            Source::Snapshot(line),
-        );
-    }
-    rank(processes)
-}
-
-fn record(
-    processes: &mut BTreeMap<NonZeroU32, Process>,
-    pid: Option<&str>,
-    cpu: Option<&str>,
-    command: &[&str],
-    source: Source,
-) {
-    let Some(pid) = pid
-        .and_then(|value| value.parse::<NonZeroU32>().ok())
-        .filter(|pid| i32::try_from(pid.get()).is_ok())
-    else {
-        return;
-    };
-    let Some(cpu) = cpu
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-    else {
-        return;
-    };
-    if !command.is_empty() {
-        record_peak(processes, pid, cpu, command.join(" "), source);
-    }
 }
 
 fn record_peak(
@@ -292,7 +208,7 @@ fn rank(processes: BTreeMap<NonZeroU32, Process>) -> Vec<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::parse_triage_pidstat;
+    use w11term::ssh::{TriageSampleStatus, parse_triage_pidstat};
 
     fn paired_report(output: &str) -> TriageReport {
         process_report(output, Some("/proc/PID/stat"))
@@ -431,11 +347,10 @@ mod tests {
             "later tie root 120.3 42 1.0\n",
             "truncated test 500.0 33 0.1",
         );
-        let processes = parse_top(complete_lines(
-            output,
-            TriageSampleStatus::OutputLimit,
-            false,
-        ));
+        let mut report = paired_report("");
+        report.collection.samples[1].stdout.text = output.into();
+        report.collection.samples[1].status = TriageSampleStatus::OutputLimit;
+        let processes = busy_processes(&report);
         assert_eq!(processes.len(), 2);
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");
@@ -445,9 +360,11 @@ mod tests {
         assert_eq!(processes[0].evidence(), ("top", 5));
         assert_eq!(processes[1].pid.get(), 80);
         assert_eq!(processes[1].evidence(), ("top", 9));
-        let capped = parse_top(complete_lines(output, TriageSampleStatus::Ok, true));
-        assert_eq!(capped.len(), 2);
-        let full = parse_top(complete_lines(output, TriageSampleStatus::Ok, false));
+        report.collection.samples[1].status = TriageSampleStatus::Ok;
+        report.collection.samples[1].stdout.at_byte_limit = true;
+        assert_eq!(busy_processes(&report).len(), 2);
+        report.collection.samples[1].stdout.at_byte_limit = false;
+        let full = busy_processes(&report);
         assert_eq!(full[0].pid.get(), 33);
         assert_eq!(full[0].evidence(), ("top", 11));
     }

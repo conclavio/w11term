@@ -32,6 +32,7 @@ $triage.collection.samples[3].stderr.text = "stderr`nmessage"
 $triage.collection.samples[0].stdout.text = 'first match at tail of original row'
 $triage.collection.samples[1].stdout.text = ('x' * 4000) + "tail of original row`nkernel queue recovered"
 $triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
+$triage.collection.samples[9].stdout.text = "COMMAND USER %CPU PID %MEM`nrender job root 120.0 45 3.0`nidle root 0.0 60 0.1"
 $file = Join-Path $State 'saved triage.json'
 [IO.File]::WriteAllText($file, ($triage | ConvertTo-Json -Depth 10))
 
@@ -95,6 +96,15 @@ Test-TriageLaunch @('--check','vmstat') {
     }
     $null = Wait-Until 'existing window opens the selected search result' {
         (Find-Element "pidstat${dot}stdout line 161") -and (Find-Element '161: PID 4161 worker-161')
+    }
+    $null = Control ($open + @('--check','top','--line','2'))
+    $null = Wait-Until 'a top snapshot keeps multi-word commands and reordered fields together' {
+        (Find-Element "top${dot}stdout line 2") -and
+            (Test-TriageReading 'COMMAND USER %CPU PID %MEM' 'render job root 120.0 45 3.0')
+    }
+    Click 'Next source line'
+    $null = Wait-Until 'the adjacent idle process is still a valid reading' {
+        Test-TriageReading 'COMMAND USER %CPU PID %MEM' 'idle root 0.0 60 0.1'
     }
     $null = Control ($open + @('--check','mpstat','--line','2'))
     $null = Wait-Until 'a direct link to a data row keeps the recorded clock' {

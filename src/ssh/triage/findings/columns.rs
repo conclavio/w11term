@@ -1,6 +1,7 @@
 use super::{Sample, Table, clock_prefix, lines, numeric};
 
 mod kernel;
+mod top;
 
 const MAX_FIELDS: usize = 64;
 
@@ -12,6 +13,12 @@ impl Sample {
             return kernel::reading(source, self.complete_fallback()?, line);
         }
         let id = self.id.as_str();
+        if id == "top" {
+            return self
+                .top_rows()
+                .find(|row| row.line == line)
+                .map(|row| row.columns);
+        }
         if id == "uptime" {
             let reading = super::uptime_reading(self)?;
             return (line == reading.line).then(|| {

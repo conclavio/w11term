@@ -1337,6 +1337,64 @@ mod tests {
     }
 
     #[test]
+    fn top_ranking_and_columns_share_the_recorded_layout() {
+        let mut probe = sample(
+            "top",
+            concat!(
+                "top - 04:05:00 uptime\n\n",
+                " USER COMMAND %CPU PID %MEM TIME+\r\n",
+                " root two  words 125.5 42 0.4 01:23.00\r\n",
+                " daemon idle 0.0 81 1.2 00:00.00\r\n",
+                " root partial 67.0 99 1.2 00:05.00",
+            ),
+        );
+        probe.status = SampleStatus::OutputLimit;
+        let rows: Vec<_> = probe.top_rows().collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pid.get(), 42);
+        assert_eq!(rows[0].command, "two  words");
+        assert_eq!(rows[0].cpu, 125.5);
+        assert_eq!(
+            probe.reading_columns(rows[0].line).unwrap(),
+            [
+                ("USER", "root"),
+                ("COMMAND", "two  words"),
+                ("%CPU", "125.5"),
+                ("PID", "42"),
+                ("%MEM", "0.4"),
+                ("TIME+", "01:23.00"),
+            ]
+        );
+        assert_eq!(probe.reading_columns(5).unwrap()[2], ("%CPU", "0.0"));
+        for line in [0, 1, 3, 6] {
+            assert!(probe.reading_columns(line).is_none());
+        }
+    }
+
+    #[test]
+    fn top_tables_skip_unrecognized_or_invalid_rows() {
+        for output in [
+            "PID %CPU COMMAND\n0 20 root",
+            "PID %CPU COMMAND\n42 -10 root",
+            "PID %CPU COMMAND\n42 NaN root",
+            "PID %CPU COMMAND\n42 10",
+            "PID %CPU %CPU COMMAND\n42 10 20 root",
+            "PID %CPU NAME\n42 10 root",
+            "PID %CPU COMMAND\n\n42 10 root",
+        ] {
+            let probe = sample("top", output);
+            assert_eq!(probe.top_rows().count(), 0, "{output}");
+            assert!(probe.reading_columns(2).is_none());
+        }
+        assert_eq!(
+            sample("dmesg", "PID %CPU COMMAND\n42 10 root")
+                .top_rows()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
     fn uptime_windows_keep_the_recorded_row_and_reject_ambiguous_snapshots() {
         let row = " 09:08:07 up 12 days,  2:15,  3 users,  load average: 1.25, 0.50, 0.03";
         let probe = sample("uptime", &format!("\n{row}\r\n"));
