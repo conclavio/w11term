@@ -357,11 +357,7 @@ impl Selection {
         }
         let cursor = self.cursor.as_ref()?;
         let sample = report.collection.samples.get(index)?;
-        let mut table = cursor.comparison(report, index)?;
-        // A delta requires a known measurement and two validated decimals.
-        // Drop identity columns, arbitrary headers and non-numeric output
-        // before building either the table or the numbered citation lines.
-        table.fields.retain(|f| f.delta.is_some());
+        let table = cursor.comparison(report, index)?.into_measurements()?;
         let values = table.copy_text()?.replace("\r\n", "\n");
         let mut text = format!(
             "Linux performance sample · {} · {}\n\
@@ -410,7 +406,7 @@ impl Selection {
             ));
         }
         let table = cursor.comparison(report, sample)?;
-        let review = review.filter(|_| table.fields.iter().any(|f| f.delta.is_some()));
+        let review = review.filter(|_| table.has_measurements());
         let target = cursor.request(true);
         Some(KeyedView::new(
             "pinned-table",

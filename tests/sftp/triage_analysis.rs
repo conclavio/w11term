@@ -422,6 +422,93 @@ fn native_triage_reviews_only_pinned_measurements() {
         "00:00:04 7721 58327 95.0 private-worker\n",
     ));
     fs::write(dir.join("sample.json"), report.to_string()).unwrap();
+    check_column_reviews(
+        dir,
+        "triage-pinned-analysis-ui.ps1",
+        [
+            "See [pidstat:stdout:5] vs [pidstat:stdout:2]. Omitted [pidstat:stdout:3].",
+            "Second pair [pidstat:stdout:4]. Omitted [pidstat:stdout:3].",
+        ],
+        |index, evidence, question| {
+            let rows: Vec<_> = evidence
+                .lines()
+                .filter_map(|s| s.split_once(": ")?.0.parse::<usize>().ok())
+                .collect();
+            assert!(evidence.contains("pidstat stdout excerpt"));
+            assert!(evidence.contains("Current minus Pinned"));
+            assert!(evidence.contains("| Field | Pinned | Current | Change | Meaning |"));
+            if index == 0 {
+                assert_eq!(rows, [5, 2]);
+                assert!(evidence.contains("| %CPU | 95.0 | 15.0 | -80 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("35.0"));
+                assert_eq!(question, "Was the first interval quieter?");
+            } else {
+                assert_eq!(rows, [5, 4]);
+                assert!(evidence.contains("| %CPU | 95.0 | 35.0 | -60 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("15.0"));
+                assert_eq!(question, "Compare with the third reading.");
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "reviews one paired interval and attaches just the summary columns"]
+fn native_triage_reviews_only_compared_columns() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (file, pid, cpu) in [
+        ("before.json", 58327, ["77.0", "15.0", "29.0"]),
+        ("after.json", 58328, ["29.0", "25.0", "95.0"]),
+    ] {
+        let mut report = sample_report();
+        let mut text = String::from("00:00:00 UID PID %CPU Command\n");
+        for (i, value) in cpu.into_iter().enumerate() {
+            text.push_str(&format!(
+                "00:00:0{} 7721 {pid} {value} private-worker\n",
+                i + 1
+            ));
+        }
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(text);
+        fs::write(dir.join(file), report.to_string()).unwrap();
+    }
+    check_column_reviews(
+        dir,
+        "triage-column-analysis-ui.ps1",
+        [
+            "See [triage:1]. Omitted [triage:2].",
+            "Compare [triage-extra:1] with [triage:1].",
+        ],
+        |index, evidence, question| {
+            assert!(evidence.contains("After minus Before"));
+            assert!(evidence.contains("| Field | Before | After | Change | Meaning |"));
+            if index == 0 {
+                assert!(
+                    evidence
+                        .contains("[triage:1] Interval 2 · pidstat · Before line 3 · After line 3")
+                );
+                assert!(evidence.contains("| %CPU | 15.0 | 25.0 | +10 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("77.0") && !evidence.contains("95.0"));
+                assert_eq!(question, "Did CPU rise in this interval?");
+            } else {
+                assert!(evidence.contains(
+                    "[triage-extra:1] Summary rows · pidstat · Before line 2 · After line 4"
+                ));
+                assert!(evidence.contains("| %CPU | 77.0 | 95.0 | +18 pp | Process CPU (%) |"));
+                assert!(!evidence.contains("15.0") && !evidence.contains("25.0"));
+                assert_eq!(question, "How did the peaks compare?");
+            }
+        },
+    );
+}
+
+fn check_column_reviews(
+    dir: &std::path::Path,
+    script: &str,
+    answers: [&'static str; 2],
+    check: impl Fn(usize, &str, &Value) + Send + 'static,
+) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.join("port"),
@@ -430,10 +517,6 @@ fn native_triage_reviews_only_pinned_measurements() {
     .unwrap();
     let approvals = dir.to_owned();
     let server = std::thread::spawn(move || {
-        let answers = [
-            "See [pidstat:stdout:5] vs [pidstat:stdout:2]. Omitted [pidstat:stdout:3].",
-            "Second pair [pidstat:stdout:4]. Omitted [pidstat:stdout:3].",
-        ];
         for (index, answer) in answers.iter().enumerate() {
             let (mut client, _) = listener.accept().unwrap();
             assert!(
@@ -449,29 +532,13 @@ fn native_triage_reviews_only_pinned_measurements() {
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3 + index * 3);
             let evidence = messages[1 + index * 3]["content"].as_str().unwrap();
-            let rows: Vec<_> = evidence
-                .lines()
-                .filter_map(|s| s.split_once(": ")?.0.parse::<usize>().ok())
-                .collect();
-            assert!(evidence.contains("pidstat stdout excerpt"));
-            assert!(evidence.contains("Current minus Pinned"));
-            assert!(evidence.contains("| Field | Pinned | Current | Change | Meaning |"));
-            if index == 0 {
-                assert_eq!(rows, [5, 2]);
-                assert!(evidence.contains("| %CPU | 95.0 | 15.0 | -80 pp | Process CPU (%) |"));
-                assert!(!evidence.contains("35.0"));
-                assert_eq!(messages[2]["content"], "Was the first interval quieter?");
-            } else {
-                assert_eq!(rows, [5, 4]);
-                assert!(evidence.contains("| %CPU | 95.0 | 35.0 | -60 pp | Process CPU (%) |"));
-                assert!(!evidence.contains("15.0"));
-                assert_eq!(messages[5]["content"], "Compare with the third reading.");
-            }
+            check(index, evidence, &messages[2 + index * 3]["content"]);
             for hidden in [
                 "private-",
                 "SHA256:fixture",
                 "7721",
                 "58327",
+                "58328",
                 "29.0",
                 "00:00:",
                 "unrelated data",
@@ -488,7 +555,7 @@ fn native_triage_reviews_only_pinned_measurements() {
         }
         listener
     });
-    super::super::drive_gui("triage-pinned-analysis-ui.ps1", dir);
+    super::super::drive_gui(script, dir);
     let listener = server.join().unwrap();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(

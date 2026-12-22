@@ -78,7 +78,8 @@ pub enum Action {
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
     ComparisonColumnsExpanded(Arc<()>, bool),
-    CopyComparisonColumns(compare::CopyColumns),
+    CopyComparisonColumns(compare::ColumnTarget),
+    ReviewComparisonColumns(compare::ColumnTarget),
     ComparisonIntervalSelected(Arc<[usize]>, usize, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
@@ -579,7 +580,13 @@ impl Panel {
         }
         match (&self.comparison, &self.content, &self.repeat) {
             (Some(comparison), _, _) => {
-                fields.extend(comparison.fields(idle, !self.original_timestamps, panel_width, ctx));
+                fields.extend(comparison.fields(
+                    app,
+                    idle,
+                    !self.original_timestamps,
+                    panel_width,
+                    ctx,
+                ));
             }
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
@@ -1402,6 +1409,7 @@ impl TerminalApp {
                 | Action::ComparisonIntervalsExpanded(..)
                 | Action::ComparisonColumnsExpanded(..)
                 | Action::CopyComparisonColumns(..)
+                | Action::ReviewComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
                 | Action::BackFromComparison
@@ -1415,6 +1423,17 @@ impl TerminalApp {
         }
         if let Action::LookupReady(ticket, pid, destination, result) = action {
             self.finish_triage_process_lookup(ticket, pid, destination, result, ctx);
+            return;
+        }
+        if let Action::ReviewComparisonColumns(target) = action {
+            if self.triage.open
+                && self.triage.pending.is_none()
+                && self.can_review_triage_columns()
+                && let Some(comparison) = &self.triage.comparison
+                && let Some((evidence, source)) = comparison.column_preview(&target)
+            {
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
+            }
             return;
         }
         if matches!(action, Action::OpenRouterComparison) {

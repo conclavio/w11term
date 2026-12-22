@@ -2,13 +2,13 @@ use super::*;
 use w11term::triage_comparison::ColumnComparison;
 
 #[derive(Clone)]
-pub struct CopyColumns {
+pub struct ColumnTarget {
     page: Weak<[usize]>,
     index: usize,
     interval: Option<usize>,
 }
 
-impl CopyColumns {
+impl ColumnTarget {
     fn matches(&self, view: &Comparison, index: usize, interval: Option<usize>) -> bool {
         self.page.ptr_eq(&Arc::downgrade(&view.page.rows))
             && self.index == index
@@ -16,27 +16,87 @@ impl CopyColumns {
     }
 }
 
+impl Panel {
+    pub(in crate::app) fn column_measurements(&self, selection: Selection) -> Option<String> {
+        if self.selected_change()? != selection {
+            return None;
+        }
+        let view = self.comparison.as_ref()?;
+        let table = view.current_table(selection.index)?;
+        if table.interval != selection.interval {
+            return None;
+        }
+        view.measurements(selection.index, table)
+    }
+}
+
 impl Comparison {
-    pub(in crate::app::triage) fn copy_columns(&mut self, target: CopyColumns) {
-        // Regenerate only from the current selection. Retired controls can
-        // deliver a queued click after a swap, filter edit or chart change.
-        if !self.columns_expanded || self.inspection.is_some() {
-            return;
+    fn current_table(&self, index: usize) -> Option<ColumnComparison<'_>> {
+        if !self.columns_expanded || self.inspection.is_some() || self.selected != Some(index) {
+            return None;
         }
-        let Some(index) = self.selected else { return };
-        if index != target.index || !target.page.ptr_eq(&Arc::downgrade(&self.page.rows)) {
-            return;
-        }
-        let Some(table) = self.model.compare_columns(
+        self.model.compare_columns(
             index,
             self.selected_interval.filter(|_| self.intervals_expanded),
-        ) else {
-            return;
-        };
-        if table.interval != target.interval {
-            return;
+        )
+    }
+
+    // A retired button must not quote replacement rows after navigation,
+    // filtering, swapping reports or changing the interval.
+    fn target_table(&self, target: &ColumnTarget) -> Option<ColumnComparison<'_>> {
+        let table = self.current_table(target.index)?;
+        target
+            .matches(self, target.index, table.interval)
+            .then_some(table)
+    }
+
+    fn measurements(&self, index: usize, table: ColumnComparison<'_>) -> Option<String> {
+        let table = table.into_measurements()?;
+        let change = self.model.changes().get(index)?;
+        let mut text = table.copy_text()?.replace("\r\n", "\n");
+        text.push_str(
+            "\n\nChange is After minus Before. Only paired numeric measurements are included.",
+        );
+        text.push_str(if table.interval.is_some() {
+            " The same interval number can cover different clock times."
+        } else {
+            " Summary readings may come from different intervals."
+        });
+        for (side, label) in SIDES.into_iter().enumerate() {
+            if let Some(line) = table.lines[side]
+                && let Some(note) = reading::explanation(
+                    &self.model.reports()[side],
+                    change.probe,
+                    line,
+                    self.model.observation_metric(change, side),
+                )
+            {
+                let _ = write!(text, "\n{label} fields · {note}");
+            }
         }
-        let Some(text) = table.copy_text() else {
+        Some(text)
+    }
+
+    pub(in crate::app::triage) fn column_preview(
+        &self,
+        target: &ColumnTarget,
+    ) -> Option<(String, Source)> {
+        let text = self.measurements(target.index, self.target_table(target)?)?;
+        Source::columns(
+            &self.visit,
+            self.swapped,
+            self.model.scope(),
+            target.index,
+            target.interval,
+            &text,
+        )
+    }
+
+    pub(in crate::app::triage) fn copy_columns(&mut self, target: ColumnTarget) {
+        let Some(text) = self
+            .target_table(&target)
+            .and_then(|table| table.copy_text())
+        else {
             return;
         };
         let status = match w11term::clipboard::write(&text) {
@@ -59,6 +119,7 @@ impl Comparison {
 
     pub(super) fn column_expander(
         &self,
+        app: &TerminalApp,
         index: usize,
         idle: bool,
         width: f64,
@@ -68,12 +129,8 @@ impl Comparison {
             return None;
         }
         let visit = self.visit.clone();
-        let content = if self.columns_expanded
-            && let Some(table) = self.model.compare_columns(
-                index,
-                self.selected_interval.filter(|_| self.intervals_expanded),
-            ) {
-            self.column_table(index, table, idle, width, ctx)
+        let content = if let Some(table) = self.current_table(index) {
+            self.column_table(app, index, table, idle, width, ctx)
         } else {
             View::empty()
         };
@@ -98,6 +155,7 @@ impl Comparison {
 
     fn column_table(
         &self,
+        app: &TerminalApp,
         index: usize,
         table: ColumnComparison<'_>,
         idle: bool,
@@ -105,7 +163,7 @@ impl Comparison {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let change = &self.model.changes()[index];
-        let target = CopyColumns {
+        let target = ColumnTarget {
             page: Arc::downgrade(&self.page.rows),
             index,
             interval: table.interval,
@@ -115,12 +173,30 @@ impl Comparison {
                 .matches(self, index, table.interval)
                 .then_some(*status)
         });
+        let review = if !idle || !table.has_measurements() {
+            None
+        } else if app.can_review_triage_columns() {
+            let request = target.clone();
+            Some(
+                title_tools::button("Review compared columns")
+                    .grid_column(1)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::ReviewComparisonColumns(request.clone()))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e8bd}"))
+                    .tooltip_with(title_tools::below(
+                        "Start an analysis with only these paired numeric measurements and changes",
+                    )),
+            )
+        } else {
+            app.triage_column_attachment(ctx)
+        };
         table_view(
             &table,
             [0, 1].map(|side| self.model.observation_metric(change, side)),
             width,
             feedback,
-            None,
+            review,
             copy_button(
                 idle,
                 move || Action::CopyComparisonColumns(target.clone()),

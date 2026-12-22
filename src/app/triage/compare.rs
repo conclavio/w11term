@@ -13,7 +13,7 @@ use w11term::triage_comparison::{
 };
 
 pub(super) mod column_table;
-pub use column_table::CopyColumns;
+pub use column_table::ColumnTarget;
 pub(super) mod interval_chart;
 mod list_page;
 mod review_intervals;
@@ -69,7 +69,7 @@ pub struct Comparison {
     swapped: bool,
     intervals_expanded: bool,
     columns_expanded: bool,
-    column_feedback: Option<(CopyColumns, &'static str)>,
+    column_feedback: Option<(ColumnTarget, &'static str)>,
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
 }
@@ -199,6 +199,7 @@ impl Panel {
         scope: Scope,
         index: usize,
         interval: Option<usize>,
+        columns: bool,
     ) {
         let Some(view) = &mut self.comparison else {
             return;
@@ -210,6 +211,7 @@ impl Panel {
         view.selected = Some(index);
         view.selected_interval = interval;
         view.intervals_expanded |= interval.is_some();
+        view.columns_expanded |= columns;
         view.refresh_visible();
         if view.selected != Some(index) {
             view.filter = Filter::default();
@@ -806,6 +808,7 @@ impl Comparison {
 
     pub fn fields(
         &self,
+        app: &TerminalApp,
         idle: bool,
         local_timestamps: bool,
         width: f64,
@@ -910,7 +913,7 @@ impl Comparison {
                         ]),
                 ));
             }
-            if let Some(table) = self.column_expander(index, idle, width, ctx) {
+            if let Some(table) = self.column_expander(app, index, idle, width, ctx) {
                 fields.push(table);
             }
         }

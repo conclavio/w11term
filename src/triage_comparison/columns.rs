@@ -21,6 +21,17 @@ pub struct ColumnChange<'a> {
 }
 
 impl ColumnComparison<'_> {
+    pub fn has_measurements(&self) -> bool {
+        self.fields.iter().any(|f| f.delta.is_some())
+    }
+
+    /// Only known measurements with a pair of validated decimals receive a
+    /// delta. Never include identity fields or arbitrary text in this scope.
+    pub fn into_measurements(mut self) -> Option<Self> {
+        self.fields.retain(|f| f.delta.is_some());
+        (!self.fields.is_empty()).then_some(self)
+    }
+
     pub fn labels(&self) -> [&'static str; 2] {
         if self.readings.is_some() {
             ["Pinned", "Current"]

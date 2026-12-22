@@ -22,8 +22,21 @@ pub(in crate::app) struct Source {
     visit: Weak<()>,
     swapped: bool,
     scope: Scope,
+    columns: bool,
     rows: Vec<Row>,
     last_extra: usize,
+}
+
+// A table is one reviewed citation. Normalize the line endings used by
+// the Windows editor, but reject edits to any value, unit or source line.
+fn table_digest(text: &str) -> [u8; 32] {
+    Sha256::digest(
+        text.trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .as_bytes(),
+    )
+    .into()
 }
 
 impl Source {
@@ -32,9 +45,26 @@ impl Source {
             visit: Arc::downgrade(visit),
             swapped,
             scope,
+            columns: false,
             rows: Vec::new(),
             last_extra: 0,
         }
+    }
+
+    pub(in crate::app) fn columns(
+        visit: &Arc<()>,
+        swapped: bool,
+        scope: Scope,
+        index: usize,
+        interval: Option<usize>,
+        text: &str,
+    ) -> Option<(String, Self)> {
+        let mut source = Self::new(visit, swapped, scope);
+        source.columns = true;
+        let mut preview = String::new();
+        source
+            .append(&mut preview, index, interval, text)
+            .then_some((preview, source))
     }
 
     pub(in crate::app) fn matches(&self, visit: &Arc<()>, swapped: bool) -> bool {
@@ -64,6 +94,11 @@ impl Source {
     }
 
     pub(super) fn retain_reviewed(&mut self, text: &str) {
+        if self.columns {
+            let row = &mut self.rows[0];
+            row.approved = row.digest == table_digest(text);
+            return;
+        }
         let mut seen = BTreeSet::new();
         for line in text.split(['\n', '\r']) {
             if let Some(number) = number(line)
@@ -97,6 +132,7 @@ pub struct Citation {
     turns: usize,
     number: usize,
     selection: Selection,
+    columns: bool,
     extra: bool,
 }
 
@@ -138,6 +174,7 @@ impl PageState {
             turns: self.turns.len(),
             number,
             selection,
+            columns: source.columns,
             extra,
         };
         let mut links = source
@@ -179,8 +216,12 @@ impl TerminalApp {
                 .contains(&citation)
         {
             let selection = citation.selection;
-            self.triage
-                .focus_change(selection.scope, selection.index, selection.interval);
+            self.triage.focus_change(
+                selection.scope,
+                selection.index,
+                selection.interval,
+                citation.columns,
+            );
             if !self.triage.open {
                 self.reveal_report();
             }
@@ -191,6 +232,28 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_citations_require_the_whole_reviewed_table_in_the_original_order() {
+        let visit = Arc::new(());
+        let (text, mut source) = Source::columns(
+            &visit,
+            false,
+            Scope::Summary,
+            8,
+            Some(3),
+            "vmstat\n| us | 3 | 9 | +6 pp |",
+        )
+        .unwrap();
+        source.retain_reviewed(&text.replace('\n', "\r"));
+        assert_eq!(source.cited("[triage:1] [triage:2]"), [1]);
+        assert_eq!(source.rows[0].interval, Some(3));
+        assert!(!source.matches(&visit, true));
+        source.retain_reviewed(&text.replace("9", "[redacted]"));
+        assert!(source.cited("[triage:1]").is_empty());
+        source.retain_reviewed(&format!("{text}{text}"));
+        assert!(source.cited("[triage:1]").is_empty());
+    }
 
     #[test]
     fn links_require_complete_unique_rows_from_the_correct_ordered_pair() {

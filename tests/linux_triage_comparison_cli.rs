@@ -2069,6 +2069,7 @@ fn one_report_uses_the_pinned_reading_even_when_it_is_later() {
     let processes = ColumnComparison::within_report(report, 4, [(1, 2), (2, 3)]).unwrap();
     assert_eq!(processes.issue, Some("Different resources"));
     assert!(processes.fields.iter().all(|f| f.delta.is_none()));
+    assert!(processes.into_measurements().is_none());
     after["collection"]["samples"][2]["stdout"]["at_byte_limit"] = json!(true);
     after["collection"]["samples"][2]["status"] = json!("output-limit");
     let model = column_reports(after);
@@ -2076,6 +2077,7 @@ fn one_report_uses_the_pinned_reading_even_when_it_is_later() {
         ColumnComparison::within_report(&model.reports()[1], 2, [(1, 3), (2, 4)]).unwrap();
     assert_eq!(incomplete.issue, Some("Incomplete probe"));
     assert!(incomplete.fields.iter().all(|f| f.delta.is_none()));
+    assert!(incomplete.into_measurements().is_none());
 }
 
 #[test]
@@ -2099,12 +2101,22 @@ fn columns_align_by_name_with_gaps_and_follow_the_selected_interval() {
     assert!(peak.fields[2].delta.is_none());
     assert_eq!(peak.fields[4].delta.as_deref(), Some("+38 pp"));
     assert_eq!(peak.fields[9].values, [None, Some("0")]);
+    let measurements = peak.into_measurements().unwrap();
+    assert_eq!(
+        measurements
+            .fields
+            .iter()
+            .map(|f| f.name)
+            .collect::<Vec<_>>(),
+        ["r", "b", "us", "sy", "id", "wa", "st"]
+    );
     let first = model.compare_columns(index, Some(1)).unwrap();
     assert_eq!(first.interval, Some(1));
     assert_eq!(first.lines, [Some(3), Some(3)]);
     assert_eq!(first.fields[4].delta.as_deref(), Some("-33 pp"));
     let second = model.compare_columns(index, Some(2)).unwrap();
     assert_eq!(second.issue, Some("No paired reading"));
+    assert!(!second.has_measurements());
     assert_eq!(second.lines, [None, Some(4)]);
     assert!(
         second
@@ -2148,6 +2160,11 @@ fn columns_preserve_sources_but_withhold_incompatible_changes() {
     assert_eq!(table.fields[1].values, [Some("3"), None]);
     assert_eq!(table.fields[2].delta.as_deref(), Some("+0.15"));
     assert_eq!(table.fields[3].delta.as_deref(), Some("+55 pp"));
+    let review = table.into_measurements().unwrap().copy_text().unwrap();
+    assert!(review.contains("| await | 9.84 | 9.99 | +0.15 |"));
+    for excluded in ["sda", "Device", "r/s", "wMB/s"] {
+        assert!(!review.contains(excluded));
+    }
     let check = |after, issue| {
         let model = column_reports(after);
         let index = column_index(&model, disk);
@@ -2155,6 +2172,8 @@ fn columns_preserve_sources_but_withhold_incompatible_changes() {
             let table = model.compare_columns(index, interval).unwrap();
             assert_eq!(table.issue, Some(issue));
             assert!(table.fields.iter().all(|f| f.delta.is_none()));
+            assert!(!table.has_measurements());
+            assert!(table.into_measurements().is_none());
         }
     };
     after["collection"]["samples"][5]["stdout"]["text"] =
