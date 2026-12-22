@@ -64,6 +64,7 @@ pub(super) fn view(
         peaks: true,
         title,
         heading: format!("{title} · {}", peaks.len()),
+        comparison: None,
         headers: [kind, "Peak", "Interval"],
         state,
         total: peaks.len(),
@@ -86,6 +87,7 @@ pub(super) struct Table<'a> {
     pub headers: [&'static str; 3],
     pub state: &'a ListState,
     pub total: usize,
+    pub comparison: Option<&'a [w11term::triage_comparison::ResourceReading]>,
 }
 
 pub(super) struct Entry {
@@ -109,6 +111,7 @@ impl Table<'_> {
             headers,
             state,
             total,
+            comparison,
         } = self;
         let click = |action: ListAction| {
             let event = event.clone();
@@ -118,7 +121,7 @@ impl Table<'_> {
         if let Some(page) = state.page {
             let cpu = headers[0] == "CPU";
             let observed = names.len();
-            let indices = state.indices(cpu, names);
+            let indices = state.indices(cpu, names, comparison);
             let count = indices.len();
             if total > PAGE {
                 let change = event.clone();
@@ -156,6 +159,23 @@ impl Table<'_> {
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
+            }
+            if comparison.is_some() {
+                let sort = event.clone();
+                let label = "Largest changes first";
+                fields.push(KeyedView::new(
+                    "changes",
+                    CheckBox::new()
+                        .automation_name(label)
+                        .is_checked(state.largest_changes)
+                        .on_is_checked_changed(
+                            ctx.callback(move |enabled| sort(ListAction::LargestChanges(enabled))),
+                        )
+                        .content(label)
+                        .tooltip_with(title_tools::below(
+                            "Rank increases and decreases by size. Missing baselines come last.",
+                        )),
+                ));
             }
             let first = page * PAGE;
             let end = (first + PAGE).min(count);

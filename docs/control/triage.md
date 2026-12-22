@@ -30,7 +30,7 @@ To see which resources were busy **at the same time**, choose a chart reading an
 
 On hosts with more than eight resources, filter either table before paging. Use exact CPU numbers or ranges such as `1, 4-7` (up to 64 entries), or type part of a device or interface name in any letter case. The two filters are independent. The interval filter stays in place as you step through readings or switch resources. Clear the field to see the full ranking again.
 
-With a baseline pinned, the last column shows each resource’s own change since that interval. A dash means the resource had no reading at the pinned interval. Selecting it clears the pin and explains why. Otherwise the selected resource keeps both interval numbers. These tables are local and add nothing to an analysis draft.
+With a baseline pinned, the last column shows each resource’s own change since that interval. Select **Largest changes first** to rank both increases and decreases by magnitude. Equal changes keep their current-value order. Clear it to return to highest current value first. A dash sorts last in change order and means the resource had no reading at the pinned interval. Selecting it clears the pin and explains why. Otherwise the selected resource keeps both interval numbers. These tables are local and add nothing to an analysis draft.
 
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 

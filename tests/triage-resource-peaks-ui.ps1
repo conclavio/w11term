@@ -33,6 +33,20 @@ try {
             (Find-Element "%idle${dot}Pinned 10${dot}Current 80${dot}Change +70 pp")
     }
     Set-NativeExpansion 'CPUs at this interval' $true
+    $largestDrop = "Inspect CPU 11${dot}Interval 2${dot}0.0%${dot}Pinned 89.0%${dot}Change -89.0 pp"
+    Click 'Next resources'
+    $null = Wait-Until 'the now idle CPU appears on the second page by current use' { Find-Element $largestDrop $button }
+    (Wait-CheckBox 'Largest changes first' Off).Toggle()
+    $null = Wait-Until 'the largest drop moves to the first page with the next largest drop' {
+        (Find-Element $largestDrop $button) -and
+            (Find-Element "Inspect CPU 0${dot}Interval 2${dot}20.0%${dot}Pinned 100.0%${dot}Change -80.0 pp" $button)
+    }
+    Click $largestDrop
+    $null = Wait-Until 'sorted click opens CPU 11 with the original baseline' {
+        (Find-Element "Interval 2${dot}mpstat${dot}stdout line 25") -and
+            (Find-Element "%idle${dot}Pinned 11${dot}Current 100${dot}Change +89 pp")
+    }
+    $null = Wait-CheckBox 'Largest changes first' On
     Set-Field 'Filter CPUs at this interval' '1'
     $null = Wait-Until 'this interval has one exact CPU match' {
         (Find-Element '1 of 12 match') -and !(Find-Element 'Next resources' $button)
@@ -45,6 +59,10 @@ try {
     }
     if ((Read-AnalysisField 'Filter CPUs at this interval') -ne '1') { throw 'Changing CPU lost the interval filter' }
     Set-Field 'Filter CPUs at this interval' ''
+    (Wait-CheckBox 'Largest changes first' On).Toggle()
+    $null = Wait-Until 'current order again puts CPU 11 on the next page' {
+        (Find-Element 'Next resources' $button) -and !(Find-Element $largestDrop $button)
+    }
     Click 'Next resources'
     Click "Inspect CPU 10${dot}Interval 2${dot}20.0%${dot}Pinned 90.0%${dot}Change -70.0 pp"
     $null = Wait-Until 'switching back also keeps the original interval and pin' {
@@ -92,11 +110,14 @@ try {
     }
     Click 'Pin interval as baseline'
     Click 'Previous reading'
+    (Wait-CheckBox 'Largest changes first' Off).Toggle()
+    $null = Wait-CheckBox 'Largest changes first' On
     Click "Inspect Device sda${dot}Interval 1${dot}0.0%${dot}No reading at interval 2${dot}Selecting clears the pin"
     $null = Wait-Until 'no baseline is invented when the new resource has a gap' {
         (Find-Element "Devices at interval 1${dot}2 of 2 observed${dot}Pin cleared, no reading at interval 2") -and
             (Find-Element "Interval 1${dot}iostat${dot}stdout line 2") -and
             (Find-Element 'Pin interval as baseline' $button) -and
+            !(Find-Element 'Largest changes first' ([System.Windows.Automation.ControlType]::CheckBox)) -and
             !(Find-Element 'Copy column comparison' $button)
     }
     Click 'Back to triage finding'

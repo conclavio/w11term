@@ -65,7 +65,9 @@ impl Cursor {
         next.pinned = pinned.and_then(|n| next.rows.binary_search_by_key(&n, |r| r.interval).ok());
         let next_peers = next.peers.as_mut()?;
         next_peers.list = peers.list.clone();
-        if next.pinned.is_none() {
+        if next.pinned.is_none() && pinned.is_some() {
+            // Without a baseline the table returns to current-value order.
+            next_peers.list.update(ListAction::LargestChanges(false));
             next_peers.missing_pin = pinned;
         }
         Some(next)
@@ -121,6 +123,7 @@ impl Selection {
                 ],
                 state: &peers.list,
                 total: peaks.len(),
+                comparison: pinned.map(|_| readings),
             }
             .view(
                 ctx,
