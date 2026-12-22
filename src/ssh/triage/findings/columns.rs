@@ -63,8 +63,12 @@ impl Sample {
             };
             if found {
                 header = (cells.len() <= MAX_FIELDS && text.len() <= 2048).then(|| cells.to_vec());
-            } else if id == "sar-tcp" && numeric(first).is_none() {
-                // The TCP and ETCP tables are interleaved and can have equal widths.
+            } else if (id == "sar-tcp" && numeric(first).is_none())
+                || (id == "vmstat" && first == "r")
+                || (id == "iostat" && matches!(first, "avg-cpu:" | "avg-cpu"))
+            {
+                // New sections and incomplete replacement headers invalidate
+                // the preceding layout, even when their widths happen to match.
                 header = None;
             }
         };
@@ -90,7 +94,16 @@ impl Sample {
             } else {
                 rest.split_ascii_whitespace().next()?
             };
-            if value.is_empty() {
+            // Source navigation can land on another header or a message
+            // with exactly the same number of words as a data row.
+            let valid = match (id, i, name) {
+                ("mpstat", 0, _) => value == "all" || value.parse::<u32>().is_ok(),
+                ("iostat" | "sar-dev", 0, _) => true,
+                ("pidstat", _, "Command") => !value.is_empty(),
+                ("pidstat", _, "CPU") if value == "-" => true,
+                _ => numeric(value).is_some(),
+            };
+            if !valid {
                 return None;
             }
             fields.push((name, value));

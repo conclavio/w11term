@@ -90,13 +90,12 @@ pub(super) fn view(
     report: &TriageReport,
     probe: usize,
     line: usize,
-    raw: &str,
-    local: bool,
+    local_time_row: Option<&str>,
     metric: Option<TriageMetric>,
 ) -> Option<KeyedView> {
     let sample = report.collection.samples.get(probe)?;
     let fields = sample.reading_columns(line)?;
-    let local_time = local.then(|| local_observation_time(sample, raw)).flatten();
+    let local_time = local_time_row.and_then(|raw| local_observation_time(sample, raw));
     let (time, fields) = match fields.as_slice() {
         [("Time", clock), rest @ ..] => (Some(local_time.as_deref().unwrap_or(clock)), rest),
         rest => (None, rest),

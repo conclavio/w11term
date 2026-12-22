@@ -1362,6 +1362,35 @@ mod tests {
     }
 
     #[test]
+    fn stepping_over_headers_never_presents_them_as_measurements() {
+        let cpu = sample(
+            "mpstat",
+            "09:00:00 CPU %usr %idle\n09:00:01 all 20 80\n09:00:01 CPU %idle %usr\n09:00:02 1 63 37",
+        );
+        assert_eq!(cpu.reading_columns(2).unwrap()[2], ("%usr", "20"));
+        assert!(cpu.reading_columns(3).is_none());
+        assert_eq!(cpu.reading_columns(4).unwrap()[2], ("%idle", "63"));
+        let vm = sample(
+            "vmstat",
+            "r b us sy id\n1 0 4 5 91\nr b us sy other\n2 0 3 6 91",
+        );
+        assert!(vm.reading_columns(3).is_none());
+        assert!(vm.reading_columns(4).is_none());
+        let disk = sample(
+            "iostat",
+            "Device r/s await\nDevice: await r/s\nno data available",
+        );
+        assert!(disk.reading_columns(2).is_none());
+        assert!(disk.reading_columns(3).is_none());
+        let idle = sample(
+            "iostat",
+            "Device r/s await\navg-cpu: %user %system %idle\n1 3 96\nDevice r/s await\nsda 6 2",
+        );
+        assert!(idle.reading_columns(3).is_none());
+        assert_eq!(idle.reading_columns(5).unwrap()[2], ("await", "2"));
+    }
+
+    #[test]
     fn evidence_uses_each_rows_own_table_and_preserves_process_names() {
         let disk = sample(
             "iostat",
