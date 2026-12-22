@@ -22,7 +22,49 @@ pub struct IntervalPair<'a> {
     unavailable: Option<&'static str>,
 }
 
+/// Earliest interval and signed change for each direction, using only
+/// observations that can be compared at the same ordinal.
+#[derive(Default)]
+pub struct IntervalExtremes {
+    pub increase: Option<(usize, TriageDelta)>,
+    pub decrease: Option<(usize, TriageDelta)>,
+}
+
 impl IntervalPair<'_> {
+    pub fn largest_changes(&self) -> IntervalExtremes {
+        let mut changes = IntervalExtremes::default();
+        if self.unavailable.is_some() {
+            return changes;
+        }
+
+        // Merge the two sparse sequences by ordinal. A zip would compare
+        // different intervals as soon as either report omitted a reading.
+        let [before, after] = &self.sides;
+        let mut right = after.points().peekable();
+        let (mut high, mut low) = (0.0, 0.0);
+        for (n, a) in before.points() {
+            while right.next_if(|&(index, _)| index < n).is_some() {}
+            let Some((_, b)) = right.next_if(|&(index, _)| index == n) else {
+                continue;
+            };
+            let difference = b - a;
+            if difference <= high && difference >= low {
+                continue;
+            }
+            let Some(delta) = TriageDelta::from_measurements(a, b, self.metric) else {
+                continue;
+            };
+            if difference > high {
+                high = difference;
+                changes.increase = Some((n, delta));
+            } else {
+                low = difference;
+                changes.decrease = Some((n, delta));
+            }
+        }
+        changes
+    }
+
     /// Compare this sample number, even when the two overall peaks occurred elsewhere.
     pub fn change_label(&self, n: usize) -> String {
         let [before, after] = &self.sides;
@@ -332,5 +374,79 @@ impl<'a> Intervals<'a> {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series(points: &[(usize, f64)]) -> Intervals<'static> {
+        Intervals::Metric(MetricIntervals {
+            metric: Metric::CpuBusy,
+            subject: None,
+            unit: "%",
+            reported: 300,
+            complete: true,
+            mean: None,
+            observations: points
+                .iter()
+                .map(|&(interval, value)| MetricInterval {
+                    interval,
+                    value,
+                    stdout_line: interval + 2,
+                    text: "",
+                    peak: false,
+                })
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn paired_changes_skip_gaps_and_choose_the_first_equal_shift() {
+        let mut pair = IntervalPair {
+            metric: Metric::CpuBusy,
+            unavailable: None,
+            sides: [
+                series(&[(1, 100.0), (3, 0.0), (4, 30.0), (7, 30.0), (299, 15.0)]),
+                series(&[
+                    (2, 99.0),
+                    (3, 10.0),
+                    (4, 20.0),
+                    (6, 100.0),
+                    (7, 20.0),
+                    (299, 42.0),
+                ]),
+            ],
+        };
+        let changes = pair.largest_changes();
+        let (rise, up) = changes.increase.unwrap();
+        let (fall, down) = changes.decrease.unwrap();
+        assert_eq!((rise, fall), (299, 4));
+        assert_eq!(up.to_string(), "+27.0 pp");
+        assert_eq!(down.to_string(), "-10.0 pp");
+
+        pair.sides.swap(0, 1);
+        let reversed = pair.largest_changes();
+        assert_eq!(reversed.increase.unwrap().0, 4);
+        assert_eq!(reversed.decrease.unwrap().0, 299);
+        pair.unavailable = Some("Different resources");
+        let hidden = pair.largest_changes();
+        assert!(hidden.increase.is_none() && hidden.decrease.is_none());
+    }
+
+    #[test]
+    fn only_visible_changes_offer_a_jump() {
+        let pair = IntervalPair {
+            metric: Metric::CpuBusy,
+            unavailable: None,
+            sides: [
+                series(&[(1, 25.0), (2, 0.0), (3, 10.0)]),
+                series(&[(1, 25.0), (2, 0.04), (3, 0.0)]),
+            ],
+        };
+        let changes = pair.largest_changes();
+        assert!(changes.increase.is_none());
+        assert_eq!(changes.decrease.unwrap().0, 3);
     }
 }

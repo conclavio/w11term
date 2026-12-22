@@ -865,9 +865,8 @@ impl Comparison {
                 .text_wrapping(TextWrapping::Wrap)
                 .into()
         });
-        let [before, after] = pair.sides;
         let long = count > MAX_INLINE_INTERVALS;
-        let picker = match before {
+        let picker = match &pair.sides[0] {
             Intervals::Process(_) => "Process CPU interval",
             Intervals::Metric(_) => "Measurement interval",
         };
@@ -879,7 +878,8 @@ impl Comparison {
                 interval,
             ))
         });
-        let chart = interval_chart::view(&before, &after, selected, idle.then_some(&pick));
+        let chart = interval_chart::view(&pair, selected, idle.then_some(&pick));
+        let [before, after] = pair.sides;
         let controls = if long {
             interval_chart::navigator(count, selected, idle, pick)
         } else {
