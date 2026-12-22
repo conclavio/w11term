@@ -16,7 +16,9 @@ impl Filter {
 impl Comparison {
     pub fn matching_rows(&self, filter: &Filter) -> Vec<usize> {
         let query = filter.query.to_lowercase();
-        let words: Vec<_> = query.split_whitespace().collect();
+        let mut words: Vec<_> = query.split_whitespace().collect();
+        words.sort_unstable();
+        words.dedup();
         self.changes
             .iter()
             .enumerate()

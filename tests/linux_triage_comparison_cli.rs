@@ -2107,6 +2107,32 @@ fn bundle_tracks_the_selected_resource_across_reordering_and_cli_filters() {
             })
         );
     }
+    // Another view keeps the row if it is listed there under the same identity.
+    let current = reload(&data);
+    assert_eq!(
+        current.with_scope(Scope::Disks).bundle_position(),
+        current.bundle_position()
+    );
+    assert_eq!(current.with_scope(Scope::Summary).bundle_position(), None);
+    for (field, value) in [
+        ("/selection", json!("unknown")),
+        ("/selection/interval", json!(-1)),
+        ("/selection/row/metric", json!("future")),
+        ("/selection/row/kind", json!("future")),
+    ] {
+        let mut data = data.clone();
+        *data.pointer_mut(field).unwrap() = value;
+        assert_eq!(reload(&data).bundle_position(), None, "{field}");
+    }
+    let mut newer = data.clone();
+    newer["version"] = json!(1000);
+    newer["scope"] = json!("future");
+    fs::write(&file, newer.to_string()).unwrap();
+    let error = Comparison::load_bundle(&file).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Unsupported Linux triage comparison bundle"
+    );
     data["selection"]["row"]["name"] = json!("missing");
     assert_eq!(reload(&data).bundle_position(), None);
     data.as_object_mut().unwrap().remove("selection");
@@ -2118,7 +2144,7 @@ fn bundle_reopens_a_gap_and_remembers_a_collapsed_chart() {
     use std::sync::Arc;
     use w11term::{
         ssh::TriageReport,
-        triage_comparison::{BundlePosition, Comparison, Filter},
+        triage_comparison::{BundlePosition, Comparison, Filter, Scope},
     };
 
     let directory = tempfile::tempdir().unwrap();
@@ -2151,6 +2177,11 @@ fn bundle_reopens_a_gap_and_remembers_a_collapsed_chart() {
             .unwrap();
         let (loaded, _) = Comparison::load_bundle(&file).unwrap();
         assert_eq!(loaded.bundle_position(), Some(position));
+        // Changing the view on export must not lose the selected finding.
+        let all = loaded.with_scope(Scope::Overview);
+        let kept = all.bundle_position().unwrap();
+        assert_eq!(all.title(&all.changes()[kept.index]), "Peak CPU busy");
+        assert_eq!((kept.expanded, kept.interval), (expanded, Some(2)));
         assert_eq!(
             loaded
                 .interval_pair(&loaded.changes()[index])
@@ -2214,7 +2245,96 @@ fn selected_intervals_compare_matching_readings_only() {
     );
     after["collection"]["samples"][5]["stdout"]["text"] =
         json!("Device r/s await %util\nsdb 3 9.99 75\n");
-    assert_eq!(label(after, disk, 1), "Interval 1 · Different resources");
+    assert_eq!(
+        label(after.clone(), disk, 1),
+        "Interval 1 · Different resources"
+    );
+    // With -z, an idle report has headers and no devices to compare.
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nDevice r/s await %util\n");
+    assert_eq!(label(after, disk, 1), "Interval 1 · No paired reading");
+}
+
+#[test]
+fn an_idle_pidstat_interval_does_not_shift_later_pairs() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{Comparison, Scope},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let head = "UID PID %CPU Command";
+    let block = |second: &str| {
+        json!(format!(
+            "00:00:00 {head}\n00:00:01 0 1 5.0 a\n\n00:00:01 {head}\n{second}\n00:00:02 {head}\n00:00:03 0 1 90.0 a\n"
+        ))
+    };
+    let load = |name: &str, second: &str| {
+        let mut report = fixture(true);
+        report["collection"]["samples"][4]["stdout"]["text"] = block(second);
+        let path = dir.path().join(name);
+        fs::write(&path, report.to_string()).unwrap();
+        Arc::new(TriageReport::load(&path).unwrap())
+    };
+    let sources = [
+        load("idle.json", ""),
+        load("busy.json", "00:00:02 0 1 10.0 a\n"),
+    ];
+    let model = Comparison::new(sources, [None, None]).with_scope(Scope::Processes);
+    let pair = model.interval_pair(&model.changes()[0]).unwrap();
+    assert_eq!(pair.change_label(2), "Interval 2 · No paired reading");
+    assert_eq!(
+        pair.change_label(3),
+        "Interval 3 · 90.0% → 90.0% · Unchanged"
+    );
+    assert!(pair.sides.iter().all(|side| side.reported() == 3));
+}
+
+#[test]
+fn a_filter_is_bounded_and_ignores_repeated_words() {
+    use std::sync::Arc;
+    use w11term::{
+        ssh::TriageReport,
+        triage_comparison::{Comparison, Filter},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    reports(dir.path(), fixture(true));
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    let model = Comparison::new(sources, [None, None]);
+    let filter = |query: String| Filter {
+        query,
+        changes_only: false,
+    };
+    let once = model.matching_rows(&filter("cpu busy".into()));
+    assert!(!once.is_empty());
+    assert_eq!(
+        model.matching_rows(&filter("busy CPU cpu busy ".into())),
+        once
+    );
+
+    let limit = w11term::search::MAX_QUERY_BYTES;
+    let mut bytes = Vec::new();
+    model
+        .write_bundle(&filter("a".repeat(limit)), &mut bytes)
+        .unwrap();
+    let long = "a".repeat(limit + 1);
+    let error = model
+        .write_bundle(&filter(long.clone()), &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("exceeds 4096 UTF-8 bytes"));
+    let mut data: Value = serde_json::from_slice(&bytes).unwrap();
+    let file = dir.path().join("long.w11triage");
+    fs::write(&file, data.to_string()).unwrap();
+    assert_eq!(Comparison::load_bundle(&file).unwrap().1.query.len(), limit);
+    // Earlier builds accepted longer filters. Their reports must still open.
+    data["filter"]["query"] = json!(long);
+    data["filter"]["changes_only"] = json!(true);
+    fs::write(&file, data.to_string()).unwrap();
+    let (_, filter) = Comparison::load_bundle(&file).unwrap();
+    assert_eq!((filter.query.as_str(), filter.changes_only), ("", true));
 }
 
 fn change<'a>(report: &'a Value, title: &str) -> &'a Value {

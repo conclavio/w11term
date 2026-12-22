@@ -877,7 +877,12 @@ impl Panel {
                 }
             }
         }
-        self.profile_table(app.profile_connection(), fields, ctx);
+        self.profile_table(
+            app.profile_connection(),
+            app.triage_view_width(),
+            fields,
+            ctx,
+        );
         fields.push(KeyedView::new(
             "openrouter",
             Button::new()
@@ -991,6 +996,7 @@ impl Panel {
     fn profile_table(
         &self,
         active: Option<Connection>,
+        panel_width: f64,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -1023,6 +1029,7 @@ impl Panel {
                 health::ranking_row("PID", "Name", first.column(), true),
                 View::empty(),
                 saved,
+                panel_width,
             ),
         ));
         for process in &self.busy_processes {
@@ -1099,7 +1106,7 @@ impl Panel {
             };
             fields.push(KeyedView::new(
                 format!("profile-pid-{pid}"),
-                trace::row(content, action, saved),
+                trace::row(content, action, saved, panel_width),
             ));
         }
     }
@@ -1252,29 +1259,37 @@ impl TerminalApp {
         ))
     }
 
-    pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let width = if self.triage.comparison.is_some() {
+    fn triage_panel_width(&self) -> f64 {
+        if self.triage.comparison.is_some() {
             (self.workspace_width() * 0.67).clamp(265.0, 1000.0)
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
-        };
+        }
+    }
+
+    /// A diagnostics window without tabs gives the panel all of its space.
+    fn triage_view_width(&self) -> f64 {
+        if self.diagnostics_window_is_empty() {
+            self.workspace_width()
+        } else {
+            self.triage_panel_width()
+        }
+    }
+
+    pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let panel = if let Some(draft) = &self.triage.trace.draft {
             draft.view(self, ctx)
         } else {
             self.triage.view(
                 self,
-                if self.diagnostics_window_is_empty() {
-                    self.workspace_width()
-                } else {
-                    width
-                },
+                self.triage_view_width(),
                 self.export.pending.is_none(),
                 self.triage_sample_actions(ctx),
                 self.triage_tool_help(ctx),
                 ctx,
             )
         };
-        self.diagnostics_layout(content, "triage", panel, width)
+        self.diagnostics_layout(content, "triage", panel, self.triage_panel_width())
     }
 
     fn can_prepare_triage_capture(&self, origin: LiveReport) -> bool {

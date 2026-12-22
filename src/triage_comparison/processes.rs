@@ -46,18 +46,17 @@ struct IntervalPeak {
 type IntervalGroups<'a> = BTreeMap<(&'a str, u32), Vec<IntervalPeak>>;
 
 fn intervals(report: &TriageReport) -> (usize, IntervalGroups<'_>) {
-    let mut reported = 0;
+    let (reported, rows) = report.pidstat_intervals();
     let mut groups = IntervalGroups::new();
-    for (number, row) in report.pidstat_intervals() {
-        reported = number;
+    for (number, row) in rows {
         let slots = groups.entry((row.command, row.uid)).or_default();
-        if let Some(slot) = slots.last_mut().filter(|slot| slot.number == reported) {
+        if let Some(slot) = slots.last_mut().filter(|slot| slot.number == number) {
             if row.cpu > slot.peak.cpu {
                 slot.peak = Peak::from(&row);
             }
         } else {
             slots.push(IntervalPeak {
-                number: reported,
+                number,
                 clock: row.clock,
                 peak: Peak::from(&row),
             });

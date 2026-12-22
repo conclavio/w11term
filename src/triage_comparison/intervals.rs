@@ -135,8 +135,11 @@ impl Comparison {
         let reports = self.reports.each_ref().map(|r| r.as_ref());
         let mut unavailable = probe_comparison_issue(reports, change.probe, self.same_endpoint());
         // Summary charts can follow different CPUs, disks or interfaces.
+        // A side without the finding has no resource to disagree with.
         if unavailable.is_none()
-            && matches!(&sides, [Intervals::Metric(a), Intervals::Metric(b)] if a.subject != b.subject)
+            && let [Intervals::Metric(a), Intervals::Metric(b)] = &sides
+            && let (Some(x), Some(y)) = (&a.subject, &b.subject)
+            && x != y
         {
             unavailable = Some("Different resources");
         }
