@@ -234,6 +234,9 @@ impl MetricIntervals<'_> {
             | Metric::LogicalCpuSteal
             | Metric::DeviceBusy => format!("{value:.1}%"),
             Metric::RunnableTasks | Metric::BlockedTasks if value == 1.0 => "1 task".into(),
+            Metric::RunnableTasks | Metric::BlockedTasks if value.fract() == 0.0 => {
+                format!("{value:.0} tasks")
+            }
             Metric::RunnableTasks | Metric::BlockedTasks | Metric::SwapIn | Metric::SwapOut => {
                 format!("{value:.1} {}", self.unit)
             }
