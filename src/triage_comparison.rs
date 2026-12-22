@@ -24,6 +24,7 @@ pub use filter::Filter;
 mod intervals;
 pub use intervals::{
     FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricInterval, MetricIntervals,
+    ResourcePeak,
 };
 mod json;
 mod named;

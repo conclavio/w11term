@@ -4,9 +4,11 @@ use std::borrow::Cow;
 use w11term::ssh::TriageMetric;
 
 mod reading_cursor;
+mod resources;
 use reading_cursor::Cursor;
 pub(in crate::app) use reading_cursor::PinnedPair;
 pub use reading_cursor::ReadingAction;
+pub use resources::PeakAction;
 
 pub(in crate::app) struct Excerpt {
     pub text: String,
@@ -58,6 +60,7 @@ pub(super) struct Selection {
     pub(super) search: Option<Box<find::Search>>,
     reading: Option<(Focus, TriageMetric)>,
     timeline: Option<Arc<FindingTimeline>>,
+    peak_page: Option<usize>,
     cursor: Option<Box<Cursor>>,
     starts: Arc<[usize]>,
 }
@@ -114,6 +117,7 @@ impl Selection {
                 search: None,
                 reading: None,
                 timeline: None,
+                peak_page: None,
                 cursor: None,
             })
     }
@@ -129,19 +133,34 @@ impl Selection {
         (focus == self.focus).then_some(metric)
     }
 
-    pub(super) fn finding_chart(
+    pub(super) fn finding_views(
         &self,
         probe: &str,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Option<KeyedView> {
-        let timeline = self.timeline.as_ref()?;
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let Some(timeline) = &self.timeline else {
+            return;
+        };
+        let Some(series) = timeline.series() else {
+            return;
+        };
         let owner = Arc::downgrade(timeline);
         let inspect = ctx.callback(move |interval: Option<usize>| {
             interval.map_or(Message::ControlIdle, |n| {
                 message(Action::InspectFindingInterval(owner.clone(), n))
             })
         });
-        compare::interval_chart::finding(&timeline.series()?, probe, &inspect)
+        if series.reported() > 1
+            && let Some(chart) = compare::interval_chart::finding(&series, probe, &inspect)
+        {
+            fields.push(chart);
+        }
+        if let w11term::triage_comparison::Intervals::Metric(metric) = &series
+            && let Some(list) = resources::view(timeline, probe, metric, self.peak_page, ctx)
+        {
+            fields.push(list);
+        }
     }
 
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
@@ -328,27 +347,44 @@ impl Panel {
         owner: &Weak<FindingTimeline>,
         interval: usize,
     ) {
+        self.inspect_reading(owner, interval, None);
+    }
+
+    fn inspect_reading(
+        &mut self,
+        owner: &Weak<FindingTimeline>,
+        interval: usize,
+        resource_line: Option<usize>,
+    ) {
         let Some((report, sample, Some(anchor @ Focus::Finding { index, .. }))) =
             self.report_selection()
         else {
             return;
         };
-        let Some(timeline) = self.source.as_ref().and_then(|s| s.timeline.as_ref()) else {
+        let Some(source) = self.source.as_ref() else {
+            return;
+        };
+        let Some(timeline) = source.timeline.as_ref() else {
             return;
         };
         if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
             return;
         }
-        let Some(cursor) = timeline
-            .series()
+        let series = match resource_line {
+            Some(line) => timeline.series_for_line(line),
+            None => timeline.series(),
+        };
+        let Some(cursor) = series
             .and_then(|s| Cursor::new(anchor, &s, interval, &report.collection.samples[sample].id))
         else {
             return;
         };
+        let peak_page = source.peak_page;
         let metric = report.findings[index].metric();
         self.select_sample(sample, Some(Focus::Stdout(cursor.line())));
         if let Some(selection) = &mut self.source {
             selection.mark_reading(metric);
+            selection.peak_page = peak_page;
             selection.cursor = Some(Box::new(cursor));
         }
     }
@@ -362,7 +398,11 @@ impl Panel {
         else {
             return false;
         };
+        let peak_page = self.source.as_ref().and_then(|s| s.peak_page);
         self.select_sample(self.sample, Some(anchor));
+        if let Some(source) = &mut self.source {
+            source.peak_page = peak_page;
+        }
         true
     }
 

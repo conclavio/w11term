@@ -312,6 +312,12 @@ impl ReadingPlot {
         pinned: Option<usize>,
         pick: &Pick,
     ) -> View {
+        if self.plot.intervals == 1 {
+            return TextBlock::new()
+                .text(&self.caption)
+                .text_wrapping(TextWrapping::Wrap)
+                .into();
+        }
         self.plot.render(
             Bars {
                 side: &self.side,

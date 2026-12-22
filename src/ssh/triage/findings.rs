@@ -758,6 +758,18 @@ pub(crate) struct IntervalIndex {
 }
 
 impl IntervalIndex {
+    pub fn named_readings(
+        &self,
+        metric: Metric,
+    ) -> impl Iterator<Item = (&str, &[IntervalReading])> {
+        self.groups.iter().filter_map(move |(name, group)| {
+            if name.is_empty() {
+                return None;
+            }
+            Some((name.as_str(), group.get(&metric)?.as_slice()))
+        })
+    }
+
     pub fn readings(&self, subject: &str, metric: Metric) -> &[IntervalReading] {
         self.groups
             .get(subject)

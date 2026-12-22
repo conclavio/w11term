@@ -176,6 +176,16 @@ impl Comparison {
     }
 }
 
+/// Peak of this metric for one observed logical CPU, device or interface.
+/// The line and interval are one-based positions in the original capture.
+pub struct ResourcePeak {
+    pub name: String,
+    pub value: f64,
+    pub interval: usize,
+    pub stdout_line: usize,
+    pub observed: usize,
+}
+
 /// A single finding's source is fixed for the lifetime of its chart. Index
 /// the immutable output once even if the user resizes the report repeatedly.
 pub struct FindingTimeline {
@@ -183,6 +193,7 @@ pub struct FindingTimeline {
     probe: usize,
     finding: usize,
     lines: LineIndex,
+    resources: std::sync::OnceLock<Vec<ResourcePeak>>,
 }
 
 impl FindingTimeline {
@@ -197,11 +208,78 @@ impl FindingTimeline {
             probe,
             finding,
             lines: LineIndex::default(),
+            resources: Default::default(),
         };
         let Intervals::Metric(series) = timeline.series()? else {
             return None;
         };
-        (series.reported > 1 && series.observations.iter().any(|r| r.peak)).then_some(timeline)
+        ((series.reported > 1 || timeline.resource_peaks().len() > 1)
+            && series.observations.iter().any(|r| r.peak))
+        .then_some(timeline)
+    }
+
+    /// Reuse the interval index used for the main finding. A tie within a
+    /// resource goes to its last maximum, just like the report summary.
+    pub fn resource_peaks(&self) -> &[ResourcePeak] {
+        self.resources.get_or_init(|| {
+            let Some(index) = self.lines.intervals.get() else {
+                return Vec::new();
+            };
+            let finding = &self.report.findings[self.finding];
+            let Some(metric) = finding.metric() else {
+                return Vec::new();
+            };
+            let mut peaks: Vec<_> = index
+                .named_readings(metric)
+                .filter_map(|(name, rows)| {
+                    let row = rows.iter().max_by(|a, b| a.value.total_cmp(&b.value))?;
+                    Some(ResourcePeak {
+                        name: name.to_owned(),
+                        value: row.value,
+                        interval: row.interval,
+                        stdout_line: row.line,
+                        observed: rows.len(),
+                    })
+                })
+                .collect();
+            peaks.sort_unstable_by(|a, b| {
+                b.value.total_cmp(&a.value).then_with(|| {
+                    if finding.sample_id == "mpstat" {
+                        super::named::cpu_id(&a.name).cmp(&super::named::cpu_id(&b.name))
+                    } else {
+                        a.name.cmp(&b.name)
+                    }
+                })
+            });
+            peaks
+        })
+    }
+
+    /// Reopen the series containing a particular reading. A physical line
+    /// must belong to the requested metric, even on an interleaved device table.
+    pub fn series_for_line(&self, line: usize) -> Option<Intervals<'_>> {
+        let finding = &self.report.findings[self.finding];
+        let metric = finding.metric()?;
+        let index = self.lines.intervals.get()?;
+        if finding.measurement(metric)?.subject.is_none() {
+            return index
+                .readings("", metric)
+                .iter()
+                .any(|r| r.line == line)
+                .then(|| self.series())?;
+        }
+        let (name, readings) = index
+            .named_readings(metric)
+            .find(|(_, rows)| rows.binary_search_by_key(&line, |r| r.line).is_ok())?;
+        let peak = readings.iter().max_by(|a, b| a.value.total_cmp(&b.value))?;
+        self.lines.metric_series(
+            &self.report,
+            self.probe,
+            metric,
+            Some(name),
+            Some(peak.line),
+            true,
+        )
     }
 
     pub fn series(&self) -> Option<Intervals<'_>> {

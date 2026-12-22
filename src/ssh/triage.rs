@@ -1047,6 +1047,96 @@ mod tests {
         };
         assert_eq!(series.observations[1].text, "sda 80");
         assert!(series.observations[1].peak);
+        let other = timeline.series_for_line(6).unwrap();
+        assert_eq!(other.value_at(1), Some((75.0, 3)));
+        assert_eq!(other.value_at(2), Some((60.0, 6)));
+        assert_eq!(other.value_at(3), None);
+        assert_eq!(timeline.resource_peaks()[1].stdout_line, 3);
+    }
+
+    #[test]
+    fn triage_resource_peaks_follow_each_cpu_and_ignore_averages_and_duplicates() {
+        use crate::triage_comparison::{FindingTimeline, Intervals};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.collection.samples[3].stdout.text = concat!(
+            "12:00:00 CPU %idle %iowait %steal\n",
+            "12:00:01 all 0 0 0\n",
+            "12:00:01 010 20 0 0\n",
+            "12:00:01 2 40 0 0\n",
+            "12:00:01 2 20 0 0\n",
+            "12:00:01 3 100 0 0\n",
+            "12:00:01 4 98 99 0\n",
+            "12:00:02 10 20 0 0\n",
+            "12:00:02 2 30 0 0\n",
+            "12:00:02 0 5 0 0\n",
+            "Average: 3 0 0 0\n"
+        )
+        .into();
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::LogicalCpuBusy))
+            .unwrap();
+        let timeline = FindingTimeline::new(&report, 3, index).unwrap();
+        let peaks = timeline.resource_peaks();
+        assert_eq!(
+            peaks
+                .iter()
+                .map(|r| (
+                    r.name.as_str(),
+                    r.value,
+                    r.interval,
+                    r.stdout_line,
+                    r.observed
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("0", 95.0, 2, 10, 1),
+                ("2", 80.0, 1, 5, 2),
+                ("10", 80.0, 2, 8, 2),
+                ("3", 0.0, 1, 6, 1)
+            ]
+        );
+        for rejected in [0, 1, 2, 4, 7, 11, usize::MAX] {
+            assert!(timeline.series_for_line(rejected).is_none());
+        }
+        let Intervals::Metric(series) = timeline.series_for_line(9).unwrap() else {
+            panic!()
+        };
+        assert_eq!(series.subject.as_deref(), Some("2"));
+        assert_eq!(series.observations.len(), 2);
+        assert_eq!(series.observations[0].stdout_line, 5);
+        assert!(series.observations[0].peak);
+        assert!(!series.observations[1].peak);
+        assert_eq!(timeline.series().unwrap().value_at(2), Some((95.0, 10)));
+    }
+
+    #[test]
+    fn triage_single_interval_ranks_total_traffic_and_includes_zeroes() {
+        use crate::triage_comparison::FindingTimeline;
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.collection.samples[7].stdout.text = concat!(
+            "00:00:00 IFACE rxkB/s txkB/s\n",
+            "00:00:01 eth0 30 0\n",
+            "00:00:01 tap0 1 38\n",
+            "00:00:01 eth1 0 0\n"
+        )
+        .into();
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::InterfaceTraffic))
+            .unwrap();
+        let timeline = FindingTimeline::new(&report, 7, index).unwrap();
+        let peaks = timeline.resource_peaks();
+        assert_eq!(peaks.len(), 3);
+        assert_eq!((peaks[0].name.as_str(), peaks[0].value), ("tap0", 39.0));
+        assert_eq!(
+            timeline.series_for_line(4).unwrap().value_at(1),
+            Some((0.0, 4))
+        );
     }
 
     #[test]
