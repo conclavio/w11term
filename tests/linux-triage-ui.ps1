@@ -381,6 +381,13 @@ try {
         (Find-Element "Before${dot}20.00 KiB/s") -and (Find-Element "After${dot}29.00 KiB/s") -and
         (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 2.00 20.00' $beforeTime) -and (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 10.00 29.00' $afterTime)
     }
+    Set-NativeExpansion 'Transmit rate by interval' $true
+    $null = Wait-Until 'interface charts use the selected interface, its own timestamps and units' {
+        (Find-Element "Before${dot}eth0${dot}2 of 2 intervals${dot}Mean 11.50 KiB/s") -and
+        (Find-Element "After interval 1${dot}20.00 KiB/s") -and
+        (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth0 10.00 3.00' $afterTime)
+    }
+    Set-NativeExpansion 'Transmit rate by interval' $false
     $clock = Wait-Until 'Windows local timestamp option' {
         Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
     }
@@ -414,11 +421,25 @@ try {
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 20 0 20 3 0 0 2 0 0 55' $beforeTime) -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
     }
+    Set-NativeExpansion 'Logical CPU busy by interval' $true
+    Select-NativeComboItem 'Measurement interval' 'Interval 2' -Close
+    $null = Wait-Until 'one logical CPU across two samples with an exact per-core mean' {
+        (Find-Element "Before${dot}CPU 2${dot}2 of 2 intervals${dot}Mean 30.0%") -and
+        (Find-Element "After${dot}CPU 2${dot}2 of 2 intervals${dot}Mean 55.0%") -and
+        (Find-Element "Before interval 2${dot}20.0%${dot}Selected") -and
+        (Find-Element "After interval 2${dot}70.0%${dot}Selected") -and
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' $afterTime)
+    }
     Click 'Swap reports'
     $null = Wait-Until 'logical CPU comparison retains the selected CPU after swapping' {
         (Find-Element "CPU 2${dot}Peak busy time${dot}-30.0 pp") -and
         (Find-Element "Before${dot}70.0%") -and (Find-Element "After${dot}40.0%")
     }
+    $null = Wait-Until 'swapping reports keeps the chosen per-core interval' {
+        (Find-Element "Before interval 2${dot}70.0%${dot}Selected") -and
+        (Find-Element "After interval 2${dot}20.0%${dot}Selected")
+    }
+    Set-NativeExpansion 'Logical CPU busy by interval' $false
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in CPU view' { Find-Element "Before${dot}40.0%" }
     Select-TriageView 'Processes' 'Process CPU measurements'

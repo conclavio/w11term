@@ -2194,6 +2194,98 @@ fn swapping_preserves_identity_of_paired_and_one_sided_observations() {
 }
 
 #[test]
+fn interval_charts_follow_the_peak_resource_and_keep_gaps_in_each_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "11:59:58 PM CPU %idle %iowait %steal\n",
+        "11:59:59 PM all 0 0 0\n",
+        "11:59:59 PM 002 20 4 1\n",
+        "11:59:59 PM 3 45 0 0\n",
+        "12:00:00 AM all 0 0 0\n",
+        "12:00:00 AM 3 40 0 0\n",
+        "12:00:00 AM CPU %steal %iowait %idle\n",
+        "12:00:01 AM 2 5 10 60\n",
+        "12:00:01 AM 2 0 0 90\n",
+        "Average: 002 0 0 0\n",
+    ));
+    let mut after = fixture(true);
+    let samples = &mut after["collection"]["samples"];
+    samples[3]["stdout"]["text"] = json!(concat!(
+        "08:00:00 CPU %idle %iowait %steal\n",
+        "08:00:01 3 5 3 2\n",
+        "08:00:01 2 50 0 0\n",
+        "08:00:02 2 25 0 0\n",
+        "08:00:03 all 0 0 0\n",
+    ));
+    samples[5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 9.00 0.25 19\n",
+        "Device r/s await aqu-sz %util\n\n",
+        "Device: r/s await avgqu-sz %util\n",
+        "sdb 1 11.00 0.50 80\n",
+        "sda 1 2.00 0.05 0\n",
+    ));
+    samples[7]["stdout"]["text"] = json!(concat!(
+        "08:00:00 IFACE rxkB/s txkB/s\n",
+        "08:00:01 eth0 12 8\n",
+        "08:00:02 lo 0 0\n",
+        "08:00:03 eth0 1 9\n",
+        "Average: eth0 50 50\n",
+    ));
+    samples[8]["stdout"]["text"] = json!(concat!(
+        "08:00:00 active/s passive/s\n08:00:01 99 88\n",
+        "08:00:00 retrseg/s isegerr/s\n08:00:01 0.25 0\n",
+        "08:00:01 active/s passive/s\n08:00:02 100 100\n",
+        "08:00:01 isegerr/s retrans/s\n08:00:02 1 0.75\n",
+        "Average: 99 99\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let read = |scope| -> Value {
+        let result = compare(path, &["--scope", scope]);
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let summary = read("overview");
+    let peak = change(&summary, "Peak busy time");
+    assert!(peak["delta"].is_null());
+    let first = &peak["before"]["intervals"];
+    assert_eq!(first["subject"], "2");
+    assert_eq!(first["reported"], 3);
+    assert_eq!(first["mean"], 50.0);
+    assert_eq!(first["observations"].as_array().unwrap().len(), 2);
+    assert_eq!(first["observations"][0]["stdout_line"], 3);
+    assert_eq!(first["observations"][1]["interval"], 3);
+    assert_eq!(first["observations"][1]["value"], 25.0);
+    let second = &peak["after"]["intervals"];
+    assert_eq!(second["subject"], "3");
+    assert_eq!(second["reported"], 3);
+    assert_eq!(second["mean"], 90.0);
+    let cpus = read("cpus");
+    let cpu = change(&cpus, "CPU 2 · Peak busy time");
+    assert_eq!(&cpu["before"]["intervals"], first);
+    assert_eq!(cpu["after"]["intervals"]["subject"], "2");
+    assert_eq!(cpu["after"]["intervals"]["mean"], 62.5);
+    let disks = read("disks");
+    let disk = &change(&disks, "sda · Peak device busy time")["after"]["intervals"];
+    assert_eq!(disk["reported"], 3);
+    assert_eq!(disk["mean"], 9.5);
+    assert_eq!(disk["observations"][1]["interval"], 3);
+    assert_eq!(disk["observations"][1]["value"], 0.0);
+    let interfaces = read("interfaces");
+    let net = &change(&interfaces, "eth0 · Peak interface traffic")["after"]["intervals"];
+    assert_eq!(net["mean"], 15.0);
+    assert_eq!(net["observations"][1]["interval"], 3);
+    let tcp = &change(&summary, "Peak TCP retransmits")["after"]["intervals"];
+    assert_eq!(tcp["unit"], "/s");
+    assert_eq!(tcp["reported"], 2);
+    assert_eq!(tcp["mean"], 0.5);
+    assert_eq!(tcp["observations"][1]["stdout_line"], 8);
+}
+
+#[test]
 fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

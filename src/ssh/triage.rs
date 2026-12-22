@@ -31,7 +31,7 @@ pub use batch_comparison::{
     TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 pub(crate) use findings::{
-    CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit, vmstat_intervals,
+    CpuRows, DiskRows, InterfaceRows, IntervalIndex, NamedPeaks, PeakReading, Unit,
 };
 pub use findings::{Delta, Finding, Metric, Resource};
 

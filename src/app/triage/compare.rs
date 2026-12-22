@@ -24,6 +24,17 @@ fn interval_title(metric: TriageMetric) -> &'static str {
         TriageMetric::RunnableTasks => "Runnable tasks by interval",
         TriageMetric::SwapIn => "Swap in by interval",
         TriageMetric::SwapOut => "Swap out by interval",
+        TriageMetric::LogicalCpuBusy => "Logical CPU busy by interval",
+        TriageMetric::LogicalCpuIoWait => "I/O wait by interval",
+        TriageMetric::LogicalCpuSteal => "Steal time by interval",
+        TriageMetric::DeviceBusy => "Device busy time by interval",
+        TriageMetric::DiskQueue => "Disk queue by interval",
+        TriageMetric::IoLatency => "I/O latency by interval",
+        TriageMetric::InterfaceReceive => "Receive rate by interval",
+        TriageMetric::InterfaceTransmit => "Transmit rate by interval",
+        TriageMetric::InterfaceTraffic => "Interface traffic by interval",
+        TriageMetric::TcpRetransmits => "TCP retransmits by interval",
+        TriageMetric::TcpInputErrors => "TCP input errors by interval",
         _ => "Readings by interval",
     }
 }
