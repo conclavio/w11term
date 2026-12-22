@@ -81,10 +81,10 @@ impl Comparison {
                 writeln!(output, "Delta · {delta}")?;
             }
             for (side, label) in SIDES.into_iter().enumerate() {
-                if let Some(intervals) = self.process_intervals(change, side) {
+                if let Some(intervals) = self.intervals(change, side) {
                     writeln!(output, "{}", intervals.coverage_label(label))?;
-                    for observation in intervals.observations {
-                        writeln!(output, "  {}", observation.label(true))?;
+                    for row in intervals.readings(true) {
+                        writeln!(output, "  {}", row.label)?;
                     }
                 }
             }

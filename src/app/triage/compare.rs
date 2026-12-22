@@ -4,8 +4,10 @@ use crate::app::openrouter_assistance::{
     triage_changes::{Selection, Source},
 };
 use std::fmt::Write as _;
+use w11term::ssh::TriageMetric;
 use w11term::triage_comparison::{
-    Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
+    Change, Filter, Intervals, ProcessIntervals, SIDES, check_complete, check_status,
+    coverage_summary,
 };
 
 mod interval_chart;
@@ -14,6 +16,24 @@ mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
+
+fn interval_title(metric: TriageMetric) -> &'static str {
+    match metric {
+        TriageMetric::ProcessCpu => "Process CPU by interval",
+        TriageMetric::CpuBusy => "CPU busy by interval",
+        TriageMetric::RunnableTasks => "Runnable tasks by interval",
+        TriageMetric::SwapIn => "Swap in by interval",
+        TriageMetric::SwapOut => "Swap out by interval",
+        _ => "Readings by interval",
+    }
+}
+
+fn unobserved(series: &Intervals<'_>) -> &'static str {
+    match series {
+        Intervals::Process(_) => NOT_OBSERVED,
+        Intervals::Metric(_) => "No valid reading",
+    }
+}
 
 pub enum EditFilter {
     Query(String),
@@ -189,8 +209,13 @@ impl Comparison {
         self.refresh_visible();
     }
 
+    fn interval_metric(&self) -> Option<TriageMetric> {
+        self.model
+            .interval_metric(self.model.changes().get(self.selected?)?)
+    }
+
     pub(super) fn expand_intervals(&mut self, visit: &Arc<()>, expanded: bool) {
-        if Arc::ptr_eq(&self.visit, visit) && self.model.scope() == Scope::Processes {
+        if Arc::ptr_eq(&self.visit, visit) && self.interval_metric().is_some() {
             self.intervals_expanded = expanded;
         }
     }
@@ -201,9 +226,8 @@ impl Comparison {
         interval: Option<usize>,
     ) {
         if Arc::ptr_eq(&self.model, revision)
-            && self.model.scope() == Scope::Processes
+            && self.interval_metric().is_some()
             && self.intervals_expanded
-            && self.selected.is_some()
         {
             self.selected_interval = interval;
         }
@@ -222,6 +246,8 @@ impl Comparison {
         if Arc::ptr_eq(&self.model, revision) && self.model.scope() != scope {
             if !self.model.scope().includes_checks() || !scope.includes_checks() {
                 self.selected = None;
+                self.selected_interval = None;
+                self.intervals_expanded = false;
             }
             self.model = Arc::new(self.model.with_scope(scope));
             self.refresh_visible();
@@ -698,22 +724,20 @@ impl Comparison {
                     self.evidence(index, 1, local_timestamps, ctx),
                 ),
             ));
-            if self.model.scope() == Scope::Processes {
+            if let Some(metric) = self.interval_metric() {
+                let title = interval_title(metric);
                 let visit = self.visit.clone();
                 fields.push(KeyedView::new(
-                    "compare-process-intervals",
+                    "compare-intervals",
                     Expander::new()
-                        .automation_name("Process CPU by interval")
+                        .automation_name(title)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .is_expanded(self.intervals_expanded)
                         .on_is_expanded_changed(ctx.callback(move |expanded| {
                             message(Action::ComparisonIntervalsExpanded(visit.clone(), expanded))
                         }))
                         .slots([
-                            SlotView::new(
-                                ExpanderSlot::Header,
-                                TextBlock::new().text("Process CPU by interval"),
-                            ),
+                            SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
                             SlotView::new(
                                 ExpanderSlot::Content,
                                 self.interval_view(change, idle, local_timestamps, ctx),
@@ -735,18 +759,37 @@ impl Comparison {
         if !self.intervals_expanded {
             return View::empty();
         }
-        let [Some(before), Some(after)] =
-            [0, 1].map(|side| self.model.process_intervals(change, side))
+        let [Some(before), Some(after)] = [0, 1].map(|side| self.model.intervals(change, side))
         else {
             return View::empty();
         };
-        let count = before.reported.max(after.reported);
+        let count = before.reported().max(after.reported());
+        // The standard checks collect only a handful of readings. Never
+        // construct thousands of native controls for an imported report.
+        if count > 256 && matches!(before, Intervals::Metric(_)) {
+            return StackPanel::new().spacing(10.0).children((
+                interval_chart::view(&before, &after, None),
+                columns(
+                    TextBlock::new()
+                        .text(before.coverage_label(SIDES[0]))
+                        .into(),
+                    TextBlock::new().text(after.coverage_label(SIDES[1])).into(),
+                ),
+                TextBlock::new()
+                    .text("Export the comparison for individual readings beyond 256 intervals.")
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        let picker = match before {
+            Intervals::Process(_) => "Process CPU interval",
+            Intervals::Metric(_) => "Measurement interval",
+        };
         let selected = self.selected_interval.filter(|&interval| interval <= count);
         let revision = self.model.clone();
         StackPanel::new().spacing(10.0).children((
             interval_chart::view(&before, &after, selected),
             ComboBox::new()
-                .automation_name("Process CPU interval")
+                .automation_name(picker)
                 .is_enabled(idle)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(
@@ -774,21 +817,17 @@ impl Comparison {
     fn interval_column(
         &self,
         change: &Change,
-        intervals: ProcessIntervals<'_>,
+        intervals: Intervals<'_>,
         side: usize,
         selected: Option<usize>,
         local_timestamps: bool,
     ) -> View {
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
         for row in intervals
-            .observations
-            .into_iter()
+            .readings(local_timestamps)
             .filter(|row| selected.is_none_or(|interval| interval == row.interval))
         {
-            fields.push(detail(
-                format!("interval-{}", row.interval),
-                row.label(local_timestamps),
-            ));
+            fields.push(detail(format!("interval-{}", row.interval), row.label));
             fields.push(reading_view(
                 &format!("source-{}", row.interval),
                 &self.model.reports()[side],
@@ -802,8 +841,8 @@ impl Comparison {
         if let Some(interval) = selected
             && fields.len() == 1
         {
-            let status = if interval <= intervals.reported {
-                NOT_OBSERVED
+            let status = if interval <= intervals.reported() {
+                unobserved(&intervals)
             } else {
                 OUTSIDE_INTERVALS
             };

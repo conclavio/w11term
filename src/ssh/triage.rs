@@ -30,7 +30,9 @@ pub use batch_comparison::{
     TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetIssue,
     TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
-pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
+pub(crate) use findings::{
+    CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit, vmstat_intervals,
+};
 pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);

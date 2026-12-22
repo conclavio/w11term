@@ -1971,6 +1971,94 @@ fn change<'a>(report: &'a Value, title: &str) -> &'a Value {
 }
 
 #[test]
+fn vmstat_intervals_keep_gaps_skip_boot_and_link_each_peak_to_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    let sample = &mut after["collection"]["samples"][2];
+    sample["status"] = json!("output-limit");
+    sample["stdout"]["at_byte_limit"] = json!(true);
+    sample["stdout"]["text"] = json!(concat!(
+        "r b si so us sy id wa st\n",
+        "99 0 42 42 95 4 1 0 ?\n", // damaged since-boot row
+        "2 0 0 4 40 10 50 0 0\n",
+        "3 0 1 ? 70 10 20 0 0\n", // unreadable second interval
+        "procs -----memory---- --swap-- -----cpu-----\n",
+        "r b so si sy us id wa st\n",
+        "4 0 2 5 10 60 30 0 0\n",
+        "1 0 3 0 20 50 30 0 0\n", // tied peak, summary selects last
+        "8 0 8 8 10 88 2 0 0",    // incomplete line at cap
+    ));
+    reports(path, after);
+    let output = compare(path, &["--scope", "overview"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = change(&report, "Peak CPU busy");
+    assert_eq!(cpu["before"]["intervals"]["mean"], 52.0);
+    assert_eq!(cpu["before"]["intervals"]["complete"], true);
+    assert!(cpu["delta"].is_null());
+    let series = &cpu["after"]["intervals"];
+    assert_eq!(series["unit"], "%");
+    assert_eq!(series["reported"], 4);
+    assert_eq!(series["complete"], false);
+    assert!((series["mean"].as_f64().unwrap() - 190.0 / 3.0).abs() < 1e-6);
+    let rows = series["observations"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["interval"], 1);
+    assert_eq!(rows[0]["value"], 50.0);
+    assert_eq!(rows[1]["interval"], 3);
+    assert_eq!(rows[1]["stdout_line"], 7);
+    assert_eq!(rows[1]["peak"], false);
+    assert_eq!(rows[2]["interval"], 4);
+    assert_eq!(rows[2]["peak"], true);
+    assert_eq!(
+        rows[2]["stdout_line"],
+        cpu["after"]["evidence"]["stdout_line"]
+    );
+    assert_eq!(rows[2]["text"], cpu["after"]["evidence"]["text"]);
+    for (name, unit, value) in [
+        ("Peak runnable tasks", "tasks", 4.0),
+        ("Peak swap in", "KiB/s", 5.0),
+        ("Peak swap out", "KiB/s", 2.0),
+    ] {
+        let intervals = &change(&report, name)["after"]["intervals"];
+        assert_eq!(intervals["unit"], unit);
+        assert_eq!(intervals["observations"][1]["value"], value);
+    }
+    assert!(
+        change(&report, "Available memory")["before"]
+            .get("intervals")
+            .is_none()
+    );
+    let output = compare(path, &["--query", "vmstat busy", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("After · 3 of 4 intervals · Mean 63.3% · Incomplete probe"));
+    assert!(text.contains("Interval 4 · 70.0% · Peak · vmstat output line 8"));
+    assert!(!text.contains("Interval 2 ·"));
+}
+
+#[test]
+fn one_sided_vmstat_does_not_treat_missing_data_as_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    let sample = &mut after["collection"]["samples"][2];
+    sample["status"] = json!("timed-out");
+    sample["exit_status"] = Value::Null;
+    reports(dir.path(), after);
+    let output = compare(dir.path(), &["--query", "vmstat busy"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = change(&report, "Peak CPU busy");
+    let series = &cpu["after"]["intervals"];
+    assert_eq!(series["reported"], 0);
+    assert_eq!(series["complete"], false);
+    assert_eq!(series["observations"], json!([]));
+    assert!(series["mean"].is_null());
+    assert!(cpu["delta"].is_null());
+}
+
+#[test]
 fn paired_readings_keep_the_matched_lines_on_each_side_of_the_report() {
     let dir = tempfile::tempdir().unwrap();
     for (name, busy) in [("before", 40), ("after", 90)] {
