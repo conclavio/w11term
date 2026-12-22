@@ -53,6 +53,8 @@ For the checks below, the collector reads counters twice, about two seconds apar
 | `sar -n DEV` | `/proc/net/dev` | Bytes received and sent, errors and drops on the busiest non-loopback interface |
 | `sar -n TCP,ETCP` | `/proc/net/snmp` | TCP segment, retransmit and error counters |
 
+Reports and comparisons pair each recognized fallback row with its column names. For example, the [CPU counters](https://man7.org/linux/man-pages/man5/proc_stat.5.html) are ticks and the [disk counters](https://docs.kernel.org/admin-guide/iostats.html) distinguish sectors from milliseconds. In process rows, **User_1** and **System_1** are CPU ticks at the first reading, **User_2** and **System_2** at the second. Network columns use **RX** for received traffic and **TX** for sent traffic. Inspect a reading to see the original numbered lines.
+
 The original check still counts as **Utility missing** for coverage and regression budgets. A permission error or a failure inside an installed utility keeps its original output. Interrupted or oversized reads are discarded. If the counters reset or the snapshots cannot be compared, the report shows **No comparable counter pair**. The collector never installs packages.
 
 The `/proc/net/dev` finding matches interfaces by name across readings and cites both rows. A live report can [prepare a packet capture](../guide/health.md) for the interface with the largest positive increase in combined RX and TX bytes, excluding `lo`. These byte counts do not supply the KiB/s rates used by interface comparisons and budgets.

@@ -2,6 +2,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+$cpuColumns = 'CPU user nice system idle iowait irq softirq steal guest guest_nice'
+$interfaceColumns = 'Interface RX_bytes RX_packets RX_errs RX_drop RX_fifo RX_frame RX_compressed RX_multicast TX_bytes TX_packets TX_errs TX_drop TX_fifo TX_colls TX_carrier TX_compressed'
 $dot = ' ' + [char]0xb7 + ' '
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $checkName = 'Check installation options'
@@ -30,8 +33,8 @@ function Test-InterfaceEvidence([string[]]$Labels) {
     # eth0 changes position. Require individual evidence rows, not a match in the full stdout block.
     ($Labels -ccontains "Evidence${dot}sar-dev") -and
         ($Labels -ccontains "Before${dot}Line 3") -and ($Labels -ccontains "After${dot}Line 9") -and
-        ($Labels -ccontains 'eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0') -and
-        ($Labels -ccontains 'eth0: 1100 2 0 0 0 0 0 0 2200 4 0 0 0 0 0 0')
+        (Test-TriageReading $interfaceColumns 'eth0 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0' -Wrapped) -and
+        (Test-TriageReading $interfaceColumns 'eth0 1100 2 0 0 0 0 0 0 2200 4 0 0 0 0 0 0' -Wrapped)
 }
 
 function Assert-ToolIsolation([string]$PaneName) {
@@ -69,7 +72,7 @@ try {
     Invoke-Button (Wait-Until 'load snapshot finding' { Find-Element 'Show evidence for /proc/loadavg fallback' $button })
     $null = Wait-Until 'load finding cites the original line alongside the failed uptime check' {
         (Find-Element $loadLabel) -and (Find-Element "Evidence${dot}uptime output line 1") -and
-            (Find-Element '1.25 0.75 0.50 2/120 188') -and (Find-Element "Utility missing${dot}Exit 127") -and
+            (Test-TriageReading '1m 5m 15m Running/total Last_PID' '1.25 0.75 0.50 2/120 188') -and (Find-Element "Utility missing${dot}Exit 127") -and
             ((Get-NativeTextLabels) -match 'uptime: command not found')
     }
     $null = Select-NativeComboItem 'Triage resources' 'Memory' -Close
@@ -118,15 +121,16 @@ try {
         ($labels -ccontains "mpstat${dot}2 pairs") -and
         ($labels -ccontains "Evidence${dot}mpstat") -and
             ($labels -ccontains "Before${dot}Line 1") -and ($labels -ccontains "After${dot}Line 3") -and
-            ($labels -ccontains 'cpu 1 0 0 1 0 0 0 0 0 0') -and ($labels -ccontains 'cpu 4 0 0 2 0 0 0 0 0 0') -and
+            (Test-TriageReading $cpuColumns 'cpu 1 0 0 1 0 0 0 0 0 0' -Wrapped) -and (Test-TriageReading $cpuColumns 'cpu 4 0 0 2 0 0 0 0 0 0' -Wrapped) -and
             ($labels -ccontains "Before${dot}Line 2") -and ($labels -ccontains "After${dot}Line 4") -and
-            ($labels -ccontains 'cpu0 1 0 0 1 0 0 0 0 0 0') -and ($labels -ccontains 'cpu0 4 0 0 2 0 0 0 0 0 0')
+            (Test-TriageReading $cpuColumns 'cpu0 1 0 0 1 0 0 0 0 0 0' -Wrapped) -and (Test-TriageReading $cpuColumns 'cpu0 4 0 0 2 0 0 0 0 0 0' -Wrapped)
     }
     $process = "Profile worker${dot}PID 42${dot}125.0% interval CPU"
     Invoke-Button (Wait-Until 'process interval finding' { Find-Element 'Show evidence for /proc/PID/stat fallback' $button })
     $null = Wait-Until 'measured process and source line' {
         $link = Find-Element $inspect $button
         $link -and $link.Current.IsEnabled -and (Find-Element $process $button) -and
+            (Test-TriageReading 'PID Start_ticks User_1 System_1 User_2 System_2 Command' '42 7 80 10 300 40 worker' -Wrapped) -and
             (Find-Element "Evidence${dot}pidstat output line 2") -and !(Find-Element "Evidence${dot}mpstat")
     }
     $null = Select-NativeComboItem 'Triage samples' "mpstat${dot}Utility missing${dot}/proc/stat" -Close
