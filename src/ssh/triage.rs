@@ -360,28 +360,24 @@ impl Report {
             .find_map(|&(_, probe, _)| (body == quote(probe)).then_some(probe))
     }
 
-    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
-        let output = self
-            .collection
+    fn pidstat_sample(&self) -> Option<&Sample> {
+        self.collection
             .samples
             .iter()
             .find(|sample| sample.id == "pidstat" && sample.fallback_source().is_none())
-            .map_or("", Sample::complete_stdout);
-        pidstat::parse(output)
     }
 
-    /// Number all reported clocks before filtering by process. A task can
-    /// disappear for one or more intervals while other tasks are sampled.
-    pub fn pidstat_intervals(&self) -> impl Iterator<Item = (usize, pidstat::PidstatRow<'_>)> {
-        let mut number = 0;
-        let mut clock = None;
-        self.pidstat_rows().map(move |row| {
-            if clock != Some(row.clock) {
-                clock = Some(row.clock);
-                number += 1;
-            }
-            (number, row)
-        })
+    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
+        pidstat::parse(self.pidstat_sample().map_or("", Sample::complete_stdout))
+    }
+
+    /// Number all reported intervals before filtering by process, including
+    /// those without an active task. Returns the total and the numbered rows.
+    pub fn pidstat_intervals(&self) -> (usize, Vec<(usize, pidstat::PidstatRow<'_>)>) {
+        self.pidstat_sample()
+            .map_or_else(Default::default, |sample| {
+                pidstat::intervals(sample.complete_stdout(), !sample.ended_early())
+            })
     }
 
     /// One measured interval from kernel counters. It has no UID or series
@@ -768,20 +764,22 @@ impl Sample {
     // A complete capture may legitimately end without a trailing newline.
     fn complete_stdout(&self) -> &str {
         let text = self.stdout.text.as_str();
-        if (self.stdout.at_byte_limit
+        if self.ended_early() && !text.ends_with('\n') {
+            text.rsplit_once('\n').map_or("", |(complete, _)| complete)
+        } else {
+            text
+        }
+    }
+
+    fn ended_early(&self) -> bool {
+        self.stdout.at_byte_limit
             || matches!(
                 self.status,
                 SampleStatus::Incomplete
                     | SampleStatus::TimedOut
                     | SampleStatus::OutputLimit
                     | SampleStatus::Failed
-            ))
-            && !text.ends_with('\n')
-        {
-            text.rsplit_once('\n').map_or("", |(complete, _)| complete)
-        } else {
-            text
-        }
+            )
     }
 
     /// Only a missing program can have substitute output. Its original exit

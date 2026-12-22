@@ -1,7 +1,7 @@
 use super::{Change, Comparison, Filter, Kind, SIDES, Scope, TriageReport};
 use crate::ssh::TriageMetric;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -14,7 +14,15 @@ const VERSION: u8 = 1;
 // Reserve space for two complete reports plus escaped filter text and labels.
 const MAX_BYTES: u64 = 2 * crate::ssh::triage::REPORT_BYTES + 1024 * 1024;
 const TOO_LARGE: &str = "The Linux triage comparison exceeds the file size limit";
-const MAX_QUERY_BYTES: usize = 64 * 1024;
+// Every word is checked against every row, on the UI thread after an edit.
+const MAX_QUERY_BYTES: usize = crate::search::MAX_QUERY_BYTES;
+
+// Recognize a newer file before reading fields this build may not know.
+#[derive(Deserialize)]
+struct Header {
+    kind: String,
+    version: u64,
+}
 
 #[derive(Deserialize, Serialize)]
 struct Bundle<R> {
@@ -22,7 +30,11 @@ struct Bundle<R> {
     version: u8,
     scope: Scope,
     filter: Filter,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "saved_selection",
+        skip_serializing_if = "Option::is_none"
+    )]
     selection: Option<SavedSelection>,
     sources: [Source<R>; 2],
 }
@@ -47,6 +59,15 @@ struct SavedSelection {
     row: Row,
     expanded: bool,
     interval: Option<usize>,
+}
+
+/// The position is only a convenience. Drop one that cannot be read instead
+/// of refusing two valid reports.
+fn saved_selection<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SavedSelection>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 // Neither sort order nor the size of a Windows list page is part of the file format.
@@ -127,6 +148,12 @@ impl SavedSelection {
 }
 
 impl Comparison {
+    /// Find the same row again after the list of changes was rebuilt.
+    pub(super) fn position_in(&self, model: &Comparison) -> Option<BundlePosition> {
+        let filter = Filter::default();
+        SavedSelection::capture(self, &filter, self.bundle_position?)?.resolve(model, &filter)
+    }
+
     pub fn write_bundle(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
         self.write_bundle_at(filter, self.bundle_position, output)
     }
@@ -144,7 +171,7 @@ impl Comparison {
         if filter.query.len() > MAX_QUERY_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Triage filter exceeds 64 KiB",
+                format!("Triage filter exceeds {MAX_QUERY_BYTES} UTF-8 bytes"),
             ));
         }
         for report in &self.reports {
@@ -178,17 +205,19 @@ impl Comparison {
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= MAX_BYTES, TOO_LARGE);
-        let bundle: Bundle<TriageReport> =
-            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-                .context("Reading the Linux triage comparison bundle")?;
+        let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let reading = "Reading the Linux triage comparison bundle";
+        let header: Header = serde_json::from_slice(json).context(reading)?;
         ensure!(
-            bundle.kind == KIND && bundle.version == VERSION,
+            header.kind == KIND && header.version == u64::from(VERSION),
             "Unsupported Linux triage comparison bundle"
         );
-        ensure!(
-            bundle.filter.query.len() <= MAX_QUERY_BYTES,
-            "Triage filter exceeds 64 KiB"
-        );
+        let mut bundle: Bundle<TriageReport> = serde_json::from_slice(json).context(reading)?;
+        // Earlier builds saved longer filters. Show every row rather than
+        // refusing two valid reports or matching a filter cut inside a word.
+        if bundle.filter.query.len() > MAX_QUERY_BYTES {
+            bundle.filter.query.clear();
+        }
         let [before, after] = bundle.sources;
         let load = |source: Source<TriageReport>, side: usize| {
             let report = source

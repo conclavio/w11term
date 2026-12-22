@@ -17,7 +17,13 @@ pub enum Destination {
     Health,
 }
 
-pub(super) fn row(content: View, action: View, saved: bool) -> View {
+/// Below this panel width, three icons beside a row leave no room for a name.
+const INLINE_ACTIONS_WIDTH: f64 = 360.0;
+
+pub(super) fn row(content: View, action: View, saved: bool, panel_width: f64) -> View {
+    if !saved && panel_width < INLINE_ACTIONS_WIDTH {
+        return StackPanel::new().spacing(4.0).children((content, action));
+    }
     Grid::new()
         .columns([
             GridLength::STAR,

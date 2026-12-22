@@ -1,5 +1,8 @@
 use super::*;
-use w11term::{ssh::TriageMetric, triage_comparison::local_observation_time};
+use w11term::{
+    ssh::{TriageMetric, TriageSample},
+    triage_comparison::local_observation_time,
+};
 
 mod guide;
 use guide::guide;
@@ -73,7 +76,7 @@ fn aligned(fields: &[(&str, &str)], time: Option<&str>, inputs: &[&str]) -> Tabl
     let mut result = Table::default();
     if let Some(stamp) = time {
         result.line([RichTextRun {
-            text: format!("Time  {stamp}"),
+            text: format!("Time  {}", display_output(stamp)),
             ..Default::default()
         }]);
     }
@@ -122,9 +125,23 @@ pub(super) fn view(
 ) -> Option<KeyedView> {
     let sample = report.collection.samples.get(probe)?;
     let fields = sample.reading_columns(line)?;
+    Some(table(key, sample, &fields, local_time_row, metric))
+}
+
+/// Show columns that were already read, for a timeline of many rows.
+pub(super) fn table(
+    key: &str,
+    sample: &TriageSample,
+    fields: &[(&str, &str)],
+    local_time_row: Option<&str>,
+    metric: Option<TriageMetric>,
+) -> KeyedView {
     let local_time = local_time_row.and_then(|raw| local_observation_time(sample, raw));
-    let (time, fields) = match fields.as_slice() {
-        [("Time", clock), rest @ ..] => (Some(local_time.as_deref().unwrap_or(clock)), rest),
+    let (time, fields) = match fields {
+        // A column that top itself calls "Time" is ordinary captured text.
+        [("Time", clock), rest @ ..] if sample.id != "top" => {
+            (Some(local_time.as_deref().unwrap_or(clock)), rest)
+        }
         rest => (None, rest),
     };
     let guide = metric.and_then(|metric| guide(metric, fields));
@@ -143,7 +160,7 @@ pub(super) fn view(
                 .text_wrapping(TextWrapping::NoWrap)
                 .is_text_selection_enabled(true),
         );
-    Some(if let Some(guide) = guide {
+    if let Some(guide) = guide {
         KeyedView::new(
             key,
             StackPanel::new().spacing(4.0).children((
@@ -155,7 +172,7 @@ pub(super) fn view(
         )
     } else {
         KeyedView::new(key, table)
-    })
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +208,14 @@ mod tests {
         ] {
             assert!(interval_summary(1, TriageMetric::CpuBusy, &fields).is_none());
         }
+    }
+
+    #[test]
+    fn captured_text_is_escaped_in_every_cell() {
+        let hostile = "\u{202e}evil\u{1b}[2J";
+        let text = aligned(&[("PID", "42"), (hostile, hostile)], Some(hostile), &[]).text;
+        assert!(text.starts_with("Time  "));
+        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
     }
 
     #[test]
