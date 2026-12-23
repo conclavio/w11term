@@ -124,8 +124,24 @@ pub(crate) fn request_into(
     let deadline = Instant::now() + timeout;
     let check = || {
         ensure!(!cancelled(), "HTTPS request cancelled");
-        ensure!(Instant::now() < deadline, "HTTPS request timed out");
+        if Instant::now() >= deadline {
+            if streaming {
+                anyhow::bail!(
+                    "Reply reached the {} minute streaming limit",
+                    timeout.as_secs() / 60
+                );
+            }
+            anyhow::bail!("HTTPS request timed out");
+        }
         Ok::<_, anyhow::Error>(())
+    };
+    const STREAM_IDLE_SECONDS: i32 = 90;
+    let receive_error = |error: windows::core::Error| {
+        if streaming && error.code() == windows::core::HRESULT::from_win32(ERROR_WINHTTP_TIMEOUT) {
+            anyhow::anyhow!("No reply data received for {STREAM_IDLE_SECONDS} seconds")
+        } else {
+            anyhow::Error::from(error)
+        }
     };
     check()?;
     let proxy = if url.scheme() == "https" {
@@ -153,7 +169,13 @@ pub(crate) fn request_into(
             8_000,
             8_000,
             8_000,
-            if download { 10_000 } else { 30_000 },
+            if streaming {
+                STREAM_IDLE_SECONDS * 1000
+            } else if download {
+                10_000
+            } else {
+                30_000
+            },
         )
     }?;
     let host = HSTRING::from(url.host_str().expect("validated host"));
@@ -213,7 +235,7 @@ pub(crate) fn request_into(
             0,
         )?;
         check()?;
-        WinHttpReceiveResponse(request.as_ptr(), null_mut())?;
+        WinHttpReceiveResponse(request.as_ptr(), null_mut()).map_err(receive_error)?;
         check()?;
         WinHttpQueryHeaders(
             request.as_ptr(),
@@ -240,7 +262,10 @@ pub(crate) fn request_into(
             // Limit it to bytes already available and still let ReadData
             // report EOF. Never allocate based on a peer-provided length.
             let mut available = 0;
-            unsafe { WinHttpQueryDataAvailable(request.as_ptr(), &mut available)? };
+            unsafe {
+                WinHttpQueryDataAvailable(request.as_ptr(), &mut available)
+                    .map_err(receive_error)?
+            };
             check()?;
             size = size.min(available.max(1));
         }
@@ -251,7 +276,8 @@ pub(crate) fn request_into(
                 chunk.as_mut_ptr().cast(),
                 size,
                 &mut length,
-            )?;
+            )
+            .map_err(receive_error)?;
         }
         if length == 0 {
             check()?;

@@ -57,7 +57,11 @@ When the answer finishes, choose **Find in full reply** to continue searching in
 
 If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
 
-If the connection drops mid-reply, the text received so far stays in a **local preview**. You can select text or search it, including lines that arrived while scrolling was paused. Choose **Back to draft** to discard the partial answer and return to the original request. Review it again before trying another send. The preview stays out of the conversation, saved history and subsequent requests.
+If the connection drops mid-reply, **Incomplete reply** shows the reason and the received Markdown, including buffered text. Close Find to see the formatted answer. Switch to **Markdown source** for the exact displayed text, especially if a table or code block ends abruptly. **Copy partial reply** copies the whole received answer as Markdown. Incomplete code blocks have no run action.
+
+Copy anything you want to keep before choosing **Back to draft**. The preview stays local and is discarded when you return to the draft. It stays out of saved history, usage totals and future requests. Review the draft again before sending. w11term never automatically repeats a billable request.
+
+Streaming requests allow 90 seconds between reads and have a 30-minute overall limit, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
 
 **Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
 

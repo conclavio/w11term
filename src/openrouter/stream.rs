@@ -90,6 +90,16 @@ impl Response {
             return Ok(());
         }
         let previous = self.text.len();
+        let result = self.push_events(bytes);
+        // A read can contain valid deltas followed by a broken event. Keep
+        // only the accepted answer prefix for the local interruption reader.
+        if (!self.done || result.is_err()) && previous != self.text.len() {
+            preview(&self.text);
+        }
+        result
+    }
+
+    fn push_events(&mut self, bytes: &[u8]) -> Result<()> {
         for part in bytes.split_inclusive(|&byte| byte == b'\n') {
             ensure!(
                 self.buffer.len() + self.event.len() + part.len() <= LIMIT,
@@ -120,9 +130,6 @@ impl Response {
                 );
             }
             self.buffer.clear();
-        }
-        if !self.done && previous != self.text.len() {
-            preview(&self.text);
         }
         Ok(())
     }
@@ -734,6 +741,19 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
         let answer = response.finish(Provider::OpenAI).unwrap();
         assert_eq!(answer.text, "hi");
         assert_eq!(answer.usage.unwrap().cost_usd_nanos, None);
+    }
+
+    #[test]
+    fn a_failed_event_in_the_same_read_keeps_only_preceding_answer_text() {
+        let mut stream = Response::default();
+        let mut seen = String::new();
+        let bytes = format!("{START}data: {{\"error\":{{\"message\":\"private\"}}}}\n\n");
+        let error = stream
+            .push(bytes.as_bytes(), &mut |s| seen = s.to_owned())
+            .unwrap_err();
+        assert_eq!(seen, "Hello");
+        assert!(!error.to_string().contains("private"));
+        assert!(stream.finish(Provider::OpenRouter).is_err());
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl Target {
                 body,
             },
             limit.stream_bytes(),
-            limit.timeout(),
+            ReplyLimit::STREAM_TIMEOUT,
             &cancelled,
             |bytes| response.push(bytes, &mut preview).map_err(invalid),
         )?;
