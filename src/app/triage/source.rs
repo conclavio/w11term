@@ -591,6 +591,7 @@ pub(super) fn view(
                         &fields,
                         local_clock.as_deref().filter(|_| local_timestamps),
                         selection.active_metric(),
+                        &reading::Layout::single(panel_width),
                     ));
                 }
             }
