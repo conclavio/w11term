@@ -7,7 +7,9 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer-root'))
-$gate = Join-Path $peer 'hold-shell-request'
+# The login permit ends when the session channel opens, before the shell request.
+$gate = Join-Path $peer 'hold-session-open'
+$trace = Join-Path $peer 'session-channel-trace'
 $button = [System.Windows.Automation.ControlType]::Button
 
 function Wait-Action([string]$Name) {
@@ -52,11 +54,15 @@ try {
     Invoke-Button (Wait-Action 'Check all (6)')
     (Wait-CheckBox $mark On).Toggle()
     $connect = Wait-Action 'Reconnect checked (5)'
+    [IO.File]::WriteAllText($trace,'')
+    $reader = Open-PeerTraceReader $trace
     [IO.File]::WriteAllText($gate,'')
     Invoke-Button $connect
     $null = Wait-Until 'four login slots shared between both windows and one queued' {
         $shells = @((Control @('list')).sessions | Where-Object { $_.id -ne $skip -and $_.id -ne $local })
-        @($shells | Where-Object { $_.ssh_connection.phase -eq 'reconnecting' }).Count -eq 4 -and
+        $requests = [Text.Encoding]::ASCII.GetString((Read-PeerTrace $reader))
+        [regex]::Matches($requests, '(?m)^open ').Count -eq 4 -and
+            @($shells | Where-Object { $_.ssh_connection.phase -eq 'reconnecting' }).Count -eq 4 -and
             @($shells | Where-Object { $_.ssh_connection.phase -eq 'queued' }).Count -eq 1
     }
     [IO.File]::Delete($gate)
@@ -84,5 +90,6 @@ try {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     [IO.File]::Delete($gate)
+    if ($reader) { $reader.Dispose() }
     Close-FixtureApp $app
 }
