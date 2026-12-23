@@ -1119,7 +1119,7 @@ impl<'a> ReadingPair<'a> {
         local: bool,
         mut layout: reading::Layout<'a>,
     ) -> Self {
-        let rows = [0, 1].map(|side| {
+        let rows: [RowFields<'a>; 2] = [0, 1].map(|side| {
             let lines = &mut lines[side];
             lines.sort_unstable();
             lines.dedup();
@@ -1136,6 +1136,18 @@ impl<'a> ReadingPair<'a> {
                 })
                 .collect()
         });
+        if reports[0].target.probes[probe].command == reports[1].target.probes[probe].command
+            && let [Some(left), Some(right)] = [0, 1].map(|side| {
+                let sample = &reports[side].collection.samples[probe];
+                if sample.fallback_source().is_some() {
+                    return None;
+                }
+                let fields = rows[side].values().next()?;
+                Some(reading::data_fields(sample, fields).1)
+            })
+        {
+            layout.match_headings([left, right]);
+        }
         Self {
             reports,
             probe,

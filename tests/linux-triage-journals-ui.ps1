@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -62,6 +63,14 @@ try {
         Find-Element "CPU 2${dot}Peak busy time${dot}+30.0 pp" ([System.Windows.Automation.ControlType]::ListItem)
     }
     $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $headings = 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %idle %gnice'
+    $beforeTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523599).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $afterTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523601).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'new and reordered mpstat fields share headings without substituting a zero' {
+        (Test-PairedTriageHeaders) -and
+            (Test-TriageReading $headings "2 20 0 20 3 0 0 2 0 55 $([char]0x2014)" $beforeTime) -and
+            (Test-TriageReading $headings '2 40 0 30 4 0 0 5 0 21 0' $afterTime)
+    }
     Set-NativeExpansion 'Compare columns' $true
     $paired = 'Compare triage journals'
     $null = Wait-Until 'paired CPU readings offer journals' { Find-Element $paired $button }
@@ -81,6 +90,9 @@ try {
     $null = Wait-Until 'same expanded comparison' { Find-Element $paired $button }
     Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After mpstat stdout line 2'
+    $null = Wait-Until 'source inspection keeps the recorded order' {
+        Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %guest %gnice %steal %idle' '2 40 0 30 4 0 0 0 0 5 21' $afterTime
+    }
     Test-Log 'Kernel journal' 'at reading' 'selected-second'
     $null = Wait-Until 'selected second, not the first line' { Find-Element 'Showing line 2' }
     Click 'Back to Linux triage'
