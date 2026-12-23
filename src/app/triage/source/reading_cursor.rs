@@ -551,6 +551,7 @@ impl Selection {
 
     pub(super) fn pinned_table(
         &self,
+        app: &TerminalApp,
         report: &TriageReport,
         sample: usize,
         width: f64,
@@ -585,6 +586,7 @@ impl Selection {
                     move || Action::ReadingAction(target.clone()),
                     ctx,
                 ),
+                app.triage_journal_pair(&table, ctx),
             ),
         ))
     }

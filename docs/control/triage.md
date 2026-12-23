@@ -63,6 +63,10 @@ The up and down arrows still move by source line, including headings and other d
 
 Only choosing a journal starts a read over SSH. **Back to Linux triage** restores the selected line, comparison side and any pinned interval.
 
+In **Compare columns**, choose the clock (**Compare triage journals**) to compare system or kernel messages for both readings. This also works when you pin a timed interval and select another in the same report. Both sides must match the connected SSH account, host and host key. Hover over the clock to see the exact Windows local time ranges before you run the comparison.
+
+Timed readings use equal windows of up to five minutes each. Nearby readings shorten both windows so a message cannot count twice. Untimed readings use the recorded check windows. The clock is unavailable if the windows overlap, the times are ambiguous or either side is missing. **Back to Linux triage** returns to the selected comparison.
+
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
 On an `mpstat` chart, select a reading and expand **Processes at this second**. The table shows up to five busy processes from `pidstat` across the host. The two tools sample independently. A matching second helps you investigate a spike but cannot tell you which process ran on the selected core. A process can use more than 100% of one CPU.

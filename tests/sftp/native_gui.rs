@@ -2957,6 +2957,8 @@ async fn native_linux_triage_opens_journals_at_the_selected_reading() {
         concat!(
             "--since=@1793523598 --until=@1793523604.999999 --system\n",
             "--since=@1793523451 --until=@1793523750.999999 --system -- _TRANSPORT=kernel\n",
+            "--since=@1793523598 --until=@1793523599.999999 --system\n",
+            "--since=@1793523600 --until=@1793523601.999999 --system\n",
         ),
     )
     .unwrap();
@@ -2973,13 +2975,23 @@ async fn native_linux_triage_opens_journals_at_the_selected_reading() {
         ),
     )
     .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        "2026-11-01T08:59:59+0000 fixture: earlier cpu message\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-3"),
+        "2026-11-01T09:00:01+0000 fixture: later cpu message\n",
+    )
+    .unwrap();
     drive_mixed_gui("linux-triage-journals-ui.ps1", &ssh, state.path());
     assert_eq!(
         fs::read_to_string(root.join("log-history-trace"))
             .unwrap()
             .lines()
             .count(),
-        2
+        4
     );
     assert!(
         fs::read(root.join("keyboard-input.bin"))

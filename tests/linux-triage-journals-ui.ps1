@@ -29,7 +29,7 @@ function Click([string]$Label) {
 
 function Test-Log([string]$Scope, [string]$When, [string]$Marker) {
     $null = Wait-Until 'reading offers journals' { Find-Element $menu $button }
-    Invoke-Button (Get-ScrollableMenuAction $menu "$Scope $When" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction $menu "$Scope $When" -VisibleItem -HalfPage)
     $null = Wait-Until "exact journal query for $Marker" {
         $log = Find-Element $Scope
         $log -and (Find-Element 'Back to Linux triage' $button) -and
@@ -62,6 +62,24 @@ try {
         Find-Element "CPU 2${dot}Peak busy time${dot}+30.0 pp" ([System.Windows.Automation.ControlType]::ListItem)
     }
     $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-NativeExpansion 'Compare columns' $true
+    $paired = 'Compare triage journals'
+    $null = Wait-Until 'paired CPU readings offer journals' { Find-Element $paired $button }
+    Invoke-Button (Get-ScrollableMenuAction $paired 'Compare system journals around readings' -VisibleItem -HalfPage)
+    $null = Wait-Until 'two disjoint two-second journals in reading order' {
+        (Find-Element 'SSH log comparison') -and
+            (Find-Element "Before${dot}Before triage journal.txt") -and
+            (Find-Element "After${dot}After triage journal.txt") -and
+            (Find-Element "1 new${dot}1 missing${dot}0 frequency changes${dot}0 unchanged") -and
+            (Find-Element 'fixture: later cpu message')
+    }
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'earlier reading becomes After without another SSH query' {
+        (Find-Element "After${dot}Before triage journal.txt") -and (Find-Element 'fixture: earlier cpu message')
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'same expanded comparison' { Find-Element $paired $button }
+    Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After mpstat stdout line 2'
     Test-Log 'Kernel journal' 'at reading' 'selected-second'
     $null = Wait-Until 'selected second, not the first line' { Find-Element 'Showing line 2' }
