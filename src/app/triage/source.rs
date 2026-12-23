@@ -1,4 +1,4 @@
-//! Local inspection of one numbered report row. No new collection or network request.
+//! Local inspection of one numbered report row. Journal lookups require a separate click.
 use super::*;
 use std::borrow::Cow;
 use w11term::ssh::TriageMetric;
@@ -104,6 +104,10 @@ enum Destination {
 impl Selection {
     pub(super) fn for_report(report: &TriageReport, sample: usize, focus: Focus) -> Option<Self> {
         Self::new(focus.data(report, sample)?, focus)
+    }
+
+    pub(super) fn visit(&self) -> Weak<[usize]> {
+        Arc::downgrade(&self.starts)
     }
 
     fn new(text: &str, focus: Focus) -> Option<Self> {
@@ -493,6 +497,7 @@ fn preview(row: &str, offset: Option<usize>) -> Cow<'_, str> {
 
 pub(super) struct Presentation<'a> {
     pub comparison_side: Option<&'a str>,
+    pub app: &'a TerminalApp,
     pub panel_width: f64,
     pub local_timestamps: bool,
 }
@@ -507,6 +512,7 @@ pub(super) fn view(
 ) -> View {
     let Presentation {
         comparison_side,
+        app,
         panel_width,
         local_timestamps,
     } = presentation;
@@ -560,6 +566,7 @@ pub(super) fn view(
     let mut shortened = false;
     let mut reading = None;
     let mut local_clock = None;
+    let mut timed_row = None;
     let rows: Vec<_> = selection
         .numbered(text)
         .map(|(line, label, clipped)| {
@@ -575,6 +582,7 @@ pub(super) fn view(
                         .next()
                         .unwrap_or_default();
                     local_clock = w11term::triage_comparison::local_observation_time(sample, raw);
+                    timed_row = Some(raw);
                 }
                 if let Some(fields) = fields {
                     reading = Some(reading::table(
@@ -660,6 +668,7 @@ pub(super) fn view(
                                     .grid_column(2)
                                     .orientation(Orientation::Horizontal)
                                     .children((
+                                        app.triage_journals(timed_row, ctx),
                                         selection.pin_button(ctx),
                                         button("Previous source line", "\u{e70e}", false),
                                         button("Next source line", "\u{e70d}", true),

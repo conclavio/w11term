@@ -56,6 +56,13 @@ The review icon above the chart still quotes the surrounding lines. Both actions
 
 The up and down arrows still move by source line, including headings and other devices. The interval label and reading controls return when you move back to the selected row.
 
+**Look up the journal for a reading.** Select a finding or open a numbered source line, including the Before or After side of a comparison. The clock menu offers the system and kernel journals when the active SSH session matches that report’s account, host, port and verified host key. For a live single report, use the original connected pane. Opening a saved report makes no connection.
+
+- **At reading** opens five minutes around the recorded timestamp and selects the nearest available entry. The tooltip shows the time on your Windows clock.
+- **During check** covers both boundary seconds of the recorded check. This is useful for untimed rows such as `vmstat` and `iostat`. The interval number alone cannot identify an exact second.
+
+Only choosing a journal starts a read over SSH. **Back to Linux triage** restores the selected line, comparison side and any pinned interval.
+
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
 On an `mpstat` chart, select a reading and expand **Processes at this second**. The table shows up to five busy processes from `pidstat` across the host. The two tools sample independently. A matching second helps you investigate a spike but cannot tell you which process ran on the selected core. A process can use more than 100% of one CPU.

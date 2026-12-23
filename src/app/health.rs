@@ -1939,7 +1939,7 @@ impl TerminalApp {
             || (connection.is_none() && self.health.transport.is_some())
         {
             // A historical log range belongs to the pane used to open it.
-            if self.return_from_saved_health_logs() {
+            if self.leave_triage_journal() || self.return_from_saved_health_logs() {
                 return;
             }
             if let Some(connection) = connection {

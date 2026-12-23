@@ -2917,6 +2917,79 @@ async fn native_ssh_health_reviews_linux_triage() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a check window and a timed comparison reading in SSH journals"]
+async fn native_linux_triage_opens_journals_at_the_selected_reading() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let state = tempfile::tempdir().unwrap();
+    let response = |reading: &str| {
+        let cpu = STANDARD.encode(format!(
+            "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n{reading}\n"
+        ));
+        TRIAGE_RESPONSE
+            .replace("\t124\n", "\t0\n")
+            .replace(
+                "mpstat\t1000\t1010\t127\t\t\n",
+                &format!("mpstat\t1000\t2000\t0\t{cpu}\t\n"),
+            )
+            .replace("\t1000\t", "\t1793523598000\t")
+            .replace("\t1010\t", "\t1793523598010\t")
+            .replace("\t2000\t", "\t1793523604000\t")
+    };
+    fs::write(
+        root.join("triage-response"),
+        response("08:59:59 2 20 0 20 3 0 0 2 0 0 55"),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("repeat"),
+        response("09:00:01 2 40 0 30 4 0 0 5 0 0 21"),
+    )
+    .unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(
+        root.join("log-history-journal-windows"),
+        concat!(
+            "--since=@1793523598 --until=@1793523604.999999 --system\n",
+            "--since=@1793523451 --until=@1793523750.999999 --system -- _TRANSPORT=kernel\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-0"),
+        "2026-11-01T08:59:59+0000 fixture: check-window\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-1"),
+        concat!(
+            "2026-11-01T08:59:59+0000 fixture: other-second\n",
+            "2026-11-01T09:00:01+0000 fixture: selected-second\n",
+        ),
+    )
+    .unwrap();
+    drive_mixed_gui("linux-triage-journals-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        fs::read_to_string(root.join("log-history-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     use base64::{Engine, engine::general_purpose::STANDARD};
