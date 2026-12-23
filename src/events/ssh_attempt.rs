@@ -207,8 +207,14 @@ impl Events {
     /// Sample the phase and available session actions under the same lock.
     /// Each action still needs its original token when invoked.
     pub fn connection_snapshot(&self) -> SshConnectionSnapshot {
+        self.connection_with_interruption().0
+    }
+
+    /// Keep the latest interruption paired with the same phase and retry
+    /// token, even if login completes while an open search is refreshing.
+    pub fn connection_with_interruption(&self) -> (SshConnectionSnapshot, Option<SshInterruption>) {
         let state = self.state.lock().unwrap();
-        SshConnectionSnapshot {
+        let connection = SshConnectionSnapshot {
             restart_token: state.restart_token,
             phase: state.ssh_connection_phase.clone(),
             attempt: state
@@ -217,7 +223,8 @@ impl Events {
                 .as_ref()
                 .map(|attempt| attempt.id),
             retry: state.ssh_attempts.pending_retry(),
-        }
+        };
+        (connection, state.ssh_interruption)
     }
 
     pub(crate) async fn wait_ssh_connected(
@@ -595,6 +602,7 @@ mod tests {
         pane.set_ssh_connection_phase(Connecting);
         pane.set_ssh_connection_phase(Failed("pre-login failure".into()));
         pane.set_ssh_connection_phase(Disconnected);
+        assert!(pane.connection_with_interruption().1.is_none());
         pane.terminal_connected(3, true);
         assert!(pane.inspection().ssh_interruption.is_none());
 
@@ -609,6 +617,9 @@ mod tests {
         );
         tokio::time::advance(Duration::from_millis(1500)).await;
         pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+        let (session, gap) = pane.connection_with_interruption();
+        assert_eq!(session.phase, Some(Reconnecting { attempt: Some(1) }));
+        assert_eq!(gap, Some(first));
         pane.pane_exited(1, Some(Stopped), true);
         assert_eq!(pane.inspection().ssh_interruption, Some(first));
         assert_eq!(first.elapsed_ms(), 1500);
@@ -619,6 +630,9 @@ mod tests {
         assert!(!recovered.in_progress());
         assert_eq!(recovered.elapsed_ms(), 3500);
         assert_eq!(recovered.count, 1);
+        let (session, gap) = pane.connection_with_interruption();
+        assert_eq!(session.phase, Some(Connected));
+        assert_eq!(gap, Some(recovered));
         pane.pane_exited(2, Some(Failed("post-login failure".into())), true);
         let next = pane.inspection().ssh_interruption.unwrap();
         assert_eq!(next.count, 2);
