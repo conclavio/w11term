@@ -78,6 +78,17 @@ try {
     if ((Get-Item -LiteralPath (Join-Path $peer 'log-history-trace')).Length) { throw 'Journal requested before selection' }
     Test-Journal 'System journal' 'disconnect' $lost 'before-link-returned'
     Test-Journal 'Kernel journal' 'recovery' $restored 'after-link-returned'
+
+    Invoke-Button (Find-Element 'Close SSH Health' $button)
+    $null = Wait-Until 'Health has closed' { !(Find-Element 'Close SSH Health' $button) }
+    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off' -Submenu 'Terminal'
+    $null = Wait-Until 'inspector exposes both observed timestamps' {
+        $label = Get-NativeTextLabels | Where-Object { $_ -like "Disconnects   1 $([char]0xb7) Last interruption *" } | Select-Object -First 1
+        if (!$label) { return }
+        $line = Find-Element $label
+        $line -and $line.Current.HelpText.Contains($lost.ToLocalTime().ToString($format, $culture)) -and
+            $line.Current.HelpText.Contains($restored.ToLocalTime().ToString($format, $culture))
+    }
 } finally {
     Close-FixtureApp $app
 }

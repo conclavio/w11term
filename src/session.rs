@@ -383,6 +383,7 @@ pub struct PaneDescription {
     pub(crate) activity: crate::events::activity::Snapshot,
     pub(crate) watches: crate::events::PaneWatches,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
+    pub(crate) ssh_interruption: Option<crate::events::SshInterruption>,
     pub(crate) ssh_transport_id: Option<u64>,
 }
 
@@ -1748,11 +1749,13 @@ async fn run(
                         let frame = live_frames.load();
                         let ssh_transport_id = published_ssh.connection_at(frame.connection_generation)
                             .map(|link| link.transport_id());
+                        let (connection, ssh_interruption) = events.connection_with_interruption();
                         let _ = reply.send(PaneDescription {
                             frame,
                             activity: events.activity_snapshot(),
                             watches: events.pane_watches(),
-                            connection: events.connection_snapshot(),
+                            connection,
+                            ssh_interruption,
                             ssh_transport_id,
                         });
                         Ok(())
