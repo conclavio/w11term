@@ -225,11 +225,26 @@ try {
             !(Find-Element 'Review syscall capture' $button)
     }
     Invoke-Button (Wait-Until 'open profile from the measured process' { Find-Element $process $button })
-    $duration = Wait-Until 'profile duration' { Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit) }
-    $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
-    Invoke-Button (Wait-Until 'review profile' {
-        $review = Find-Element 'Review CPU profile' $button
-        if ($review -and $review.Current.IsEnabled) { $review }
+    # The fixture recognizes a two-second preview for PID 42. Review is
+    # enabled even before WinUI delivers the duration edit.
+    $editType = [System.Windows.Automation.ControlType]::Edit
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    Invoke-Button (Wait-Until 'review two seconds for the original PID 42' {
+        try {
+            $target = Find-Element 'Linux process ID' $editType
+            $duration = Find-Element 'Duration in seconds' $editType
+            if (!$target -or !$duration -or !$duration.Current.IsEnabled -or
+                $target.GetCurrentPattern($valuePattern).Current.Value -cne '42') { return }
+            $seconds = $duration.GetCurrentPattern($valuePattern)
+            if ($seconds.Current.Value -cne '2') {
+                $seconds.SetValue('2')
+                return
+            }
+            $review = Find-Element 'Review CPU profile' $button
+            if ($review -and $review.Current.IsEnabled) { $review }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     })
     $null = Wait-Until 'a recycled process cannot be profiled from the old reading' {
         (Find-Element 'The original PID now belongs to a different process. Enter the PID you want to profile.') -and
@@ -280,6 +295,15 @@ try {
         [IO.File]::ReadAllText($inventory) -cne 'no further checks') {
         throw 'Leaving or closing the source shell triggered an unexpected SSH probe'
     }
+} catch {
+    # Preserve the failed step even if shutting down the fixture also fails.
+    Write-Host $_.ScriptStackTrace
+    Write-Host $_.Exception.Message
+    try {
+        Get-NativeTextLabels | Where-Object { $_ -match 'exceeded its .*deadline|timed out|discovery failed' } |
+            Select-Object -First 3 | ForEach-Object { Write-Host $_ }
+    } catch { Write-Host 'Fixture status unavailable' }
+    throw
 } finally {
     Close-FixtureApp $app
 }
