@@ -28,7 +28,7 @@ mod source;
 mod trace;
 use flame_graph::Connection;
 pub(crate) use source::VisibleLines;
-pub(super) use source::{Excerpt, Focus, PinnedPair};
+pub(super) use source::{Excerpt, Focus, TablePosition};
 
 pub(super) struct SampleActions {
     pub sample: View,

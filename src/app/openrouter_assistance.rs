@@ -120,7 +120,7 @@ pub enum Action {
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
-    ShowPinnedPair(TabId, u64, usize),
+    ShowTriageTable(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
     AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
@@ -474,7 +474,7 @@ enum CapturedOutput {
     TimelineEvent(log_timeline::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
-    PinnedPair(citations::ReviewedPair),
+    TriageTable(citations::ReviewedTable),
     PacketRange(packets::Reading),
     WatchPoint(watch::Extra),
 }
@@ -639,7 +639,7 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
-    report_pair: Option<citations::ReviewedPair>,
+    report_table: Option<citations::ReviewedTable>,
     // Only a draft built from the whole report can be regenerated when
     // the input budget changes. A quote always keeps its original scope.
     report_bytes: Option<usize>,
@@ -1471,7 +1471,7 @@ impl TerminalApp {
                 page.scratchpad.triage = *origin;
                 page.report = Arc::downgrade(report);
                 page.report_selection = *selected;
-                page.report_pair = lines.as_ref().and_then(citations::ReviewedPair::new);
+                page.report_table = lines.as_ref().and_then(citations::ReviewedTable::new);
                 None
             }
             Evidence::Command {
@@ -1712,8 +1712,8 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::ShowPinnedPair(id, sequence, turns) => {
-                self.show_pinned_pair(*id, *sequence, *turns);
+            Action::ShowTriageTable(id, sequence, turns) => {
+                self.show_triage_table(*id, *sequence, *turns);
                 return;
             }
             Action::InspectCitation(target) => {
@@ -4019,7 +4019,7 @@ impl PageState {
         if let Some(restore) = self
             .reviewed_interval(id, app)
             .map(|target| target.restore_button(ctx))
-            .or_else(|| self.pinned_pair_button(id, app, ctx))
+            .or_else(|| self.triage_table_button(id, app, ctx))
         {
             return Grid::new()
                 .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])

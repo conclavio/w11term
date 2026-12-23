@@ -36,6 +36,8 @@ Use the Copy icon in either ranking to copy all matching rows across pages in th
 
 Choose **Review resource ranking** beside Copy to open an editable Analysis draft with just the matching rows, their names and line references. The draft explains whether the peaks can come from different intervals or the rows cover a shared interval. Inspect device and interface names before sharing. Once you have a reply, change the filter or the interval and use **Attach resource ranking to follow-up**. Review and confirm the new request. Filtering or paging the report leaves the draft unchanged.
 
+After you leave a reviewed ranking, use **Show reviewed ranking** in the Analysis heading to return. It restores the page, filter, sort order and the original chart selection, including any pin. **Back to triage finding** also remembers your earlier peak filter. The shortcut follows the most recent ranking or pinned comparison in the conversation. It requires the original open report and the intact table you confirmed. Filter text and navigation state stay local and are omitted from exported transcripts.
+
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.
@@ -46,7 +48,7 @@ To compare two intervals in **one** report, open a chart reading and choose **Pi
 
 Use **Review pinned intervals** beside the table’s copy icon to compare just those two readings in Analysis. After a reply, the paperclip in the same place attaches a pair from this report to a follow-up. The preview includes both interval numbers, numbered source references, the calculation where available, and every recognized measurement with a numeric change. It excludes identities, process names, neighboring lines and other checks. The action appears only for a pair with comparable numeric fields.
 
-After a reply, **Show pinned comparison** in the Analysis heading restores the last reviewed pair, even if you cleared the pin or the reply has no citations. The button appears when you leave the pair. A citation to its **Current** line also restores the table. A citation to the **Pinned** line opens that exact source line. Restoring requires the original report and an unedited pair in the request. The link stays local and is omitted from saved transcripts.
+If your most recent reviewed table was a pinned comparison, **Show pinned comparison** in the Analysis heading restores the last reviewed pair, even if you cleared the pin or the reply has no citations. The button appears when you leave the pair. A citation to its **Current** line also restores the table. A citation to the **Pinned** line opens that exact source line. Restoring requires the original report and an unedited pair in the request. The link stays local and is omitted from saved transcripts.
 
 The review icon above the chart still quotes the surrounding lines. Both actions open editable drafts. Review and confirm before sending.
 

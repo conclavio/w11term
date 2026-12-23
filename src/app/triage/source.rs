@@ -6,13 +6,13 @@ use w11term::ssh::TriageMetric;
 mod reading_cursor;
 mod resources;
 use reading_cursor::Cursor;
-pub(in crate::app) use reading_cursor::PinnedPair;
 pub use reading_cursor::ReadingAction;
+pub(in crate::app) use reading_cursor::TablePosition;
 pub use resources::ListAction;
 
 pub(in crate::app) struct Excerpt {
     pub text: String,
-    pub pair: Option<PinnedPair>,
+    pub table: Option<TablePosition>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -296,7 +296,11 @@ impl Panel {
                 self.source.as_mut()?.ranking_too_large();
                 return None;
             };
-            return Some(Excerpt { text, pair: None });
+            let table = TablePosition::Ranking(Arc::new(selection.ranking_position(index)?));
+            return Some(Excerpt {
+                text,
+                table: Some(table),
+            });
         }
         if target.pinned.is_some() {
             return selection.quote_pinned(report, index, target);
@@ -327,7 +331,7 @@ impl Panel {
             ""
         };
         Some(Excerpt {
-            pair: None,
+            table: None,
             text: format!(
                 "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
                 sample.id,
