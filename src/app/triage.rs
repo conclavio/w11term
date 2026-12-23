@@ -34,6 +34,7 @@ pub(super) struct SampleActions {
     pub sample: View,
     pub search: Option<View>,
     pub pinned: Option<View>,
+    pub ranking: Option<View>,
 }
 
 impl Default for SampleActions {
@@ -42,6 +43,7 @@ impl Default for SampleActions {
             sample: View::empty(),
             search: None,
             pinned: None,
+            ranking: None,
         }
     }
 }
@@ -859,7 +861,7 @@ impl Panel {
             if self.search.is_none()
                 && let Some(source) = &self.source
             {
-                source.finding_views(&sample.id, ctx, fields);
+                source.finding_views(&sample.id, ctx, attachments.ranking, fields);
             }
             let pairs = finding.evidence_pairs();
             if !pairs.is_empty() {

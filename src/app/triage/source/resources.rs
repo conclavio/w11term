@@ -3,9 +3,9 @@ use super::*;
 use w11term::triage_comparison::{MetricIntervals, ResourcePeak, ResourceTable};
 
 mod list;
-pub use list::ListAction;
 pub(super) use list::ListState;
 use list::PAGE;
+pub use list::{ListAction, Ranking};
 
 impl Panel {
     pub(in crate::app::triage) fn peak_list(
@@ -51,6 +51,7 @@ pub(super) fn view(
     probe: &str,
     metric: &MetricIntervals<'_>,
     state: &ListState,
+    review: Option<View>,
     ctx: &ViewContext<TerminalApp>,
 ) -> Option<KeyedView> {
     let (title, kind) = match probe {
@@ -72,6 +73,7 @@ pub(super) fn view(
         headers: [kind, "Peak", "Interval"],
         format: metric.format(),
         state,
+        review,
         total: peaks.len(),
     }.view(ctx, move |action| message(Action::PeakList(owner.clone(),action)), peaks.iter().map(|p| p.name.as_str()), |index| {
         let ResourcePeak { name, value, interval, observed, .. } = &peaks[index];
@@ -92,6 +94,7 @@ pub(super) struct Table<'a> {
     pub headers: [&'static str; 3],
     pub state: &'a ListState,
     pub format: w11term::triage_comparison::MetricFormat,
+    pub review: Option<View>,
     pub total: usize,
     pub comparison: Option<&'a [w11term::triage_comparison::ResourceReading]>,
 }
@@ -117,6 +120,7 @@ impl Table<'_> {
             headers,
             state,
             total,
+            review,
             format,
             comparison,
         } = self;
@@ -163,14 +167,15 @@ impl Table<'_> {
             fields.push(KeyedView::new(
                 "tools",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(4.0)
                     .children((
                         toolbar,
+                        review.filter(|_| count > 0).unwrap_or_else(View::empty),
                         title_tools::button(copy)
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(count > 0)
-                            .on_click(click(state.copy_action()))
+                            .on_click(click(ListAction::Copy(state.ranking())))
                             .content(FontIcon::new().glyph("\u{e8c8}"))
                             .tooltip_with(title_tools::below(
                                 "Copy all matching rows across pages as a plain-text table",

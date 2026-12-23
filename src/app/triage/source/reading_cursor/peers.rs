@@ -88,8 +88,49 @@ impl Cursor {
 }
 
 impl Selection {
+    pub(in crate::app::triage::source) fn ranking_too_large(&mut self) {
+        let list = if matches!(self.focus, Focus::Finding { .. }) {
+            &mut self.peak_list
+        } else if let Some(peers) = self.cursor.as_mut().and_then(|c| c.peers.as_mut()) {
+            &mut peers.list
+        } else {
+            return;
+        };
+        list.feedback = Some("Ranking exceeds the 1 MiB analysis limit. Narrow the filter.".into());
+    }
+
+    pub(in crate::app::triage::source) fn resource_table(
+        &self,
+    ) -> Option<(&resources::ListState, &FindingTimeline, ResourceTable<'_>)> {
+        if matches!(self.focus, Focus::Finding { .. }) {
+            return self.peak_list.expanded().then_some((
+                &self.peak_list,
+                self.timeline.as_deref()?,
+                ResourceTable::Peaks,
+            ));
+        }
+        self.active_metric()?;
+        let cursor = self.cursor.as_ref()?;
+        let peers = cursor.peers.as_ref().filter(|p| p.list.expanded())?;
+        let number = cursor.interval();
+        let pinned = cursor.pinned.map(|i| cursor.rows[i].interval);
+        let rows = peers
+            .readings
+            .get_or_init(|| peers.timeline.resources_at(number, pinned));
+        Some((
+            &peers.list,
+            &peers.timeline,
+            ResourceTable::Interval {
+                number,
+                pinned,
+                rows,
+            },
+        ))
+    }
+
     pub(in crate::app::triage::source) fn other_resources(
         &self,
+        review: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         self.active_metric()?;
@@ -128,6 +169,7 @@ impl Selection {
             resources::Table {
                 peaks: false,
                 title: peers.title,
+                review,
                 heading,
                 headers: [
                     kind,
