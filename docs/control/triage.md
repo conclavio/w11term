@@ -38,6 +38,8 @@ Choose **Review resource ranking** beside Copy to open an editable Analysis draf
 
 After you leave a reviewed ranking, use **Show reviewed ranking** in the Analysis heading to return. It restores the page, filter, sort order and the original chart selection, including any pin. **Back to triage finding** also remembers your earlier peak filter. The shortcut follows the most recent ranking or pinned comparison in the conversation. It requires the original open report and the intact table you confirmed. Filter text and navigation state stay local and are omitted from exported transcripts.
 
+When a reply cites a **Peak** or **Current** line from that ranking, select it under **Cited evidence** to see the resource’s chart at that reading. A Current link uses that resource’s own pinned value when available. A missing baseline clears the pin and shows the gap. A link to a baseline alone opens the original numbered output. **Show reviewed ranking** returns to the resource you had selected when you prepared the table.
+
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.

@@ -131,6 +131,24 @@ impl ListState {
         None
     }
 
+    // A cited row can be on a different page. Locate it in the reviewed
+    // filter and sort order before allowing the normal row action.
+    pub(in crate::app::triage::source) fn reveal<'a>(
+        &mut self,
+        index: usize,
+        cpu: bool,
+        names: impl Iterator<Item = &'a str>,
+        comparison: Option<&[ResourceReading]>,
+    ) -> Option<()> {
+        self.page?;
+        let offset = self
+            .indices(cpu, names, comparison)
+            .iter()
+            .position(|&i| i == index)?;
+        self.page = Some(offset / PAGE);
+        Some(())
+    }
+
     pub(super) fn indices<'a>(
         &self,
         cpu: bool,
@@ -214,6 +232,22 @@ mod tests {
         assert!(restored.displayed(&old_action).is_none());
         assert_eq!(restored.update(ListAction::Inspect(10)), Some(10));
         assert_eq!(restored.update(ListAction::Inspect(1)), None);
+    }
+
+    #[test]
+    fn triage_ranked_citation_uses_filtered_pages_and_rejects_unreviewed_indices() {
+        let mut list = ListState::default();
+        let cpus = ["11", "0", "10", "4", "8", "7", "6", "5", "9", "2", "3", "1"];
+        list.update(ListAction::Expand(true));
+        list.update(ListAction::Filter("1-9".into()));
+        assert!(list.reveal(11, true, cpus.into_iter(), None).is_some());
+        assert_eq!(list.page, Some(1));
+        assert_eq!(list.update(ListAction::Inspect(11)), Some(11));
+        assert!(list.reveal(2, true, cpus.into_iter(), None).is_none());
+        assert_eq!(list.page, Some(1));
+        assert!(list.reveal(10, true, cpus.into_iter(), None).is_some());
+        assert_eq!(list.page, Some(0));
+        assert_eq!(list.update(ListAction::Inspect(10)), Some(10));
     }
 
     #[test]

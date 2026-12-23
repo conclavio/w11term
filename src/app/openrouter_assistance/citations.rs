@@ -363,7 +363,7 @@ impl PageState {
         } else if self.task == Some(Task::HealthInterval) {
             "Inspect original readings locally, including details omitted from the request. Process links show names and PIDs here. Interval links keep your current baseline pinned."
         } else if matches!(self.last_table(), Some(triage::TablePosition::Ranking(_))) {
-            "Inspect original lines locally. Show reviewed ranking returns to the last reviewed table. Local output may include redacted values."
+            "Peak and Current citations open the resource chart. Other links open the original line. Local output may include redacted values."
         } else if self.last_table().is_some() {
             "The latest Current line reopens the pinned comparison. Other citations open the original lines. Local output may include redacted values."
         } else {
@@ -415,24 +415,23 @@ impl TerminalApp {
             self.report_conversation(target.tab, target.sequence, target.turns)
             && page.citations(report).contains(&target.reference)
         {
-            // A baseline citation must still center the actual cited row.
-            // Only restore a pair when its Current row is the requested line.
-            let pair = match page.last_table() {
-                Some(triage::TablePosition::Pair(pair))
-                    if pair.is_current(target.reference.sample, target.reference.focus) =>
-                {
-                    Some(*pair)
-                }
-                _ => None,
-            };
+            let table = page.last_table().cloned();
+            let Reference { sample, focus } = target.reference;
             if !self.triage.open {
                 self.reveal_report();
             }
-            if pair.is_some_and(|pair| self.triage.restore_pinned_pair(pair)) {
-                return;
+            let opened = match table {
+                Some(triage::TablePosition::Pair(pair)) if pair.is_current(sample, focus) => {
+                    self.triage.restore_pinned_pair(pair)
+                }
+                Some(triage::TablePosition::Ranking(ranking)) => {
+                    ranking.inspect(&mut self.triage, sample, focus).is_some()
+                }
+                _ => false,
+            };
+            if !opened {
+                self.triage.inspect_source(sample, focus);
             }
-            self.triage
-                .inspect_source(target.reference.sample, target.reference.focus);
         }
     }
 }
