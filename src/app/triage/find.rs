@@ -295,7 +295,7 @@ impl Panel {
     }
 
     pub(super) fn back_to_sample(&mut self) {
-        if self.restore_finding() {
+        if self.restore_cpu_reading() || self.restore_finding() {
             return;
         }
         if let Some(mut search) = self.source.take().and_then(|source| source.search) {

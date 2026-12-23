@@ -58,6 +58,10 @@ The up and down arrows still move by source line, including headings and other d
 
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
+On an `mpstat` chart, select a reading and expand **Processes at this second**. The table shows up to five busy processes from `pidstat` across the host. The two tools sample independently. A matching second helps you investigate a spike but cannot tell you which process ran on the selected core. A process can use more than 100% of one CPU.
+
+Choose a process to see its original row with column headings and, when available, its CPU history. **Jump to peak** finds that process’s own busiest reading. **Back to CPU reading** restores the core, interval, pin and filters. This also works offline. The viewer matches clocks inside both recorded check windows, marks incomplete output and leaves gaps when the time or rows are missing.
+
 **Load average (1 min)**, **Load average (5 min)** and **Load average (15 min)** show the three windows from the same `uptime` reading. Choose one to highlight its column and inspect the other two. A high short-term reading alongside a lower long-term reading can help you spot a recent rise. Linux load counts runnable tasks and tasks in uninterruptible sleep, including some waiting for I/O. Interpret it alongside the number of CPUs, CPU busy time and I/O wait. [Linux uptime manual](https://man7.org/linux/man-pages/man1/uptime.1.html)
 
 **Busy processes during triage** lists up to five PIDs. **Peak CPU** shows the highest recorded `pidstat` reading for each process. If `pidstat` is missing, **Interval CPU** uses a pair of kernel readings. **top CPU** identifies the single snapshot used when interval data is unavailable. An idle pair of kernel readings leaves the table empty.

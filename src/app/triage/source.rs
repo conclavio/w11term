@@ -62,6 +62,7 @@ pub(super) struct Selection {
     timeline: Option<Arc<FindingTimeline>>,
     peak_list: resources::ListState,
     cursor: Option<Box<Cursor>>,
+    cpu_origin: Option<Box<(usize, Selection)>>,
     starts: Arc<[usize]>,
 }
 
@@ -125,6 +126,7 @@ impl Selection {
                 timeline: None,
                 peak_list: resources::ListState::default(),
                 cursor: None,
+                cpu_origin: None,
             })
     }
 
@@ -531,6 +533,8 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
+    } else if selection.cpu_origin.is_some() {
+        "Back to CPU reading"
     } else if selection
         .cursor
         .as_ref()
@@ -630,6 +634,7 @@ pub(super) fn view(
                             reading
                                 .into_iter()
                                 .chain(selection.other_resources(actions.ranking, ctx))
+                                .chain(selection.matching_processes(report, index, ctx))
                                 .chain(selection.pinned_table(
                                     report,
                                     index,

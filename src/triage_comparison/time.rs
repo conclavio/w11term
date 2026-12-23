@@ -51,6 +51,19 @@ pub fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
     format_stamp(stamp, &Local, ROW_FORMAT)
 }
 
+/// Both sysstat tools print the end of a sample to whole seconds. Only join
+/// them when that clock resolves to the same date inside both probe windows.
+pub fn pidstat_clock_for_cpu(cpu: &Sample, row: &str, pidstat: &Sample) -> Option<NaiveTime> {
+    if cpu.id != "mpstat" || pidstat.id != "pidstat" {
+        return None;
+    }
+    let (_, _, stamp) = OutputClock::new(cpu)?.stamp(row)?;
+    let OutputClock::Window(window) = OutputClock::new(pidstat)? else {
+        return None;
+    };
+    (window.resolve(stamp.time())? == stamp).then_some(stamp.time())
+}
+
 fn sample_output<'a>(sample: &Sample, text: &'a str, zone: &impl TimeZone) -> Cow<'a, str> {
     let Some(clock) = OutputClock::new(sample) else {
         return Cow::Borrowed(text);
@@ -163,11 +176,19 @@ impl SampleClock {
             }
             _ => (NaiveTime::parse_from_str(clock, "%H:%M:%S").ok()?, rest),
         };
+        Some((
+            &line[..line.len() - body.len()],
+            suffix,
+            self.resolve(time)?,
+        ))
+    }
+
+    fn resolve(&self, time: NaiveTime) -> Option<DateTime<Utc>> {
         let mut stamp = self.start.date_naive().and_time(time).and_utc();
         if stamp.timestamp() < self.start.timestamp() {
             stamp = stamp.checked_add_signed(TimeDelta::days(1))?;
         }
-        (stamp <= self.finish).then_some((&line[..line.len() - body.len()], suffix, stamp))
+        (stamp <= self.finish).then_some(stamp)
     }
 }
 
@@ -215,6 +236,28 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn cpu_and_process_rows_need_the_same_second_and_unambiguous_date() {
+        let cpu = sample("mpstat", "2026-12-31T23:59:59.400Z", "2027-01-01T00:00:02Z");
+        let tasks = sample(
+            "pidstat",
+            "2027-01-01T00:00:00.220Z",
+            "2027-01-01T00:00:04Z",
+        );
+        let matching = |row| pidstat_clock_for_cpu(&cpu, row, &tasks);
+        assert_eq!(matching("12:00:00 AM 1 30"), Some(NaiveTime::MIN));
+        assert_eq!(matching("00:00:00 1 30"), Some(NaiveTime::MIN));
+        assert_eq!(matching("11:59:59 PM 1 30"), None);
+        assert_eq!(matching("00:00:03 1 30"), None);
+        assert_eq!(matching("Average: 1 30"), None);
+        let clock = "00:00:01 1 30";
+        let tomorrow = sample("pidstat", "2027-01-02T00:00:00Z", "2027-01-02T00:00:03Z");
+        assert_eq!(pidstat_clock_for_cpu(&cpu, clock, &tomorrow), None);
+        let mut long = sample("pidstat", "2027-01-01T00:00:00Z", "2027-01-02T00:00:03Z");
+        assert_eq!(pidstat_clock_for_cpu(&cpu, clock, &long), None);
+        long.finished_unix_ms = None;
+        assert_eq!(pidstat_clock_for_cpu(&cpu, clock, &long), None);
+    }
     #[test]
     fn resolves_utc_midnight_before_applying_winter_or_summer_offsets() {
         for (start, finish, west, expected) in [

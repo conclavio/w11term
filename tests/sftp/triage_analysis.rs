@@ -60,7 +60,25 @@ fn native_triage_inspects_each_recorded_resource() {
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
-    let report = resource_report();
+    let mut report = resource_report();
+    report["collection"]["finished_unix_ms"] = json!(4000);
+    let samples = &mut report["collection"]["samples"];
+    for index in [3usize, 4] {
+        samples[index]["started_unix_ms"] = json!(1);
+        samples[index]["finished_unix_ms"] = json!(3500);
+    }
+    // The process sampler's first active interval is mpstat's second.
+    // PID 56 is below the overall top five, and its own peak is later.
+    samples[4]["stdout"]["text"] = json!(concat!(
+        "12:00:01 AM UID PID %CPU Command\n",
+        "12:00:02 AM 1000 56 25 sync worker\n",
+        "12:00:02 AM 1000 20 95 compile\n",
+        "12:00:03 AM 1000 56 50 sync worker\n",
+        "12:00:03 AM 1000 21 120 late\n",
+        "12:00:03 AM 1000 22 130 late\n",
+        "12:00:03 AM 1000 23 140 late\n",
+        "12:00:03 AM 1000 24 150 late\n",
+    ));
     fs::write(dir.join("sample.json"), report.to_string()).unwrap();
     super::super::drive_gui("triage-resource-peaks-ui.ps1", dir);
 }
