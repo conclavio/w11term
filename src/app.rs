@@ -2042,6 +2042,8 @@ pub enum Message {
     PickerChoose(u64),
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
+    PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
+    RunPickerRecovery(pane_picker::Recovery),
     PickerCopyTabAddress(command_palette::TabAddress),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
@@ -7509,6 +7511,10 @@ impl Component for TerminalApp {
             Message::PickerCompare(launch, pair) => {
                 self.compare_picker_panes(Some((launch, pair)), context)
             }
+            Message::PickerRecoverSsh(launch, target) => {
+                self.recover_picker_ssh(&launch, target, context)
+            }
+            Message::RunPickerRecovery(target) => self.run_picker_recovery(target, context),
             Message::PickerCopyAddress(pane, address) => {
                 self.copy_picker_address(Some((pane, address)), context)
             }

@@ -7859,7 +7859,7 @@ async fn native_background_ssh_retry_and_stop_are_scoped_to_the_clicked_pane() {
 async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(mut ssh), remote, channels, server) =
-        fixture_counting_accepts(false, 4, accepted.clone()).await
+        fixture_counting_accepts(false, 5, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -7868,9 +7868,35 @@ async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
     drive_mixed_gui("disconnect-ssh-shell-ui.ps1", &ssh, state.path());
-    assert_eq!(accepted.load(Ordering::Relaxed), 3);
-    assert_eq!(channels.load(Ordering::Relaxed), 3);
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     assert_eq!(fs::read(trace).unwrap(), b"saved-history/after-cancel/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "recovers a background SSH pane across windows from an open status search"]
+async fn native_ssh_picker_recovers_the_exact_sibling_without_activating_it() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(mut ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 8, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    ssh.player.reconnect = true;
+    let state = tempfile::tempdir().unwrap();
+    fs::write(remote.path().join("keep-first-connection"), []).unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("ssh-picker-recovery-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 6);
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    assert_eq!(fs::read(trace).unwrap(), b"picker-marker/");
     server.abort();
 }
 

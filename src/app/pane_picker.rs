@@ -9,6 +9,8 @@ mod bookmarks;
 pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
+mod recovery;
+pub use recovery::Recovery;
 mod here;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
@@ -221,6 +223,7 @@ struct Choice {
     notification_detail: Option<String>,
     activity: Option<taskbar::Activity>,
     connection: Option<ssh_status::Status>,
+    recovery: Option<recovery::Action>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -365,6 +368,7 @@ impl PreviewSource {
 pub(super) struct SearchPane {
     choice: Choice,
     shell: command_reference::ManualShell,
+    direct_ssh: bool,
     // Like the frame store, this is shared for the lifetime of the pane.
     // Only explicit status searches need to read it.
     events: w11term::events::Events,
@@ -377,6 +381,7 @@ impl PartialEq for SearchPane {
         // A pane ID identifies one frame store for the lifetime of that pane.
         self.choice == other.choice
             && self.shell == other.shell
+            && self.direct_ssh == other.direct_ssh
             && self.source.font_size == other.source.font_size
             && self.source.blocked == other.source.blocked
             && self.directory_source == other.directory_source
@@ -427,9 +432,12 @@ impl SearchPane {
         match query.status {
             Some(StatusFilter::Ssh(_)) => {
                 if row.ssh {
-                    row.connection = self
-                        .events
-                        .ssh_connection_phase()
+                    let session = self.events.connection_snapshot();
+                    if self.direct_ssh && !self.source.blocked && frame.prompt.is_none() {
+                        row.recovery = recovery::Action::available(&session);
+                    }
+                    row.connection = session
+                        .phase
                         .map(|phase| ssh_status::Status::new(phase, frame.prompt.as_ref()));
                 }
             }
@@ -1374,7 +1382,15 @@ impl Picker {
             if i != self.selected {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
             }
-            children.push(KeyedView::new(format!("pane-{id}"), hit.content(button)));
+            let content = hit.content(button);
+            let content = match row.recovery_button(self.mode, &self.launch, ctx) {
+                Some(action) => Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((content, action)),
+                None => content,
+            };
+            children.push(KeyedView::new(format!("pane-{id}"), content));
         }
         if self.matches.is_empty() {
             let (filters, _) = PaneFilters::parse(self.mode, &self.query);
@@ -1540,12 +1556,14 @@ impl TerminalApp {
                         };
                         choices.push(SearchPane {
                             shell: command_reference::pane_shell(Some(&live.source)),
+                            direct_ssh: live.session.is_direct_ssh_shell(),
                             events: live.session.events.clone(),
                             choice: Choice {
                                 unread: 0,
                                 notification_detail: None,
                                 activity: None,
                                 connection: None,
+                                recovery: None,
                                 read_only: live.read_only.get(),
                                 watches: if roster.is_none() {
                                     live.session.events.pane_watches()
@@ -3625,6 +3643,7 @@ mod tests {
             notification_detail: None,
             activity: None,
             connection: None,
+            recovery: None,
             pane,
             group: pane,
             pane_name: None,

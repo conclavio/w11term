@@ -134,6 +134,7 @@ mod tests {
         choice.profile = profile.map(str::to_owned);
         SearchPane {
             shell: command_reference::pane_shell(Some(&source)),
+            direct_ssh: matches!(source, Source::Ssh(_)),
             choice,
             source: PreviewSource {
                 frames: FrameStore::new(frame),

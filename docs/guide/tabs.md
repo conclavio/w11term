@@ -222,6 +222,8 @@ Choose **Pane layout → Rename focused pane…** to tell two shells on the same
 
 To restart a background shell, right-click its tab and choose **Restart exited pane**. This acts on that tab’s focused pane. For another split, expand the tab in the sidebar and right-click the individual pane, even if a sibling is zoomed. The current shell keeps focus. The action appears only when that pane can restart.
 
+To recover a different window’s SSH shell without switching to it, run **Find offline SSH panes** and use the [reconnect button](search.md#find-a-pane) beside its result.
+
 When a direct SSH shell or local program has exited, choose **Panes → Restart exited pane** or find the action in the command palette. It opens a fresh login or local process in the same split, with the same pane ID and retained scrollback. The action becomes available after the previous transport finishes, including any automatic reconnect attempts. Durable sessions use their own reattach actions. Saved remote startup commands require an explicit new launch.
 
 While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background connection, right-click the tab or its individual pane in the sidebar and choose **Stop SSH attempt**. Scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.

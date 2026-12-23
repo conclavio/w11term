@@ -849,7 +849,12 @@ impl Events {
             return;
         }
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            if state.ssh_connection_phase.is_some() {
+                // The exit token can arrive after the disconnected phase.
+                inbox.activity_changed(false);
+            } else {
+                inbox.refresh();
+            }
         }
         self.append(
             state,
@@ -2304,6 +2309,8 @@ mod tests {
         pane.set_ssh_connection_phase(SshConnectionPhase::Connecting);
         assert!(!inbox.acknowledge_wake().activity_changed);
         pane.terminal_connected(1, true);
+        assert!(inbox.acknowledge_wake().activity_changed);
+        pane.set_ssh_connection_phase(SshConnectionPhase::Disconnected);
         assert!(inbox.acknowledge_wake().activity_changed);
         pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
         assert!(inbox.acknowledge_wake().activity_changed);
