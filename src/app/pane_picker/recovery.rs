@@ -25,7 +25,7 @@ impl Action {
 pub struct Recovery {
     window: Option<u64>,
     group: TabId,
-    pane: u64,
+    pub(super) pane: u64,
     action: Action,
 }
 

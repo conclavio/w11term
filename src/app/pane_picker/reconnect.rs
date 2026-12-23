@@ -182,8 +182,13 @@ impl TerminalApp {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        for target in picker.batch.apply(change) {
-            self.dispatch_picker_recovery(target, Some(LOGINS.clone()), ctx);
+        let targets = picker.batch.apply(change);
+        if !targets.is_empty() {
+            self.last_picker_reconnect = targets.iter().map(|target| target.pane).collect();
+            for target in targets {
+                self.dispatch_picker_recovery(target, Some(LOGINS.clone()), ctx);
+            }
+            self.show_reconnect_report();
         }
         self.focus_picker_input(0, ctx);
     }

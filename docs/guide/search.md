@@ -56,6 +56,10 @@ When two or more matching shells have exited, check the panes to reconnect toget
 
 Only the exits you checked can restart. A new failure in the same pane needs a new check. Panes already retrying keep their scheduled retries and individual **Retry now** buttons. Try `ssh:interruptions` to watch the sessions recover or `ssh:prompt` to find those that need your attention.
 
+**Last reconnect** shows the current state of the checked panes, even when they leave the offline results. Choose the summary to see those panes and the back arrow to restore your search. A prompt counts as **awaiting input**. An unavailable pane may have closed. These counts reflect later changes too, including another disconnect.
+
+Reopen **Find pane** in the window that started the reconnect and type `ssh:batch` to revisit that set. Try `ssh:batch ssh:prompt`, `ssh:batch ssh:offline` or `ssh:batch prod`. This window remembers only the pane IDs from its last checked reconnect until you close it or start another batch. Restarting one pane leaves the set intact.
+
 Use **Find SSH prompts** or start **Find pane** with `ssh:prompt` to locate sessions waiting for host-key verification, sign-in or a key passphrase. Press Enter to focus the pane and review its dialog. The search never answers a prompt. Results use fixed labels and omit challenge text, fingerprints and key paths. `is:waiting` continues to search for input requested by running programs. You can assign `find_ssh_prompts` under **Settings → Keyboard**.
 
 Run **Show SSH connections** or **Find offline SSH panes** in the command palette to start one of these searches. Type a host or profile to narrow the results. Both actions accept optional shortcuts under **Settings → Keyboard** (`find_ssh_connections` and `find_offline_ssh`).
