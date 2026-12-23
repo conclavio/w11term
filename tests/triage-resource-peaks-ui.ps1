@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $dot = ' ' + [char]0xb7 + ' '
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'ranking-copy.txt'
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -20,6 +21,14 @@ try {
             !(Find-Element $last $button)
     }
     Click 'Next peaks'
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Opening or paging copied without a click' }
+    Click 'Copy resource peaks'
+    $null = Wait-Until 'all CPU peaks copy from page two with line numbers' {
+        $text = Read-ClipboardFixture
+        $text -and (Find-Element 'Copied 12 rows') -and
+            $text.Contains('| CPU | Peak | Interval | Observed intervals | Line |') -and
+            $text.Contains('| 0 | 100.0% | 1 | 2 of 2 | 2 |') -and $text.EndsWith('| 11 | 89.0% | 1 | 2 of 2 | 13 |')
+    }
     Click $last
     $null = Wait-Until 'CPU 10 opens its own peak with the original headers' {
         (Find-Element "Interval 1${dot}mpstat${dot}stdout line 12") -and
@@ -41,6 +50,13 @@ try {
         (Find-Element $largestDrop $button) -and
             (Find-Element "Inspect CPU 0${dot}Interval 2${dot}20.0%${dot}Pinned 100.0%${dot}Change -80.0 pp" $button)
     }
+    Click 'Copy interval resources'
+    $null = Wait-Until 'ranked rows include the pin and the drop to measured zero' {
+        $text = Read-ClipboardFixture
+        $text -and $text.Contains("Pinned interval 1${dot}Current interval 2") -and
+            $text.Contains("| 11 | 89.0% | 0.0% | -89.0 pp | 13 | 25 |`r`n| 0 | 100.0% | 20.0% | -80.0 pp | 2 | 14 |") -and
+            $text.Contains('pp = percentage points')
+    }
     Click $largestDrop
     $null = Wait-Until 'sorted click opens CPU 11 with the original baseline' {
         (Find-Element "Interval 2${dot}mpstat${dot}stdout line 25") -and
@@ -50,6 +66,12 @@ try {
     Set-Field 'Filter CPUs at this interval' '1'
     $null = Wait-Until 'this interval has one exact CPU match' {
         (Find-Element '1 of 12 match') -and !(Find-Element 'Next resources' $button)
+    }
+    Click 'Copy interval resources'
+    $null = Wait-Until 'copy honors the exact CPU filter' {
+        $text = Read-ClipboardFixture
+        $text -and (Find-Element 'Copied 1 row') -and $text.Contains('| 1 | 99.0% | 20.0% | -79.0 pp | 3 | 15 |') -and
+            !$text.Contains('| 11 |') -and !$text.Contains('mpstat output')
     }
     Click "Inspect CPU 1${dot}Interval 2${dot}20.0%${dot}Pinned 99.0%${dot}Change -79.0 pp"
     $null = Wait-Until 'CPU 1 keeps interval 2 and uses its own interval 1 baseline' {
@@ -77,11 +99,19 @@ try {
     Click 'Previous peaks'
     Set-Field 'Filter CPU peaks' '99'
     $null = Wait-Until 'a missing CPU has an explicit empty state' {
-        (Find-Element 'No matching readings. Edit or clear the filter.') -and !(Find-Element $last $button)
+        $copy = Find-Element 'Copy resource peaks' $button
+        $copy -and !$copy.Current.IsEnabled -and
+            (Find-Element 'No matching readings. Edit or clear the filter.') -and !(Find-Element $last $button)
     }
     Set-Field 'Filter CPU peaks' '2, 9-11'
     $null = Wait-Until 'CPU ranges apply across the entire ranking' {
         (Find-Element '4 of 12 match') -and (Find-Element $last $button) -and !(Find-Element 'Next peaks' $button)
+    }
+    Click 'Copy resource peaks'
+    $null = Wait-Until 'only matching peaks copy even across original pages' {
+        $text = Read-ClipboardFixture
+        $text -and $text.Contains('4 of 12 resources') -and !$text.Contains('| 0 |') -and
+            $text.Contains('| 2 | 98.0% | 1 | 2 of 2 | 4 |') -and $text.EndsWith('| 11 | 89.0% | 1 | 2 of 2 | 13 |')
     }
     Click $last
     $null = Wait-Until 'the filtered row still opens CPU 10' { Find-Element "Interval 1${dot}mpstat${dot}stdout line 12" }
@@ -132,6 +162,12 @@ try {
             (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth1 0 0' '00:00:01')
     }
     Set-NativeExpansion 'Interfaces at this interval' $true
+    Click 'Copy interval resources'
+    $null = Wait-Until 'without a pin copy includes the current and peak readings' {
+        $text = Read-ClipboardFixture
+        $text -and $text.Contains('| Interface | Current | Peak | Peak interval | Line |') -and
+            $text.Contains('| eth1 | 0.00 KiB/s | 0.00 KiB/s | 1 | 4 |')
+    }
     Click "Inspect Interface tap0${dot}Interval 1${dot}39.00 KiB/s${dot}Peak 39.00 KiB/s"
     $null = Wait-Until 'a different interface can be inspected with just one interval' {
         Find-Element "Interval 1${dot}sar-dev${dot}stdout line 3"

@@ -79,9 +79,7 @@ impl ColumnComparison<'_> {
         }
         let [left, right] = self.labels();
         write!(text, "\r\n\r\n| Field | {left} | {right} | Change | Meaning |\r\n| --- | --- | --- | --- | --- |").ok()?;
-        let cell = |s: &str| {
-            crate::diagnostic_text::approval_text(&s.replace('\\', "\\\\")).replace('|', "\\|")
-        };
+        use super::markdown_cell as cell;
         for field in &self.fields {
             let [before, after] = field.values.map(|value| cell(value.unwrap_or("—")));
             let delta = field.delta.as_deref().unwrap_or("—");

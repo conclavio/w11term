@@ -1,6 +1,6 @@
 //! Paging and filtering shared by the peak and same-interval tables.
-use std::sync::{Arc, OnceLock};
-use w11term::triage_comparison::ResourceReading;
+use std::sync::{Arc, OnceLock, Weak};
+use w11term::triage_comparison::{FindingTimeline, ResourceReading, ResourceTable};
 
 pub(super) const PAGE: usize = 8;
 
@@ -10,6 +10,7 @@ pub enum ListAction {
     Filter(String),
     LargestChanges(bool),
     Page { from: usize, to: usize },
+    Copy(Weak<[usize]>),
     Inspect(usize),
 }
 
@@ -18,23 +19,63 @@ pub(in crate::app::triage::source) struct ListState {
     pub(super) page: Option<usize>,
     pub(super) query: String,
     pub(super) largest_changes: bool,
+    pub(super) feedback: Option<String>,
     // Offsets in the original ranking, never in a shortened list.
     indices: OnceLock<Arc<[usize]>>,
 }
 
 impl ListState {
+    pub(in crate::app::triage::source) fn clear_feedback(&mut self) {
+        self.feedback = None;
+    }
+
     pub(in crate::app::triage::source) fn expanded(&self) -> bool {
         self.page.is_some()
     }
 
     pub(in crate::app::triage::source) fn reset_rows(&mut self) {
         self.indices.take();
+        self.feedback = None;
         self.page = self.page.map(|_| 0);
+    }
+
+    pub(super) fn copy_action(&self) -> ListAction {
+        ListAction::Copy(Arc::downgrade(
+            self.indices.get().expect("rendered ranking"),
+        ))
+    }
+
+    pub(in crate::app::triage::source) fn copy(
+        &mut self,
+        target: &Weak<[usize]>,
+        timeline: &FindingTimeline,
+        table: ResourceTable<'_>,
+    ) {
+        let Some(indices) = self.indices.get() else {
+            return;
+        };
+        if !self.expanded() || indices.is_empty() || !target.ptr_eq(&Arc::downgrade(indices)) {
+            return;
+        }
+        self.feedback = Some(match timeline.resource_text(table, indices) {
+            Some(text) if w11term::clipboard::write(&text).is_ok() => {
+                let noun = if indices.len() == 1 { "row" } else { "rows" };
+                format!("Copied {} {noun}", indices.len())
+            }
+            Some(_) => "Could not copy the ranking. Try again.".into(),
+            None => "Table too large to copy. Narrow the filter.".into(),
+        });
     }
 
     pub(in crate::app::triage::source) fn update(&mut self, action: ListAction) -> Option<usize> {
         match action {
-            ListAction::Expand(show) => self.page = show.then_some(self.page.unwrap_or(0)),
+            ListAction::Expand(show) => {
+                if !show {
+                    self.feedback = None;
+                    self.indices.take();
+                }
+                self.page = show.then_some(self.page.unwrap_or(0));
+            }
             ListAction::Filter(query) if self.expanded() && query != self.query => {
                 self.query = query;
                 self.reset_rows();
@@ -181,6 +222,7 @@ mod tests {
             stdout_line: 0,
             value,
             baseline,
+            baseline_line: None,
             change: None,
         };
         let rows = [

@@ -1,7 +1,7 @@
 //! The selected interval shared by named resources in one capture.
 use super::*;
 use std::sync::OnceLock;
-use w11term::triage_comparison::{MetricFormat, ResourceReading};
+use w11term::triage_comparison::{MetricFormat, ResourceReading, ResourceTable};
 
 pub(super) struct Peers {
     timeline: Arc<FindingTimeline>,
@@ -48,6 +48,18 @@ impl Cursor {
         let interval = self.interval();
         let pinned = self.pinned.map(|i| self.rows[i].interval);
         let peers = self.peers.as_mut()?;
+        if let ListAction::Copy(target) = action {
+            peers.list.copy(
+                &target,
+                &peers.timeline,
+                ResourceTable::Interval {
+                    number: interval,
+                    pinned,
+                    rows: peers.readings.get()?,
+                },
+            );
+            return None;
+        }
         let index = peers.list.update(action)?;
         let row = peers.readings.get()?.get(index)?;
         if self.rows[self.selected].line == row.stdout_line {
@@ -65,6 +77,7 @@ impl Cursor {
         next.pinned = pinned.and_then(|n| next.rows.binary_search_by_key(&n, |r| r.interval).ok());
         let next_peers = next.peers.as_mut()?;
         next_peers.list = peers.list.clone();
+        next_peers.list.clear_feedback();
         if next.pinned.is_none() && pinned.is_some() {
             // Without a baseline the table returns to current-value order.
             next_peers.list.update(ListAction::LargestChanges(false));
@@ -122,6 +135,7 @@ impl Selection {
                     if pinned.is_some() { "Change" } else { "Peak" },
                 ],
                 state: &peers.list,
+                format: peers.format,
                 total: peaks.len(),
                 comparison: pinned.map(|_| readings),
             }

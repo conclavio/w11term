@@ -1065,6 +1065,19 @@ mod tests {
         );
         assert!(rows[1].change.is_none());
         let sparse = timeline.resources_at(2, Some(3));
+        let text = timeline
+            .resource_text(
+                crate::triage_comparison::ResourceTable::Interval {
+                    number: 1,
+                    pinned: Some(2),
+                    rows: &rows,
+                },
+                &[0, 1],
+            )
+            .unwrap();
+        assert!(text.starts_with("iostat · device busy time · Pinned interval 2 · Current interval 1 · 2 of 2 observed resources · Incomplete probe"));
+        assert!(text.contains("| sdb | 60.0% | 75.0% | +15.0 pp | 6 | 3 |"));
+        assert!(text.contains("| sda | — | 0.0% | — | — | 2 |"));
         assert_eq!(sparse.len(), 1);
         assert_eq!(sparse[0].stdout_line, 6);
         assert!(sparse[0].baseline.is_none());
@@ -1137,6 +1150,32 @@ mod tests {
         assert_eq!(readings[1].baseline, Some(80.0));
         assert!(readings[1].change.is_none());
         assert_eq!(readings[2].change.unwrap().to_string(), "-10.0 pp");
+        use crate::triage_comparison::ResourceTable;
+        let peaks = timeline
+            .resource_text(ResourceTable::Peaks, &[2, 1])
+            .unwrap();
+        assert!(peaks.starts_with("mpstat · Peak busy time · 2 of 4 resources"));
+        assert!(
+            peaks.ends_with("| 10 | 80.0% | 2 | 2 of 2 | 8 |\r\n| 2 | 80.0% | 1 | 2 of 2 | 5 |")
+        );
+        assert!(!peaks.contains("12:00:"));
+        assert!(timeline.resource_text(ResourceTable::Peaks, &[]).is_none());
+        assert!(
+            timeline
+                .resource_text(ResourceTable::Peaks, &[0, 4])
+                .is_none()
+        );
+        let unchanged = timeline
+            .resource_text(
+                ResourceTable::Interval {
+                    number: 2,
+                    pinned: Some(1),
+                    rows: &readings,
+                },
+                &[1],
+            )
+            .unwrap();
+        assert!(unchanged.contains("| 10 | 80.0% | 80.0% | 0 | 3 | 8 |"));
     }
 
     #[test]
@@ -1164,6 +1203,18 @@ mod tests {
             timeline.series_for_line(4).unwrap().value_at(1),
             Some((0.0, 4))
         );
+        let text = timeline
+            .resource_text(
+                crate::triage_comparison::ResourceTable::Interval {
+                    number: 1,
+                    pinned: None,
+                    rows: &timeline.resources_at(1, None),
+                },
+                &[0, 2],
+            )
+            .unwrap();
+        assert!(text.contains("| Interface | Current | Peak | Peak interval | Line |"));
+        assert!(text.ends_with("| tap0 | 39.00 KiB/s | 39.00 KiB/s | 1 | 3 |\r\n| eth1 | 0.00 KiB/s | 0.00 KiB/s | 1 | 4 |"));
     }
 
     #[test]

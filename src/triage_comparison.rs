@@ -24,7 +24,7 @@ pub use filter::Filter;
 mod intervals;
 pub use intervals::{
     FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricFormat, MetricInterval,
-    MetricIntervals, ResourcePeak, ResourceReading,
+    MetricIntervals, ResourcePeak, ResourceReading, ResourceTable,
 };
 mod json;
 mod named;
@@ -599,6 +599,10 @@ pub fn status_label(status: TriageSampleStatus) -> &'static str {
 
 pub fn display_output(text: &str) -> String {
     escape_display(text, |c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
+fn markdown_cell(text: &str) -> String {
+    crate::diagnostic_text::approval_text(&text.replace('\\', "\\\\")).replace('|', "\\|")
 }
 
 #[cfg(test)]

@@ -9,6 +9,9 @@ use crate::ssh::{
 };
 use serde::Serialize;
 
+mod resource_table;
+pub use resource_table::ResourceTable;
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Intervals<'a> {
@@ -194,6 +197,7 @@ pub struct ResourceReading {
     pub stdout_line: usize,
     pub value: f64,
     pub baseline: Option<f64>,
+    pub baseline_line: Option<usize>,
     pub change: Option<TriageDelta>,
 }
 
@@ -287,12 +291,14 @@ impl FindingTimeline {
                         .map(|i| &rows[i])
                 };
                 let current = at(interval)?;
-                let baseline = pinned.and_then(at).map(|r| r.value);
+                let before = pinned.and_then(at);
+                let baseline = before.map(|r| r.value);
                 Some(ResourceReading {
                     resource,
                     stdout_line: current.line,
                     value: current.value,
                     baseline,
+                    baseline_line: before.map(|r| r.line),
                     change: baseline
                         .and_then(|v| TriageDelta::from_measurements(v, current.value, metric)),
                 })
@@ -438,6 +444,12 @@ impl MetricIntervals<'_> {
 }
 
 impl MetricFormat {
+    pub fn measurement_label(self) -> String {
+        let label = self.metric.label();
+        let measurement = label.strip_prefix("Peak ").unwrap_or(label);
+        format!("{} · {measurement}", self.metric.probe())
+    }
+
     pub fn value_label(self, value: f64) -> String {
         match self.metric {
             Metric::CpuBusy
