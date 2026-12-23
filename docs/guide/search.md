@@ -52,6 +52,10 @@ In **Find pane**, use the circular arrow beside a disconnected result to **Recon
 
 These buttons appear only in SSH status searches for direct shells. A saved startup command, durable session or game attachment still uses its own launch path. If the session changes before the click reaches its window, refresh the search or use the new row.
 
+When two or more matching shells have exited, check the panes to reconnect together or choose **Check all** across every results page. **Reconnect checked** starts fresh sessions in place, with up to four logins at once across these batches. The number on the button includes checked panes on other pages and in other windows. **Clear checks** or editing the search clears the selection.
+
+Only the exits you checked can restart. A new failure in the same pane needs a new check. Panes already retrying keep their scheduled retries and individual **Retry now** buttons. Try `ssh:interruptions` to watch the sessions recover or `ssh:prompt` to find those that need your attention.
+
 Use **Find SSH prompts** or start **Find pane** with `ssh:prompt` to locate sessions waiting for host-key verification, sign-in or a key passphrase. Press Enter to focus the pane and review its dialog. The search never answers a prompt. Results use fixed labels and omit challenge text, fingerprints and key paths. `is:waiting` continues to search for input requested by running programs. You can assign `find_ssh_prompts` under **Settings → Keyboard**.
 
 Run **Show SSH connections** or **Find offline SSH panes** in the command palette to start one of these searches. Type a host or profile to narrow the results. Both actions accept optional shortcuts under **Settings → Keyboard** (`find_ssh_connections` and `find_offline_ssh`).

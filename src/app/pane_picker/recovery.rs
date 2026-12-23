@@ -1,4 +1,4 @@
-//! Recover one shell from an SSH status search without activating its window.
+//! Recover SSH shells from a status search without activating their windows.
 use super::*;
 use w11term::events::{PendingSshRetry, SshConnectionPhase, SshConnectionSnapshot};
 
@@ -40,6 +40,11 @@ impl Choice {
             pane: self.pane,
             action: self.recovery?,
         })
+    }
+
+    pub(super) fn restart_target(&self, mode: Mode) -> Option<Recovery> {
+        self.recovery_target(mode)
+            .filter(|t| matches!(t.action, Action::Restart(_)))
     }
 
     pub(super) fn recovery_button(
@@ -91,18 +96,28 @@ impl TerminalApp {
                 .iter()
                 .any(|row| row.recovery_target(p.mode) == Some(target))
         }) {
-            if let Some(window) = target.window {
-                tab_windows::send_to_window(window, Message::RunPickerRecovery(target));
-            } else {
-                self.run_picker_recovery(target, ctx);
-            }
+            self.dispatch_picker_recovery(target, None, ctx);
         }
         self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn dispatch_picker_recovery(
+        &mut self,
+        target: Recovery,
+        permits: Option<Arc<tokio::sync::Semaphore>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some(window) = target.window {
+            tab_windows::send_to_window(window, Message::RunPickerRecovery(target, permits));
+        } else {
+            self.run_picker_recovery(target, permits, ctx);
+        }
     }
 
     pub(in crate::app) fn run_picker_recovery(
         &mut self,
         target: Recovery,
+        permits: Option<Arc<tokio::sync::Semaphore>>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(leaf) = self.tab_for_pane(target.pane) else {
@@ -123,11 +138,16 @@ impl TerminalApp {
         {
             return;
         }
-        let action = match target.action {
-            Action::Restart(token) => pane_menu::Action::Restart(token),
-            Action::Retry(token) => pane_menu::Action::Retry(token),
-        };
-        self.listed_pane_action(leaf, target.pane, action, ctx);
+        let pane = target.pane;
+        match target.action {
+            Action::Restart(token) => {
+                self.request_pane_restart(ExitedPane { pane, token }, permits)
+            }
+            Action::Retry(token) if permits.is_none() => {
+                self.listed_pane_action(leaf, pane, pane_menu::Action::Retry(token), ctx);
+            }
+            Action::Retry(_) => {}
+        }
     }
 }
 

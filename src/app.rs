@@ -2043,7 +2043,8 @@ pub enum Message {
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
     PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
-    RunPickerRecovery(pane_picker::Recovery),
+    PickerBatch(pane_picker::BatchChange),
+    RunPickerRecovery(pane_picker::Recovery, Option<Arc<tokio::sync::Semaphore>>),
     PickerCopyTabAddress(command_palette::TabAddress),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
@@ -3826,6 +3827,17 @@ impl TerminalApp {
             .iter()
             .find(|tab| tab.value.pane_id() == Some(pane))
             .map(|tab| tab.id)
+    }
+
+    fn request_pane_restart(
+        &mut self,
+        exit: ExitedPane,
+        permits: Option<Arc<tokio::sync::Semaphore>>,
+    ) {
+        if let Err(error) = self.restart_exited_pane(exit, permits) {
+            self.window_error = Some(format!("Could not restart pane {}: {error:#}", exit.pane));
+        }
+        self.refresh_open_commands();
     }
 
     fn restart_exited_pane(
@@ -7229,14 +7241,7 @@ impl Component for TerminalApp {
             Message::ForgetVaultPassword(id, ticket, action) => {
                 self.forget_vault_password(id, ticket, action, context)
             }
-            Message::RestartExited(exit) => {
-                // A native menu may still be delivering a callback for a previous exit or pane.
-                if let Err(error) = self.restart_exited_pane(exit, None) {
-                    self.window_error =
-                        Some(format!("Could not restart pane {}: {error:#}", exit.pane));
-                }
-                self.refresh_open_commands();
-            }
+            Message::RestartExited(exit) => self.request_pane_restart(exit, None),
             Message::StopSshAttempt(attempt) => {
                 // An open flyout may still hold a token from a previous attempt.
                 if let Some(tab) = self.tabs.active()
@@ -7514,7 +7519,10 @@ impl Component for TerminalApp {
             Message::PickerRecoverSsh(launch, target) => {
                 self.recover_picker_ssh(&launch, target, context)
             }
-            Message::RunPickerRecovery(target) => self.run_picker_recovery(target, context),
+            Message::PickerBatch(change) => self.change_picker_batch(change, context),
+            Message::RunPickerRecovery(target, permits) => {
+                self.run_picker_recovery(target, permits, context)
+            }
             Message::PickerCopyAddress(pane, address) => {
                 self.copy_picker_address(Some((pane, address)), context)
             }
