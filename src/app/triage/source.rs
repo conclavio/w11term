@@ -491,15 +491,25 @@ fn preview(row: &str, offset: Option<usize>) -> Cow<'_, str> {
     format!("…{}", log_text::preview(suffix.into(), None)).into()
 }
 
+pub(super) struct Presentation<'a> {
+    pub comparison_side: Option<&'a str>,
+    pub panel_width: f64,
+    pub local_timestamps: bool,
+}
+
 pub(super) fn view(
     report: &TriageReport,
     index: usize,
     selection: &Selection,
-    comparison_side: Option<&str>,
     actions: SampleActions,
-    panel_width: f64,
+    presentation: Presentation<'_>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let Presentation {
+        comparison_side,
+        panel_width,
+        local_timestamps,
+    } = presentation;
     let sample = &report.collection.samples[index];
     let probe = &report.target.probes[index];
     let focus = selection.focus;
@@ -549,22 +559,32 @@ pub(super) fn view(
     };
     let mut shortened = false;
     let mut reading = None;
+    let mut local_clock = None;
     let rows: Vec<_> = selection
         .numbered(text)
         .map(|(line, label, clipped)| {
             let active = line == number;
             shortened |= clipped;
             if active && !clipped && matches!(focus, Focus::Stdout(_)) {
-                // Keep the recorded clock and numbered lines intact. The
-                // analysis guide uses only inputs visible on the active row.
-                reading = reading::view(
-                    "source-reading",
-                    report,
-                    index,
-                    line,
-                    None,
-                    selection.active_metric(),
-                );
+                // Resolve only the selected observation. Keep the numbered
+                // evidence and the text used by search and Analysis unchanged.
+                let fields = sample.reading_columns(line);
+                if fields.is_some() || matches!(sample.id.as_str(), "dmesg" | "top" | "uptime") {
+                    let raw = text[selection.starts[line - 1]..]
+                        .lines()
+                        .next()
+                        .unwrap_or_default();
+                    local_clock = w11term::triage_comparison::local_observation_time(sample, raw);
+                }
+                if let Some(fields) = fields {
+                    reading = Some(reading::table(
+                        "source-reading",
+                        sample,
+                        &fields,
+                        local_clock.as_deref().filter(|_| local_timestamps),
+                        selection.active_metric(),
+                    ));
+                }
             }
             let content = TextBlock::new()
                 .text(label)
@@ -588,6 +608,29 @@ pub(super) fn view(
     } else {
         "Original local output · May include redacted values"
     };
+    let stamp = local_clock.as_deref().filter(|_| local_timestamps);
+    let notice = TextBlock::new()
+        .text(notice)
+        .vertical_alignment(VerticalAlignment::Center)
+        .text_wrapping(TextWrapping::Wrap);
+    let notice = if local_clock.is_some() {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                notice,
+                Border::new()
+                    .grid_column(1)
+                    .content(local_time_toggle(local_timestamps, ctx)),
+            ))
+    } else {
+        Border::new().content(notice)
+    };
+    if reading.is_none()
+        && let Some(time) = stamp
+    {
+        reading = Some(detail("source-clock", format!("Local time · {time}")));
+    }
     Grid::new()
         .rows([GridLength::Auto, GridLength::STAR])
         .children((
@@ -627,14 +670,12 @@ pub(super) fn view(
                             .text(display_output(&probe.command))
                             .text_wrapping(TextWrapping::Wrap)
                             .is_text_selection_enabled(true),
-                        TextBlock::new()
-                            .text(notice)
-                            .text_wrapping(TextWrapping::Wrap),
+                        notice,
                         StackPanel::new().spacing(2.0).keyed_children(
                             reading
                                 .into_iter()
                                 .chain(selection.other_resources(actions.ranking, ctx))
-                                .chain(selection.matching_processes(report, index, ctx))
+                                .chain(selection.matching_processes(report, index, stamp, ctx))
                                 .chain(selection.pinned_table(
                                     report,
                                     index,
