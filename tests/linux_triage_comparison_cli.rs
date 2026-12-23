@@ -721,6 +721,13 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     assert_eq!(report["changes"][0]["title"], "sda · Peak device busy time");
     assert_eq!(report["changes"][0]["delta"]["amount"], 55.0);
 
+    let columns = compare_batches(path, &[selected.as_slice(), &["--columns"]].concat());
+    assert!(columns.status.success(), "{columns:?}");
+    let fields: Value = serde_json::from_slice(&columns.stdout).unwrap();
+    assert_eq!(fields["probe_id"], "iostat");
+    assert_eq!(fields["fields"][3]["delta"], "+55 pp");
+    assert_eq!(columns.stdout, direct(&["--columns"]).stdout);
+
     let text_options = ["--format", "text"];
     let text = compare_batches(path, &[selected.as_slice(), &text_options].concat());
     let direct_text = direct(&text_options);
@@ -749,6 +756,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
         .unwrap();
     assert!(reopened.status.success(), "{reopened:?}");
     assert_eq!(reopened.stdout, structured.stdout);
+    let reopened = cli(path)
+        .args(["compare-linux-triage", saved_name, "--columns"])
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, columns.stdout);
 }
 
 #[test]
@@ -816,6 +829,7 @@ fn triage_batch_selected_pair_rejects_missing_unpaired_and_rotated_reports() {
             &["--scope", "summary"],
             "Scope and filtering require --endpoint",
         ),
+        (&["--columns"], "--columns requires --endpoint"),
     ] {
         let output = compare_batches(
             path,
@@ -2078,6 +2092,131 @@ fn one_report_uses_the_pinned_reading_even_when_it_is_later() {
     assert_eq!(incomplete.issue, Some("Incomplete probe"));
     assert!(incomplete.fields.iter().all(|f| f.delta.is_none()));
     assert!(incomplete.into_measurements().is_none());
+}
+
+#[test]
+fn offline_columns_follow_the_visible_pair_without_the_rest_of_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b sy id us wa st gu\n99 0 0 10 90 0 0 0\n",
+        "1 0 3 90 7 0 0 0\n2 0 12 10 78 0 0 0\n"
+    ));
+    reports(path, after);
+    let options = ["--columns", "--query", "vmstat busy"];
+    let read = |args: &[&str]| -> Value {
+        let out = compare(path, &[options.as_slice(), args].concat());
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for excluded in [
+            "99 0 0 10",
+            "lab.example",
+            "fixture-key",
+            "report.json",
+            "dmesg",
+            "changed_checks",
+        ] {
+            assert!(!text.contains(excluded), "{text}");
+        }
+        serde_json::from_str(&text).unwrap()
+    };
+    let peak = read(&[]);
+    assert_eq!(peak["before_line"], 3);
+    assert_eq!(peak["after_line"], 4);
+    assert!(peak["interval"].is_null());
+    assert_eq!(peak["fields"][4]["name"], "us");
+    assert_eq!(peak["fields"][4]["before"], "40");
+    assert_eq!(peak["fields"][4]["after"], "78");
+    assert_eq!(peak["fields"][4]["delta"], "+38 pp");
+    assert!(peak["fields"][4]["meaning"].is_string());
+    assert!(peak["fields"][2]["after"].is_null());
+    assert!(peak["fields"][9]["before"].is_null());
+
+    let first = read(&["--interval", "1"]);
+    assert_eq!(first["interval"], 1);
+    assert_eq!(first["after_line"], 3);
+    assert_eq!(first["fields"][4]["delta"], "-33 pp");
+    let gap = read(&["--interval", "2"]);
+    assert_eq!(gap["issue"], "No paired reading");
+    assert!(gap["before_line"].is_null());
+    assert!(
+        gap["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field["before"].is_null() && field["delta"].is_null())
+    );
+
+    let list = compare(path, &["--query", "vmstat"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let rows = list["changes"].as_array().unwrap();
+    assert!(rows.len() > 1);
+    let row = rows
+        .iter()
+        .position(|r| r["title"] == "Peak CPU busy")
+        .unwrap()
+        + 1;
+    let args = [
+        "--columns",
+        "--query",
+        "vmstat",
+        "--row",
+        &row.to_string(),
+        "--format",
+        "text",
+        "--output-file",
+        "fields.txt",
+    ];
+    let written = compare(path, &args);
+    assert!(written.status.success(), "{written:?}");
+    let target = path.join("fields.txt");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.contains("| Field | Before | After | Change | Meaning |"));
+    assert!(text.contains("| us | 40 | 78 | +38 pp |"));
+    assert!(!text.contains("lab.example"));
+    assert!(!compare(path, &args).status.success());
+    assert_eq!(fs::read_to_string(target).unwrap(), text);
+}
+
+#[test]
+fn offline_columns_require_an_unambiguous_reading_before_creating_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    reports(path, fixture(true));
+    for (args, expected) in [
+        (&["--columns"][..], "rows matched"),
+        (&["--columns", "--query", "absent-fixture"], "No matching"),
+        (
+            &["--columns", "--query", "dmesg check status"],
+            "no column comparison",
+        ),
+        (
+            &["--columns", "--query", "vmstat busy", "--interval", "2"],
+            "interval is unavailable",
+        ),
+        (&["--columns", "--row", "999"], "outside"),
+        (&["--columns", "--interval", "0"], "positive integer"),
+        (&["--columns", "--row", "-1"], "positive integer"),
+        (&["--columns", "--row", "1", "--row", "2"], "only once"),
+        (&["--columns", "--columns"], "only once"),
+        (&["--columns", "--format", "bundle"], "JSON or text"),
+        (&["--interval", "1"], "require --columns"),
+        (&["--row", "1"], "require --columns"),
+    ] {
+        let out = compare(
+            path,
+            &[args, &["--output-file", "unpublished.json"]].concat(),
+        );
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+        assert!(out.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{args:?} {error}"
+        );
+        assert!(!path.join("unpublished.json").exists());
+    }
 }
 
 #[test]
