@@ -94,6 +94,9 @@ pub enum Subject {
     },
     CommandOutputArchive,
     ScratchpadResults,
+    ReplyMarkdown {
+        incomplete: bool,
+    },
     ScratchpadDifferences,
     ScratchpadExcerpt,
     OpenTerminalOutputs,
@@ -213,6 +216,8 @@ impl Subject {
             Self::CommandOutputDiff { .. } => "command output differences".into(),
             Self::CommandOutputArchive => "command output comparison".into(),
             Self::ScratchpadResults => "selected scratchpad results".into(),
+            Self::ReplyMarkdown { incomplete: true } => "incomplete analysis reply".into(),
+            Self::ReplyMarkdown { incomplete: false } => "analysis reply".into(),
             Self::ScratchpadDifferences => "scratchpad differences".into(),
             Self::ScratchpadExcerpt => "scratchpad excerpt".into(),
             Self::OpenTerminalOutputs => "selected Open Terminal outputs".into(),
@@ -376,6 +381,9 @@ impl Subject {
             )),
             Self::CommandOutputArchive => file_picker::Purpose::CommandOutputArchive,
             Self::ScratchpadResults => file_picker::Purpose::ScratchpadResults,
+            Self::ReplyMarkdown { incomplete } => {
+                file_picker::Purpose::ReplyMarkdown { incomplete }
+            }
             Self::ScratchpadDifferences => file_picker::Purpose::ScratchpadDifferences,
             Self::ScratchpadExcerpt => file_picker::Purpose::ScratchpadExcerpt,
             Self::OpenTerminalOutputs => file_picker::Purpose::OpenTerminalOutputs,

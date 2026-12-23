@@ -44,6 +44,7 @@ mod processes;
 mod provider;
 mod recent;
 mod redaction;
+mod reply_export;
 mod scratchpad;
 mod source;
 mod startup;
@@ -229,6 +230,7 @@ pub enum Action {
     ScrollPreview(TabId, Arc<()>, bool),
     ReadNewText(TabId, Arc<()>, usize),
     PartialReply(TabId, Arc<()>, streaming::PartialAction),
+    SaveReply(TabId, reply_export::Target),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -2046,6 +2048,7 @@ impl TerminalApp {
             | Action::ScrollPreview(id, ..)
             | Action::ReadNewText(id, ..)
             | Action::PartialReply(id, ..)
+            | Action::SaveReply(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -2115,6 +2118,7 @@ impl TerminalApp {
                 | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
                 | Action::PartialReply(..)
+                | Action::SaveReply(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
                 | Action::Branch(..)
@@ -2152,6 +2156,18 @@ impl TerminalApp {
                 page.read_new_text(&ticket, previous_len);
             }
             Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
+            Action::SaveReply(_, target) => {
+                if let Some((subject, text)) = target.snapshot(page) {
+                    self.begin_text_export(
+                        subject,
+                        move |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes())
+                        },
+                        ctx,
+                    );
+                }
+            }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
                     Ok(Outcome::Inserted(target, _))
@@ -3575,6 +3591,7 @@ impl PageState {
         let ssh = app.suggestion_source(self.suggestion_pane()).is_some();
         let checks = self.scratchpad.triage.is_some() || ssh;
         let button = panel_button(id, ctx);
+        let can_save = idle && app.export.pending.is_none();
         let task = self.task.unwrap_or(Task::Draft);
         if let Some(turn) = self.turns.last() {
             let Turn {
@@ -3627,7 +3644,15 @@ impl PageState {
                                     )),
                                     Grid::new().element_ref(&answer.outline.earlier).children((
                                         StackPanel::new().spacing(6.0).children((
-                                            history_heading(&turn.reply, keep),
+                                            Grid::new()
+                                                .columns([GridLength::STAR, GridLength::Auto])
+                                                .children((
+                                                    history_heading(&turn.reply, keep),
+                                                    Border::new().grid_column(1).content(
+                                                        reply_export::Target::turn(i, answer)
+                                                            .button(id, can_save, ctx),
+                                                    ),
+                                                )),
                                             answer.view.clone(),
                                         )),
                                     )),
@@ -3677,9 +3702,12 @@ impl PageState {
                 ));
             }
 
+            let index = self.turns.len() - 1;
+            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(index));
+            let save = reply_export::Target::turn(index, response).button(id, can_save, ctx);
             fields.push(KeyedView::new(
                 "reply-model",
-                self.reply_heading(id, ctx, reply, idle),
+                self.reply_heading(id, ctx, reply, idle, save),
             ));
             if reply.truncated {
                 fields.push(line(
@@ -3687,7 +3715,6 @@ impl PageState {
                     "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
-            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(self.turns.len() - 1));
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
@@ -4159,7 +4186,7 @@ impl PageState {
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
         if let Some((ticket, preview)) = self.stream_preview() {
-            return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
+            return preview.view(self, id, ticket, ctx, app);
         }
         self.reveal_reply_match(ctx);
         let button = panel_button(id, ctx);

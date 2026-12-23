@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
@@ -13,6 +15,31 @@ $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
 $command = 'Draft a Bash command with OpenRouter'
 $budgetStart = [DateTime]::Today
+
+function Test-ReplyFile([string]$Name, [string]$Stem, [string]$Body, [switch]$Partial) {
+    $title = 'Save reply as Markdown'
+    $suggestion = 'analysis-reply.md'
+    if ($Partial) {
+        $title = 'Save incomplete reply as Markdown'
+        $suggestion = 'analysis-reply-incomplete.md'
+    }
+    Click ($Name + ' as Markdown' + [char]0x2026)
+    $dialog = Wait-OwnedDialog $title
+    $path = Join-Path $State "export-$Stem.md"
+    $null = Wait-Until 'timestamped Markdown suggestion' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, "export-$Stem", $suggestion)
+    }
+    $null = Wait-Until 'save the selected reply' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "$Stem reply file with the default Markdown extension" { [IO.File]::Exists($path) }
+    $text = [IO.File]::ReadAllText($path)
+    if ($Partial) {
+        if (!$text.StartsWith('> **Incomplete reply.** ') -or !$text.Contains("`n`n")) {
+            throw 'Missing completion warning before partial reply'
+        }
+        $text = $text.Substring($text.IndexOf("`n`n") + 2)
+    }
+    if ($text -cne $Body) { throw "Unexpected content in $Stem" }
+}
 
 function Get-StreamControl([string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
@@ -531,6 +558,7 @@ try {
     }
     Click 'Formatted'
     $null = Wait-Until 'switch back to formatted partial reply' { Test-PartialHeading }
+    Test-ReplyFile 'Save partial reply' 'interrupted' $source -Partial
     Click 'Back to draft'
     $null = Wait-Until 'disconnect restores the unsent draft without a partial turn' {
         (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
@@ -624,6 +652,7 @@ try {
     $null = Wait-Until 'discarded preview is excluded from context' {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
+    Test-ReplyFile 'Save reply 1' 'complete' "$prefix`n`nComplete text"
     Test-ReplyJumps
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {
@@ -711,6 +740,7 @@ try {
     $null = Wait-Until 'jump works again inside expanded earlier replies' {
         Find-Element 'answer 11' -Visible
     }
+    Test-ReplyFile 'Save reply 11' 'earlier' 'answer 11'
     Set-NativeExpansion 'Earlier replies' $false
     Invoke-NativeMenuAction $jump 'Top of analysis'
     $null = Wait-Until 'top visible after closing history' { Find-Element 'Model settings' $button -Visible }
