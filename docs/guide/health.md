@@ -18,6 +18,10 @@ A manual pause follows shells sharing this SSH connection. Changing to another c
 
 When you focus another pane that shares the same verified SSH connection, the live graphs keep their history and polling continues. This includes splits that reuse the connection. A [process opened from a list or ranking](processes.md) keeps its loaded details and charts. A separate login starts with fresh history and default filters, even on the same host.
 
+After a pane reconnects, choose **Last disconnect** on the Health overview. Open the system or kernel journal around either the disconnect or the recovery. Each choice reads a five-minute window on the current connection and highlights the closest timestamped entry. **Back** returns to Health. The menu appears only for the pane that lost its session, even when a sibling shares its new connection.
+
+These are the times Windows observed the events, shown in your local time zone. The journal uses the host clock, so check for clock differences and adjust the range if needed. The search includes retained boots in case the host restarted. Manual disconnects also count. Nothing reads the journal until you choose an entry.
+
 If you open a CPU profile for a process or a packet capture for an interface or socket from Health, you can switch panes while you review it. Choose **Return to source pane** to resume on the original shell. Use **Back** to leave the review, then **Back** from the draft to restore the Health view you came from. A new login to the same host cannot take over the draft.
 
 You can switch to PowerShell or check another server and come back. While the sidebar is open, Health remembers graphs and list filters for the three most recently visited inactive connections. Only the selected connection is polled. Missed intervals show as gaps. Closing Health clears this history, and disconnecting the last shell on a connection discards its readings.
