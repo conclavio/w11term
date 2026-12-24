@@ -160,6 +160,46 @@ impl State {
 }
 
 impl PageState {
+    // Show the same result actions and command bar without rendering settings
+    // or a review button for a provider the operator hasn't selected.
+    pub(in crate::app::openrouter_assistance) fn local_checks_view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
+        idle: bool,
+    ) -> View {
+        let mut fields = vec![KeyedView::new("heading", self.heading(id, app, ctx))];
+        if self.source_tab.is_some() {
+            fields.push(KeyedView::new(
+                "return-to-source",
+                panel_button(id, ctx)("Back to SSH pane", true, Action::BackToSource),
+            ));
+        }
+        fields.push(line("purpose", "The saved provider is unavailable. Run checks here and choose a provider when you include results for analysis."));
+        fields.push(KeyedView::new(
+            "local-checks",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    self.input_limit_control(id, ctx, idle),
+                    self.custom_check_button(id, ctx, app, idle),
+                )),
+        ));
+        self.scratchpad_fields(id, ctx, app, idle, &mut fields);
+        if let Some(status) = &self.status {
+            fields.push(line("status", status));
+        }
+        let body = ScrollViewer::new().content(
+            StackPanel::new()
+                .spacing(8.0)
+                .margin(12.0)
+                .max_width(900.0)
+                .keyed_children(fields),
+        );
+        self.scratchpad.with_bar(id, ctx, body, self, app)
+    }
+
     pub(in crate::app::openrouter_assistance) fn custom_check_button(
         &self,
         id: TabId,

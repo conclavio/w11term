@@ -120,6 +120,36 @@ fn standalone_scratchpad_starts_without_a_capture_and_keeps_unattached_results()
 }
 
 #[test]
+fn missing_provider_is_deferred_only_for_unattached_standalone_checks() {
+    let mut page = draft(Task::Scratchpad);
+    page.needs_provider = true;
+    page.saved_key = true;
+    page.prefs.model = "old/model".into();
+    page.set_evidence(Evidence::Scratchpad(SOURCE).read());
+    assert_eq!(page.assistance_title(), "SSH scratchpad");
+    assert!(!page.can_submit() && !page.requires_provider_choice());
+    assert!(page.scratchpad_review_problem(SOURCE).is_none());
+    result(&mut page, "local result");
+    page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), false));
+    assert!(page.requires_provider_choice() && page.can_return_to_local_checks());
+    assert!(page.scratchpad_review_problem(SOURCE).is_some());
+    assert!(!page.can_submit());
+    assert_eq!(page.assistance_title(), "Choose provider");
+    let sequence = page.sequence;
+    page.remove_attachment(sequence);
+    assert!(!page.can_return_to_local_checks() && !page.requires_provider_choice());
+    assert!(page.needs_provider && !page.can_submit());
+    page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), false));
+    page.remove_attachment(sequence);
+    assert!(page.draft_text().contains("local result") && page.requires_provider_choice());
+
+    let mut report = draft(Task::Triage);
+    report.needs_provider = true;
+    assert!(report.requires_provider_choice() && !report.can_return_to_local_checks());
+    assert!(report.scratchpad_review_problem(SOURCE).is_some());
+}
+
+#[test]
 fn initial_log_check_is_bound_to_the_live_origin_and_survives_editor_switches() {
     let mut p = draft(Task::LogEntry);
     result(&mut p, "load reading");
