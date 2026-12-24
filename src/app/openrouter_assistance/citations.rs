@@ -5,17 +5,17 @@ use std::collections::BTreeSet;
 
 // This mapping never comes from a provider response. Approve only an
 // intact generated table, including its direction and numbered references.
-#[derive(Clone, Copy)]
-pub(super) struct ReviewedPair {
-    pair: triage::PinnedPair,
+#[derive(Clone)]
+pub(super) struct ReviewedTable {
+    position: triage::TablePosition,
     digest: [u8; 32],
     approved: bool,
 }
 
-impl ReviewedPair {
+impl ReviewedTable {
     pub(super) fn new(excerpt: &triage::Excerpt) -> Option<Self> {
         Some(Self {
-            pair: excerpt.pair?,
+            position: excerpt.table.clone()?,
             digest: triage_changes::table_digest(&excerpt.text),
             approved: false,
         })
@@ -121,23 +121,23 @@ fn resolve(report: &TriageReport, rows: &BTreeSet<Reference>, reply: &str) -> Ve
 }
 
 impl PageState {
-    fn last_pair(&self) -> Option<triage::PinnedPair> {
+    fn last_table(&self) -> Option<&triage::TablePosition> {
         self.turns.last()?;
         // An edited attachment invalidates this shortcut. Never silently
-        // substitute the baseline from an earlier turn.
+        // substitute a table from an earlier turn.
         let last = self
             .turns
             .iter()
             .rev()
             .find_map(|turn| match &turn.output {
-                Some(CapturedOutput::PinnedPair(pair)) => Some(pair),
+                Some(CapturedOutput::TriageTable(table)) => Some(table),
                 _ => None,
             })
-            .or(self.report_pair.as_ref())?;
-        last.approved.then_some(last.pair)
+            .or(self.report_table.as_ref())?;
+        last.approved.then_some(&last.position)
     }
 
-    pub(super) fn pinned_pair_button(
+    pub(super) fn triage_table_button(
         &self,
         id: TabId,
         app: &TerminalApp,
@@ -146,23 +146,27 @@ impl PageState {
         if !self.linked_report(app.triage.report_source()?) {
             return None;
         }
-        let pair = self.last_pair()?;
-        if app.triage.active_pair() == Some(pair) {
-            return None;
-        }
+        let (label, hint) = match self.last_table()? {
+            triage::TablePosition::Pair(pair) if app.triage.active_pair() != Some(*pair) => (
+                "Show pinned comparison",
+                "Show pinned comparison · Restore the last reviewed intervals in this report",
+            ),
+            triage::TablePosition::Ranking(ranking) if !ranking.active(&app.triage) => (
+                "Show reviewed ranking",
+                "Show reviewed ranking · Restore the filter, page, order and interval selection",
+            ),
+            _ => return None,
+        };
         let sequence = self.sequence;
         let turns = self.turns.len();
-        let label = "Show pinned comparison";
         Some(
             title_tools::button(label)
                 .grid_column(2)
                 .on_click(
-                    ctx.callback(move |_| message(Action::ShowPinnedPair(id, sequence, turns))),
+                    ctx.callback(move |_| message(Action::ShowTriageTable(id, sequence, turns))),
                 )
                 .content(FontIcon::new().glyph("\u{e81c}"))
-                .tooltip_with(title_tools::below(
-                    "Show pinned comparison · Restore the last reviewed intervals in this report",
-                )),
+                .tooltip_with(title_tools::below(hint)),
         )
     }
 
@@ -358,7 +362,9 @@ impl PageState {
             "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {
             "Inspect original readings locally, including details omitted from the request. Process links show names and PIDs here. Interval links keep your current baseline pinned."
-        } else if self.last_pair().is_some() {
+        } else if matches!(self.last_table(), Some(triage::TablePosition::Ranking(_))) {
+            "Inspect original lines locally. Show reviewed ranking returns to the last reviewed table. Local output may include redacted values."
+        } else if self.last_table().is_some() {
             "The latest Current line reopens the pinned comparison. Other citations open the original lines. Local output may include redacted values."
         } else {
             "Inspect original lines locally, including any text removed before sending."
@@ -386,14 +392,21 @@ impl PageState {
 }
 
 impl TerminalApp {
-    pub(super) fn show_pinned_pair(&mut self, id: TabId, sequence: u64, turns: usize) {
+    pub(super) fn show_triage_table(&mut self, id: TabId, sequence: u64, turns: usize) {
         if let Some((page, _)) = self.report_conversation(id, sequence, turns)
-            && let Some(pair) = page.last_pair()
+            && let Some(table) = page.last_table().cloned()
         {
             if !self.triage.open {
                 self.reveal_report();
             }
-            self.triage.restore_pinned_pair(pair);
+            match table {
+                triage::TablePosition::Pair(pair) => {
+                    self.triage.restore_pinned_pair(pair);
+                }
+                triage::TablePosition::Ranking(ranking) => {
+                    ranking.restore(&mut self.triage);
+                }
+            }
         }
     }
 
@@ -404,9 +417,14 @@ impl TerminalApp {
         {
             // A baseline citation must still center the actual cited row.
             // Only restore a pair when its Current row is the requested line.
-            let pair = page
-                .last_pair()
-                .filter(|pair| pair.is_current(target.reference.sample, target.reference.focus));
+            let pair = match page.last_table() {
+                Some(triage::TablePosition::Pair(pair))
+                    if pair.is_current(target.reference.sample, target.reference.focus) =>
+                {
+                    Some(*pair)
+                }
+                _ => None,
+            };
             if !self.triage.open {
                 self.reveal_report();
             }
@@ -428,7 +446,7 @@ mod tests {
     fn triage_pair_navigation_follows_only_reviewed_unedited_turns() {
         let excerpt = |line| triage::Excerpt {
             text: format!("vmstat stdout excerpt\n5: Pinned\n{line}: Current\n"),
-            pair: Some(triage::PinnedPair::for_test(line)),
+            table: Some(triage::TablePosition::for_test(line)),
         };
         let initial = excerpt(3);
         let followup = excerpt(4);
@@ -436,9 +454,9 @@ mod tests {
         let mut page = PageState::default();
         page.task = Some(Task::Triage);
         page.report = Arc::downgrade(&report);
-        page.report_pair = ReviewedPair::new(&initial);
+        page.report_table = ReviewedTable::new(&initial);
         page.evidence = initial.text.replace('\n', "\r");
-        assert!(page.last_pair().is_none());
+        assert!(page.last_table().is_none());
         let commit = |page: &mut PageState| {
             let output = page.commit_output();
             page.turns.push(Turn {
@@ -455,26 +473,26 @@ mod tests {
             });
         };
         commit(&mut page);
-        assert!(page.last_pair() == initial.pair);
+        assert!(page.last_table() == initial.table.as_ref());
         page.stage_excerpt(Attachment::TriageSample {
             triage_sample: followup.text.clone(),
         });
-        page.staged_output = ReviewedPair::new(&followup).map(CapturedOutput::PinnedPair);
-        assert!(page.last_pair() == initial.pair);
+        page.staged_output = ReviewedTable::new(&followup).map(CapturedOutput::TriageTable);
+        assert!(page.last_table() == initial.table.as_ref());
         commit(&mut page);
-        assert!(page.last_pair() == followup.pair);
+        assert!(page.last_table() == followup.table.as_ref());
         page.switch_away();
-        assert!(page.last_pair().is_none());
+        assert!(page.last_table().is_none());
         page.resume(page.sequence);
-        assert!(page.last_pair() == followup.pair);
+        assert!(page.last_table() == followup.table.as_ref());
         page.branch(page.sequence, 1);
-        assert!(page.last_pair() == initial.pair);
+        assert!(page.last_table() == initial.table.as_ref());
         page.stage_excerpt(Attachment::TriageSample {
             triage_sample: followup.text.replace("4: Current", "7: Current"),
         });
-        page.staged_output = ReviewedPair::new(&followup).map(CapturedOutput::PinnedPair);
+        page.staged_output = ReviewedTable::new(&followup).map(CapturedOutput::TriageTable);
         commit(&mut page);
-        assert!(page.last_pair().is_none());
+        assert!(page.last_table().is_none());
     }
 
     #[test]

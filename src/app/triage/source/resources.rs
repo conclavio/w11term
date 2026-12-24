@@ -3,9 +3,9 @@ use super::*;
 use w11term::triage_comparison::{MetricIntervals, ResourcePeak, ResourceTable};
 
 mod list;
-pub(super) use list::ListState;
 use list::PAGE;
 pub use list::{ListAction, Ranking};
+pub(super) use list::{ListPosition, ListState};
 
 impl Panel {
     pub(in crate::app::triage) fn peak_list(
@@ -149,7 +149,7 @@ impl Table<'_> {
                 TextBox::new()
                     .automation_name(label)
                     .placeholder_text(hint)
-                    .text(&state.query)
+                    .text(state.query.as_ref())
                     .on_text_changed(ctx.callback(move |query| change(ListAction::Filter(query))))
                     .into()
             } else {

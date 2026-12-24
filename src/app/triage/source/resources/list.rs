@@ -21,14 +21,40 @@ pub enum ListAction {
 #[derive(Clone, Default)]
 pub(in crate::app::triage::source) struct ListState {
     pub(super) page: Option<usize>,
-    pub(super) query: String,
+    pub(super) query: Arc<str>,
     pub(super) largest_changes: bool,
     pub(in crate::app::triage::source) feedback: Option<String>,
     // Offsets in the original ranking, never in a shortened list.
     indices: Arc<OnceLock<Vec<usize>>>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::app::triage::source) struct ListPosition {
+    page: Option<usize>,
+    query: Arc<str>,
+    largest_changes: bool,
+}
+
+impl ListPosition {
+    pub(in crate::app::triage::source) fn restore(&self) -> ListState {
+        ListState {
+            page: self.page,
+            query: self.query.clone(),
+            largest_changes: self.largest_changes,
+            ..ListState::default()
+        }
+    }
+}
+
 impl ListState {
+    pub(in crate::app::triage::source) fn position(&self) -> ListPosition {
+        ListPosition {
+            page: self.page,
+            query: self.query.clone(),
+            largest_changes: self.largest_changes,
+        }
+    }
+
     pub(in crate::app::triage::source) fn clear_feedback(&mut self) {
         self.feedback = None;
     }
@@ -81,8 +107,8 @@ impl ListState {
                 }
                 self.page = show.then_some(self.page.unwrap_or(0));
             }
-            ListAction::Filter(query) if self.expanded() && query != self.query => {
-                self.query = query;
+            ListAction::Filter(query) if self.expanded() && query != self.query.as_ref() => {
+                self.query = query.into();
                 self.reset_rows();
             }
             ListAction::LargestChanges(enabled)
@@ -167,6 +193,28 @@ fn cpu_ranges(query: &str) -> Option<Vec<std::ops::RangeInclusive<u32>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_restored_ranking_keeps_position_without_reviving_old_callbacks() {
+        let mut original = ListState::default();
+        original.update(ListAction::Expand(true));
+        original.update(ListAction::Filter("0-10".into()));
+        original.update(ListAction::LargestChanges(true));
+        let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
+        original.indices(true, names.into_iter(), None);
+        original.update(ListAction::Page { from: 0, to: 1 });
+        original.feedback = Some("Copied".into());
+        let old_action = original.ranking();
+        let position = original.position();
+        original.update(ListAction::Filter("1".into()));
+        let mut restored = position.restore();
+        assert_eq!(restored.page, Some(1));
+        assert!(restored.largest_changes && restored.feedback.is_none());
+        assert_eq!(restored.indices(true, names.into_iter(), None).len(), 11);
+        assert!(restored.displayed(&old_action).is_none());
+        assert_eq!(restored.update(ListAction::Inspect(10)), Some(10));
+        assert_eq!(restored.update(ListAction::Inspect(1)), None);
+    }
 
     #[test]
     fn triage_review_cannot_follow_an_old_filter_pin_or_reopened_ranking() {

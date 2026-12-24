@@ -6,6 +6,12 @@ use w11term::triage_comparison::{ColumnComparison, Intervals};
 mod peers;
 use peers::Peers;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) enum TablePosition {
+    Pair(PinnedPair),
+    Ranking(Arc<peers::RankingPosition>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Position {
     interval: usize,
@@ -519,7 +525,7 @@ impl Selection {
         }
         Some(Excerpt {
             text,
-            pair: Some(self.pair(index)?),
+            table: Some(TablePosition::Pair(self.pair(index)?)),
         })
     }
 
@@ -565,9 +571,9 @@ impl Selection {
 }
 
 #[cfg(test)]
-impl PinnedPair {
+impl TablePosition {
     pub(in crate::app) fn for_test(line: usize) -> Self {
-        Self {
+        Self::Pair(PinnedPair {
             sample: 2,
             anchor: Focus::Finding { index: 0, line: 5 },
             baseline: Position {
@@ -578,7 +584,7 @@ impl PinnedPair {
                 interval: line - 2,
                 line,
             },
-        }
+        })
     }
 }
 

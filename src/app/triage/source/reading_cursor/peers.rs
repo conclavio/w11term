@@ -3,6 +3,9 @@ use super::*;
 use std::sync::OnceLock;
 use w11term::triage_comparison::{MetricFormat, ResourceReading, ResourceTable};
 
+mod navigation;
+pub(in crate::app) use navigation::RankingPosition;
+
 pub(super) struct Peers {
     timeline: Arc<FindingTimeline>,
     format: MetricFormat,

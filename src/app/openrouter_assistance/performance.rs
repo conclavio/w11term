@@ -451,7 +451,7 @@ impl TerminalApp {
             Some(lines) => self.triage.quote_visible_lines(lines),
             None if self.triage.visible_lines().is_none() => {
                 excerpt(report, target.sample, target.line, target.limit)
-                    .map(|text| triage::Excerpt { text, pair: None })
+                    .map(|text| triage::Excerpt { text, table: None })
             }
             None => None,
         };
@@ -459,11 +459,11 @@ impl TerminalApp {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
-            let pair = citations::ReviewedPair::new(&excerpt);
+            let table = citations::ReviewedTable::new(&excerpt);
             page.stage_excerpt(Attachment::TriageSample {
                 triage_sample: excerpt.text,
             });
-            page.staged_output = pair.map(CapturedOutput::PinnedPair);
+            page.staged_output = table.map(CapturedOutput::TriageTable);
         }
     }
 
@@ -914,7 +914,7 @@ pub(super) mod tests {
             selected: Some(2),
             lines: Some(triage::Excerpt {
                 text: quote.into(),
-                pair: None,
+                table: None,
             }),
         }
         .prepare()
