@@ -129,12 +129,18 @@ Test-TriageLaunch @('--check','vmstat') {
     if ($receipt.check -cne 'vmstat' -or $receipt.stream -cne 'stderr' -or $receipt.line -ne 2) {
         throw 'Control did not confirm the error stream'
     }
-    $null = Wait-Until 'existing window switched to the error stream' { Find-Element '2: missing counter' }
+    $null = Wait-Until 'existing window switched to the error stream' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '2: missing counter')
+    }
     $invalid = & $Cli --pid $app.Id @open --check pidstat --line 162 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notlike '*has no line 162*') {
         throw 'Out-of-range control target was not rejected'
     }
-    if (!(Find-Element '2: missing counter')) { throw 'Invalid line displaced the selected source' }
+    # The pipe can return the error while WinUI is still replacing the
+    # pending view. Require both the original position and its exact row.
+    $null = Wait-Until 'rejected pidstat line leaves the selected vmstat error in place' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '2: missing counter')
+    }
     $receipt = Control ($open + @('--check','vmstat'))
     if ($receipt.check -cne 'vmstat' -or $receipt.line -or $receipt.stream) {
         throw 'An entire sample reported an incorrect stream or row'
