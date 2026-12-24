@@ -80,6 +80,37 @@ try {
             (Find-Element "mpstat interval 1${dot}99.0%${dot}Pinned" $button)
     }
     if ((Read-AnalysisField 'Filter CPUs at this interval') -ne '1') { throw 'Changing CPU lost the interval filter' }
+    Set-NativeExpansion 'Processes at this second' $true
+    $worker = "Inspect sync worker${dot}PID 56${dot}25.0% CPU${dot}pidstat line 2"
+    $null = Wait-Until 'processes match the selected second and exclude unrelated peaks' {
+        (Find-Element $worker $button) -and
+            (Find-Element "Inspect compile${dot}PID 20${dot}95.0% CPU${dot}pidstat line 3" $button) -and
+            !(Find-Element "Inspect late${dot}PID 24${dot}150.0% CPU${dot}pidstat line 8" $button)
+    }
+    Click $worker
+    $null = Wait-Until 'the selected process opens at its first observation, with its own clock and fields' {
+        (Find-Element "Interval 1${dot}pidstat${dot}stdout line 2") -and
+            (Find-Element 'PID 56 process CPU chart') -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 56 25 sync worker' '12:00:02 AM')
+    }
+    Click 'Jump to peak'
+    $null = Wait-Until 'the process peak is distinct from the selected CPU second' {
+        Find-Element "Interval 2${dot}pidstat${dot}stdout line 4"
+    }
+    Click 'Back to CPU reading'
+    $null = Wait-Until 'the original CPU, filter, pin and matching task list return' {
+        (Find-Element $worker $button) -and
+            (Find-Element "Interval 2${dot}mpstat${dot}stdout line 15") -and
+            (Find-Element "mpstat interval 1${dot}99.0%${dot}Pinned" $button) -and
+            ((Read-AnalysisField 'Filter CPUs at this interval') -eq '1')
+    }
+    Click 'Previous reading'
+    $null = Wait-Until 'the previous second has no task sample and does not reuse the next one' {
+        (Find-Element 'No pidstat rows were recorded at this second.') -and !(Find-Element $worker $button)
+    }
+    Click 'Next reading'
+    $null = Wait-Until 'the process list follows the chart' { Find-Element $worker $button }
+    Set-NativeExpansion 'Processes at this second' $false
     Set-Field 'Filter CPUs at this interval' ''
     (Wait-CheckBox 'Largest changes first' On).Toggle()
     $null = Wait-Until 'current order again puts CPU 11 on the next page' {

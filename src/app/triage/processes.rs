@@ -24,6 +24,7 @@ pub(super) struct History {
     pub reported: usize,
     pub complete: bool,
     pub peak: usize,
+    pub selected: usize,
     pub rows: Vec<Reading>,
 }
 
@@ -34,6 +35,11 @@ pub(super) struct Reading {
 }
 
 impl Process {
+    pub(super) fn from_pidstat_line(report: &TriageReport, line: usize) -> Option<Self> {
+        let row = report.pidstat_rows().find(|row| row.line == line)?;
+        rank_pidstat(std::iter::once(row)).pop()
+    }
+
     /// Probe ID and one-based stdout line of the displayed CPU reading.
     pub(super) fn evidence(&self) -> (&'static str, usize) {
         match self.source {
@@ -75,7 +81,16 @@ impl Process {
                 rows.push(reading);
             }
         }
-        let peak = rows.iter().position(|r| r.line == line)?;
+        let selected = rows.iter().position(|r| r.line == line)?;
+        // A matching second can lead to a non-peak reading. Preserve the
+        // chart's earliest maximum independently of the entry point.
+        let peak = (0..rows.len()).reduce(|best, i| {
+            if rows[i].cpu > rows[best].cpu {
+                i
+            } else {
+                best
+            }
+        })?;
         (reported > 1).then(|| History {
             pid: self.pid,
             uid,
@@ -84,6 +99,7 @@ impl Process {
             complete: w11term::triage_comparison::check_complete(report, index)
                 && sample.exit_status == Some(0),
             peak,
+            selected,
             rows,
         })
     }
@@ -153,6 +169,63 @@ pub(super) fn busy_processes(report: &TriageReport) -> Vec<Process> {
         }
     }
     rank(processes)
+}
+
+pub(super) struct AtSecond {
+    pub sample: usize,
+    pub clock: String,
+    pub complete: bool,
+    pub rows: Vec<Process>,
+}
+
+pub(super) fn at_cpu_reading(
+    report: &TriageReport,
+    index: usize,
+    line: usize,
+) -> Result<AtSecond, &'static str> {
+    const NO_CLOCK: &str = "Could not match this second within both recorded time windows.";
+    const NO_DATA: &str = "No timed pidstat output was recorded.";
+    let cpu = report.collection.samples.get(index).ok_or(NO_CLOCK)?;
+    let text = cpu
+        .stdout
+        .text
+        .lines()
+        .nth(line.checked_sub(1).ok_or(NO_CLOCK)?)
+        .ok_or(NO_CLOCK)?;
+    let (sample, tasks) = report
+        .collection
+        .samples
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            s.id == "pidstat" && s.fallback_source().is_none() && !s.stdout.text.is_empty()
+        })
+        .ok_or(NO_DATA)?;
+    let clock =
+        w11term::triage_comparison::pidstat_clock_for_cpu(cpu, text, tasks).ok_or(NO_CLOCK)?;
+    let (_, observations) = report.pidstat_intervals();
+    let Some((interval, _)) = observations.iter().find(|(_, row)| row.clock == clock) else {
+        return Err("No pidstat rows were recorded at this second.");
+    };
+    let interval = *interval;
+    if observations
+        .iter()
+        .any(|(n, row)| row.clock == clock && *n != interval)
+    {
+        return Err("This clock reading occurred in multiple pidstat intervals.");
+    }
+    let rows = rank_pidstat(
+        observations
+            .into_iter()
+            .filter_map(|(n, row)| (n == interval && row.clock == clock).then_some(row)),
+    );
+    Ok(AtSecond {
+        sample,
+        clock: clock.to_string(),
+        complete: w11term::triage_comparison::check_complete(report, sample)
+            && tasks.exit_status == Some(0),
+        rows,
+    })
 }
 
 fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Process> {
@@ -329,6 +402,54 @@ mod tests {
             [(1, 2, 0.0), (5, 7, 125.0), (6, 8, 125.0)]
         );
         assert!(worker.history(&report, 1).is_none());
+    }
+
+    #[test]
+    fn cpu_drilldown_matches_the_second_and_keeps_the_actual_process_peak() {
+        let mut report = process_report(
+            concat!(
+                "12:00:00 AM UID PID %CPU Command\n",
+                "12:00:01 AM 0 5 400 earlier\n",
+                "12:00:01 AM 0 7 220 worker thread\n",
+                "12:00:02 AM 1 7 300 other-user\n",
+                "12:00:03 AM 0 7 120 worker thread\n",
+                "12:00:03 AM 0 3 120 also active\n",
+                "12:00:03 AM 0 9 0 idle\n",
+                "12:00:03 AM 0 8 500 partial",
+            ),
+            None,
+        );
+        let tasks = &mut report.collection.samples[0];
+        tasks.status = TriageSampleStatus::OutputLimit;
+        tasks.stdout.at_byte_limit = true;
+        let cpu = &mut report.collection.samples[1];
+        cpu.id = "mpstat".into();
+        cpu.started_unix_ms = Some(2000);
+        cpu.finished_unix_ms = Some(4000);
+        cpu.stdout.text = "00:00:02 CPU %idle\n00:00:03 0 1\n00:00:04 0 0\n".into();
+        let matches = at_cpu_reading(&report, 1, 2).unwrap();
+        assert!(!matches.complete);
+        assert_eq!(matches.clock, "00:00:03");
+        assert_eq!(
+            matches.rows.iter().map(|r| r.pid.get()).collect::<Vec<_>>(),
+            [3, 7]
+        );
+        let worker = &matches.rows[1];
+        assert_eq!(worker.evidence(), ("pidstat", 5));
+        let history = worker.history(&report, matches.sample).unwrap();
+        assert_eq!(history.rows[history.selected].line, 5);
+        assert_eq!(history.rows[history.peak].line, 3);
+        let restored = Process::from_pidstat_line(&report, 3).unwrap();
+        assert_eq!(restored.command, "worker thread");
+        assert!(at_cpu_reading(&report, 1, 3).is_err());
+        let sample = &mut report.collection.samples[0];
+        sample.stdout.text = "00:00:00 UID PID %CPU Command\n00:00:03 0 1 0 idle\n".into();
+        assert!(at_cpu_reading(&report, 1, 2).unwrap().rows.is_empty());
+        report.collection.samples[0]
+            .stdout
+            .text
+            .push_str("00:00:02 0 5 2 app\n00:00:03 0 2 1 app\n");
+        assert!(at_cpu_reading(&report, 1, 2).is_err());
     }
 
     #[test]

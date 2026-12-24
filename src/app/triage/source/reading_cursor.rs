@@ -5,6 +5,7 @@ use w11term::triage_comparison::{ColumnComparison, Intervals};
 
 mod peers;
 use peers::Peers;
+mod matching;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::app) enum TablePosition {
@@ -52,10 +53,8 @@ impl PinnedPair {
                 )
             }
             Focus::Stdout(peak) => {
-                let process = panel
-                    .busy_processes
-                    .iter()
-                    .find(|p| p.evidence() == ("pidstat", peak))?;
+                // This PID may have ranked only at the selected second.
+                let process = processes::Process::from_pidstat_line(report, peak)?;
                 (
                     Cursor::process(process.history(report, self.sample)?),
                     TriageResource::Cpu,
@@ -94,6 +93,7 @@ impl Panel {
 pub(super) struct Cursor {
     finding: Option<Focus>,
     peers: Option<Peers>,
+    tasks: Option<matching::Tasks>,
     plot: compare::interval_chart::ReadingPlot,
     rows: Arc<[Position]>,
     labels: Option<Vec<String>>,
@@ -150,6 +150,7 @@ impl Cursor {
         Some(Self {
             finding: Some(anchor),
             peers: None,
+            tasks: None,
             plot: compare::interval_chart::ReadingPlot::measurement(probe, series)?,
             rows,
             labels,
@@ -180,10 +181,11 @@ impl Cursor {
         Self {
             finding: None,
             peers: None,
+            tasks: None,
             plot,
             rows,
             labels,
-            selected: history.peak,
+            selected: history.selected,
             peak: history.peak,
             pinned: None,
             feedback: None,
@@ -342,6 +344,9 @@ impl Selection {
         if let Some(peers) = &mut cursor.peers {
             peers.reset();
         }
+        if let Some(tasks) = &mut cursor.tasks {
+            tasks.take();
+        }
         self.focus = Focus::Stdout(row.line);
         self.mark_reading(Some(metric));
         true
@@ -353,6 +358,8 @@ enum Command {
     TogglePin,
     Copy,
     Resources(ListAction),
+    ShowTasks(bool),
+    InspectTask(usize),
 }
 
 /// Each chart has its own immutable list of observed positions. A delayed
@@ -376,7 +383,11 @@ impl Cursor {
     }
 
     fn accepts(&self, request: &ReadingAction) -> bool {
-        (self.rows.len() > 1 || matches!(request.command, Command::Resources(_)))
+        (self.rows.len() > 1
+            || matches!(
+                request.command,
+                Command::Resources(_) | Command::ShowTasks(_) | Command::InspectTask(_)
+            ))
             && request.rows.ptr_eq(&Arc::downgrade(&self.rows))
             && request.selected == self.selected
             && request.pinned == self.pinned
@@ -407,11 +418,20 @@ impl Panel {
         let Some(cursor) = source.cursor.as_mut().filter(|c| c.accepts(&request)) else {
             return;
         };
-        if let Command::Resources(action) = request.command {
-            let Some(next) = cursor.resource_action(action, &report.collection.samples[sample].id)
+        if let Command::ShowTasks(show) = request.command {
+            if report.collection.samples[sample].id == "mpstat" && show != cursor.tasks.is_some() {
+                cursor.tasks = show.then(matching::Tasks::new);
+            }
+        } else if let Command::InspectTask(line) = request.command {
+            self.inspect_task(&report, sample, line);
+        } else if let Command::Resources(action) = request.command {
+            let Some(mut next) =
+                cursor.resource_action(action, &report.collection.samples[sample].id)
             else {
                 return;
             };
+            // Changing cores at this interval still shows the host-wide list.
+            next.tasks = cursor.tasks.as_ref().map(|_| matching::Tasks::new());
             let metric = source.active_metric();
             let peak_list = source.peak_list.clone();
             self.select_sample(sample, Some(Focus::Stdout(next.line())));
