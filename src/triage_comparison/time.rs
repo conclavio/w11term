@@ -1,4 +1,4 @@
-use crate::ssh::{TriageReport, triage::Sample};
+use crate::ssh::{TriageReport, health::LogRange, triage::Sample};
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use std::borrow::Cow;
 
@@ -49,6 +49,25 @@ pub fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
     let clock = OutputClock::new(sample)?;
     let (_, _, stamp) = clock.stamp(row)?;
     format_stamp(stamp, &Local, ROW_FORMAT)
+}
+
+/// A recognized row clock identifies one instant. Untimed rows only establish
+/// that a check ran during its recorded window, regardless of interval number.
+pub fn journal_window(
+    sample: &Sample,
+    reading: Option<&str>,
+) -> Option<(LogRange, Option<DateTime<Utc>>)> {
+    if let Some((_, _, at)) = reading.and_then(|row| OutputClock::new(sample)?.stamp(row)) {
+        return Some((LogRange::around_sample(at)?, Some(at)));
+    }
+    let start = sample.started_unix_ms?;
+    let finish = sample.finished_unix_ms?;
+    if start == 0
+        || u128::from(finish.checked_sub(start)?) > crate::ssh::triage::DEADLINE.as_millis()
+    {
+        return None;
+    }
+    Some((LogRange::cover_millis(start, finish).ok()?, None))
 }
 
 /// Both sysstat tools print the end of a sample to whole seconds. Only join
@@ -234,6 +253,37 @@ mod tests {
             "stderr": {"text": "", "at_byte_limit": false},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn journal_uses_the_selected_utc_second_or_both_check_boundary_seconds() {
+        let cpu = sample("mpstat", "2026-12-31T23:59:59.400Z", "2027-01-01T00:00:02Z");
+        let (range, event) = journal_window(&cpu, Some("00:00:01 2 75 25")).unwrap();
+        let event = event.unwrap();
+        assert_eq!(event.to_rfc3339(), "2027-01-01T00:00:01+00:00");
+        assert_eq!(Some(range), LogRange::around_sample(event));
+        let check = sample("vmstat", "2026-12-31T23:59:59.400Z", "2027-01-01T00:00:02Z");
+        let window = journal_window(&check, Some("1 0 0 90")).unwrap();
+        assert!(window.1.is_none());
+        let (from, before) = window.0.bounds();
+        assert_eq!(from.to_rfc3339(), "2026-12-31T23:59:59+00:00");
+        assert_eq!(before.to_rfc3339(), "2027-01-01T00:00:03+00:00");
+        assert_eq!(journal_window(&cpu, None), Some(window));
+        assert_eq!(journal_window(&cpu, Some("12:00:03 2 75 25")), Some(window));
+    }
+
+    #[test]
+    fn no_journal_for_missing_reversed_or_unbounded_check_times() {
+        let mut check = sample("iostat", "2026-12-31T23:59:59Z", "2027-01-01T00:00:02Z");
+        let start = check.started_unix_ms.unwrap();
+        for end in [None, Some(start - 1), Some(start + 61_000), Some(u64::MAX)] {
+            check.finished_unix_ms = end;
+            assert!(journal_window(&check, None).is_none());
+        }
+        check.finished_unix_ms = Some(start);
+        assert!(journal_window(&check, None).is_some());
+        check.started_unix_ms = None;
+        assert!(journal_window(&check, None).is_none());
     }
 
     #[test]

@@ -295,9 +295,17 @@ pub struct Plan {
 
 impl Plan {
     pub fn same_endpoint(&self, other: &Self) -> bool {
-        self.host_key_fingerprint == other.host_key_fingerprint
-            && Endpoint::new(&self.user, &self.host, self.port)
-                == Endpoint::new(&other.user, &other.host, other.port)
+        self.matches_endpoint(
+            &other.host,
+            &other.user,
+            other.port,
+            &other.host_key_fingerprint,
+        )
+    }
+
+    pub fn matches_endpoint(&self, host: &str, user: &str, port: u16, fingerprint: &str) -> bool {
+        self.host_key_fingerprint == fingerprint
+            && Endpoint::new(&self.user, &self.host, self.port) == Endpoint::new(user, host, port)
     }
 }
 
@@ -987,6 +995,17 @@ mod tests {
             collection: parse(wire.as_bytes(), limit).unwrap(),
             findings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn triage_journals_require_the_same_account_server_and_host_key() {
+        let target = report_fixture(StreamLimit::Kib16).target;
+        let key = "SHA256:fixture";
+        assert!(target.matches_endpoint("HOST", "user", 22, key));
+        assert!(!target.matches_endpoint("other", "user", 22, key));
+        assert!(!target.matches_endpoint("host", "User", 22, key));
+        assert!(!target.matches_endpoint("host", "user", 2222, key));
+        assert!(!target.matches_endpoint("host", "user", 22, "SHA256:other"));
     }
 
     fn paired_wire() -> String {

@@ -21,7 +21,9 @@ mod batch_budget;
 mod compare;
 mod find;
 mod findings;
+mod journal;
 mod pages;
+pub(super) use journal::Reading as JournalReading;
 mod processes;
 pub(super) mod reading;
 mod source;
@@ -89,6 +91,7 @@ pub enum Action {
     OutputPage(pages::Turn),
     StepSource(source::Step),
     ReadingAction(source::ReadingAction),
+    OpenJournal(journal::Request),
     BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
@@ -513,6 +516,7 @@ impl Panel {
                 &inspection.selection,
                 SampleActions::default(),
                 source::Presentation {
+                    app,
                     comparison_side: Some(&inspection.context()),
                     panel_width,
                     local_timestamps: !self.original_timestamps,
@@ -530,6 +534,7 @@ impl Panel {
                 source,
                 attachments,
                 source::Presentation {
+                    app,
                     comparison_side: None,
                     panel_width,
                     local_timestamps: !self.original_timestamps,
@@ -895,11 +900,21 @@ impl Panel {
             }
             let pairs = finding.evidence_pairs();
             if !pairs.is_empty() {
-                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
+                fields.push(app.evidence_heading(
+                    "evidence-line".into(),
+                    format!("Evidence · {}", sample.id),
+                    None,
+                    ctx,
+                ));
             }
             let mut row = |n: usize, label: String| {
                 if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
-                    fields.push(detail(format!("evidence-label-{n}"), label));
+                    let heading = format!("evidence-label-{n}");
+                    fields.push(if pairs.is_empty() {
+                        app.evidence_heading(heading, label, Some(text), ctx)
+                    } else {
+                        detail(heading, label)
+                    });
                     let key = format!("evidence-{n}");
                     fields.push(
                         reading::view(
@@ -1416,6 +1431,10 @@ impl TerminalApp {
             return;
         }
         if self.triage.trace.draft.is_some() && !matches!(action, Action::Close) {
+            return;
+        }
+        if let Action::OpenJournal(request) = action {
+            self.open_triage_journal(request, ctx);
             return;
         }
         // Keep comparison inspection independent of any underlying live
