@@ -30,7 +30,20 @@ impl Panel {
     }
 }
 
+type JournalPosition = (Weak<[usize]>, usize, Option<usize>);
+
 impl Comparison {
+    pub(in crate::app::triage) fn journal_position(&self) -> Option<JournalPosition> {
+        if !self.columns_expanded || self.inspection.is_some() {
+            return None;
+        }
+        Some((
+            Arc::downgrade(&self.page.rows),
+            self.selected?,
+            self.selected_interval.filter(|_| self.intervals_expanded),
+        ))
+    }
+
     fn current_table(&self, index: usize) -> Option<ColumnComparison<'_>> {
         if !self.columns_expanded || self.inspection.is_some() || self.selected != Some(index) {
             return None;
@@ -202,6 +215,7 @@ impl Comparison {
                 move || Action::CopyComparisonColumns(target.clone()),
                 ctx,
             ),
+            app.triage_journal_pair(&table, ctx),
         )
     }
 }
@@ -228,6 +242,7 @@ pub(in crate::app::triage) fn table_view(
     feedback: Option<&'static str>,
     review: Option<View>,
     copy: View,
+    journals: Option<View>,
 ) -> View {
     let labels = table.labels();
     let mut rows = Vec::new();
@@ -237,7 +252,12 @@ pub(in crate::app::triage) fn table_view(
         rows.push(KeyedView::new(
             "source-and-copy",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .columns([
+                    GridLength::STAR,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .children((
                     TextBlock::new()
                         .text(table.caption())
@@ -245,6 +265,9 @@ pub(in crate::app::triage) fn table_view(
                         .vertical_alignment(VerticalAlignment::Center),
                     review.unwrap_or_else(View::empty),
                     copy,
+                    Border::new()
+                        .grid_column(3)
+                        .content(journals.unwrap_or_else(View::empty)),
                 )),
         ));
         if let Some(status) = feedback {

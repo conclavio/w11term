@@ -687,6 +687,7 @@ pub(super) fn view(
                                 .chain(selection.other_resources(actions.ranking, ctx))
                                 .chain(selection.matching_processes(report, index, stamp, ctx))
                                 .chain(selection.pinned_table(
+                                    app,
                                     report,
                                     index,
                                     panel_width,

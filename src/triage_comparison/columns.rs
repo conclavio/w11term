@@ -11,6 +11,7 @@ pub struct ColumnComparison<'a> {
     pub lines: [Option<usize>; 2],
     pub issue: Option<&'static str>,
     pub fields: Vec<ColumnChange<'a>>,
+    pub journals: Option<super::JournalPair>,
 }
 
 pub struct ColumnChange<'a> {
@@ -197,7 +198,9 @@ impl<'a> ColumnComparison<'a> {
             lines,
             issue,
             fields: Vec::new(),
+            journals: None,
         };
+        let mut clocks = [None; 2];
         // Preserve Before order, then append names only present in After.
         for (side, line) in lines.into_iter().enumerate() {
             let Some(line) = line else {
@@ -212,6 +215,9 @@ impl<'a> ColumnComparison<'a> {
             for (name, value) in columns {
                 // Clocks are already displayed in the user's chosen zone above.
                 if name == "Time" {
+                    if id != "top" && clocks[side].replace(value).is_some() {
+                        table.issue = Some("Duplicate clocks");
+                    }
                     continue;
                 }
                 let name = match (id, name) {
@@ -260,6 +266,10 @@ impl<'a> ColumnComparison<'a> {
                     }
                 }
             }
+        }
+        if table.issue.is_none() && table.has_measurements() {
+            table.journals =
+                super::JournalPair::new(reports.map(|r| &r.collection.samples[probe]), clocks);
         }
         Some(table)
     }
@@ -336,6 +346,7 @@ mod tests {
             lines: [None, Some(9)],
             issue: Some("No paired reading"),
             fields: vec![],
+            journals: None,
         };
         assert!(table.copy_text().is_none());
         table.fields.push(ColumnChange {

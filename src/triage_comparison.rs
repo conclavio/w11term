@@ -32,7 +32,7 @@ mod processes;
 pub use processes::{ProcessInterval, ProcessIntervals};
 mod time;
 pub use time::{
-    compact_local_window, journal_window, local_observation_time, local_sample_output,
+    JournalPair, compact_local_window, journal_window, local_observation_time, local_sample_output,
     local_window, pidstat_clock_for_cpu,
 };
 

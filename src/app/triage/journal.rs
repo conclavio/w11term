@@ -5,12 +5,27 @@ use w11term::ssh::{
     TriageSample,
     health::{HostJournal, LogRange},
 };
-use w11term::triage_comparison::{compact_local_window, journal_window};
+use w11term::triage_comparison::{
+    ColumnComparison, JournalPair, compact_local_window, journal_window,
+};
+
+#[derive(Clone, PartialEq, Eq)]
+enum Position {
+    Line(Focus),
+    Columns(usize, Option<usize>),
+    Pinned(Box<TablePosition>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Single(LogRange, Option<DateTime<Utc>>),
+    Pair(JournalPair),
+}
 
 #[derive(Clone)]
 pub(in crate::app) struct Reading {
     visit: Weak<[usize]>,
-    focus: Focus,
+    position: Position,
     pub(in crate::app) source: Connection,
     pub(in crate::app) transport: u64,
     epoch: u64,
@@ -19,7 +34,7 @@ pub(in crate::app) struct Reading {
 impl PartialEq for Reading {
     fn eq(&self, other: &Self) -> bool {
         self.visit.ptr_eq(&other.visit)
-            && self.focus == other.focus
+            && self.position == other.position
             && self.source == other.source
             && self.transport == other.transport
             && self.epoch == other.epoch
@@ -29,7 +44,8 @@ impl PartialEq for Reading {
 impl Reading {
     pub(in crate::app) fn matches(&self, panel: &Panel) -> bool {
         panel.journal_selection().is_some_and(|(_, _, selection)| {
-            selection.visit().ptr_eq(&self.visit) && selection.focus == self.focus
+            selection.visit().ptr_eq(&self.visit)
+                && self.position == Position::Line(selection.focus)
         })
     }
 }
@@ -56,8 +72,7 @@ impl Panel {
 #[derive(Clone)]
 pub struct Request {
     reading: Reading,
-    range: LogRange,
-    event: Option<DateTime<Utc>>,
+    window: Window,
     scope: HostJournal,
 }
 
@@ -66,18 +81,14 @@ pub struct Request {
 #[derive(Clone)]
 struct MenuInput {
     reading: Reading,
-    range: LogRange,
-    event: Option<DateTime<Utc>>,
+    window: Window,
     help: String,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        self.reading == other.reading
-            && self.range == other.range
-            && self.event == other.event
-            && self.help == other.help
+        self.reading == other.reading && self.window == other.window && self.help == other.help
     }
 }
 
@@ -93,15 +104,24 @@ impl Component for JournalMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         let reading = input.reading.clone();
-        let range = input.range;
-        let event = input.event;
-        let when = if event.is_some() {
-            "at reading"
-        } else {
-            "during check"
+        let window = input.window;
+        let (name, when) = match window {
+            Window::Single(_, Some(_)) => ("Logs for triage reading", "at reading"),
+            Window::Single(_, None) => ("Logs for triage reading", "during check"),
+            Window::Pair(pair) => (
+                "Compare triage journals",
+                if pair.timed {
+                    "around readings"
+                } else {
+                    "during checks"
+                },
+            ),
         };
-        let label = move |scope: HostJournal| format!("{} {when}", scope.label());
-        title_tools::button("Logs for triage reading")
+        let label = move |scope: HostJournal| match window {
+            Window::Single(..) => format!("{} {when}", scope.label()),
+            Window::Pair(_) => format!("Compare {}s {when}", scope.label().to_ascii_lowercase()),
+        };
+        title_tools::button(name)
             .automation_help_text(&input.help)
             .content(
                 FontIcon::new()
@@ -120,8 +140,7 @@ impl Component for JournalMenu {
                         .map_or(Message::ControlIdle, |scope| {
                             message(Action::OpenJournal(Request {
                                 reading: reading.clone(),
-                                range,
-                                event,
+                                window,
                                 scope,
                             }))
                         })
@@ -131,11 +150,29 @@ impl Component for JournalMenu {
 }
 
 impl TerminalApp {
-    fn journal_reading(&self) -> Option<(Reading, &TriageSample, String)> {
-        if !self.triage.open {
+    fn journal_reading(&self, paired: bool) -> Option<(Reading, String)> {
+        let panel = &self.triage;
+        if !panel.open || panel.pending.is_some() || panel.trace.draft.is_some() {
             return None;
         }
-        let (report, sample, selection) = self.triage.journal_selection()?;
+        let (report, visit, position) = if !paired {
+            let (report, _, selection) = panel.journal_selection()?;
+            (report, selection.visit(), Position::Line(selection.focus))
+        } else if let Some(comparison) = &panel.comparison {
+            let (page, index, interval) = comparison.journal_position()?;
+            if !comparison.model.same_endpoint() {
+                return None;
+            }
+            (
+                comparison.model.reports()[0].as_ref(),
+                page,
+                Position::Columns(index, interval),
+            )
+        } else {
+            let (report, _, selection) = panel.journal_selection()?;
+            let pin = TablePosition::Pair(panel.active_pair()?);
+            (report, selection.visit(), Position::Pinned(Box::new(pin)))
+        };
         let session = self.triage_session()?;
         let source = Connection {
             pane: session.pane_id,
@@ -156,19 +193,21 @@ impl TerminalApp {
         }
         Some((
             Reading {
-                visit: selection.visit(),
-                focus: selection.focus,
+                visit,
+                position,
                 source,
                 transport,
                 epoch: self.selection_epoch,
             },
-            sample,
             diagnostics::ssh_endpoint(user, host, port),
         ))
     }
 
     pub(super) fn triage_journals(&self, row: Option<&str>, ctx: &ViewContext<Self>) -> View {
-        let Some((reading, sample, endpoint)) = self.journal_reading() else {
+        let Some((reading, endpoint)) = self.journal_reading(false) else {
+            return View::empty();
+        };
+        let Some((_, sample, _)) = self.triage.journal_selection() else {
             return View::empty();
         };
         let Some((range, event)) = journal_window(sample, row) else {
@@ -189,11 +228,43 @@ impl TerminalApp {
         };
         View::component::<JournalMenu>(MenuInput {
             reading,
-            range,
-            event,
+            window: Window::Single(range, event),
             help,
             sender: ctx.sender(),
         })
+    }
+
+    pub(super) fn triage_journal_pair(
+        &self,
+        table: &ColumnComparison<'_>,
+        ctx: &ViewContext<Self>,
+    ) -> Option<View> {
+        let pair = table.journals?;
+        let (reading, endpoint) = self.journal_reading(true)?;
+        let [before, after] = pair.ranges.map(|range| {
+            let (start, end) = range.bounds();
+            let stamp = |t: DateTime<Utc>| {
+                t.with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            };
+            format!("{} to {} (exclusive)", stamp(start), stamp(end))
+        });
+        let [first, second] = table.labels();
+        let kind = if pair.timed {
+            "around the two readings"
+        } else {
+            "during the two checks"
+        };
+        let help = format!(
+            "Compare journals {kind} on {endpoint}\n{first} · {before}\n{second} · {after}"
+        );
+        Some(View::component::<JournalMenu>(MenuInput {
+            reading,
+            window: Window::Pair(pair),
+            help,
+            sender: ctx.sender(),
+        }))
     }
 
     pub(super) fn evidence_heading(
@@ -225,17 +296,18 @@ impl TerminalApp {
             || self.switcher.is_some()
             || !self.can_open_window_dialog()
             || !self
-                .journal_reading()
-                .is_some_and(|(current, _, _)| current == request.reading)
+                .journal_reading(matches!(request.window, Window::Pair(_)))
+                .is_some_and(|(current, _)| current == request.reading)
         {
             return;
         }
-        self.show_triage_journal(
-            request.reading,
-            request.scope,
-            request.range,
-            request.event,
-            ctx,
-        );
+        match request.window {
+            Window::Single(range, event) => {
+                self.show_triage_journal(request.reading, request.scope, range, event, ctx)
+            }
+            Window::Pair(pair) => {
+                self.compare_triage_journals(request.reading.source, pair, request.scope, ctx)
+            }
+        }
     }
 }

@@ -70,6 +70,57 @@ pub fn journal_window(
     Some((LogRange::cover_millis(start, finish).ok()?, None))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalPair {
+    pub ranges: [LogRange; 2],
+    pub timed: bool,
+}
+
+impl JournalPair {
+    // Use the clocks from the two selected cells, never an interval number or
+    // a localized string. With close readings, shorten both windows equally
+    // so one event cannot appear in both captures.
+    pub(super) fn new(samples: [&Sample; 2], clocks: [Option<&str>; 2]) -> Option<Self> {
+        let ranges = match clocks {
+            [Some(a), Some(b)] => {
+                let instant = |sample, value: &str| {
+                    let OutputClock::Window(window) = OutputClock::new(sample)? else {
+                        return None;
+                    };
+                    let time = NaiveTime::parse_from_str(value, "%H:%M:%S")
+                        .or_else(|_| NaiveTime::parse_from_str(value, "%I:%M:%S %p"))
+                        .ok()?;
+                    window.resolve(time)
+                };
+                let a = instant(samples[0], a)?;
+                let b = instant(samples[1], b)?;
+                let span = a.timestamp().abs_diff(b.timestamp()).min(300);
+                let ranges = [
+                    LogRange::centered_on(a, span)?,
+                    LogRange::centered_on(b, span)?,
+                ];
+                // A date at the Unix epoch can truncate only one side.
+                if ranges.iter().any(|range| {
+                    let (start, end) = range.bounds();
+                    (end - start).num_seconds().unsigned_abs() != span
+                }) {
+                    return None;
+                }
+                ranges
+            }
+            [None, None] => [
+                journal_window(samples[0], None)?.0,
+                journal_window(samples[1], None)?.0,
+            ],
+            _ => return None,
+        };
+        (!ranges[0].overlaps(ranges[1])).then_some(Self {
+            ranges,
+            timed: clocks[0].is_some(),
+        })
+    }
+}
+
 /// Both sysstat tools print the end of a sample to whole seconds. Only join
 /// them when that clock resolves to the same date inside both probe windows.
 pub fn pidstat_clock_for_cpu(cpu: &Sample, row: &str, pidstat: &Sample) -> Option<NaiveTime> {
@@ -255,6 +306,45 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn paired_journals_respect_order_midnight_and_adjacent_samples() {
+        let cpu = sample("mpstat", "2026-12-31T23:59:55Z", "2027-01-01T00:00:05Z");
+        let pair = |a, b| JournalPair::new([&cpu; 2], [Some(a), Some(b)]);
+        let before = pair("11:59:59 PM", "12:00:00 AM").unwrap();
+        assert!(before.timed);
+        let [a, b] = before.ranges;
+        assert_eq!(a.bounds().0.to_rfc3339(), "2026-12-31T23:59:59+00:00");
+        assert_eq!(a.bounds().1, b.bounds().0);
+        assert_eq!(b.bounds().1.to_rfc3339(), "2027-01-01T00:00:01+00:00");
+        assert_eq!(pair("00:00:00", "23:59:59").unwrap().ranges, [b, a]);
+        let [a, b] = pair("23:59:59", "00:00:02").unwrap().ranges;
+        assert_eq!(a.bounds().1, b.bounds().0);
+        assert_eq!((a.bounds().1 - a.bounds().0).num_seconds(), 3);
+        assert!(pair("00:00:01", "00:00:01").is_none());
+        assert!(pair("00:00:01", "12:00:00").is_none());
+        assert!(pair("00:00:01", "unknown").is_none());
+    }
+
+    #[test]
+    fn distant_readings_keep_five_minutes_and_untimed_checks_keep_their_bounds() {
+        let first = sample("sar-dev", "2026-11-01T08:00:00Z", "2026-11-01T08:00:05Z");
+        let second = sample("sar-dev", "2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z");
+        let pair =
+            JournalPair::new([&first, &second], [Some("08:00:02"), Some("09:00:02")]).unwrap();
+        for range in pair.ranges {
+            let (from, to) = range.bounds();
+            assert_eq!((to - from).num_seconds(), 300);
+        }
+        assert!(JournalPair::new([&first, &second], [None, Some("09:00:02")]).is_none());
+        let first = sample("vmstat", "2026-11-01T08:00:00Z", "2026-11-01T08:00:05Z");
+        let overlap = sample("vmstat", "2026-11-01T08:00:05.999Z", "2026-11-01T08:00:09Z");
+        let second = sample("vmstat", "2026-11-01T08:00:06Z", "2026-11-01T08:00:12Z");
+        assert!(JournalPair::new([&first, &overlap], [None; 2]).is_none());
+        let pair = JournalPair::new([&first, &second], [None; 2]).unwrap();
+        assert!(!pair.timed);
+        assert_eq!(pair.ranges[0].bounds().1, pair.ranges[1].bounds().0);
+        assert_eq!(pair.ranges[1], journal_window(&second, None).unwrap().0);
+    }
     #[test]
     fn journal_uses_the_selected_utc_second_or_both_check_boundary_seconds() {
         let cpu = sample("mpstat", "2026-12-31T23:59:59.400Z", "2027-01-01T00:00:02Z");

@@ -3866,7 +3866,11 @@ impl TerminalApp {
             self.close_health();
             return;
         }
-        if origin.borrowed_health
+        self.resume_triage_after_logs(origin.borrowed_health);
+    }
+
+    pub(super) fn resume_triage_after_logs(&mut self, borrowed_health: bool) {
+        if borrowed_health
             && self.profile_connection().is_some_and(|active| {
                 self.health.connection
                     == Some(Connection {
