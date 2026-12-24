@@ -230,6 +230,7 @@ pub enum Action {
     Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
     ReadPreview(TabId, Arc<()>, streaming::Read),
+    StopReply(TabId, Arc<()>, streaming::Stop),
     PartialReply(TabId, Arc<()>, streaming::PartialAction),
     SaveReply(TabId, reply_export::Target),
     RecoverReply(TabId, Arc<()>, streaming::Recovery),
@@ -2051,6 +2052,7 @@ impl TerminalApp {
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
             | Action::ReadPreview(id, ..)
+            | Action::StopReply(id, ..)
             | Action::PartialReply(id, ..)
             | Action::SaveReply(id, ..)
             | Action::RecoverReply(id, ..)
@@ -2127,6 +2129,7 @@ impl TerminalApp {
                 | Action::CopyCode(..)
                 | Action::PartialReply(..)
                 | Action::ReadPreview(..)
+                | Action::StopReply(..)
                 | Action::SaveReply(..)
                 | Action::RecoverReply(..)
                 | Action::Copy(_)
@@ -2173,6 +2176,7 @@ impl TerminalApp {
                 page.scroll_preview(&ticket, follow);
             }
             Action::ReadPreview(_, ticket, action) => page.read_preview(&ticket, action),
+            Action::StopReply(_, ticket, stop) => page.stop_waiting(Some((&ticket, stop))),
             Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
             Action::RecoverReply(_, ticket, action) => page.recover_reply(&ticket, action),
             Action::SaveReply(_, target) => {
@@ -2342,26 +2346,7 @@ impl TerminalApp {
                     });
                 }
             }
-            Action::Cancel(_) => {
-                if let Some(cancel) = page
-                    .pending
-                    .as_ref()
-                    .and_then(|pending| pending.cancel.as_ref())
-                {
-                    cancel.store(true, Ordering::Release);
-                    page.pending = None;
-                    page.status = Some(
-                        if page.is_direct() {
-                            "Stopped waiting for the OpenAI endpoint."
-                        } else if page.web_model.is_some() {
-                            "Stopped waiting for Open WebUI."
-                        } else {
-                            "Stopped waiting for OpenRouter."
-                        }
-                        .into(),
-                    );
-                }
-            }
+            Action::Cancel(_) => page.stop_waiting(None),
             Action::CommandLine(_, sequence, include) if page.pending.is_none() => {
                 if page.change_command(sequence, include) {
                     self.resize_command_preview(id);

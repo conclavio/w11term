@@ -79,7 +79,7 @@ Copy or save the partial Markdown before closing the tab, removing the draft, br
 
 A provider keepalive counts as data, even when the status line shows no new text. The overall streaming limit remains 30 minutes, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
 
-**Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
+Before any text arrives, **Stop waiting** returns to your draft. Once text appears, **Stop and keep** opens the incomplete reply as read-only Markdown, including lines buffered while scrolling was paused. If Find is open, close it to see the formatted reply. The trash icon (**Stop and discard**) drops this response and returns to the draft. Neither choice sends another request. The provider may still finish the original request and charge for it.
 
 Choose **Show in reply** beside a Find result to open the matching paragraph, heading or code block with its normal controls. Earlier replies expand automatically. Your follow-up draft stays in place. The shortcut is available for matches in a model reply. Use **Back to search results** beside **Jump in analysis** to return to the same occurrence with your search text and filter intact.
 
