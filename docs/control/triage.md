@@ -133,6 +133,17 @@ After a reply, select another comparable pair in the same report order. The pape
 
 Use the copy icon next to the line numbers to copy the visible table as plain text, including missing values, comparison warnings and units. For process comparisons this can include the command name, UID and PID displayed in the table. Review those fields before sharing. The copy omits the report paths, SSH target details and other checks.
 
+For the same table offline, use `--columns` with a query that selects one measured finding. The first example prints each field with its meaning and the two peak readings. The second compares the first live interval and returns JSON for a script.
+
+```powershell
+w11term-cli compare-linux-triage before.json after.json --scope overview --query "vmstat cpu busy" --columns --format text
+w11term-cli compare-linux-triage before.json after.json --scope overview --query "vmstat cpu busy" --columns --interval 1
+```
+
+If several rows match, narrow the query or use `--row N` to pick a row in the filtered list, starting at 1. Omit `--columns`, `--row` and `--interval` to see that list first. These options also work with a saved comparison bundle or with `compare-linux-triage-batches --endpoint USER@HOST:PORT`. Use `--output-file PATH` to write a new file.
+
+The JSON includes the original `before_line` and `after_line`, the selected `interval` (null for summary rows), and `fields` with each heading, meaning, original values and formatted delta. Field values are strings to preserve precision. Missing values and unavailable deltas are null. Check `issue` for a comparison warning. A missing side stays blank. An out-of-range interval or a row with no usable headings returns an error. Column exports omit other checks, report paths and SSH connection details. Process names and identifiers can still appear in the selected fields.
+
 Expand the interval chart under a `vmstat` finding to see whether a peak lasted. This works for CPU busy, runnable or blocked tasks, system I/O wait, system steal time, swap in and swap out. Both charts use the same scale. Interval 1 is the first live reading after the since-boot row. The charts align by sample number, even when the captures started at different times. **Mean** uses only valid readings. A blank bar means a reading was unavailable, while a bottom marker indicates a measured zero. Choose an interval for its original rows and column headers. **Peak** marks the row used by the summary.
 
 Click a column in either chart to compare that interval on both sides. The entire column responds, including a zero marker or an empty slot. Click the same column again or choose **All intervals** to clear the selection. For a grouped column, the tooltip shows which interval will open. Each side uses its own peak. Ties follow the report summary, which uses the first peak for processes and the last for other measurements. An empty group opens its first interval.
