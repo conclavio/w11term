@@ -71,7 +71,7 @@ If the connection drops mid-reply, **Incomplete reply** shows the reason and the
 
 **Back to draft** keeps one incomplete reply in this tab’s memory. You can edit the draft, **Reopen incomplete reply** to read it again, or **Discard incomplete reply**. A retry that receives no text leaves this copy intact. Review the draft again before sending. w11term never automatically repeats a billable request.
 
-To switch tasks without losing the partial answer, check **Keep draft and reply in Recent analyses**. This keeps the draft, including its evidence, and this reply in the tab’s eight-entry [Recent analyses](history.md#recent-and-saved-conversations) list when you open another analysis. Choose the **Interrupted reply** entry and then **Reopen incomplete reply**. The partial text stays out of search, saved history, usage totals and future requests. The checkbox starts off for each new interruption and is unavailable for second opinions.
+To switch tasks without losing the partial answer, check **Keep draft and reply in Recent analyses**. This keeps the draft, including its evidence, and this reply in the tab’s eight-entry [Recent analyses](history.md#recent-and-saved-conversations) list when you open another analysis. Use the preview icon on the **Interrupted reply** row for a quick read. Choose the row and then **Reopen incomplete reply** for Find, copy, Markdown source and save. The partial text stays out of search, saved history, usage totals and future requests. The checkbox starts off for each new interruption and is unavailable for second opinions.
 
 Copy or save the partial Markdown before closing the tab, removing the draft, branching, starting a second opinion or receiving another answer.
 

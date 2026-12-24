@@ -640,6 +640,7 @@ try {
     $lab = Find-Element 'Terminal lab' ([System.Windows.Automation.ControlType]::TabItem)
     $lab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Run-Palette 'Draft a Bash command with OpenRouter'
+    Set-Field 'OpenRouter request preview' 'other draft'
     Click 'Recent analyses'
     $retained = Wait-Until 'an interrupted draft with no private text in the list' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -648,7 +649,23 @@ try {
             Where-Object { $_.Current.Name -like '*Draft*Interrupted reply*' -and $_.Current.Name -notmatch 'edited after interruption|Memory checks' } |
             Select-Object -First 1
     }
-    Invoke-Button $retained
+    $key = $retained.Current.Name.Split(' ')[0]
+    Click "Preview interrupted reply $key"
+    $null = Wait-Until 'read-only partial Markdown without draft edits or completed reply controls' {
+        (Test-PartialHeading) -and (Find-Element 'Open draft' $button) -and
+            !(Find-Element 'Copy code block 1' $button) -and
+            !(Find-Element 'Quote matching lines' $button) -and
+            !((Get-RenderedLabels) -like '*edited after interruption*')
+    }
+    Click 'Back to recent analyses'
+    Click 'Back to analysis'
+    $null = Wait-Until 'preview leaves the other draft in place' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'other draft' -and
+            !(Find-Element 'Reopen incomplete reply' $button)
+    }
+    Click 'Recent analyses'
+    Click "Preview interrupted reply $key"
+    Click 'Open draft'
     $null = Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::On)
     Click 'Reopen incomplete reply'
     $null = Wait-Until 'the restored reader keeps the source view and exact interrupted reply' {
