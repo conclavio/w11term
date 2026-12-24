@@ -10394,7 +10394,11 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
     );
     history.push_str("01  731  running\r\n02  42   ready\r\n03  8    stopped\r\n");
     for row in 0..180 {
-        history.push_str(&format!("fixture line {row}\r\n"));
+        if matches!(row, 32 | 85 | 150) {
+            history.push_str(&format!("\x1b]133;C\x07marker{row}\x1b]133;D;0\x07\r\n"));
+        } else {
+            history.push_str(&format!("fixture line {row}\r\n"));
+        }
     }
     history.push_str("history-end\x1b[>3u");
     fs::write(remote.path().join("copy-history.vt"), history).unwrap();

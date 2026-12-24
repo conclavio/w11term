@@ -289,6 +289,10 @@ pub struct ScrollbackView {
 }
 
 impl Snapshot {
+    pub(crate) fn command_output_rows(&self) -> impl Iterator<Item = isize> + '_ {
+        self.command_output_spans.iter().map(|&(_, start, _)| start)
+    }
+
     pub fn bookmark_screen(&self) -> Option<BookmarkScreen> {
         (!self.alternate && !self.rows.is_empty()).then_some(BookmarkScreen {
             epoch: self.row_epoch,

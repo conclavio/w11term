@@ -85,6 +85,18 @@ try {
     $null = Wait-Until 'counted movement closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
+    $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }
+    foreach ($key in 0x32,0xdb,0x56,0x45) { Press-Key $key } # 2[ v e
+    Wait-Selection 'marker85' 'two outputs back from the live cursor'
+    foreach ($key in 0x56,0xdd,0x56,0x45) { Press-Key $key } # v ] v e
+    Wait-Selection 'marker150' 'next output from the copy cursor'
+    Press-Key 0xdd
+    $null = Wait-Until 'last output boundary' { (Get-NativeTextLabels) -like 'Copy mode*No later command output*' }
+    Wait-Selection 'marker150' 'boundary leaves selection untouched'
+    Press-Key 0x1b
+    $null = Wait-Until 'command jump mode closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
     $null = Wait-Until 'copy mode for word navigation' { Copy-ModeOpen }
     # Post a burst: jump to retained output, pass the path, step back and
     # select through its final cell. Only ':' is configured as punctuation.

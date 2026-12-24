@@ -11,6 +11,49 @@ pub(crate) use words::counted_word_target;
 pub use words::{WordMotion, word_target};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Mark {
+    Output,
+    Failure,
+    Bookmark,
+}
+
+impl Mark {
+    fn target(self, frame: &Snapshot, row: isize, previous: bool, count: usize) -> Option<isize> {
+        if frame.alternate || frame.prompt.is_some() {
+            return None;
+        }
+        let mut rows: Vec<_> = match self {
+            Self::Output => frame.command_output_rows().collect(),
+            Self::Failure => frame.failed_command_rows.to_vec(),
+            Self::Bookmark => frame.scrollback_bookmarks.to_vec(),
+        };
+        // A later command may have moved the cursor up, or reused a row.
+        // Count distinct stops in screen order, relative to the copy cursor.
+        rows.sort_unstable();
+        rows.dedup();
+        if previous {
+            let end = rows.partition_point(|&r| r < row);
+            rows[..end].get(end.saturating_sub(count)).copied()
+        } else {
+            let start = rows.partition_point(|&r| r <= row);
+            let next = &rows[start..];
+            next.get(count - 1).or_else(|| next.last()).copied()
+        }
+    }
+
+    pub fn unavailable(self, previous: bool) -> &'static str {
+        match (self, previous) {
+            (Self::Output, true) => "No earlier command output · Requires OSC 133",
+            (Self::Output, false) => "No later command output · Requires OSC 133",
+            (Self::Failure, true) => "No earlier failed command · Requires OSC 133 exit codes",
+            (Self::Failure, false) => "No later failed command · Requires OSC 133 exit codes",
+            (Self::Bookmark, true) => "No earlier bookmark",
+            (Self::Bookmark, false) => "No later bookmark",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum CopyKey {
     Digit(u8),
     Backspace,
@@ -25,6 +68,7 @@ pub enum CopyKey {
     First,
     Last,
     Word(WordMotion),
+    Jump { mark: Mark, previous: bool },
     Character,
     Line,
     Block,
@@ -74,6 +118,14 @@ impl CopyKey {
             0x57 if !shift => Word(WordMotion::NextStart),
             0x42 if !shift => Word(WordMotion::PreviousStart),
             0x45 if !shift => Word(WordMotion::NextEnd),
+            0xdb | 0xdd => Jump {
+                mark: if shift { Mark::Failure } else { Mark::Output },
+                previous: vk == 0xdb,
+            },
+            0xbc | 0xbe if !shift => Jump {
+                mark: Mark::Bookmark,
+                previous: vk == 0xbc,
+            },
             0x56 if shift => Line,
             0x56 => Character,
             0x52 if !shift => Block,
@@ -260,7 +312,7 @@ impl CopyMode {
             Some((_, Shape::Line)) => selection!("Line selection"),
             Some((_, Shape::Block)) => selection!("Rectangular selection"),
             None => {
-                "Copy mode · Arrows or hjkl move · w/b/e words · 3j down 3 · v character · Shift+V line · Ctrl+V or r block · Esc exit"
+                "Copy mode · Arrows/hjkl move · w/b/e words · 3j down 3 · [ ] outputs · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
             }
         }
     }
@@ -309,6 +361,16 @@ impl CopyMode {
             }
             First => self.cursor.row = frame.oldest_stable_row,
             Last => self.cursor.row = last_row,
+            Jump { mark, previous } => {
+                let Some(target) = mark.target(frame, self.cursor.row, previous, count as usize)
+                else {
+                    return;
+                };
+                self.cursor.row = target;
+                if !matches!(self.anchor, Some((_, Shape::Block))) {
+                    self.cursor.col = 0;
+                }
+            }
             Home => self.cursor.col = 0,
             End => self.cursor.col = last_col,
             Character => self.toggle_shape(Shape::Character),
@@ -497,6 +559,63 @@ mod tests {
     }
     fn view(t: &TerminalState, offset: usize) -> Snapshot {
         Snapshot::capture(t, None, 1, offset, String::new(), 0)
+    }
+
+    #[test]
+    fn marked_jumps_follow_screen_order_and_retain_the_selection() {
+        let mut term = terminal(concat!(
+            "head\r\n",
+            "\x1b]133;C\x07bad1\x1b]133;D;1\x07\r\n",
+            "\x1b]133;C\x07good\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C\x07unknown\x1b]133;D\x07\r\n",
+            "\x1b]133;C\x07bad2\x1b]133;D;7\x07\r\n",
+            "tail"
+        ));
+        assert!(term.screen_mut().toggle_scrollback_bookmark(0, 1));
+        assert!(term.screen_mut().toggle_scrollback_bookmark(3, 2));
+        let frame = view(&term, 0);
+        let mut mode = CopyMode::new(&frame);
+        let key = |vk, mods| CopyKey::from_vk(vk, mods).unwrap();
+        mode.navigate(key(0xdb, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 0 });
+        mode.navigate(Line, &frame);
+        mode.navigate_by(key(0xdb, Mods::NONE), 2, &frame);
+        assert_eq!(mode.cursor.row, 2);
+        mode.navigate(key(0xdb, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor.row, 1);
+        assert_eq!(mode.top, 1);
+        let copied = selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true);
+        assert_eq!(copied.unwrap(), "bad1\r\ngood\r\nunknown\r\nbad2");
+        mode.navigate(key(0xdd, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor.row, 4);
+        mode.navigate(Line, &frame);
+        mode.navigate(Right, &frame);
+        mode.navigate(Block, &frame);
+        mode.navigate_by(key(0xbc, Mods::NONE), 7, &frame);
+        assert_eq!(mode.cursor, Point { row: 0, col: 1 });
+        mode.navigate(key(0xbe, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 3, col: 1 });
+        assert!(mode.selection().unwrap().block);
+        mode.navigate(key(0xdd, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 1 });
+        mode.navigate(key(0xdd, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 1 });
+    }
+
+    #[test]
+    fn jumps_count_shared_rows_once_and_stay_on_the_primary_screen() {
+        let mut frame = view(&terminal("1\r\n2\r\n3\r\n4\r\n5"), 0);
+        frame.failed_command_rows = vec![3, 1, 1, 2].into();
+        assert_eq!(Mark::Failure.target(&frame, 4, true, 2), Some(2));
+        assert_eq!(Mark::Failure.target(&frame, 0, false, 2), Some(2));
+        assert_eq!(Mark::Failure.target(&frame, 1, true, 1), None);
+        frame.alternate = true;
+        assert_eq!(Mark::Failure.target(&frame, 0, false, 1), None);
+        for vk in [0xdb, 0xdd, 0xbc, 0xbe] {
+            for mods in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, mods), None);
+            }
+        }
     }
 
     #[test]

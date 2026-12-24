@@ -539,7 +539,18 @@ impl TerminalApp {
                     );
                     break;
                 }
-                _ => mode.state.navigate_by(key, count, &frame),
+                _ => {
+                    let before = mode.state.cursor.row;
+                    mode.state.navigate_by(key, count, &frame);
+                    if let CopyKey::Jump { mark, previous } = key
+                        && mode.state.cursor.row == before
+                    {
+                        mode.error = Some(format!(
+                            "Copy mode · {} · Esc exit",
+                            mark.unavailable(previous)
+                        ));
+                    }
+                }
             }
         }
         if mode.find_origin.is_some() && mode.pending.is_none() && mode.queued.is_empty() {

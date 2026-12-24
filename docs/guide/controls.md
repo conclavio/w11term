@@ -110,6 +110,8 @@ In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **C
 
 Type a count before a movement to repeat it. **12j** moves down twelve rows and **3w** advances three words. Counts also work with the arrows, **h/j/k/l**, **b/e**, **Ctrl+Left/Right** and **Page Up/Down**. The overlay shows up to four digits. **Backspace** removes the last digit. **0** on its own still moves to the start of the row. To select ten rows, press **Shift+V** and then **9j** because the starting row is already selected.
 
+With [shell integration](integration.md), press **[** or **]** to jump to the previous or next command output. **{** and **}** visit only failed commands with a reported nonzero exit status. Use **,** and **.** for previous and next [scrollback bookmarks](search.md). These jumps start at the copy cursor and accept counts. For example, **2[** goes back two outputs. The selection anchor stays in place. A rectangular selection keeps its column. Other jumps move to the first column of the destination row.
+
 ## Keyboard hints and links
 
 In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
