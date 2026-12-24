@@ -189,11 +189,14 @@ fn match_windows<'a>(
                     return None;
                 }
                 let title = tab.title.to_lowercase();
+                let status = tab.status_for(&pattern);
+                let folded_status = status.to_lowercase();
                 let (rank, used_title) = pattern.rank_window_tab(
                     tab.state,
-                    fields
-                        .into_iter()
-                        .chain([(tab.title.as_str(), title.as_str(), true)]),
+                    fields.into_iter().chain([
+                        (status, folded_status.as_str(), false),
+                        (tab.title.as_str(), title.as_str(), true),
+                    ]),
                 )?;
                 if i != active && !used_title && !tab_filter {
                     return None;
@@ -227,7 +230,7 @@ fn match_windows<'a>(
         }
         if background || tab_filter {
             detail.push_str(&format!("Tab {} · ", index + 1));
-            for label in pattern.tab_labels(tab.state) {
+            for label in pattern.tab_labels(tab.state, tab.status_for(&pattern)) {
                 detail.push_str(label);
                 detail.push_str(" · ");
             }
@@ -760,6 +763,7 @@ impl TerminalApp {
                             .interaction
                             .application_tab_titles,
                         &unread,
+                        &taskbar::Reports::collect(&self.tabs),
                     );
                     let active_group = self.tabs.active_group_id();
                     let presentation = self.window_presentation();
@@ -775,7 +779,7 @@ impl TerminalApp {
                                 summon: self.keyboard.summon_chord(),
                                 presentation,
                                 active_group,
-                                tabs: tabs.into(),
+                                tabs,
                                 unread_panes: unread.panes,
                                 panes: self.pane_search_entries().into(),
                                 search: self.active_window_search(),
@@ -975,11 +979,10 @@ impl TerminalApp {
 
     pub(super) fn publish_tab_search_entries(
         &self,
-        follow_titles: bool,
+        entries: Rc<[command_palette::SearchTab]>,
         unread: &attention::UnreadCounts,
     ) {
         let source = self.registry.window_id();
-        let entries = self.tab_search_entries(follow_titles, unread);
         let active_group = self.tabs.active_group_id();
         let summon = self.keyboard.summon_chord();
         let presentation = self.window_presentation();
@@ -990,7 +993,7 @@ impl TerminalApp {
             if alerts_changed {
                 endpoint.unread_panes.clone_from(&unread.panes);
             }
-            let tabs_changed = !(endpoint.tabs.as_ref() == entries
+            let tabs_changed = !(endpoint.tabs == entries
                 && endpoint.active_group == active_group
                 && endpoint.summon == summon
                 && endpoint.presentation == presentation);
@@ -998,7 +1001,7 @@ impl TerminalApp {
                 self.publish_control_window(&entries, active_group, presentation);
                 endpoint.summon = summon;
                 endpoint.presentation = presentation;
-                endpoint.tabs = entries.into();
+                endpoint.tabs = entries;
                 endpoint.active_group = active_group;
             }
             // Alert delivery is independent of picker actions, including in this window.
@@ -2486,6 +2489,11 @@ mod tests {
         tabs[0].state.split = true;
         tabs[0].state.unread = true;
         tabs[2].state.color = TabColor::Blue;
+        tabs[0].state.activity = Some(taskbar::ActivityKind::Error);
+        tabs[0].activity = Some(taskbar::Activity {
+            kind: taskbar::ActivityKind::Error,
+            label: "Reply interrupted".into(),
+        });
         let name = TabTitle::try_from("Production".to_owned()).unwrap();
         let search = |query| {
             match_windows(
@@ -2533,6 +2541,14 @@ mod tests {
             );
         }
         assert_eq!(search("color:blue").window_matches.get(&2), Some(&42));
+        let interrupted = search("minimized is:error interrupted");
+        assert_eq!(interrupted.window_matches.get(&2), Some(&17));
+        assert_eq!(
+            interrupted.rows[0].chord,
+            "Minimized · Tab 1 · Reply interrupted · conclav.dev · Active · Windows PowerShell"
+        );
+        assert!(search("has:status color:blue").rows.is_empty());
+        assert!(search("is:working").rows.is_empty());
         assert!(matches!(
             search("color:blue").match_offer(0),
             Some((_, pane_picker::CommandAction::FocusTabMatch(42)))

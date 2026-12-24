@@ -62,9 +62,23 @@ function Test-BackgroundReply([string]$Stage, [string]$Status, [string]$Result) 
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+    $dot = ' ' + [char]0xb7 + ' '
+    $prefix = "OpenRouter assistance    Tab 2$dot"
+    Run-Palette ('Find tab' + [char]0x2026)
+    Set-Field 'Search tabs' 'has:status'
+    $null = Wait-Until 'the ongoing reply appears in Find tab' {
+        (Find-Element ($prefix + 'Receiving reply') $button) -or (Find-Element ($prefix + 'Waiting for reply') $button)
+    }
     [IO.File]::WriteAllText((Join-Path $State $Stage), '')
-    $null = Wait-Until "background tab reports $Result" {
-        Find-Element ($Result + $suffix) $tabType
+    $null = Wait-Until "Find tab follows the reply through $Result" {
+        (Find-Element ($Result + $suffix) $tabType) -and (Find-Element ($prefix + $Result) $button)
+    }
+    $query = if ($Stage -eq 'interrupted') { 'is:error interrupted' } else { 'is:done ready' }
+    Set-Field 'Search tabs' $query
+    $null = Wait-Until 'the matching completion status is searchable' { Find-Element ($prefix + $Result) $button }
+    Press-Key 27
+    $null = Wait-Until 'close Find tab without acknowledging the result' {
+        !(Find-Element 'Search tabs' $edit) -and (Find-Element ($Result + $suffix) $tabType)
     }
     $lab = Find-Element 'Terminal lab' $tabType
     if (!$lab.GetCurrentPattern($selectionItem).Current.IsSelected) {

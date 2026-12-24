@@ -452,7 +452,7 @@ impl SearchPane {
                     });
                 }
             }
-            Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
+            Some(StatusFilter::Activity(_)) => {
                 let (progress, program) = self.events.terminal_activity();
                 row.activity = taskbar::pane_activity(progress, program.as_deref());
             }
@@ -568,38 +568,26 @@ impl Mode {
 
 #[derive(Clone, Copy)]
 enum StatusFilter {
-    Any,
-    Kind(taskbar::ActivityKind),
+    Activity(command_palette::query::ActivityFilter),
     Ssh(ssh_status::Filter),
 }
 
 impl StatusFilter {
     fn parse(mode: Mode, text: &str) -> Option<(Self, &str)> {
-        use taskbar::ActivityKind::*;
         if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
             return None;
         }
         let text = text.trim_start();
         let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        [
-            ("has:status", Self::Any),
-            ("is:waiting", Self::Kind(Waiting)),
-            ("is:working", Self::Kind(Working)),
-            ("is:paused", Self::Kind(Paused)),
-            ("is:error", Self::Kind(Error)),
-            ("is:done", Self::Kind(Done)),
-        ]
-        .into_iter()
-        .find(|(term, _)| word.eq_ignore_ascii_case(term))
-        .map(|(_, filter)| filter)
-        .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
-        .map(|filter| (filter, rest.trim_start()))
+        command_palette::query::ActivityFilter::parse(word)
+            .map(Self::Activity)
+            .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
+            .map(|filter| (filter, rest.trim_start()))
     }
 
     fn matches(self, choice: &Choice) -> bool {
         match self {
-            Self::Any => choice.activity.is_some(),
-            Self::Kind(kind) => choice.activity.as_ref().is_some_and(|a| a.kind == kind),
+            Self::Activity(filter) => filter.matches(choice.activity.as_ref().map(|a| a.kind)),
             Self::Ssh(filter) => {
                 choice.ssh && choice.connection.is_some_and(|phase| filter.matches(phase))
             }

@@ -122,7 +122,13 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             "An early observation.\n\n".repeat(60)
         );
         let wait_for = |stage: &str| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(25);
+            // The two background gates include opening Find tab before the next delta.
+            let seconds = if matches!(stage, "background" | "interrupted") {
+                50
+            } else {
+                25
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
             while !path.join(stage).is_file() {
                 assert!(
                     std::time::Instant::now() < deadline,
