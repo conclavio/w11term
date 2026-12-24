@@ -38,6 +38,18 @@ try {
             }
             Click 'Pin triage match'
             $null = Wait-Until 'all excerpts pinned' { Find-Element 'Unpin triage match' $button }
+            Set-NativeExpansion 'Pinned matches' $true
+            $sourceLink = 'Inspect pinned vmstat' + $dot + 'stdout line 4'
+            Invoke-Button (Wait-Until 'pin opens a different check' { Find-Element $sourceLink })
+            $null = Wait-Until 'the original queue row with surrounding lines' {
+                (Find-Element '4: queue peak') -and (Find-Element '2: queue 2') -and (Find-Element '6: queue 6')
+            }
+            Click 'Next source line'
+            Click 'Back to triage search'
+            $null = Wait-Until 'back restores the search and expanded selection' {
+                (Find-Element $sourceLink) -and (Find-Element ('1 of 1' + $dot + 'uptime' + $dot + 'stdout line 1')) -and
+                    (Read-AnalysisField 'Search triage output') -ceq 'SAMPLE READY'
+            }
         } else {
             Click 'Inspect triage match'
             Click 'Back to triage search'
@@ -46,6 +58,14 @@ try {
         $null = Wait-Until 'no current result' { Find-Element 'No matching lines' }
     }
     if ($pinned) {
+        Invoke-Button (Wait-Until 'inspect a pinned error without a current match' {
+            Find-Element ('Inspect pinned vmstat' + $dot + 'stderr line 1')
+        })
+        $null = Wait-Until 'correct error selected' { Find-Element '1: missing counter' }
+        Click 'Back to triage search'
+        $null = Wait-Until 'back to the empty result' {
+            (Find-Element 'No matching lines') -and (Find-Element $sourceLink)
+        }
         Click 'Review pinned matches'
     } elseif ($single) {
         Click 'Copy pinned matches'
