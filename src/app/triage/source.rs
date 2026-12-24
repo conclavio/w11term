@@ -60,7 +60,7 @@ pub(super) struct Selection {
     pub(super) search: Option<Box<find::Search>>,
     reading: Option<(Focus, TriageMetric)>,
     timeline: Option<Arc<FindingTimeline>>,
-    peak_page: Option<usize>,
+    peak_list: resources::ListState,
     cursor: Option<Box<Cursor>>,
     starts: Arc<[usize]>,
 }
@@ -117,7 +117,7 @@ impl Selection {
                 search: None,
                 reading: None,
                 timeline: None,
-                peak_page: None,
+                peak_list: resources::ListState::default(),
                 cursor: None,
             })
     }
@@ -157,7 +157,7 @@ impl Selection {
             fields.push(chart);
         }
         if let w11term::triage_comparison::Intervals::Metric(metric) = &series
-            && let Some(list) = resources::view(timeline, probe, metric, self.peak_page, ctx)
+            && let Some(list) = resources::view(timeline, probe, metric, &self.peak_list, ctx)
         {
             fields.push(list);
         }
@@ -379,12 +379,12 @@ impl Panel {
         ) else {
             return;
         };
-        let peak_page = source.peak_page;
+        let peak_list = source.peak_list.clone();
         let metric = report.findings[index].metric();
         self.select_sample(sample, Some(Focus::Stdout(cursor.line())));
         if let Some(selection) = &mut self.source {
             selection.mark_reading(metric);
-            selection.peak_page = peak_page;
+            selection.peak_list = peak_list;
             selection.cursor = Some(Box::new(cursor));
         }
     }
@@ -398,10 +398,14 @@ impl Panel {
         else {
             return false;
         };
-        let peak_page = self.source.as_ref().and_then(|s| s.peak_page);
+        let peak_list = self
+            .source
+            .as_ref()
+            .map(|s| s.peak_list.clone())
+            .unwrap_or_default();
         self.select_sample(self.sample, Some(anchor));
         if let Some(source) = &mut self.source {
-            source.peak_page = peak_page;
+            source.peak_list = peak_list;
         }
         true
     }

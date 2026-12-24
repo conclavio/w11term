@@ -4,6 +4,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 $dot = ' ' + [char]0xb7 + ' '
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -31,12 +33,18 @@ try {
             (Find-Element "%idle${dot}Pinned 10${dot}Current 80${dot}Change +70 pp")
     }
     Set-NativeExpansion 'CPUs at this interval' $true
+    Set-Field 'Filter CPUs at this interval' '1'
+    $null = Wait-Until 'this interval has one exact CPU match' {
+        (Find-Element '1 of 12 match') -and !(Find-Element 'Next resources' $button)
+    }
     Click "Inspect CPU 1${dot}Interval 2${dot}20.0%${dot}Pinned 99.0%${dot}Change -79.0 pp"
     $null = Wait-Until 'CPU 1 keeps interval 2 and uses its own interval 1 baseline' {
         (Find-Element "Interval 2${dot}mpstat${dot}stdout line 15") -and
             (Find-Element "%idle${dot}Pinned 1${dot}Current 80${dot}Change +79 pp") -and
             (Find-Element "mpstat interval 1${dot}99.0%${dot}Pinned" $button)
     }
+    if ((Read-AnalysisField 'Filter CPUs at this interval') -ne '1') { throw 'Changing CPU lost the interval filter' }
+    Set-Field 'Filter CPUs at this interval' ''
     Click 'Next resources'
     Click "Inspect CPU 10${dot}Interval 2${dot}20.0%${dot}Pinned 90.0%${dot}Change -70.0 pp"
     $null = Wait-Until 'switching back also keeps the original interval and pin' {
@@ -49,6 +57,24 @@ try {
         (Find-Element $last $button) -and (Find-Element "Evidence${dot}mpstat output line 2")
     }
     Click 'Previous peaks'
+    Set-Field 'Filter CPU peaks' '99'
+    $null = Wait-Until 'a missing CPU has an explicit empty state' {
+        (Find-Element 'No matching readings. Edit or clear the filter.') -and !(Find-Element $last $button)
+    }
+    Set-Field 'Filter CPU peaks' '2, 9-11'
+    $null = Wait-Until 'CPU ranges apply across the entire ranking' {
+        (Find-Element '4 of 12 match') -and (Find-Element $last $button) -and !(Find-Element 'Next peaks' $button)
+    }
+    Click $last
+    $null = Wait-Until 'the filtered row still opens CPU 10' { Find-Element "Interval 1${dot}mpstat${dot}stdout line 12" }
+    Click 'Back to triage finding'
+    $null = Wait-Until 'back keeps the filtered ranking' {
+        (Find-Element '4 of 12 match') -and (Find-Element $last $button)
+    }
+    Set-Field 'Filter CPU peaks' ''
+    $null = Wait-Until 'clearing the filter restores the first page' {
+        (Find-Element 'Next peaks' $button) -and !(Find-Element $last $button)
+    }
     $null = Select-NativeComboItem 'Triage resources' 'Disk' -Close
     Click 'Show evidence for Peak device busy time'
     Set-NativeExpansion 'Peaks by device' $true
