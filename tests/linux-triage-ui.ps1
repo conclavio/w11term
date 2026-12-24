@@ -628,6 +628,7 @@ try {
     Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
     $null = Wait-Until 'logical CPU comparison shows each peak interval' {
         (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
+        (Test-PairedTriageHeaders) -and
         (Find-Element 'CPU busy = 100% - %idle - %iowait - %steal') -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 20 0 20 3 0 0 2 0 0 55' $beforeTime) -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
@@ -674,6 +675,7 @@ try {
     Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
     $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Test-PairedTriageHeaders) -and
         (Find-Element '%CPU = process CPU usage (100% is one logical CPU)') -and
         (Test-TriageReading 'UID PID %CPU Command' '1000 32 40.0 render worker' $beforeTime) -and (Test-TriageReading 'UID PID %CPU Command' '1000 88 105.0 render worker' $afterTime)
     }

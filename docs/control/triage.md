@@ -179,7 +179,7 @@ Linux triage shows collection and probe times in the viewing machine’s Windows
 
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
-Both columns show the field names captured with the selected reading. This works for `vmstat`, `mpstat`, `pidstat`, `iostat`, `free` and `sar`, even if the two reports use different column orders. Wide tables continue below with their own headers. If the report has no matching header, w11term shows the original line.
+Both columns show the field names captured with the selected reading. This works for `vmstat`, `mpstat`, `pidstat`, `iostat`, `free` and `sar`, even if the two reports use different column orders. When the headings match in the same order, Before and After use the same column widths and wrap at the same fields. The tables adjust as you resize the window. Each additional row of values has its own headings. If the report has no matching header, w11term shows the original line.
 
 For a measured finding, the explanation above each table identifies the highlighted columns. For example, `vmstat` CPU busy adds user time (`us`) and system time (`sy`). A logical CPU in `mpstat` subtracts idle, I/O wait and steal time from 100%. Selecting a different metric updates the explanation even when both peaks came from the same row. The sample and comparison Analysis previews include the same field explanation for selected readings.
 

@@ -924,6 +924,7 @@ impl Panel {
                             n,
                             (!self.original_timestamps).then_some(text),
                             finding.metric(),
+                            app.triage_view_width(),
                         )
                         .unwrap_or_else(|| {
                             KeyedView::new(
