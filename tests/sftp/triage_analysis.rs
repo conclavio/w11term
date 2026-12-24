@@ -436,10 +436,23 @@ fn native_triage_sample_follows_the_reviewed_report() {
 #[test]
 #[ignore = "reviews only the inspected triage rows against a loopback provider"]
 fn native_triage_visible_lines_start_a_scoped_analysis() {
+    review_triage_excerpt(false);
+}
+
+#[test]
+#[ignore = "starts an analysis with only the selected triage search excerpt"]
+fn native_triage_search_match_starts_a_scoped_analysis() {
+    review_triage_excerpt(true);
+}
+
+fn review_triage_excerpt(single: bool) {
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     let mut report = sample_report();
+    if single {
+        fs::write(dir.join("single-match"), []).unwrap();
+    }
     report["collection"]["samples"][2]["stdout"]["text"] =
         json!("private-before\nqueue 2\nqueue 3\nqueue peak\nqueue 5\nqueue 6\nprivate-after");
     fs::write(
@@ -467,7 +480,7 @@ fn native_triage_visible_lines_start_a_scoped_analysis() {
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[2]["content"], "Did the queue recover?");
         let evidence = messages[1]["content"].as_str().unwrap();
-        assert!(evidence.contains("vmstat stdout excerpt\n2: queue 2"));
+        assert!(evidence.contains("vmstat stdout excerpt\n"));
         let rows: Vec<_> = evidence
             .lines()
             .filter(|row| {
@@ -475,16 +488,24 @@ fn native_triage_visible_lines_start_a_scoped_analysis() {
                     .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
             })
             .collect();
-        assert_eq!(
-            rows,
-            [
-                "2: queue 2",
-                "3: queue 3",
-                "4: queue peak",
-                "5: queue 5",
-                "6: queue 6"
-            ]
-        );
+        if single {
+            assert_eq!(rows, ["4: queue peak"]);
+            assert!(evidence.contains("Single matching line"));
+            for omitted in ["queue 2", "queue 3", "queue 5", "queue 6"] {
+                assert!(!request.to_string().contains(omitted));
+            }
+        } else {
+            assert_eq!(
+                rows,
+                [
+                    "2: queue 2",
+                    "3: queue 3",
+                    "4: queue peak",
+                    "5: queue 5",
+                    "6: queue 6"
+                ]
+            );
+        }
         let payload = request.to_string();
         for hidden in [
             "QUEUE PEAK",
@@ -497,7 +518,8 @@ fn native_triage_visible_lines_start_a_scoped_analysis() {
         ] {
             assert!(!payload.contains(hidden), "Unexpected evidence: {hidden}");
         }
-        let answer = "Compare [vmstat:stdout:2] and [vmstat:stdout:7].";
+        let first = if single { 4 } else { 2 };
+        let answer = format!("Compare [vmstat:stdout:{first}] and [vmstat:stdout:7].");
         let reply = json!({"choices":[{"message":{"content":answer}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         listener
