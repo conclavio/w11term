@@ -63,7 +63,7 @@ impl InputLimit {
     }
 }
 /// The output allowance is a token count, independent of the input byte limit.
-/// Larger requests get proportional time and space for streamed event framing.
+/// Larger requests get proportional space for streamed event framing.
 /// The decoder still enforces its own bounds on text and individual events.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ReplyLimit(u32);
@@ -85,9 +85,11 @@ impl ReplyLimit {
         self.0 as usize * 1024
     }
 
-    fn timeout(self) -> std::time::Duration {
-        std::time::Duration::from_secs(60 * u64::from(self.0 / Self::default().0))
-    }
+    // Tokens are not a clock. In particular, a reasoning model can still
+    // be answering a short request well past the old one-minute deadline.
+    // WinHTTP enforces an idle receive timeout between chunks. Keep a
+    // separate ceiling even if a provider sends only keepalives.
+    const STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 }
 
 pub const MAX_HISTORY: usize = 12;
@@ -1243,7 +1245,7 @@ impl Review {
                 body: &body,
             },
             self.reply_limit.stream_bytes(),
-            self.reply_limit.timeout(),
+            ReplyLimit::STREAM_TIMEOUT,
             &cancelled,
             |bytes| response.push(bytes, &mut preview),
         )?;

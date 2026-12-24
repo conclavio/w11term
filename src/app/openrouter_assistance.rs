@@ -228,6 +228,7 @@ pub enum Action {
     Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
     ReadNewText(TabId, Arc<()>, usize),
+    PartialReply(TabId, Arc<()>, streaming::PartialAction),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -2044,6 +2045,7 @@ impl TerminalApp {
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
             | Action::ReadNewText(id, ..)
+            | Action::PartialReply(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -2112,6 +2114,7 @@ impl TerminalApp {
                 | Action::ShowTerminalOutput(..)
                 | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
+                | Action::PartialReply(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
                 | Action::Branch(..)
@@ -2148,6 +2151,7 @@ impl TerminalApp {
             Action::ReadNewText(_, ticket, previous_len) => {
                 page.read_new_text(&ticket, previous_len);
             }
+            Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
                     Ok(Outcome::Inserted(target, _))

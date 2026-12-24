@@ -178,7 +178,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             }
             wait_for(gate);
             if gate == "interrupted" {
-                let tail = json!({"choices":[{"delta":{"content":"\nLast partial line"}}]});
+                let tail = json!({"choices":[{"delta":{"content":"\n\n## Memory checks\n\n**Last partial line**\n\n```bash\nvmstat 1"}}]});
                 // Close immediately without [DONE], racing the preview timer.
                 write!(client, "data: {tail}\n\n").unwrap();
                 continue;

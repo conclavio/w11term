@@ -8,6 +8,7 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $env:LOCALAPPDATA = Join-Path $State 'LocalAppData'
 $env:W11TERM_DATA_DIR = Join-Path $env:LOCALAPPDATA 'w11term'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'partial-reply.md'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
 $command = 'Draft a Bash command with OpenRouter'
@@ -505,6 +506,31 @@ try {
     foreach ($name in 'Copy response','Stop waiting','Find in full reply','Show formatted reply','Send reviewed request') {
         if (Find-Element $name $button) { throw "Interrupted preview exposed $name" }
     }
+    Click 'Close analysis search'
+    $source = "Local fragment`n`n## Memory checks`n`n**Last partial line**`n`n" + '```bash' + "`nvmstat 1"
+    function Test-PartialHeading {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { ([string]$_.Current.Name).TrimEnd() }
+        $names -contains 'Memory checks'
+    }
+    $null = Wait-Until 'interrupted answer opens as read-only Markdown' {
+        (Test-PartialHeading) -and (Find-Element 'Markdown source' $button) -and
+            (Find-Element 'Copy partial reply' $button) -and
+            !(Find-Element 'Copy code block 1' $button) -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Copy partial reply'
+    $null = Wait-Until 'partial copy is the entire safe Markdown prefix' {
+        (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace("`r", '') -ceq $source
+    }
+    Click 'Markdown source'
+    $null = Wait-Until 'original Markdown remains selectable' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Formatted'
+    $null = Wait-Until 'switch back to formatted partial reply' { Test-PartialHeading }
     Click 'Back to draft'
     $null = Wait-Until 'disconnect restores the unsent draft without a partial turn' {
         (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and

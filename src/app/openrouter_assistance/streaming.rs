@@ -33,7 +33,18 @@ impl Updates {
 enum Completion {
     Ready,
     Limited,
-    Interrupted,
+}
+
+pub enum PartialAction {
+    Source(bool),
+    Copy,
+}
+
+#[derive(Default)]
+struct PartialReader {
+    source: bool,
+    formatted: std::cell::OnceCell<View>,
+    feedback: Option<String>,
 }
 
 #[derive(Default)]
@@ -41,6 +52,7 @@ pub(super) struct Preview {
     text: String,
     paused_at: Option<usize>,
     completion: Option<Completion>,
+    partial: Option<Box<PartialReader>>,
     pub(super) updates: Arc<std::sync::Mutex<Updates>>,
     end: ElementRef<Grid>,
     pub(super) find: Option<Box<find::Panel>>,
@@ -78,6 +90,28 @@ impl PageState {
         }
         if preview.has_buffered_text() {
             preview.include_buffered_text();
+        }
+    }
+
+    pub(super) fn partial_reply(&mut self, ticket: &Arc<()>, command: PartialAction) {
+        let Some((owner, preview)) = &mut self.paused_reply else {
+            return;
+        };
+        let Some(reader) = &mut preview.partial else {
+            return;
+        };
+        if self.pending.is_some() || !Arc::ptr_eq(ticket, owner) {
+            return;
+        }
+        match command {
+            PartialAction::Source(source) if preview.find.is_none() => reader.source = source,
+            PartialAction::Source(_) => (),
+            PartialAction::Copy => {
+                reader.feedback = Some(match w11term::clipboard::write(&preview.text) {
+                    Ok(()) => "Copied partial Markdown".into(),
+                    Err(error) => format!("Copy failed · {error:#}"),
+                });
+            }
         }
     }
 
@@ -125,7 +159,7 @@ impl Preview {
     }
 
     pub(super) fn interrupted(&self) -> bool {
-        self.completion == Some(Completion::Interrupted)
+        self.partial.is_some()
     }
 
     pub(super) fn interrupt(mut self) -> Option<Self> {
@@ -134,7 +168,7 @@ impl Preview {
             return None;
         }
         self.include_buffered_text();
-        self.completion = Some(Completion::Interrupted);
+        self.partial = Some(Box::default());
         Some(self)
     }
 
@@ -188,6 +222,86 @@ impl Preview {
         Some(self)
     }
 
+    // An interrupted answer never becomes a Turn. In particular, a code fence
+    // ending at the disconnect must not offer to run a partial command.
+    fn partial_view(
+        &self,
+        partial: &PartialReader,
+        page: &PageState,
+        id: TabId,
+        ticket: &Arc<()>,
+        ctx: &mut ViewContext<TerminalApp>,
+        tag: String,
+    ) -> View {
+        let back = ticket.clone();
+        let toggle = ticket.clone();
+        let copy = ticket.clone();
+        let source = partial.source;
+        let reason = page
+            .status
+            .as_deref()
+            .unwrap_or("The connection ended early.");
+        let notice = match &partial.feedback {
+            Some(feedback) => format!("{reason} · {feedback}"),
+            None => reason.to_owned(),
+        };
+        let body = if let Some(find) = &self.find {
+            find.view(page, id, ctx, tag)
+        } else {
+            let content = if source {
+                selectable_text(&self.text, "openrouter-preview")
+            } else {
+                partial
+                    .formatted
+                    .get_or_init(|| read_only_answer(&self.text))
+                    .clone()
+            };
+            ScrollViewer::new()
+                .automation_id("openrouter-partial-viewport")
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(
+                    Border::new()
+                        .padding(14.0)
+                        .background(Color::rgb(35, 37, 41))
+                        .content(content),
+                )
+        };
+        Grid::new()
+            .margin(12.0)
+            .row_spacing(8.0)
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .children((
+                TextBlock::new().text(format!("{} · Incomplete reply", page.assistance_title()))
+                    .font_size(22.0).text_wrapping(TextWrapping::Wrap),
+                TextBlock::new().grid_row(1)
+                    .text(format!("{notice}\nLocal preview only. Copy anything you want to keep before returning to the draft."))
+                    .text_wrapping(TextWrapping::Wrap),
+                Grid::new().grid_row(2).column_spacing(6.0)
+                    .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .children((
+                        Button::new().on_click(ctx.callback(move |_| {
+                            message(Action::ScrollPreview(id, back.clone(), true))
+                        })).content("Back to draft"),
+                        Button::new().grid_column(1)
+                            .is_enabled(self.find.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::PartialReply(id, toggle.clone(), PartialAction::Source(!source)))
+                            }))
+                            .content(if source { "Formatted" } else { "Markdown source" }),
+                        title_tools::button("Copy partial reply").grid_column(2)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::PartialReply(id, copy.clone(), PartialAction::Copy))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8c8}")
+                                .tooltip_with(title_tools::below("Copy partial reply as Markdown"))),
+                        find::stream_button(id, ticket, self.find.is_none(), ctx),
+                    )),
+                Grid::new().grid_row(3).children((body,)),
+            ))
+    }
+
     pub(super) fn view(
         &self,
         page: &PageState,
@@ -196,6 +310,9 @@ impl Preview {
         ctx: &mut ViewContext<TerminalApp>,
         tag: String,
     ) -> View {
+        if let Some(partial) = &self.partial {
+            return self.partial_view(partial, page, id, ticket, ctx, tag);
+        }
         let paused = self.paused_at.is_some();
         let reader = self
             .find
@@ -222,7 +339,7 @@ impl Preview {
             )
         };
         let advance =
-            if paused && reader.is_none() && !self.interrupted() {
+            if paused && reader.is_none() {
                 let stream = ticket.clone();
                 let previous_len = self.visible().len();
                 let enabled = self.has_buffered_text()
@@ -247,7 +364,6 @@ impl Preview {
             match status {
                 Completion::Ready => "Reply ready · scrolling paused",
                 Completion::Limited => "Reply limit reached · scrolling paused",
-                Completion::Interrupted => "Reply interrupted · local preview only",
             }
         } else if self.text.is_empty() {
             page.waiting_label()
@@ -299,8 +415,6 @@ impl Preview {
                             }))
                             .content(if continue_search {
                                 "Find in full reply"
-                            } else if self.interrupted() {
-                                "Back to draft"
                             } else if self.completion.is_some() {
                                 "Show formatted reply"
                             } else if paused {
@@ -420,6 +534,37 @@ mod tests {
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.question, "What next?");
         assert_eq!(page.status.as_deref(), Some("Disconnected"));
+    }
+
+    #[test]
+    fn a_resumed_interruption_formats_all_received_text_without_reusing_the_live_ticket() {
+        let mut page = PageState::default();
+        let live = pending_reply(&mut page, true);
+        page.scroll_preview(&live, true);
+        let preview = page.pending.as_mut().unwrap().preview.as_mut().unwrap();
+        preview.append("\n\n## Results\n\n**Unfinished");
+        page.finish(live.clone(), Err("HTTPS request timed out".into()));
+        let ticket = page.stream_preview().unwrap().0.clone();
+        page.partial_reply(&live, PartialAction::Source(true));
+        let partial = &page.stream_preview().unwrap().1;
+        assert!(!partial.partial.as_ref().unwrap().source);
+        assert_eq!(
+            partial.visible(),
+            "first 雪 buffered\n\n## Results\n\n**Unfinished"
+        );
+        page.partial_reply(&ticket, PartialAction::Source(true));
+        assert!(
+            page.stream_preview()
+                .unwrap()
+                .1
+                .partial
+                .as_ref()
+                .unwrap()
+                .source
+        );
+        page.scroll_preview(&ticket, true);
+        assert!(page.turns.is_empty());
+        assert_eq!(page.status.as_deref(), Some("HTTPS request timed out"));
     }
 
     #[test]
