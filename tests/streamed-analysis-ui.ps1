@@ -535,12 +535,12 @@ try {
     }
     Click 'Close analysis search'
     $source = "Local fragment`n`n## Memory checks`n`n**Last partial line**`n`n" + '```bash' + "`nvmstat 1"
-    function Test-PartialHeading {
+    function Get-RenderedLabels {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { ([string]$_.Current.Name).TrimEnd() }
-        $names -contains 'Memory checks'
     }
+    function Test-PartialHeading { (Get-RenderedLabels) -contains 'Memory checks' }
     $null = Wait-Until 'interrupted answer opens as read-only Markdown' {
         (Test-PartialHeading) -and (Find-Element 'Markdown source' $button) -and
             (Find-Element 'Copy partial reply' $button) -and
@@ -588,8 +588,17 @@ try {
         $pattern = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
         if ($pattern.Current.VerticallyScrollable) { $pattern }
     }
-    Click 'Pause scrolling'
-    $null = Wait-Until 'the retried reply is paused' { Find-Element 'Resume scrolling' $button }
+    Click 'Pause and format preview'
+    $null = Wait-Until 'formatting freezes a read-only prefix while the request is active' {
+        (Find-Element 'Resume scrolling' $button) -and (Find-Element 'Stop waiting' $button) -and
+            (Find-Element 'Show preview source' $button) -and
+            ((Get-RenderedLabels) -contains 'New answer') -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Show preview source'
+    $null = Wait-Until 'switching back keeps the exact paused Markdown' {
+        (Find-Element 'Resume scrolling' $button) -and
+            (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -ceq $prefix
+    }
     $scroll.SetScrollPercent(-1, 35)
     $position = Wait-Until 'reading in the middle of the reply' {
         $at = $scroll.Current.VerticalScrollPercent
@@ -618,15 +627,25 @@ try {
     $null = Wait-Until 'without a search the normal formatted reply button returns' {
         Find-Element 'Show formatted reply' $button -Visible
     }
+    Click 'Format paused preview'
+    $null = Wait-Until 'formatting a paused reply does not reveal buffered text' {
+        $labels = Get-RenderedLabels
+        ($labels -contains 'Next steps') -and !($labels -like '*Complete text*') -and
+            (Find-Element 'Read new text' $button).Current.IsEnabled
+    }
     # Offset in viewport heights stays constant when the document grows.
     $before = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
     Click 'Read new text'
     $null = Wait-Until 'the last chunk can be read in place after completion' {
         $after = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
-        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text' -and
+        ((Get-RenderedLabels) -contains 'Complete text') -and
             [Math]::Abs($before - $after) -le 2 -and
             !(Find-Element 'Read new text' $button).Current.IsEnabled -and
             (Find-Element 'Show formatted reply' $button)
+    }
+    Click 'Show preview source'
+    $null = Wait-Until 'source includes the last chunk after formatting' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text'
     }
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' '##'
