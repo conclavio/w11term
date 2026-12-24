@@ -51,11 +51,23 @@ async fn native_triage_scratchpad_collects_ssh_health() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a local SSH scratchpad and shares only an explicitly included check"]
 async fn native_open_ssh_scratchpad_without_a_terminal_capture() {
-    exercise(Scenario::Standalone).await;
+    exercise(Scenario::Standalone {
+        missing_default: false,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps SSH checks local until an unavailable default provider is resolved"]
+async fn native_local_ssh_checks_survive_a_missing_default_provider() {
+    exercise(Scenario::Standalone {
+        missing_default: true,
+    })
+    .await;
 }
 
 enum Scenario {
-    Standalone,
+    Standalone { missing_default: bool },
     Counters,
     Snapshots,
     Health,
@@ -73,7 +85,7 @@ async fn exercise(scenario: Scenario) {
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
-    let standalone = matches!(scenario, Scenario::Standalone);
+    let standalone = matches!(scenario, Scenario::Standalone { .. });
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -149,8 +161,11 @@ async fn exercise(scenario: Scenario) {
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
     }
-    if standalone {
+    if let Scenario::Standalone { missing_default } = scenario {
         fs::write(peer.join("scratchpad-standalone"), []).unwrap();
+        if missing_default {
+            fs::write(peer.join("missing-provider"), []).unwrap();
+        }
     }
     if initial {
         fs::write(peer.join("scratchpad-initial"), []).unwrap();
@@ -454,7 +469,10 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         .take(match scenario {
             Scenario::Snapshots => 0,
             Scenario::Single | Scenario::Health | Scenario::Counters => 2,
-            Scenario::Initial | Scenario::Standalone | Scenario::Parallel | Scenario::Recheck => 1,
+            Scenario::Initial
+            | Scenario::Standalone { .. }
+            | Scenario::Parallel
+            | Scenario::Recheck => 1,
         })
         .enumerate()
     {
@@ -492,9 +510,9 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
-        if matches!(scenario, Scenario::Initial | Scenario::Standalone) {
+        if matches!(scenario, Scenario::Initial | Scenario::Standalone { .. }) {
             assert_eq!(messages.len(), 4);
-            let original = if matches!(scenario, Scenario::Standalone) {
+            let original = if matches!(scenario, Scenario::Standalone { .. }) {
                 assert!(
                     messages[0]["content"]
                         .as_str()

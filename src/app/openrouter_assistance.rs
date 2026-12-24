@@ -2305,6 +2305,9 @@ impl TerminalApp {
             {
                 page.billing_action(id, edit, ctx)
             }
+            Action::Detach(_, sequence) if page.can_return_to_local_checks() => {
+                page.remove_attachment(sequence);
+            }
             _ if page.needs_provider && !matches!(action, Action::UseRouter(_)) => (),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
@@ -2409,6 +2412,22 @@ impl PageState {
 
     fn waiting_for_checks(&self) -> bool {
         self.task == Some(Task::Scratchpad) && self.turns.is_empty() && self.attachment.is_none()
+    }
+
+    // Only the standalone scratchpad can work before a provider is chosen.
+    // Keep needs_provider set so no model request or fallback is authorized.
+    fn requires_provider_choice(&self) -> bool {
+        self.needs_provider && !self.waiting_for_checks()
+    }
+
+    fn can_return_to_local_checks(&self) -> bool {
+        self.needs_provider
+            && self.task == Some(Task::Scratchpad)
+            && self.turns.is_empty()
+            && matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+            && self.conversation_visible()
+            && !self.direct.editing()
+            && !self.redaction_pending()
     }
 
     fn editable(&self) -> bool {
@@ -2793,14 +2812,8 @@ impl PageState {
                 }
                 self.loaded = true;
                 self.preview_captured_text();
-                if self.task == Some(Task::Scratchpad) {
-                    if self.needs_provider {
-                        // An unavailable startup profile opens a blocking choice.
-                        // Do not leave an invisible review blocking that choice.
-                        self.scratchpad.dismiss();
-                    } else {
-                        self.set_settings_visible(false);
-                    }
+                if self.waiting_for_checks() {
+                    self.set_settings_visible(false);
                 }
             }
             Ok(Outcome::Key(saved)) => {
@@ -3161,7 +3174,7 @@ impl PageState {
     // Shared by the page, tab strip and cross-window search. Never expose
     // connection names, URLs, model IDs or evidence in a window title.
     pub(super) fn assistance_title(&self) -> &'static str {
-        if self.needs_provider {
+        if self.requires_provider_choice() {
             return "Choose provider";
         }
         if self.waiting_for_checks() {
@@ -4214,11 +4227,14 @@ impl PageState {
         if !matches!(self.library, library::Panel::Closed) {
             return self.library_view(id, ctx);
         }
-        if self.needs_provider {
+        if self.requires_provider_choice() {
             return self.choose_provider_view(id, ctx);
         }
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
+        if self.needs_provider {
+            return self.local_checks_view(id, ctx, app, idle);
+        }
         if let Some((ticket, preview)) = self.stream_preview() {
             return preview.view(self, id, ticket, ctx, app);
         }

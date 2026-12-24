@@ -642,7 +642,7 @@ impl TerminalApp {
             }
             return;
         }
-        if page.pending.is_some() || page.needs_provider || page.direct.editing() {
+        if page.pending.is_some() || page.requires_provider_choice() || page.direct.editing() {
             return;
         }
         if let Edit::History(action) = edit {
@@ -889,7 +889,7 @@ impl PageState {
         let pad = &self.scratchpad;
         if !self.conversation_visible()
             || self.direct.editing()
-            || self.needs_provider
+            || self.requires_provider_choice()
             || !self.key.is_empty()
             || self.review.is_some()
             || pad.finder.is_some()

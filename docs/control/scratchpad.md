@@ -13,6 +13,8 @@ To start without capturing any terminal text, open the command palette in a writ
 
 Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
 
+If the saved provider is unavailable, the scratchpad still opens and keeps your commands and results. Including results opens **Choose provider**. Choose **Back to SSH scratchpad** to keep working locally, or pick a provider to edit the attached copy. Nothing goes to a model until you review and send the request.
+
 From **SSH Health**, expand **CPU** or **Memory** and choose the review icon beside the chart caption. **Run 2 together** collects fresh readings over the current SSH connection. The CPU pair checks load averages and per-core activity. The memory pair checks available RAM and swap, then measures paging, swapping and major faults. The counter checks wait two seconds between samples. **Summaries only** lets you review the measurements without including the commands or raw rows. **Back** restores the charts.
 
 From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
