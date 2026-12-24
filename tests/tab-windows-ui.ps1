@@ -3466,6 +3466,27 @@ try {
         $null = Wait-Until 'a background title and split match in the minimized window' {
             Find-Here $origin $backgroundMatch
         }
+        $search.GetCurrentPattern($valuePattern).SetValue("Window $newOwner is:paused 17%")
+        $null = Wait-Until 'a window with no activity does not match' { Find-Here $origin 'No matching windows' }
+        $report = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;4;17$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$report)
+        $null = Wait-Until 'progress on a hidden SSH split updates Find window' {
+            Find-Here $origin ($backgroundMatch.Replace('Split', 'Paused 17%'))
+        }
+        Press-Key 0x73
+        $child = Wait-PickerEditor 'Search tabs' 'inspect statuses inside the minimized window'
+        $child.GetCurrentPattern($valuePattern).SetValue('has:status')
+        $null = Wait-Until 'Find tab shows only the split with reported activity' {
+            (Find-Here $origin ("${cockpitResult}${separator}Paused 17%")) -and !(Find-Here $origin $foregroundResult)
+        }
+        $clear = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;0$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$clear)
+        $null = Wait-Until 'Find tab drops a cleared status' { Find-Here $origin 'No matching tabs' }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Filtering activity restored the other window' }
+        Press-Key 27
+        $search = Wait-PickerEditor 'Search windows' 'return to filtered windows'
+        $search.GetCurrentPattern($valuePattern).SetValue($backgroundQuery)
+        $null = Wait-Until 'the original split still matches' { Find-Here $origin $backgroundMatch }
         Press-Key 0x73
         $null = Wait-PickerEditor 'Search tabs' 'browse a window by its hidden tab'
         $null = Wait-Until 'both tabs stay available after matching a background tab' {

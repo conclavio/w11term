@@ -1,3 +1,5 @@
+use super::{AppTab, Page, TabId, Tabs};
+use std::{collections::BTreeMap, sync::Arc};
 use wezterm_term::{ProgramStatus, Progress};
 use windows::Win32::{
     Foundation::HWND,
@@ -24,6 +26,73 @@ pub(super) fn tab_header(label: &str, activity: Option<&Activity>) -> String {
 pub(super) struct Activity {
     pub(super) kind: ActivityKind,
     pub(super) label: String,
+}
+
+// Pick one report across all splits. Only the fixed activity label and kind
+// leave this window. The full program report stays here for the tab tooltip.
+#[derive(Default)]
+pub(super) struct Reports {
+    progress: BTreeMap<TabId, Progress>,
+    programs: BTreeMap<TabId, (TabId, Arc<ProgramStatus>)>,
+}
+
+impl Reports {
+    pub(super) fn collect(tabs: &Tabs<AppTab>) -> Self {
+        let mut reports = Self::default();
+        for entry in tabs.entries() {
+            if let Page::Terminal(pane) = &entry.value.page {
+                let (next, status) = pane.session.events.terminal_activity();
+                reports.record(entry.group_id(), entry.id, next, status);
+            }
+        }
+        reports
+    }
+
+    pub(super) fn record(
+        &mut self,
+        group: TabId,
+        pane: TabId,
+        next: Progress,
+        status: Option<Arc<ProgramStatus>>,
+    ) {
+        if next != Progress::None {
+            let current = self.progress.entry(group).or_default();
+            *current = most_important(*current, next);
+        }
+        if let Some(status) = status
+            && self
+                .programs
+                .get(&group)
+                .is_none_or(|(_, old)| status.state > old.state)
+        {
+            self.programs.insert(group, (pane, status));
+        }
+    }
+
+    pub(super) fn window_progress(&self) -> Progress {
+        self.progress
+            .values()
+            .copied()
+            .chain(self.programs.values().map(|(_, s)| program_progress(s)))
+            .fold(Progress::None, most_important)
+    }
+
+    fn legacy(&self, group: TabId) -> Progress {
+        self.progress.get(&group).copied().unwrap_or_default()
+    }
+
+    pub(super) fn program(&self, group: TabId) -> Option<&(TabId, Arc<ProgramStatus>)> {
+        self.programs
+            .get(&group)
+            .filter(|(_, s)| prefer_program(s, self.legacy(group)))
+    }
+
+    pub(super) fn activity(&self, group: TabId) -> Option<Activity> {
+        pane_activity(
+            self.legacy(group),
+            self.programs.get(&group).map(|(_, s)| s.as_ref()),
+        )
+    }
 }
 
 pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<Activity> {
@@ -183,6 +252,17 @@ mod tests {
             program_tooltip("Needs approval 31% · SSH", 7, &status),
             "Needs approval 31% · SSH (pane 7)\nBuild tests\nProceed? Confirm in the terminal.",
         );
+
+        let mut reports = Reports::default();
+        reports.record(1, 2, Percentage(20), Some(Arc::new(status)));
+        reports.record(1, 3, Percentage(5), Option::None);
+        assert_eq!(reports.program(1).unwrap().0, 2);
+        assert_eq!(reports.activity(1).unwrap().label, "Needs approval 31%");
+        reports.record(1, 4, Error(23), Option::None);
+        assert!(reports.program(1).is_none());
+        assert_eq!(reports.activity(1).unwrap().label, "Error 23%");
+        assert!(reports.activity(2).is_none());
+        assert_eq!(reports.window_progress(), Error(23));
     }
 
     #[test]
