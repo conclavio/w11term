@@ -14,6 +14,7 @@ pub use recovery::Recovery;
 mod reconnect;
 pub use reconnect::BatchChange;
 mod here;
+mod reconnect_report;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
 mod open_tabs;
@@ -654,6 +655,7 @@ impl NotificationFilter {
 #[derive(Default)]
 struct PaneFilters {
     here: Here,
+    batch: bool,
     notifications: Vec<NotificationFilter>,
     recent: bool,
     watched: bool,
@@ -686,6 +688,8 @@ impl PaneFilters {
                 }
             } else if word.eq_ignore_ascii_case("is:unread") {
                 flags.unread = true;
+            } else if mode == Mode::Focus && word.eq_ignore_ascii_case(reconnect_report::QUERY) {
+                flags.batch = true;
             } else if mode == Mode::Focus && word.eq_ignore_ascii_case("is:recent") {
                 flags.recent = true;
             } else {
@@ -714,8 +718,8 @@ struct PaneSearchLayout {
 
 impl PaneQuery {
     fn uses_activity(mode: Mode, text: &str) -> bool {
-        let (_, text) = PaneFilters::parse(mode, text);
-        StatusFilter::parse(mode, text).is_some()
+        let (flags, text) = PaneFilters::parse(mode, text);
+        flags.batch || StatusFilter::parse(mode, text).is_some()
     }
 
     fn uses_live_filters(mode: Mode, text: &str) -> bool {
@@ -730,7 +734,11 @@ impl PaneQuery {
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
         let (filters, text) = PaneFilters::parse(mode, text);
-        let status = StatusFilter::parse(mode, text);
+        let status = StatusFilter::parse(mode, text).or_else(|| {
+            filters
+                .batch
+                .then_some((StatusFilter::Ssh(ssh_status::Filter::All), text))
+        });
         let text = status.map_or(text, |(_, rest)| rest);
         let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
@@ -781,6 +789,7 @@ pub(super) struct Picker {
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
     batch: reconnect::Batch,
+    reconnect_report: Option<reconnect_report::Report>,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     profile_login: Option<profile_query::Login>,
@@ -1253,7 +1262,12 @@ impl Picker {
             0.0
         };
         let batch_height = if self.batch.visible() { 40.0 } else { 0.0 };
-        let available_height = app.window_height - help_height - batch_height;
+        let report_height = if self.reconnect_report.is_some() {
+            40.0
+        } else {
+            0.0
+        };
+        let available_height = app.window_height - help_height - batch_height - report_height;
         let preview_height = if wide {
             (available_height - 160.0).clamp(0.0, 300.0)
         } else {
@@ -1322,7 +1336,7 @@ impl Picker {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1442,6 +1456,10 @@ impl Picker {
                     "No matching SSH hosts in this roster"
                 } else if let Some(scope) = scope {
                     scope.empty_label()
+                } else if filters.batch && app.last_picker_reconnect.is_empty() {
+                    "Use Reconnect checked in this window to start a batch."
+                } else if filters.batch {
+                    "No matching open panes in the last reconnect"
                 } else if filters.recent {
                     "No matching recent panes in this window"
                 } else if filters.here.folder {
@@ -1530,9 +1548,13 @@ impl Picker {
             View::empty()
         };
         Self::overlay(
-            StackPanel::new()
-                .spacing(6.0)
-                .children((search, help, self.batch.toolbar(ctx), body)),
+            StackPanel::new().spacing(6.0).children((
+                search,
+                help,
+                self.batch.toolbar(ctx),
+                self.reconnect_status(ctx),
+                body,
+            )),
             (app.width - 32.0).clamp(1.0, if wide { 1060.0 } else { 660.0 }),
         )
     }
@@ -1665,12 +1687,16 @@ impl TerminalApp {
         }
         let local = self.registry.window_id();
         let allowed = |window| query.positions.window.is_none_or(|filter| filter == window);
+        let included = |entry: &&SearchPane| {
+            (!query.filters.batch || self.last_picker_reconnect.contains(&entry.pane()))
+                && filter.includes(entry)
+        };
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
                 self.local_pane_search_entries(mode)
                     .iter()
-                    .filter(|entry| filter.includes(entry))
+                    .filter(included)
                     .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
@@ -1685,7 +1711,7 @@ impl TerminalApp {
                     choices.extend(
                         entries
                             .iter()
-                            .filter(|entry| filter.includes(entry))
+                            .filter(included)
                             .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                     );
                 }
@@ -1860,9 +1886,16 @@ impl TerminalApp {
         let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
         let matches =
             self.filtered_pane_choices(picker.mode, &picker.query, picker.open_panes.as_ref());
+        let report = picker
+            .reconnect_report
+            .as_ref()
+            .map(|_| self.reconnect_summary());
         let picker = self.picker.as_mut().unwrap();
         picker._scope_timer = timer;
         picker.replace_matches(matches);
+        if let (Some(view), Some(summary)) = (&mut picker.reconnect_report, report) {
+            view.summary = summary;
+        }
         if let Some(id) = preview
             && let Some(index) = picker.matches.iter().position(|choice| choice.pane == id)
         {
@@ -3037,6 +3070,7 @@ impl TerminalApp {
             default_side: ElementRef::new(),
             query: pane_query.to_owned(),
             batch: reconnect::Batch::new(mode, &matches),
+            reconnect_report: self.reconnect_report(mode, pane_query),
             matches,
             open_panes,
             open_tabs: None,
@@ -3235,10 +3269,12 @@ impl TerminalApp {
             return;
         }
         let matches = self.filtered_pane_choices(picker.mode, &query, picker.open_panes.as_ref());
+        let report = self.reconnect_report(picker.mode, &query);
         if let Some(picker) = &mut self.picker {
             picker._scope_timer = timer;
             picker.query = query;
             picker.batch = reconnect::Batch::new(picker.mode, &matches);
+            picker.reconnect_report = report;
             picker.matches = matches;
             picker.selected = 0;
         }

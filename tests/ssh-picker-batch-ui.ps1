@@ -65,6 +65,10 @@ try {
             @($shells | Where-Object { $_.ssh_connection.phase -eq 'reconnecting' }).Count -eq 4 -and
             @($shells | Where-Object { $_.ssh_connection.phase -eq 'queued' }).Count -eq 1
     }
+    $null = Wait-Until 'pending counts remain visible in the offline search' {
+        $item = Find-Element 'Show last SSH reconnect' $button -Visible
+        $item -and $item.Current.HelpText.Contains('1 queued') -and $item.Current.HelpText.Contains('4 connecting')
+    }
     [IO.File]::Delete($gate)
     $null = Wait-Until 'only the five selected shells reconnected in their original tabs' {
         $shells = @((Control @('list')).sessions | Where-Object id -ne $local)
@@ -84,6 +88,39 @@ try {
         $query.Current.Value -ceq 'ssh:offline palette-ssh' -and $editor.Current.HasKeyboardFocus -and
             @(Get-PickerRows).Count -eq 1 -and (Find-Element "Reconnect SSH pane $skip" $button -Visible) -and
             !(Find-Element $mark ([System.Windows.Automation.ControlType]::CheckBox))
+    }
+    $review = Wait-Until 'current reconnect result in the original filter' {
+        $item = Find-Element 'Show last SSH reconnect' $button -Visible
+        if ($item -and $item.Current.HelpText.Contains('5 connected')) { $item }
+    }
+    Invoke-Button $review
+    $null = Wait-Until 'the last checked set opens without the unchecked shell' {
+        $rows = @(Get-PickerRows)
+        $query.Current.Value -ceq 'ssh:batch' -and $rows.Count -eq 5 -and
+            @($rows | Where-Object { $_.Contains('SSH connected') }).Count -eq 5 -and
+            !(Find-Element "Reconnect SSH pane $skip" $button)
+    }
+    Invoke-Button (Wait-Action 'Back to previous pane filter')
+    $null = Wait-Until 'return to unchanged offline search' {
+        $query.Current.Value -ceq 'ssh:offline palette-ssh' -and $editor.Current.HasKeyboardFocus -and
+            @(Get-PickerRows).Count -eq 1 -and (Find-Element "Reconnect SSH pane $skip" $button)
+    }
+    Invoke-Button (Wait-Action 'Close pane picker')
+    $null = Wait-Until 'picker closed' { !(Find-Element 'Close pane picker' $button) }
+    $editor = Open-PanePicker 'ssh:batch'
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('ssh:batch ssh:offline')
+    $null = Wait-Until 'the initially unchecked offline shell is outside the last set' {
+        $query.Current.Value -ceq 'ssh:batch ssh:offline' -and @(Get-PickerRows).Count -eq 0
+    }
+    # A later loss in the other window stays associated with that pane.
+    $sibling = (Control @('list')).sessions | Where-Object id -eq $remote
+    $null = Control @('disconnect-ssh-shell','--pane',"$remote",'--connection-generation',"$($sibling.connection_generation)")
+    $null = Wait-Until 'live status filter in a fresh picker includes only the new loss' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Window') -and
+            (Find-Element "Reconnect SSH pane $remote" $button -Visible) -and
+            !(Find-Element "Reconnect SSH pane $skip" $button)
     }
     Wait-Focus $local
 } catch {

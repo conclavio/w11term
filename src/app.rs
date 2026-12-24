@@ -1907,6 +1907,7 @@ pub struct TerminalApp {
     mru_groups: Vec<TabId>,
     switcher: Option<TabSwitcher>,
     picker: Option<pane_picker::Picker>,
+    last_picker_reconnect: std::collections::BTreeSet<u64>,
     recent_palette_actions: command_palette::RecentActions,
     pinned_palette_actions: command_palette::PinnedActions,
     palette_available_only: bool,
@@ -2044,6 +2045,7 @@ pub enum Message {
     PickerCompare(Arc<()>, pane_picker::Pair),
     PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
     PickerBatch(pane_picker::BatchChange),
+    PickerReconnectReport(Arc<()>, String),
     RunPickerRecovery(pane_picker::Recovery, Option<Arc<tokio::sync::Semaphore>>),
     PickerCopyTabAddress(command_palette::TabAddress),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
@@ -6960,6 +6962,7 @@ impl Component for TerminalApp {
             mru_groups: Vec::new(),
             switcher: None,
             picker: None,
+            last_picker_reconnect: Default::default(),
             recent_palette_actions: command_palette::RecentActions::default(),
             pinned_palette_actions: command_palette::PinnedActions::default(),
             palette_available_only: false,
@@ -7520,6 +7523,9 @@ impl Component for TerminalApp {
                 self.recover_picker_ssh(&launch, target, context)
             }
             Message::PickerBatch(change) => self.change_picker_batch(change, context),
+            Message::PickerReconnectReport(launch, query) => {
+                self.toggle_reconnect_report(&launch, query, context)
+            }
             Message::RunPickerRecovery(target, permits) => {
                 self.run_picker_recovery(target, permits, context)
             }
