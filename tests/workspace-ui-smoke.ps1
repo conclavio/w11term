@@ -582,7 +582,9 @@ try {
     $ids = @($sessions.id | Sort-Object) -join ','
     $quick = Start-WorkspaceGui @('--demo') 'quick.err'
     $app = $quick
-    $window = Wait-InputWindow
+    # The pipe and title can be ready while WinUI is still activating this
+    # second window. Wait before F7 so startup focus cannot overtake the edit.
+    $window = Wait-InteractiveFixtureWindow
     $origin = Wait-Until 'the workspace finder origin has a terminal pane' {
         $result = & $ctl --pid $quick.Id list 2>$null | ConvertFrom-Json
         if ($result.ok -and $result.result.sessions.Count -eq 1) { $result.result.sessions[0].id }
