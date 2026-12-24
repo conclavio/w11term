@@ -910,7 +910,7 @@ impl Comparison {
                         ]),
                 ));
             }
-            if let Some(table) = self.column_expander(index, idle, ctx) {
+            if let Some(table) = self.column_expander(index, idle, width, ctx) {
                 fields.push(table);
             }
         }

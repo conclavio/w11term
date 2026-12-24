@@ -2,6 +2,8 @@
 //! horizontal offsets or of the order chosen by the installed utility.
 use super::{Comparison, probe_comparison_issue};
 
+mod meaning;
+
 pub struct ColumnComparison<'a> {
     probe: &'a str,
     pub interval: Option<usize>,
@@ -12,6 +14,7 @@ pub struct ColumnComparison<'a> {
 
 pub struct ColumnChange<'a> {
     pub name: &'a str,
+    pub meaning: Option<String>,
     pub values: [Option<&'a str>; 2],
     pub delta: Option<String>,
 }
@@ -48,7 +51,7 @@ impl ColumnComparison<'_> {
         if let Some(issue) = self.issue {
             write!(text, "\r\n{issue} · Changes unavailable").ok()?;
         }
-        text.push_str("\r\n\r\n| Field | Before | After | Change |\r\n| --- | --- | --- | --- |");
+        text.push_str("\r\n\r\n| Field | Before | After | Change | Meaning |\r\n| --- | --- | --- | --- | --- |");
         let cell = |s: &str| {
             crate::diagnostic_text::approval_text(&s.replace('\\', "\\\\")).replace('|', "\\|")
         };
@@ -57,8 +60,9 @@ impl ColumnComparison<'_> {
             let delta = field.delta.as_deref().unwrap_or("—");
             write!(
                 text,
-                "\r\n| {} | {before} | {after} | {delta} |",
-                cell(field.name)
+                "\r\n| {} | {before} | {after} | {delta} | {} |",
+                cell(field.name),
+                field.meaning.as_deref().unwrap_or("—")
             )
             .ok()?;
         }
@@ -98,6 +102,7 @@ impl Comparison {
         let probe = change.probe;
         let reports = self.reports.each_ref().map(|r| r.as_ref());
         let id = reports[0].collection.samples[probe].id.as_str();
+        let commands = reports.map(|r| r.target.probes[probe].command.as_str());
         let pair = selected.and_then(|n| {
             let pair = self.interval_pair(change)?;
             pair.sides
@@ -147,6 +152,7 @@ impl Comparison {
                     values[side] = Some(value);
                     table.fields.push(ColumnChange {
                         name,
+                        meaning: meaning::meaning(id, name, commands),
                         values,
                         delta: None,
                     });
@@ -205,27 +211,10 @@ fn decimal(text: &str) -> Option<(i128, usize)> {
 }
 
 fn difference(id: &str, name: &str, a: &str, b: &str) -> Option<String> {
-    let percent = match (id, name) {
-        ("vmstat", "us" | "sy" | "id" | "wa" | "st" | "gu") => true,
-        (
-            "vmstat",
-            "r" | "b" | "swpd" | "free" | "buff" | "cache" | "si" | "so" | "bi" | "bo" | "in"
-            | "cs",
-        ) => false,
-        ("uptime", "1m" | "5m" | "15m") => false,
-        (
-            "free",
-            "total" | "used" | "free" | "shared" | "buff/cache" | "available" | "buffers" | "cache",
-        ) => false,
-        ("mpstat" | "pidstat" | "iostat" | "sar-dev", _) if name.starts_with('%') => true,
-        ("sar-dev" | "sar-tcp" | "iostat", _) if name.ends_with("/s") => false,
-        (
-            "iostat",
-            "await" | "r_await" | "w_await" | "d_await" | "f_await" | "aqu-sz" | "avgqu-sz"
-            | "avgrq-sz" | "rareq-sz" | "wareq-sz" | "dareq-sz" | "svctm",
-        ) => false,
-        // Identity fields, timestamps and unknown measurements are display only.
-        _ => return None,
+    let percent = match meaning::field(id, name)?.1 {
+        meaning::Kind::Label => return None,
+        meaning::Kind::Number => false,
+        meaning::Kind::Percent => true,
     };
     let (a, left) = decimal(a)?;
     let (b, right) = decimal(b)?;
@@ -272,6 +261,7 @@ mod tests {
         assert!(table.copy_text().is_none());
         table.fields.push(ColumnChange {
             name: "Command",
+            meaning: meaning::meaning("pidstat", "Command", ["pidstat"; 2]),
             values: [None, Some("a\\b|c\tz\r\n=3\u{202e}")],
             delta: None,
         });
@@ -279,8 +269,40 @@ mod tests {
         assert!(text.starts_with("Interval 3 · pidstat · Before missing · After line 9\r\nNo paired reading · Changes unavailable"));
         assert_eq!(text.lines().count(), 6);
         assert!(
-            text.ends_with(r"| Command | — | a\\b\|c\tz\r\n=3\u{202e} | — |"),
+            text.ends_with(r"| Command | — | a\\b\|c\tz\r\n=3\u{202e} | — | Process name |"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn field_meanings_respect_the_utility_recipe_and_header() {
+        let label = |id, name| meaning::field(id, name).unwrap().0;
+        assert_eq!(label("mpstat", "CPU"), "Logical CPU");
+        assert_eq!(label("pidstat", "CPU"), "Assigned CPU");
+        assert_eq!(label("pidstat", "%wait"), "Waiting to run (%)");
+        assert_eq!(label("mpstat", "%iowait"), "CPU I/O wait (%)");
+        assert_eq!(label("sar-dev", "rxkB/s"), "Receive rate (KiB/s)");
+        assert_eq!(label("sar-tcp", "retrseg/s"), label("sar-tcp", "retrans/s"));
+        assert_eq!(label("iostat", "avgrq-sz"), "Mean request size (sectors)");
+        assert_eq!(label("iostat", "areq-sz"), "Mean request size (KiB)");
+        assert_eq!(
+            difference("iostat", "areq-sz", "12", "20").as_deref(),
+            Some("+8")
+        );
+        assert!(difference("iostat", "future/s", "1", "2").is_none());
+        assert!(difference("mpstat", "%unknown", "1", "2").is_none());
+        assert!(meaning::field("pidstat", "wa").is_none());
+        assert_eq!(
+            meaning::meaning("vmstat", "free", ["vmstat 1 5"; 2]).as_deref(),
+            Some("Unused RAM (KiB)")
+        );
+        assert_eq!(
+            meaning::meaning("free", "free", ["free -m"; 2]).as_deref(),
+            Some("Unused RAM (MiB)")
+        );
+        assert_eq!(
+            meaning::meaning("free", "free", ["free -m", "free -g"]).as_deref(),
+            Some("Unused RAM")
         );
     }
 
