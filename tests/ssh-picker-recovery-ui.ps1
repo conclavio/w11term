@@ -27,14 +27,14 @@ function Wait-RetryAccepted([uint64]$Token) {
     }
 }
 
-function Assert-Search {
+function Assert-Search([string]$Expected) {
     Wait-Focus $local
     $null = Wait-Until 'the search box keeps focus in the original PowerShell window' {
-        $editor.Current.HasKeyboardFocus -and $query.Current.Value -ceq 'ssh:all palette-ssh'
+        $editor.Current.HasKeyboardFocus -and $query.Current.Value -ceq $Expected
     }
 }
 
-function Wait-Reconnected([uint64]$Previous) {
+function Wait-Reconnected([uint64]$Previous, [string]$Expected) {
     $pane = Wait-Until 'a fresh generation in the same remote tab' {
         $p = Get-RemotePane
         if ($p.ssh_connection.phase -ceq 'connected' -and $p.connection_generation -gt $Previous) { $p }
@@ -47,7 +47,7 @@ function Wait-Reconnected([uint64]$Previous) {
         $rows.Count -eq 1 -and $rows[0].Contains('SSH connected') -and
             !(Find-Element $retry $button) -and !(Find-Element $restart $button)
     }
-    Assert-Search
+    Assert-Search $Expected
     $pane.connection_generation
 }
 
@@ -74,7 +74,7 @@ try {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0].Contains('SSH connected') -and $rows[0].Contains('Window')
     }
-    Assert-Search
+    Assert-Search 'ssh:all palette-ssh'
     [IO.File]::WriteAllText($drop,'')
     [IO.File]::Delete($initial)
     # Leave the search open through multiple token changes. The fourth
@@ -84,13 +84,33 @@ try {
     [IO.File]::Delete($drop)
     Invoke-Button $action
     Wait-RetryAccepted $pending.ssh_retry_token
-    $generation = Wait-Reconnected $ssh.connection_generation
+    $generation = Wait-Reconnected $ssh.connection_generation 'ssh:all palette-ssh'
+    $query.SetValue('ssh:restored palette-ssh')
+    $null = Wait-Until 'all failed retries count as a single resolved interruption' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Recovered in ') -and $rows[0].Contains('1 disconnect')
+    }
+    $query.SetValue('ssh:down palette-ssh')
+    $null = Wait-Until 'a recovered pane no longer appears as down' { @(Get-PickerRows).Count -eq 0 }
+    $historyQuery = 'ssh:interruptions palette-ssh'
+    $query.SetValue($historyQuery)
+    $null = Wait-Until 'recovered pane appears in history' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Recovered in ')
+    }
 
     $null = Control @('disconnect-ssh-shell','--pane',"$remote",'--connection-generation',"$generation")
-    Invoke-Button (Wait-Until 'restart becomes available on the disconnected sibling' {
-        Find-Element $restart $button -Visible
+    Invoke-Button (Wait-Until 'history updates in place with a second disconnect and restart action' {
+        $rows = @(Get-PickerRows)
+        if ($rows.Count -eq 1 -and $rows[0].Contains('Down since ') -and $rows[0].Contains('2 disconnects')) {
+            Find-Element $restart $button -Visible
+        }
     })
-    $null = Wait-Reconnected $generation
+    $null = Wait-Reconnected $generation $historyQuery
+    $null = Wait-Until 'recovery replaces the open interruption in the same search' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Recovered in ') -and $rows[0].Contains('2 disconnects')
+    }
     $history = Join-Path $State 'recovered.txt'
     $null = Control @('save-text','--pane',"$remote",$history)
     if (![IO.File]::ReadAllText($history).Contains('picker-marker/')) { throw 'Lost SSH scrollback' }

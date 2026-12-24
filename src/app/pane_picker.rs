@@ -294,6 +294,10 @@ impl Choice {
             .min()
     }
 
+    fn interruption(&self) -> Option<ssh_status::Interruption> {
+        self.connection?.interruption
+    }
+
     fn caption(&self) -> String {
         // The engine uses this title until a process sets a title of its own.
         let title = if self.title.is_empty() || self.title == "wezterm" {
@@ -430,15 +434,19 @@ impl SearchPane {
         let mut row = self.choice.clone();
         let frame = self.source.frames.load();
         match query.status {
-            Some(StatusFilter::Ssh(_)) => {
+            Some(StatusFilter::Ssh(filter)) => {
                 if row.ssh {
-                    let session = self.events.connection_snapshot();
+                    let (session, gap) = self.events.connection_with_interruption();
                     if self.direct_ssh && !self.source.blocked && frame.prompt.is_none() {
                         row.recovery = recovery::Action::available(&session);
                     }
-                    row.connection = session
-                        .phase
-                        .map(|phase| ssh_status::Status::new(phase, frame.prompt.as_ref()));
+                    row.connection = session.phase.map(|phase| {
+                        let mut status = ssh_status::Status::new(phase, frame.prompt.as_ref());
+                        if filter.shows_interruptions() {
+                            status.interruption = gap.map(Into::into);
+                        }
+                        status
+                    });
                 }
             }
             Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
@@ -1091,9 +1099,13 @@ impl Picker {
                 Some((rank, choice))
             })
             .collect();
-        // Recent results are ordered by committed visits after filtering.
+        // Interruption searches group panes by the time they went down.
+        // is:recent always applies visit order after filtering.
         if !query.filters.recent {
-            matches.sort_by_key(|(rank, _)| *rank);
+            matches.sort_by_key(|(rank, row)| {
+                let dropped = row.interruption().map(|gap| gap.started_unix_ms);
+                (std::cmp::Reverse(dropped), *rank)
+            });
         }
         matches.into_iter().map(|(_, choice)| choice).collect()
     }
@@ -1247,8 +1259,18 @@ impl Picker {
         } else {
             preview_height + 30.0
         };
+        let row_height = if self
+            .matches
+            .first()
+            .and_then(Choice::interruption)
+            .is_some()
+        {
+            62.0
+        } else {
+            42.0
+        };
         let page_size =
-            ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+            ((available_height - 145.0 - preview_space) / row_height).clamp(1.0, 8.0) as usize;
         PaneSearchLayout {
             wide,
             help_height,
@@ -1289,13 +1311,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1363,8 +1385,25 @@ impl Picker {
         for (i, row) in self.matches.iter().enumerate().skip(first).take(page_size) {
             let id = row.pane;
             let caption = row.caption();
+            let title = TextBlock::new()
+                .text(&caption)
+                .text_trimming(TextTrimming::CharacterEllipsis);
+            let (label, content): (_, View) = if let Some(gap) = row.interruption() {
+                let detail = gap.detail();
+                let label = format!("{caption}\n{detail}");
+                let content = StackPanel::new().children((
+                    title,
+                    TextBlock::new()
+                        .font_size(12.0)
+                        .text(detail)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                ));
+                (label, content)
+            } else {
+                (caption, title.into())
+            };
             let button = Button::new()
-                .automation_name(&caption)
+                .automation_name(&label)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .style(if i == self.selected {
                     ButtonStyle::Accent
@@ -1372,12 +1411,8 @@ impl Picker {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PickerChoose(id)))
-                .content(
-                    TextBlock::new()
-                        .text(&caption)
-                        .text_trimming(TextTrimming::CharacterEllipsis)
-                        .tooltip_with(title_tools::below(caption)),
-                );
+                .content(content)
+                .tooltip_with(title_tools::below(label));
             let mut hit = Border::new();
             if i != self.selected {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
@@ -3758,6 +3793,68 @@ mod tests {
             "ssh:offline"
         ));
         assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:all"));
+    }
+
+    #[test]
+    fn interruption_search_orders_by_latest_loss_and_distinguishes_a_failed_first_login() {
+        use w11term::events::SshConnectionPhase::*;
+        let mut rows = Vec::new();
+        for (phase, started, duration) in [
+            (Failed("private failure".into()), None, None),
+            (Connected, None, None),
+            (Reconnecting { attempt: Some(4) }, Some(1000), None),
+            (Connected, Some(3000), Some(3500)),
+            (Stopped, Some(2000), None),
+            (Failed("private failure".into()), Some(2000), None),
+        ] {
+            let mut choice = row(rows.len() as u64 + 1, "Build", "west", "ops@dev");
+            let mut status = ssh_status::Status::new(phase, None);
+            status.interruption = started.map(|started_unix_ms| ssh_status::Interruption {
+                started_unix_ms,
+                restored_after_ms: duration,
+                count: 1,
+            });
+            choice.connection = Some(status);
+            rows.push(choice);
+        }
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("ssh:interruptions"), [4, 5, 6, 3]);
+        assert_eq!(ids("SSH:DOWN west"), [5, 6, 3]);
+        assert_eq!(ids("ssh:restored ops@dev"), [4]);
+        assert_eq!(ids("is:recent ssh:interruptions"), [3, 4, 5, 6]);
+        assert!(ids("ssh:down private").is_empty());
+        assert!(ids("ssh:restored staging").is_empty());
+        assert!(PaneQuery::uses_activity(
+            Mode::Focus,
+            "addr:here ssh:interruptions"
+        ));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 2 },
+            "ssh:down"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:restored"));
+    }
+
+    #[test]
+    fn interruption_details_use_local_time_and_only_show_a_final_duration() {
+        let mut gap = ssh_status::Interruption {
+            count: 1,
+            started_unix_ms: 1_800_000_000_000,
+            restored_after_ms: None,
+        };
+        let time = command_history::timestamp_label(gap.started_unix_ms).unwrap();
+        assert_eq!(gap.detail(), format!("Down since {time} · 1 disconnect"));
+        gap.count = 2;
+        gap.restored_after_ms = Some(3500);
+        assert_eq!(
+            gap.detail(),
+            format!("Recovered in 3.500 s · Dropped {time} · 2 disconnects")
+        );
     }
 
     #[test]
