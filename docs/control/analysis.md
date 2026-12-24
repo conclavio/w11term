@@ -69,7 +69,11 @@ The Markdown file is unencrypted. It contains only the answer, which may quote s
 
 If the connection drops mid-reply, **Incomplete reply** shows the reason and the received Markdown, including buffered text. Close Find to see the formatted answer. Switch to **Markdown source** for the exact displayed text, especially if a table or code block ends abruptly. **Copy partial reply** copies the whole received answer as Markdown. Incomplete code blocks have no run action.
 
-**Back to draft** keeps one incomplete reply in this tab’s memory. You can edit the draft, **Reopen incomplete reply** to read it again, or **Discard incomplete reply**. It stays out of saved history, usage totals and future requests. A retry that receives no text leaves this copy intact. Copy or save it before leaving the draft, starting a second opinion, closing the tab or receiving another answer. Review the draft again before sending. w11term never automatically repeats a billable request.
+**Back to draft** keeps one incomplete reply in this tab’s memory. You can edit the draft, **Reopen incomplete reply** to read it again, or **Discard incomplete reply**. A retry that receives no text leaves this copy intact. Review the draft again before sending. w11term never automatically repeats a billable request.
+
+To switch tasks without losing the partial answer, check **Keep draft and reply in Recent analyses**. This keeps the draft, including its evidence, and this reply in the tab’s eight-entry [Recent analyses](history.md#recent-and-saved-conversations) list when you open another analysis. Choose the **Interrupted reply** entry and then **Reopen incomplete reply**. The partial text stays out of search, saved history, usage totals and future requests. The checkbox starts off for each new interruption and is unavailable for second opinions.
+
+Copy or save the partial Markdown before closing the tab, removing the draft, branching, starting a second opinion or receiving another answer.
 
 Streaming requests allow 90 seconds between reads and have a 30-minute overall limit, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
 

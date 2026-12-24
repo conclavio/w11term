@@ -2451,8 +2451,7 @@ impl PageState {
 
     fn dismiss_analysis_panels(&mut self) {
         self.acknowledge_analysis_activity();
-        self.paused_reply = None;
-        self.interrupted_reply = None;
+        self.dismiss_reply_reader();
         self.anchors.matched = None;
         self.cancel_earlier_jump();
         self.scratchpad.dismiss();

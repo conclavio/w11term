@@ -89,6 +89,7 @@ pub enum Read {
 
 pub enum Recovery {
     Reopen,
+    KeepWithDraft(bool),
     Discard,
 }
 
@@ -99,12 +100,14 @@ pub(super) struct InterruptedReply {
     text: String,
     reason: String,
     source: bool,
+    pub(super) keep_with_draft: bool,
 }
 
 #[derive(Default)]
 struct PartialReader {
     reason: String,
     source: bool,
+    keep_with_draft: bool,
     formatted: std::cell::OnceCell<View>,
     feedback: Option<String>,
 }
@@ -236,15 +239,27 @@ impl PageState {
             preview.follow(follow);
         } else if follow
             && let Some((_, preview)) = self.paused_reply.take_if(|(id, _)| Arc::ptr_eq(id, ticket))
-            && let Some(partial) = preview.partial
         {
-            self.interrupted_reply = Some(InterruptedReply {
-                ticket: Arc::new(()),
-                text: preview.text,
-                reason: partial.reason,
-                source: partial.source,
-            });
+            self.interrupted_reply = preview.into_interrupted_reply();
         }
+    }
+
+    // Opening another diagnostic can replace the page directly from the reader.
+    // Honor the draft's choice there too, without carrying any old UI callbacks.
+    pub(super) fn dismiss_reply_reader(&mut self) {
+        if let Some((_, preview)) = self.paused_reply.take() {
+            self.interrupted_reply = preview.into_interrupted_reply();
+        }
+        self.interrupted_reply = self.take_retained_reply();
+    }
+
+    pub(super) fn take_retained_reply(&mut self) -> Option<InterruptedReply> {
+        let mut saved = self
+            .interrupted_reply
+            .take()
+            .filter(|s| s.keep_with_draft)?;
+        saved.ticket = Arc::new(());
+        Some(saved)
     }
 
     fn may_recover(&self) -> bool {
@@ -254,6 +269,15 @@ impl PageState {
 
     pub(super) fn recover_reply(&mut self, ticket: &Arc<()>, action: Recovery) {
         if !self.may_recover() {
+            return;
+        }
+        if let Recovery::KeepWithDraft(keep) = action {
+            if self.opinion.is_none()
+                && let Some(saved) = self.interrupted_reply.as_mut()
+                && Arc::ptr_eq(&saved.ticket, ticket)
+            {
+                saved.keep_with_draft = keep;
+            }
             return;
         }
         let Some(saved) = self
@@ -269,6 +293,7 @@ impl PageState {
                 partial: Some(Box::new(PartialReader {
                     reason: saved.reason,
                     source: saved.source,
+                    keep_with_draft: saved.keep_with_draft,
                     ..Default::default()
                 })),
                 ..Default::default()
@@ -291,6 +316,7 @@ impl PageState {
         }
         let reopen = saved.ticket.clone();
         let discard = saved.ticket.clone();
+        let keep = saved.ticket.clone();
         fields.push(KeyedView::new(
             "interrupted-reply",
             Grid::new()
@@ -302,11 +328,28 @@ impl PageState {
                             message(Action::RecoverReply(id, reopen.clone(), Recovery::Reopen))
                         }))
                         .content("Reopen incomplete reply"),
-                    TextBlock::new()
-                        .grid_column(1)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .text("Kept in this tab only"),
+                    if self.opinion.is_none() {
+                        CheckBox::new()
+                            .grid_column(1)
+                            .is_checked(saved.keep_with_draft)
+                            .on_is_checked_changed(ctx.callback(move |checked| {
+                                message(Action::RecoverReply(id, keep.clone(), Recovery::KeepWithDraft(checked)))
+                            }))
+                            .automation_name("Keep draft and reply in Recent analyses")
+                            .content(TextBlock::new()
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text("Keep draft and reply in Recent analyses")
+                                .tooltip_with(title_tools::below(
+                                    "When you switch analyses, keep the draft, its evidence and this incomplete reply in this tab’s memory. Recent analyses holds up to eight entries.",
+                                )))
+                    } else {
+                        TextBlock::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text("Kept in this tab only")
+                            .into()
+                    },
                     title_tools::button("Discard incomplete reply")
                         .grid_column(2)
                         .on_click(ctx.callback(move |_| {
@@ -323,6 +366,17 @@ impl PageState {
 }
 
 impl Preview {
+    fn into_interrupted_reply(self) -> Option<InterruptedReply> {
+        let partial = self.partial?;
+        Some(InterruptedReply {
+            ticket: Arc::new(()),
+            text: self.text,
+            reason: partial.reason,
+            source: partial.source,
+            keep_with_draft: partial.keep_with_draft,
+        })
+    }
+
     // A completed stream releases its buffer. Only append a suffix of the
     // exact displayed prefix, from the destination that received this reply.
     fn final_tail<'a>(
@@ -944,6 +998,61 @@ mod tests {
         interrupt_and_go_back(&mut page);
         page.dismiss_analysis_panels();
         assert!(page.interrupted_reply.is_none());
+    }
+
+    #[test]
+    fn only_opted_in_interruptions_follow_their_own_draft_into_recent() {
+        let mut page = PageState::default();
+        page.evidence = "private report".into();
+        interrupt_and_go_back(&mut page);
+        page.switch_away();
+        assert!(page.recent.is_empty() && page.interrupted_reply.is_none());
+
+        let old = interrupt_and_go_back(&mut page);
+        page.recover_reply(&old, Recovery::KeepWithDraft(true));
+        page.switch_away();
+        assert_eq!(page.recent.len(), 1);
+        let first = page.sequence;
+        assert!(page.interrupted_reply.is_none());
+        assert!(page.recent[0].turns.is_empty());
+        page.question = "different draft".into();
+        page.evidence = "unrelated".into();
+        page.resume(first);
+        assert_eq!(page.evidence, "private report");
+        assert!(page.question.is_empty() && page.completed().is_none());
+        assert!(page.review.is_none() && page.pending.is_none());
+        page.recover_reply(&old, Recovery::Discard);
+        let current = page.interrupted_reply.as_ref().unwrap().ticket.clone();
+        page.recover_reply(&current, Recovery::Reopen);
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let reader = preview.partial.as_ref().unwrap();
+        assert!(reader.source && reader.keep_with_draft);
+        assert_eq!(reader.reason, "Timed out");
+
+        // A diagnostic can reuse the tab while the local reader is open.
+        page.dismiss_analysis_panels();
+        page.switch_away();
+        assert!(page.stream_preview().is_none() && page.interrupted_reply.is_none());
+        page.resume(page.sequence);
+        let current = page.interrupted_reply.as_ref().unwrap().ticket.clone();
+        page.recover_reply(&current, Recovery::KeepWithDraft(false));
+        page.question = "keep only edits".into();
+        page.switch_away();
+        page.resume(page.sequence);
+        assert_eq!(page.question, "keep only edits");
+        assert!(page.interrupted_reply.is_none());
+    }
+
+    #[test]
+    fn keeping_one_interruption_never_opts_in_the_next_answer() {
+        let mut page = PageState::default();
+        let first = interrupt_and_go_back(&mut page);
+        page.recover_reply(&first, Recovery::KeepWithDraft(true));
+        interrupt_and_go_back(&mut page);
+        page.recover_reply(&first, Recovery::KeepWithDraft(true));
+        page.switch_away();
+        assert!(page.recent.is_empty());
     }
 
     #[test]
