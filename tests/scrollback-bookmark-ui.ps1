@@ -280,11 +280,11 @@ try {
         (Test-Path -LiteralPath (Join-Path $State $suggestion))) { throw 'Cancel changed the filter or created a file' }
     Invoke-NativeMenuAction 'Bookmark copy options' $save
     $dialog = Wait-OwnedDialog 'Save scrollback bookmarks'
+    # Validate the suggestion once. If Shell interrupts typing, the editor
+    # can already contain part of our path on the next attempt.
+    $null = Get-ExportSuggestion $dialog 'scrollback-bookmarks.md'
     $path = Join-Path $State 'rollout.md'
-    $null = Wait-Until 'choose a Markdown file' {
-        [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'scrollback-bookmarks.md')
-    }
-    $null = Wait-Until 'confirm the bookmark export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Save-ComparisonDialog 'Save scrollback bookmarks' $path
     $null = Wait-Until 'filtered bookmarks saved' { [IO.File]::Exists($path) -and (Find-Element 'Bookmarks saved') }
     $field = Wait-PickerEditor $windowPicker 'restore search after saving'
     if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy omega palette-ssh' -or
