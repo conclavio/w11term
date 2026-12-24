@@ -1,7 +1,7 @@
 //! Model requests are independent of chat import and export. The exact server
 //! revision shown for review is required again when unlocking the credential.
 use super::{Server, connection};
-use crate::openrouter::{Reply, ReplyLimit, cost, stream};
+use crate::openrouter::{Reply, ReplyLimit, StreamIdleTimeout, cost, stream};
 use anyhow::{Result, bail, ensure};
 use url::Url;
 
@@ -46,6 +46,7 @@ impl Target {
         body: &[u8],
         model: &str,
         limit: ReplyLimit,
+        idle_timeout: StreamIdleTimeout,
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
@@ -69,6 +70,7 @@ impl Target {
             crate::https::Request::EventStream {
                 headers: &headers,
                 body,
+                idle_timeout,
             },
             limit.stream_bytes(),
             ReplyLimit::STREAM_TIMEOUT,

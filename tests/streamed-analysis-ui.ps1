@@ -16,6 +16,19 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '-
 $command = 'Draft a Bash command with OpenRouter'
 $budgetStart = [DateTime]::Today
 
+function Wait-IdleTimeout([string]$Expected) {
+    $null = Wait-Until "review idle timeout $Expected" {
+        try {
+            $control = Find-Element 'Idle timeout for this request' ([System.Windows.Automation.ControlType]::ComboBox)
+            if (!$control) { return }
+            $selected = @($control.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Idle timeout $([char]0xb7) $Expected"
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Test-ReplyFile([string]$Name, [string]$Stem, [string]$Body, [switch]$Partial) {
     $title = 'Save reply as Markdown'
     $suggestion = 'analysis-reply.md'
@@ -564,6 +577,9 @@ try {
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
+    Wait-IdleTimeout '90 seconds'
+    Select-NativeComboItem 'Idle timeout for this request' ("Idle timeout " + [char]0xb7 + ' 3 minutes') -Close
+    Wait-IdleTimeout '3 minutes'
     Click 'Send reviewed request'
     $null = Wait-Until 'partial reply appears before the server sends the ending' { Find-Element 'Discard this' }
     if ((Find-Element 'Copy response' $button) -or (Find-Element 'private thoughts')) {
@@ -576,6 +592,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
     Click 'Review OpenRouter request'
+    Wait-IdleTimeout '90 seconds'
     Click 'Send reviewed request'
     $null = Wait-Until 'partial answer before disconnect' { Find-Element 'Local fragment' }
     Click 'Find in streaming reply'

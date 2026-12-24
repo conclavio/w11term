@@ -12,6 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod catalog;
+pub use crate::https::StreamIdleTimeout;
 pub use catalog::ModelFacts;
 mod cost;
 pub use cost::{Estimate, EstimateIssue, Usage};
@@ -916,6 +917,7 @@ impl MessageBytes {
 pub struct Review {
     input_limit: InputLimit,
     reply_limit: ReplyLimit,
+    idle_timeout: StreamIdleTimeout,
     task: Task,
     web: Option<Box<webui::completions::Target>>,
     ticket: std::sync::Arc<()>,
@@ -986,6 +988,7 @@ impl Review {
         Ok(Self {
             input_limit,
             reply_limit: ReplyLimit::default(),
+            idle_timeout: StreamIdleTimeout::default(),
             task,
             web,
             ticket: Default::default(),
@@ -1007,6 +1010,18 @@ impl Review {
 
     pub fn reply_limit(&self) -> ReplyLimit {
         self.reply_limit
+    }
+
+    pub fn idle_timeout(&self) -> StreamIdleTimeout {
+        self.idle_timeout
+    }
+
+    /// Change only how long this client waits. The reviewed provider,
+    /// message bytes, token budget and approval ticket stay unchanged.
+    pub fn set_idle_timeout(&mut self, ticket: &std::sync::Arc<()>, timeout: StreamIdleTimeout) {
+        if std::sync::Arc::ptr_eq(ticket, &self.ticket) {
+            self.idle_timeout = timeout;
+        }
     }
 
     pub fn conversation<'a>(
@@ -1228,6 +1243,7 @@ impl Review {
                 &self.body()?,
                 self.model(),
                 self.reply_limit,
+                self.idle_timeout,
                 cancelled,
                 preview,
             );
@@ -1243,6 +1259,7 @@ impl Review {
             crate::https::Request::EventStream {
                 headers: &headers,
                 body: &body,
+                idle_timeout: self.idle_timeout,
             },
             self.reply_limit.stream_bytes(),
             ReplyLimit::STREAM_TIMEOUT,
@@ -2149,6 +2166,37 @@ mod tests {
         );
         assert!(body.get("tools").is_none());
         assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn idle_timeout_is_local_to_one_review_and_never_changes_the_request() {
+        let prepare = || {
+            Review::prepare(
+                Task::Explain,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                "vmstat 1 5".into(),
+            )
+            .unwrap()
+        };
+        let mut review = prepare();
+        let ticket = review.ticket();
+        let body = review.body().unwrap();
+        let [normal, longer, longest] = StreamIdleTimeout::CHOICES;
+        assert_eq!(normal.label(), "90 seconds");
+        assert_eq!(review.idle_timeout(), normal);
+        review.set_idle_timeout(&ticket, longer);
+        assert_eq!(review.idle_timeout().label(), "3 minutes");
+        assert_eq!(review.body().unwrap(), body);
+        assert!(std::sync::Arc::ptr_eq(&review.ticket(), &ticket));
+        let mut next = prepare();
+        next.set_idle_timeout(&ticket, longest);
+        assert_eq!(next.idle_timeout(), normal);
+        next.set_idle_timeout(&next.ticket(), longest);
+        assert_eq!(next.idle_timeout().label(), "5 minutes");
+        assert_eq!(next.body().unwrap(), body);
     }
 
     #[test]
