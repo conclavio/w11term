@@ -79,6 +79,11 @@ pub enum PartialAction {
     Copy,
 }
 
+pub enum Stop {
+    Keep,
+    Discard,
+}
+
 pub enum Read {
     More(usize),
     Format {
@@ -167,6 +172,42 @@ impl PageState {
             self.paused_reply
                 .as_ref()
                 .map(|(ticket, preview)| (ticket, preview))
+        }
+    }
+
+    // Only a control from this live request can stop a stream. A delayed
+    // catalog cancel must also leave a subsequent reply alone.
+    pub(super) fn stop_waiting(&mut self, stream: Option<(&Arc<()>, Stop)>) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        let Some(cancel) = pending.cancel.as_ref() else {
+            return;
+        };
+        let stop = match (stream, &pending.preview) {
+            (None, None) => Stop::Discard,
+            (Some((ticket, action)), Some(_)) if Arc::ptr_eq(ticket, &pending.ticket) => action,
+            _ => return,
+        };
+        cancel.store(true, Ordering::Release);
+        let status = if self.is_direct() {
+            "Stopped waiting for the OpenAI endpoint."
+        } else if self.web_model.is_some() {
+            "Stopped waiting for Open WebUI."
+        } else {
+            "Stopped waiting for OpenRouter."
+        };
+        match stop {
+            Stop::Keep => {
+                // Use the interruption reader so we drain unpublished deltas,
+                // preserve Find and retire the worker ticket before returning.
+                self.finish(pending.ticket.clone(), Err(status.into()));
+                self.reply_notice = None;
+            }
+            Stop::Discard => {
+                self.pending = None;
+                self.status = Some(status.into());
+            }
         }
     }
 
@@ -665,6 +706,37 @@ impl Preview {
         format!("{status} · {detail}")
     }
 
+    fn stop_controls(&self, id: TabId, ticket: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        if self.completion.is_some() {
+            return View::empty();
+        }
+        let discard = ticket.clone();
+        let stop =
+            ctx.callback(move |_| message(Action::StopReply(id, discard.clone(), Stop::Discard)));
+        if self.text.trim().is_empty() {
+            return Button::new().on_click(stop).content("Stop waiting");
+        }
+        let keep = ticket.clone();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                Button::new()
+                    .automation_name("Stop and keep")
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::StopReply(id, keep.clone(), Stop::Keep))
+                    }))
+                    .content(TextBlock::new().text("Stop and keep").tooltip_with(
+                        title_tools::below("Stop waiting and read all received text in this tab, including buffered lines. The provider may still charge for this request."),
+                    )),
+                title_tools::button("Stop and discard")
+                    .on_click(stop)
+                    .content(FontIcon::new().glyph("\u{e74d}").tooltip_with(
+                        title_tools::below("Stop waiting and discard this reply. Keep the draft."),
+                    )),
+            ))
+    }
+
     pub(super) fn view(
         &self,
         page: &PageState,
@@ -724,6 +796,7 @@ impl Preview {
                 View::empty()
             };
         let format_button = self.format_button(id, ticket, ctx);
+        let stop = self.stop_controls(id, ticket, ctx);
         let ticket = ticket.clone();
         let caption = self.caption(page, buffered);
         // Only the body scrolls. The tab defines both dimensions even when the
@@ -748,11 +821,7 @@ impl Preview {
                         GridLength::Auto,
                     ])
                     .children((
-                        if self.completion.is_some() {
-                            View::empty()
-                        } else {
-                            panel_button(id, ctx)("Stop waiting", true, Action::Cancel)
-                        },
+                        stop,
                         Button::new()
                             .grid_column(1)
                             .is_enabled(!self.text.is_empty())
@@ -1126,6 +1195,42 @@ pub(super) mod tests {
             page.dismiss_analysis_panels();
             assert!(page.stream_preview().is_none());
         }
+    }
+
+    #[test]
+    fn stopping_keeps_paused_and_unpublished_text_but_ignores_late_completions() {
+        let mut page = PageState::default();
+        page.question = "still a draft".into();
+        let ticket = pending_reply(&mut page, true);
+        let pending = page.pending.as_ref().unwrap();
+        let cancel = pending.cancel.clone().unwrap();
+        let updates = pending.preview.as_ref().unwrap().updates.clone();
+        updates.lock().unwrap().receive(" and queued 雪");
+        page.stop_waiting(None);
+        page.stop_waiting(Some((&Arc::new(()), Stop::Keep)));
+        assert!(!cancel.load(Ordering::Acquire));
+        page.stop_waiting(Some((&ticket, Stop::Keep)));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(page.pending.is_none() && page.reply_notice.is_none());
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(false))));
+        page.scroll_preview(&ticket, true);
+        let (current, partial) = page.stream_preview().unwrap();
+        assert!(!Arc::ptr_eq(current, &ticket));
+        assert_eq!(partial.visible(), "first 雪 buffered and queued 雪");
+        assert!(partial.interrupted());
+        assert!(page.completed().is_none() && page.review.is_none());
+        assert_eq!(page.question, "still a draft");
+        let current = current.clone();
+        page.scroll_preview(&current, true);
+        let retry = pending_reply(&mut page, false);
+        page.stop_waiting(Some((&ticket, Stop::Discard)));
+        assert!(page.pending.is_some());
+        page.stop_waiting(Some((&retry, Stop::Discard)));
+        assert!(page.pending.is_none() && page.paused_reply.is_none());
+        assert_eq!(
+            page.interrupted_reply.as_ref().unwrap().text,
+            "first 雪 buffered and queued 雪"
+        );
     }
 
     #[test]
