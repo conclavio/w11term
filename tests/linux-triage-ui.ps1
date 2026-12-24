@@ -18,6 +18,21 @@ $comparisonReport = Join-Path $State 'saved triage comparison.txt'
 $command = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $streamLimit = 'Triage limit per stream'
 
+function Complete-TriageDialog([IntPtr]$Dialog, [string]$Title) {
+    # ClickButton posts WM_COMMAND. Allow the native picker to close before
+    # asking UI Automation to walk the restored WinUI tree.
+    $null = Wait-Until "accept '$Title'" {
+        (Find-OwnedDialog $Title) -eq $Dialog -and [FixtureDialog]::ClickButton($Dialog, 1)
+    }
+    $null = Wait-Until "'$Title' closes" { [FixtureDialog]::Windows($app.Id) -notcontains $Dialog }
+}
+
+function Open-TriageReportFile([string]$Title, [string]$Path) {
+    $dialog = Wait-OwnedDialog $Title
+    Enter-OpenDialogPath $dialog $Path
+    Complete-TriageDialog $dialog $Title
+}
+
 function Assert-TriageColumnResize {
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -228,9 +243,9 @@ try {
     }
     Show-KernelCheck
     Click 'Save report'
-    $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
+    $save = Wait-OwnedDialog 'Save Linux triage report'
     $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetTimestampedFilename($save, $report, 'linux-triage.json') }
-    $null = Wait-Until 'save through native dialog' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage report'
     $null = Wait-Until 'saved report published' { (Find-Element 'Saved Linux triage report') -and [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($saved.version -ne 1 -or !$saved.collection.stopped_by_user -or
@@ -242,9 +257,7 @@ try {
     Click 'Close performance triage'
     Run-Palette 'Linux performance triage'
     Click 'Open report'
-    $open = Wait-Until 'owned triage open dialog' { Find-OwnedDialog 'Open Linux triage report' }
-    $null = Wait-Until 'enter the saved report path' { [FixtureDialog]::SetFilename($open, $report, '') }
-    $null = Wait-Until 'open through native dialog' { [FixtureDialog]::ClickButton($open, 1) }
+    Open-TriageReportFile 'Open Linux triage report' $report
     $null = Wait-Until 'saved triage reopened without the SSH pane' {
         (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request') -and
         (Find-Element $captureTime)
@@ -271,9 +284,7 @@ try {
     ($saved.target.probes | Where-Object id -eq 'top').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
-    $open = Wait-Until 'owned after report dialog' { Find-OwnedDialog 'Choose after triage report' }
-    $null = Wait-Until 'enter the after report path' { [FixtureDialog]::SetFilename($open, $afterReport, '') }
-    $null = Wait-Until 'compare from the native dialog' { [FixtureDialog]::ClickButton($open, 1) }
+    Open-TriageReportFile 'Choose after triage report' $afterReport
     $null = Wait-Until 'both source reports and the coverage change' {
         (Find-Element "Before${dot}captured.json") -and
         (Find-Element "After${dot}after triage.json") -and
@@ -488,11 +499,11 @@ try {
         (Find-Element "After${dot}84% user + system") -and !(Find-Element "Peak runnable tasks${dot}Both 3")
     }
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $save = Wait-OwnedDialog 'Save Linux triage comparison'
     $null = Wait-Until 'enter the triage comparison export path' {
         [FixtureDialog]::SetTimestampedFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
     }
-    $null = Wait-Until 'save the comparison as text' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage comparison'
     $null = Wait-Until 'triage comparison export published' { [IO.File]::Exists($comparisonReport) }
     $export = [IO.File]::ReadAllText($comparisonReport)
     if (!$export.Contains("Before${dot}captured.json") -or !$export.Contains("After${dot}after triage.json") -or
@@ -788,12 +799,12 @@ try {
     }
     $bundlePath = Join-Path $State 'paired triage.w11triage'
     Click ('Save bundle' + [char]0x2026)
-    $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
+    $save = Wait-OwnedDialog 'Save Linux triage bundle'
     $null = Wait-Until 'enter the triage bundle path' {
         [FixtureDialog]::SetTimestampedFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
             [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
     }
-    $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage bundle'
     $null = Wait-Until 'the triage bundle is published' { [IO.File]::Exists($bundlePath) }
     Click 'Swap reports'
     $null = Wait-Until 'original report order is restored after saving the bundle' {
