@@ -202,6 +202,7 @@ pub enum Action {
     InputLimit(TabId, u64, Option<usize>),
     FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
+    IdleTimeout(TabId, Arc<()>, Option<usize>),
     ShowTerminalOutput(TabId, u64),
     OpenDiagnosticText(TabId, terminal_output::Pick),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
@@ -2058,6 +2059,7 @@ impl TerminalApp {
             | Action::InputLimit(id, ..)
             | Action::FitInput(id, ..)
             | Action::ReplyLimit(id, ..)
+            | Action::IdleTimeout(id, ..)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
@@ -2104,6 +2106,7 @@ impl TerminalApp {
                 | Action::Jump(..)
                 | Action::RevealEarlier(..)
                 | Action::ReplyLimit(..)
+                | Action::IdleTimeout(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
                 | Action::MaskConversation(..)
@@ -2145,6 +2148,16 @@ impl TerminalApp {
                     && let Some(limit) = index.and_then(|i| openrouter::ReplyLimit::CHOICES.get(i))
                 {
                     page.change_reply_limit(*limit);
+                }
+            }
+            Action::IdleTimeout(_, ticket, index) => {
+                if page.pending.is_none()
+                    && page.paused_reply.is_none()
+                    && let Some(review) = page.review.as_mut()
+                    && let Some(timeout) =
+                        index.and_then(|i| openrouter::StreamIdleTimeout::CHOICES.get(i))
+                {
+                    review.set_idle_timeout(&ticket, *timeout);
                 }
             }
             Action::Budget(_, notice) => page.accept_reminder(notice),
@@ -4066,17 +4079,37 @@ impl PageState {
             } else {
                 "Send reviewed request"
             };
+            let send = if let Some(panel) = &self.opinion {
+                panel.send_button(id, ctx, idle && self.can_submit(), send_label)
+            } else {
+                let ticket = review.ticket();
+                Button::new()
+                    .is_enabled(idle && self.can_submit())
+                    .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
+                    .content(send_label)
+            };
+            let ticket = review.ticket();
+            let choices = openrouter::StreamIdleTimeout::CHOICES;
             fields.push(KeyedView::new(
                 "send",
-                if let Some(panel) = &self.opinion {
-                    panel.send_button(id, ctx, idle && self.can_submit(), send_label)
-                } else {
-                    let ticket = review.ticket();
-                    Button::new()
-                        .is_enabled(idle && self.can_submit())
-                        .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
-                        .content(send_label)
-                },
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(10.0)
+                    .children((
+                        send,
+                        ComboBox::new()
+                            .grid_column(1)
+                            .automation_name("Idle timeout for this request")
+                            .items_source(choices.map(|idle| format!("Idle timeout · {}", idle.label())))
+                            .selected_index(choices.iter().position(|&choice| choice == review.idle_timeout()))
+                            .is_enabled(idle)
+                            .on_selection_changed(ctx.callback(move |index| {
+                                message(Action::IdleTimeout(id, ticket.clone(), index))
+                            }))
+                            .tooltip_with(title_tools::below(
+                                "How long to wait for the first response or more data. Applies only to this request. The overall limit is 30 minutes.",
+                            )),
+                    )),
             ));
         }
     }

@@ -75,7 +75,9 @@ To switch tasks without losing the partial answer, check **Keep draft and reply 
 
 Copy or save the partial Markdown before closing the tab, removing the draft, branching, starting a second opinion or receiving another answer.
 
-Streaming requests allow 90 seconds between reads and have a 30-minute overall limit, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
+**Idle timeout** beside Send gives this request 90 seconds to receive the first response and each subsequent chunk of data. Choose **3 minutes** or **5 minutes** for a model that can go longer without sending data. Each new review starts at 90 seconds. This setting stays on your PC. It applies to OpenRouter, direct APIs and Open WebUI.
+
+A provider keepalive counts as data, even when the status line shows no new text. The overall streaming limit remains 30 minutes, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
 
 **Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
 
