@@ -102,13 +102,22 @@ fn native_triage_reviews_filtered_resource_rankings() {
         "triage-ranking-analysis-ui.ps1",
         [
             "Peak [mpstat:stdout:12]. Excluded [mpstat:stdout:4].",
-            "Drop [mpstat:stdout:25]. Excluded [mpstat:stdout:16].",
+            "Drop [mpstat:stdout:25] since [mpstat:stdout:13]. Excluded [mpstat:stdout:16].",
+            "Device [iostat:stdout:2]. Unobserved [iostat:stdout:9].",
         ],
         |index, evidence, question| {
             let lines: Vec<usize> = evidence
                 .lines()
                 .filter_map(|row| row.split_once(": ")?.0.parse().ok())
                 .collect();
+            if index == 2 {
+                assert_eq!(question, "What about disk activity?");
+                assert!(evidence.contains("iostat stdout excerpt"));
+                assert!(evidence.contains("| sda | — | 0.0% | — | — | 2 |"));
+                assert!(!evidence.contains("mpstat"));
+                assert_eq!(lines, [6, 3, 2]);
+                return;
+            }
             assert!(evidence.contains("mpstat stdout excerpt"));
             assert!(!evidence.contains("iostat"));
             assert!(!evidence.contains("eth0"));
