@@ -99,7 +99,7 @@ impl Search {
     pub(super) fn fields(
         &self,
         report: &TriageReport,
-        attach: Option<View>,
+        actions: SearchActions,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -228,7 +228,7 @@ impl Search {
                                     )),
                                 self.pins
                                     .toggle_button(report, hit, self.revision.clone(), ctx),
-                                attach.unwrap_or_else(View::empty),
+                                actions.current.unwrap_or_else(View::empty),
                             )),
                     )),
             ));
@@ -255,7 +255,7 @@ impl Search {
             ));
         }
         if !self.pins.hits.is_empty() {
-            fields.push(self.pins.list(report, ctx));
+            fields.push(self.pins.list(report, actions.pins, ctx));
             if let Some(note) = self.pins.feedback {
                 fields.push(detail("pins-feedback", note));
             }
@@ -294,6 +294,14 @@ impl Panel {
         let state = self.search.as_ref()?;
         let hit = state.hit()?;
         (sample == hit.sample()).then(|| (Arc::downgrade(&state.revision), hit))
+    }
+
+    pub(in crate::app) fn pinned_matches(&self) -> Option<(Weak<()>, &[Hit])> {
+        let (_, _, None) = self.report_selection()? else {
+            return None;
+        };
+        let pins = &self.search.as_ref()?.pins;
+        (!pins.hits.is_empty()).then(|| (Arc::downgrade(&pins.revision), pins.hits.as_slice()))
     }
 
     fn inspect_match(&mut self, revision: &Arc<()>, hit: Hit) {

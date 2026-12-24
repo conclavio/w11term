@@ -436,22 +436,40 @@ fn native_triage_sample_follows_the_reviewed_report() {
 #[test]
 #[ignore = "reviews only the inspected triage rows against a loopback provider"]
 fn native_triage_visible_lines_start_a_scoped_analysis() {
-    review_triage_excerpt(false);
+    review_triage_excerpt(ExcerptMode::Visible);
 }
 
 #[test]
 #[ignore = "starts an analysis with only the selected triage search excerpt"]
 fn native_triage_search_match_starts_a_scoped_analysis() {
-    review_triage_excerpt(true);
+    review_triage_excerpt(ExcerptMode::Single);
 }
 
-fn review_triage_excerpt(single: bool) {
+#[test]
+#[ignore = "reviews only pinned excerpts from different triage checks and verifies citations"]
+fn native_triage_search_pins_start_a_scoped_analysis() {
+    review_triage_excerpt(ExcerptMode::Pinned);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ExcerptMode {
+    Visible,
+    Single,
+    Pinned,
+}
+
+fn review_triage_excerpt(mode: ExcerptMode) {
+    let single = mode == ExcerptMode::Single;
+    let pinned = mode == ExcerptMode::Pinned;
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     let mut report = sample_report();
     if single {
         fs::write(dir.join("single-match"), []).unwrap();
+    }
+    if pinned {
+        fs::write(dir.join("pinned-matches"), []).unwrap();
     }
     report["collection"]["samples"][2]["stdout"]["text"] =
         json!("private-before\nqueue 2\nqueue 3\nqueue peak\nqueue 5\nqueue 6\nprivate-after");
@@ -488,9 +506,19 @@ fn review_triage_excerpt(single: bool) {
                     .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
             })
             .collect();
-        if single {
-            assert_eq!(rows, ["4: queue peak"]);
-            assert!(evidence.contains("Single matching line"));
+        if single || pinned {
+            if pinned {
+                assert_eq!(
+                    rows,
+                    ["4: queue peak", "1: missing counter", "1: sample ready"]
+                );
+                assert!(evidence.contains("Pinned search excerpts"));
+                assert!(evidence.contains("vmstat stderr excerpt\n1: missing counter"));
+                assert!(evidence.contains("uptime stdout excerpt\n1: sample ready"));
+            } else {
+                assert_eq!(rows, ["4: queue peak"]);
+                assert!(evidence.contains("Single matching line"));
+            }
             for omitted in ["queue 2", "queue 3", "queue 5", "queue 6"] {
                 assert!(!request.to_string().contains(omitted));
             }
@@ -507,19 +535,24 @@ fn review_triage_excerpt(single: bool) {
             );
         }
         let payload = request.to_string();
+        if !pinned {
+            assert!(!payload.contains("missing counter") && !payload.contains("sample ready"));
+        }
         for hidden in [
             "QUEUE PEAK",
             "private-",
             "SHA256:fixture",
             "sample.json",
-            "missing counter",
-            "sample ready",
+            "SAMPLE READY",
+            "no such line",
             "unrelated data",
         ] {
             assert!(!payload.contains(hidden), "Unexpected evidence: {hidden}");
         }
-        let first = if single { 4 } else { 2 };
-        let answer = format!("Compare [vmstat:stdout:{first}] and [vmstat:stdout:7].");
+        let first = if single || pinned { 4 } else { 2 };
+        let answer = format!(
+            "Compare [vmstat:stdout:{first}], [vmstat:stdout:7], [vmstat:stderr:1] and [uptime:stdout:1]."
+        );
         let reply = json!({"choices":[{"message":{"content":answer}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         listener

@@ -306,6 +306,8 @@ Selecting another sample or paging manually also ends the search. Search stays l
 
 Choose **Review triage search excerpt** beside the match count to start a new analysis with only the displayed excerpt, check status, stream and original line number. Adjacent lines stay out of the request. The app doesn’t add your search query as a separate field. A long match stays shortened even if you increase the input limit. You can edit or redact the excerpt and add a question before reviewing and sending.
 
+For a question about several checks, pin each excerpt and choose **Review pinned matches** beside the list. After a reply about this report, choose **Attach pinned matches to follow-up** instead. Only the pinned excerpts and their source labels enter the new draft, even when your current query has no matches. Check or redact the text before sending. Later changes to the pins leave the draft unchanged.
+
 After a reply about this report, use the paperclip in the same place to attach just the highlighted excerpt to your follow-up. The paperclip beside **Triage samples** still attaches a broader sample. The shorter attachment includes the check, status, stream, original line number and displayed text. Changing the search leaves your draft intact. Edit or redact it before reviewing and sending. The conversation can still include evidence shared in previous requests.
 
 To start a new analysis with only the rows in the inspection view, choose **Review visible triage lines**. The editable draft includes the numbered excerpt and its check, stream and status. Changing the input limit cannot expand the excerpt into a full report. Add your question and review the text before sending. After a reply, use the paperclip to add another excerpt.
