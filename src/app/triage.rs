@@ -92,6 +92,7 @@ pub enum Action {
     Resource(usize),
     Finding(usize),
     InspectFindingInterval(Weak<FindingTimeline>, usize),
+    PeakList(Weak<FindingTimeline>, source::PeakAction),
     CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
@@ -856,12 +857,9 @@ impl Panel {
             && finding.evidence_anchor() == Some(line)
         {
             if self.search.is_none()
-                && let Some(chart) = self
-                    .source
-                    .as_ref()
-                    .and_then(|s| s.finding_chart(&sample.id, ctx))
+                && let Some(source) = &self.source
             {
-                fields.push(chart);
+                source.finding_views(&sample.id, ctx, fields);
             }
             let pairs = finding.evidence_pairs();
             if !pairs.is_empty() {
@@ -1665,6 +1663,7 @@ impl TerminalApp {
             Action::InspectFindingInterval(owner, interval) => {
                 panel.inspect_finding_interval(&owner, interval);
             }
+            Action::PeakList(owner, action) => panel.peak_list(&owner, action),
             Action::InspectComparison(request) if panel.open && panel.pending.is_none() => {
                 if let Some(view) = &mut panel.comparison {
                     view.inspect(request);

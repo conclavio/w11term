@@ -24,6 +24,8 @@ In **Findings by resource**, each row shows the measurement, its value and its s
 
 Select a peak in a single report to see its interval chart above the evidence. The lighter bar marks the peak. For a per-CPU, disk or interface finding, the chart follows the same resource throughout. A gap means there was no valid reading for that interval. A short line at the bottom represents a measured zero. The `vmstat` chart starts after the since-boot row.
 
+When several resources report a measurement, expand **Peaks by CPU**, **Peaks by device** or **Peaks by interface**. The table ranks each resource by its own highest reading of that metric. The interval column shows when it happened. Select a row to open that resource’s peak, column headings and recorded history. **Jump to peak** stays on the chosen resource. **Back to triage finding** returns to the same page of results. The ranking uses only the open capture, including when it came from a saved file.
+
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.

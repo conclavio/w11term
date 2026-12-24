@@ -54,6 +54,32 @@ fn native_triage_navigates_long_interval_comparisons() {
     super::super::drive_gui("triage-long-intervals-ui.ps1", dir);
 }
 
+#[test]
+#[ignore = "navigates ranked CPU, disk and interface readings in a saved triage report"]
+fn native_triage_inspects_each_recorded_resource() {
+    use std::fmt::Write as _;
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let mut report = sample_report();
+    let mut cpu = String::from("00:00:00 CPU %idle %iowait %steal\n");
+    for interval in 1..=2 {
+        for n in 0..12 {
+            let idle = if interval == 1 { n } else { 80 };
+            writeln!(cpu, "00:00:0{interval} {n} {idle} 0 0").unwrap();
+        }
+    }
+    let samples = &mut report["collection"]["samples"];
+    samples[3]["stdout"]["text"] = json!(cpu);
+    samples[5]["stdout"]["text"] =
+        json!("Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n");
+    samples[7]["stdout"]["text"] = json!(
+        "00:00:00 IFACE rxkB/s txkB/s\n00:00:01 eth0 30 0\n00:00:01 tap0 1 38\n00:00:01 eth1 0 0\n"
+    );
+    fs::write(dir.join("sample.json"), report.to_string()).unwrap();
+    super::super::drive_gui("triage-resource-peaks-ui.ps1", dir);
+}
+
 fn sample_report() -> Value {
     let ids = [
         "uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev", "sar-tcp",

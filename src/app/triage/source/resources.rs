@@ -1,0 +1,201 @@
+//! Ranked resources for one measured finding, kept local to this report.
+use super::*;
+use w11term::triage_comparison::{MetricIntervals, ResourcePeak};
+
+const PAGE: usize = 8;
+
+#[derive(Clone, Copy)]
+pub enum PeakAction {
+    Expand(bool),
+    Page { from: usize, to: usize },
+    Inspect(usize),
+}
+
+impl Panel {
+    pub(in crate::app::triage) fn peak_list(
+        &mut self,
+        owner: &Weak<FindingTimeline>,
+        action: PeakAction,
+    ) {
+        if !matches!(
+            self.report_selection(),
+            Some((_, _, Some(Focus::Finding { .. })))
+        ) || self.search.is_some()
+        {
+            return;
+        }
+        let Some(source) = &mut self.source else {
+            return;
+        };
+        let Some(timeline) = &source.timeline else {
+            return;
+        };
+        if !owner.ptr_eq(&Arc::downgrade(timeline)) {
+            return;
+        }
+        let peaks = timeline.resource_peaks();
+        if peaks.len() < 2 {
+            return;
+        }
+        match action {
+            PeakAction::Expand(show) => {
+                source.peak_page = show.then_some(source.peak_page.unwrap_or(0));
+            }
+            PeakAction::Page { from, to } => {
+                if source.peak_page == Some(from) && to < peaks.len().div_ceil(PAGE) {
+                    source.peak_page = Some(to);
+                }
+            }
+            PeakAction::Inspect(index) => {
+                if source.peak_page == Some(index / PAGE)
+                    && let Some(peak) = peaks.get(index)
+                {
+                    let (interval, line) = (peak.interval, peak.stdout_line);
+                    self.inspect_reading(owner, interval, Some(line));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn view(
+    timeline: &Arc<FindingTimeline>,
+    probe: &str,
+    metric: &MetricIntervals<'_>,
+    page: Option<usize>,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<KeyedView> {
+    let (title, kind) = match probe {
+        "mpstat" => ("Peaks by CPU", "CPU"),
+        "iostat" => ("Peaks by device", "Device"),
+        "sar-dev" => ("Peaks by interface", "Interface"),
+        _ => return None,
+    };
+    let peaks = timeline.resource_peaks();
+    if peaks.len() < 2 {
+        return None;
+    }
+    let owner = Arc::downgrade(timeline);
+    let click = |action| {
+        let owner = owner.clone();
+        ctx.callback(move |_| message(Action::PeakList(owner.clone(), action)))
+    };
+    let mut fields = Vec::new();
+    if let Some(page) = page {
+        let first = page * PAGE;
+        let end = (first + PAGE).min(peaks.len());
+        if peaks.len() > PAGE {
+            let button = |name: &'static str, glyph: &'static str, to: usize, enabled: bool| {
+                title_tools::button(name)
+                    .is_enabled(enabled)
+                    .on_click(click(PeakAction::Page { from: page, to }))
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(name))
+            };
+            fields.push(KeyedView::new(
+                "pages",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        button(
+                            "Previous peaks",
+                            "\u{e76b}",
+                            page.saturating_sub(1),
+                            first > 0,
+                        ),
+                        TextBlock::new()
+                            .text(format!("{}–{end} of {}", first + 1, peaks.len()))
+                            .vertical_alignment(VerticalAlignment::Center),
+                        button("Next peaks", "\u{e76c}", page + 1, end < peaks.len()),
+                    )),
+            ));
+        }
+        fields.push(KeyedView::new(
+            "headers",
+            row([kind, "Peak", "Interval"], true),
+        ));
+        for (index, peak) in peaks.iter().enumerate().take(end).skip(first) {
+            let ResourcePeak {
+                name,
+                value,
+                interval,
+                observed,
+                ..
+            } = peak;
+            let name = display_output(name);
+            let value = metric.value_label(*value);
+            let label = format!(
+                "Inspect {kind} {name} · Peak {value} · Interval {interval} · {observed} of {} observed",
+                metric.reported
+            );
+            fields.push(KeyedView::new(
+                index,
+                health::process_button(
+                    row([&name, &value, &interval.to_string()], false),
+                    label,
+                    true,
+                    click(PeakAction::Inspect(index)),
+                ),
+            ));
+        }
+    }
+    Some(KeyedView::new(
+        "resource-peaks",
+        Expander::new()
+            .automation_name(title)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(page.is_some())
+            .on_is_expanded_changed(ctx.callback(move |show| {
+                message(Action::PeakList(owner.clone(), PeakAction::Expand(show)))
+            }))
+            .slots([
+                SlotView::new(
+                    ExpanderSlot::Header,
+                    TextBlock::new().text(format!("{title} · {}", peaks.len())),
+                ),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    StackPanel::new().spacing(2.0).keyed_children(fields),
+                ),
+            ]),
+    ))
+}
+
+fn row(values: [&str; 3], header: bool) -> View {
+    let cell = |index: usize| {
+        let text = TextBlock::new()
+            .grid_column(index as i32)
+            .text(values[index])
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .horizontal_alignment(if index == 0 {
+                HorizontalAlignment::Stretch
+            } else {
+                HorizontalAlignment::Right
+            });
+        if header {
+            text.font_size(12.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(Color::rgb(181, 201, 222))
+        } else {
+            text.font_size(13.0)
+        }
+    };
+    Border::new()
+        .background(if header {
+            Color::rgb(42, 47, 54)
+        } else {
+            Color::rgb(35, 37, 41)
+        })
+        .padding(Thickness::xy(6.0, 5.0))
+        .content(
+            Grid::new()
+                .columns([
+                    GridLength::Star(1.1),
+                    GridLength::STAR,
+                    GridLength::Pixel(56.0),
+                ])
+                .column_spacing(6.0)
+                .children((cell(0), cell(1), cell(2))),
+        )
+}

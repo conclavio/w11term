@@ -33,7 +33,7 @@ impl PinnedPair {
                 (
                     Cursor::new(
                         self.anchor,
-                        &timeline.series()?,
+                        &timeline.series_for_line(self.current.line)?,
                         self.current.interval,
                         &report.collection.samples.get(self.sample)?.id,
                     )?,
