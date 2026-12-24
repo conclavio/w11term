@@ -634,6 +634,32 @@ try {
         (Read-AnalysisField 'OpenRouter request preview') -ceq 'edited after interruption' -and
             (Find-Element 'Discard incomplete reply' $button)
     }
+    $keepDraft = 'Keep draft and reply in Recent analyses'
+    (Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::On)
+    $lab = Find-Element 'Terminal lab' ([System.Windows.Automation.ControlType]::TabItem)
+    $lab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Run-Palette 'Draft a Bash command with OpenRouter'
+    Click 'Recent analyses'
+    $retained = Wait-Until 'an interrupted draft with no private text in the list' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Draft*Interrupted reply*' -and $_.Current.Name -notmatch 'edited after interruption|Memory checks' } |
+            Select-Object -First 1
+    }
+    Invoke-Button $retained
+    $null = Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::On)
+    Click 'Reopen incomplete reply'
+    $null = Wait-Until 'the restored reader keeps the source view and exact interrupted reply' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'the unsent edits are still separate from the partial answer' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'edited after interruption' -and
+            !(Find-Element 'Copy response' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
     Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'

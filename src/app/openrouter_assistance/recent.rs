@@ -134,6 +134,7 @@ pub(super) struct Analysis {
 
 struct Draft {
     alternates: Vec<source::Draft>,
+    interrupted_reply: Option<streaming::InterruptedReply>,
     staged_output: Option<CapturedOutput>,
     input_edited: bool,
     staged_review: bool,
@@ -179,8 +180,11 @@ impl Analysis {
         if self.created_chat.is_some() {
             label.push_str("  ·  Open WebUI copy");
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
             label.push_str("  ·  Draft");
+            if draft.interrupted_reply.is_some() {
+                label.push_str("  ·  Interrupted reply");
+            }
         }
         if let Some(cost) = billing::recorded_cost(self.turns.iter().map(|turn| &turn.reply)) {
             label.push_str("  ·  ");
@@ -206,6 +210,10 @@ impl PageState {
             || self.attachment.is_some()
             || (self.task == Some(Task::Scratchpad) && self.scratchpad.has_results())
             || self.redaction_pending()
+            || self
+                .interrupted_reply
+                .as_ref()
+                .is_some_and(|reply| reply.keep_with_draft)
     }
 
     pub(super) fn switch_away(&mut self) {
@@ -213,8 +221,8 @@ impl PageState {
         self.direct = direct::State::default();
         self.terminal_output = None;
         let alternates = self.take_edited_alternates();
-        // Untouched captures can contain secrets. Only retain an initial
-        // request when the user has worked on it.
+        // An untouched capture may contain secrets. Retain it only when the
+        // user worked on the draft or opted to keep it with an interrupted reply.
         let draft = self.keep_draft().then(|| {
             let mut redaction = self.redaction.take();
             if let Some(editor) = &mut redaction {
@@ -223,6 +231,7 @@ impl PageState {
             }
             Draft {
                 alternates,
+                interrupted_reply: self.take_retained_reply(),
                 staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
@@ -273,7 +282,8 @@ impl PageState {
     }
 
     fn archive_with(&mut self, draft: Option<Draft>, scratchpad: scratchpad::State) {
-        // An incomplete reply stays only with the open draft, never in Recent.
+        // Only an explicitly retained draft can carry interrupted output.
+        // Branches, transcripts and requests use completed turns alone.
         self.interrupted_reply = None;
         self.find = None;
         self.link_commands = false;
@@ -384,6 +394,7 @@ impl PageState {
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
             self.alternates = draft.alternates;
+            self.interrupted_reply = draft.interrupted_reply;
             self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;
