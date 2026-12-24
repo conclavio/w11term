@@ -4,13 +4,17 @@ use w11term::triage_comparison::{FindingTimeline, ResourceReading, ResourceTable
 
 pub(super) const PAGE: usize = 8;
 
+// The action bar is built just before the table. Its identity must be
+// available before the first render fills in the ordered row indices.
+pub type Ranking = Weak<OnceLock<Vec<usize>>>;
+
 #[derive(Clone)]
 pub enum ListAction {
     Expand(bool),
     Filter(String),
     LargestChanges(bool),
     Page { from: usize, to: usize },
-    Copy(Weak<[usize]>),
+    Copy(Ranking),
     Inspect(usize),
 }
 
@@ -19,9 +23,9 @@ pub(in crate::app::triage::source) struct ListState {
     pub(super) page: Option<usize>,
     pub(super) query: String,
     pub(super) largest_changes: bool,
-    pub(super) feedback: Option<String>,
+    pub(in crate::app::triage::source) feedback: Option<String>,
     // Offsets in the original ranking, never in a shortened list.
-    indices: OnceLock<Arc<[usize]>>,
+    indices: Arc<OnceLock<Vec<usize>>>,
 }
 
 impl ListState {
@@ -34,29 +38,30 @@ impl ListState {
     }
 
     pub(in crate::app::triage::source) fn reset_rows(&mut self) {
-        self.indices.take();
+        self.indices = Arc::default();
         self.feedback = None;
         self.page = self.page.map(|_| 0);
     }
 
-    pub(super) fn copy_action(&self) -> ListAction {
-        ListAction::Copy(Arc::downgrade(
-            self.indices.get().expect("rendered ranking"),
-        ))
+    pub(in crate::app::triage::source) fn ranking(&self) -> Ranking {
+        Arc::downgrade(&self.indices)
+    }
+
+    pub(in crate::app::triage::source) fn displayed(&self, target: &Ranking) -> Option<&[usize]> {
+        let rows = self.indices.get()?;
+        (self.expanded() && !rows.is_empty() && target.ptr_eq(&self.ranking())).then_some(rows)
     }
 
     pub(in crate::app::triage::source) fn copy(
         &mut self,
-        target: &Weak<[usize]>,
+        target: &Ranking,
         timeline: &FindingTimeline,
         table: ResourceTable<'_>,
     ) {
-        let Some(indices) = self.indices.get() else {
+        let Some(indices) = self.displayed(target) else {
             return;
         };
-        if !self.expanded() || indices.is_empty() || !target.ptr_eq(&Arc::downgrade(indices)) {
-            return;
-        }
+
         self.feedback = Some(match timeline.resource_text(table, indices) {
             Some(text) if w11term::clipboard::write(&text).is_ok() => {
                 let noun = if indices.len() == 1 { "row" } else { "rows" };
@@ -72,7 +77,7 @@ impl ListState {
             ListAction::Expand(show) => {
                 if !show {
                     self.feedback = None;
-                    self.indices.take();
+                    self.indices = Arc::default();
                 }
                 self.page = show.then_some(self.page.unwrap_or(0));
             }
@@ -134,7 +139,7 @@ impl ListState {
                 };
                 order.sort_by(|&a, &b| magnitude(b).total_cmp(&magnitude(a)));
             }
-            order.into()
+            order
         })
     }
 }
@@ -162,6 +167,38 @@ fn cpu_ranges(query: &str) -> Option<Vec<std::ops::RangeInclusive<u32>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_review_cannot_follow_an_old_filter_pin_or_reopened_ranking() {
+        let mut list = ListState::default();
+        list.update(ListAction::Expand(true));
+        let original = list.ranking();
+        let paint = |s: &ListState| {
+            s.indices(true, ["1", "10"].into_iter(), None);
+        };
+        assert!(list.displayed(&original).is_none());
+        paint(&list);
+        assert_eq!(list.displayed(&original), Some([0, 1].as_slice()));
+        list.update(ListAction::Filter("1".into()));
+        paint(&list);
+        assert!(list.displayed(&original).is_none());
+        let filtered = list.ranking();
+        list.update(ListAction::LargestChanges(true));
+        paint(&list);
+        assert!(list.displayed(&filtered).is_none());
+        let sorted = list.ranking();
+        list.reset_rows();
+        paint(&list);
+        assert!(list.displayed(&sorted).is_none());
+        let pinned = list.ranking();
+        list.update(ListAction::Expand(false));
+        list.update(ListAction::Expand(true));
+        paint(&list);
+        assert!(list.displayed(&pinned).is_none());
+        list.update(ListAction::Filter("99".into()));
+        paint(&list);
+        assert!(list.displayed(&list.ranking()).is_none());
+    }
 
     #[test]
     fn triage_cpu_filter_preserves_original_indices_and_rejects_hidden_rows() {

@@ -71,6 +71,7 @@ pub(crate) struct VisibleLines {
     focus: Focus,
     // Present only for the explicit comparison action, never for nearby lines.
     pinned: Option<usize>,
+    ranking: Option<resources::Ranking>,
 }
 
 impl VisibleLines {
@@ -78,6 +79,11 @@ impl VisibleLines {
         self.focus == current.focus
             && self.pinned == current.pinned
             && self.owner.ptr_eq(&current.owner)
+            && match (&self.ranking, &current.ranking) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                _ => false,
+            }
     }
 }
 
@@ -137,6 +143,7 @@ impl Selection {
         &self,
         probe: &str,
         ctx: &ViewContext<TerminalApp>,
+        review: Option<View>,
         fields: &mut Vec<KeyedView>,
     ) {
         let Some(timeline) = &self.timeline else {
@@ -157,7 +164,8 @@ impl Selection {
             fields.push(chart);
         }
         if let w11term::triage_comparison::Intervals::Metric(metric) = &series
-            && let Some(list) = resources::view(timeline, probe, metric, &self.peak_list, ctx)
+            && let Some(list) =
+                resources::view(timeline, probe, metric, &self.peak_list, review, ctx)
         {
             fields.push(list);
         }
@@ -203,6 +211,7 @@ impl Selection {
             owner: Arc::downgrade(&self.starts),
             focus: self.focus,
             pinned: None,
+            ranking: None,
         })
     }
 
@@ -259,9 +268,36 @@ impl Panel {
         self.source.as_ref()?.pinned_lines()
     }
 
-    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<Excerpt> {
+    pub(in crate::app) fn ranking_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        if self.search.is_some() {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        let (list, _, _) = source.resource_table()?;
+        Some(VisibleLines {
+            owner: Arc::downgrade(&source.starts),
+            focus: source.focus,
+            pinned: None,
+            ranking: Some(list.ranking()),
+        })
+    }
+
+    pub(in crate::app) fn quote_visible_lines(&mut self, target: &VisibleLines) -> Option<Excerpt> {
         let (report, index, _) = self.report_selection()?;
         let selection = self.source.as_ref()?;
+        if let Some(ranking) = &target.ranking {
+            if !target.matches(&self.ranking_lines()?) {
+                return None;
+            }
+            let (list, timeline, table) = selection.resource_table()?;
+            let order = list.displayed(ranking)?;
+            let Some(text) = timeline.resource_review(table, order) else {
+                self.source.as_mut()?.ranking_too_large();
+                return None;
+            };
+            return Some(Excerpt { text, pair: None });
+        }
         if target.pinned.is_some() {
             return selection.quote_pinned(report, index, target);
         }
@@ -589,7 +625,7 @@ pub(super) fn view(
                         StackPanel::new().spacing(2.0).keyed_children(
                             reading
                                 .into_iter()
-                                .chain(selection.other_resources(ctx))
+                                .chain(selection.other_resources(actions.ranking, ctx))
                                 .chain(selection.pinned_table(
                                     report,
                                     index,

@@ -34,6 +34,8 @@ With a baseline pinned, the last column shows each resource’s own change since
 
 Use the Copy icon in either ranking to copy all matching rows across pages in the current order as a plain-text Markdown table. It includes the measurement, intervals and original output line numbers. With a pin, each row includes both readings and the signed change. Device and interface names are included. The SSH account, host address, filter text and unrelated output stay out of the table. If the result exceeds 1 MiB, narrow the filter and copy again.
 
+Choose **Review resource ranking** beside Copy to open an editable Analysis draft with just the matching rows, their names and line references. The draft explains whether the peaks can come from different intervals or the rows cover a shared interval. Inspect device and interface names before sharing. Once you have a reply, change the filter or the interval and use **Attach resource ranking to follow-up**. Review and confirm the new request. Filtering or paging the report leaves the draft unchanged.
+
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.

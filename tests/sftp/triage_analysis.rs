@@ -57,10 +57,16 @@ fn native_triage_navigates_long_interval_comparisons() {
 #[test]
 #[ignore = "navigates ranked CPU, disk and interface readings in a saved triage report"]
 fn native_triage_inspects_each_recorded_resource() {
-    use std::fmt::Write as _;
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let report = resource_report();
+    fs::write(dir.join("sample.json"), report.to_string()).unwrap();
+    super::super::drive_gui("triage-resource-peaks-ui.ps1", dir);
+}
+
+fn resource_report() -> Value {
+    use std::fmt::Write as _;
     let mut report = sample_report();
     let mut cpu = String::from("00:00:00 CPU %idle %iowait %steal\n");
     for interval in 1..=2 {
@@ -81,8 +87,48 @@ fn native_triage_inspects_each_recorded_resource() {
     samples[7]["stdout"]["text"] = json!(
         "00:00:00 IFACE rxkB/s txkB/s\n00:00:01 eth0 30 0\n00:00:01 tap0 1 38\n00:00:01 eth1 0 0\n"
     );
-    fs::write(dir.join("sample.json"), report.to_string()).unwrap();
-    super::super::drive_gui("triage-resource-peaks-ui.ps1", dir);
+    report
+}
+
+#[test]
+#[ignore = "reviews filtered resource peaks and attaches a pinned resource ranking"]
+fn native_triage_reviews_filtered_resource_rankings() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    fs::write(dir.join("sample.json"), resource_report().to_string()).unwrap();
+    check_column_reviews(
+        dir,
+        "triage-ranking-analysis-ui.ps1",
+        [
+            "Peak [mpstat:stdout:12]. Excluded [mpstat:stdout:4].",
+            "Drop [mpstat:stdout:25]. Excluded [mpstat:stdout:16].",
+        ],
+        |index, evidence, question| {
+            let lines: Vec<usize> = evidence
+                .lines()
+                .filter_map(|row| row.split_once(": ")?.0.parse().ok())
+                .collect();
+            assert!(evidence.contains("mpstat stdout excerpt"));
+            assert!(!evidence.contains("iostat"));
+            assert!(!evidence.contains("eth0"));
+            if index == 0 {
+                assert_eq!(question, "Compare these peaks.");
+                assert_eq!(lines, [11, 12, 13]);
+                assert!(evidence.contains("3 of 12 resources"));
+                assert!(evidence.contains("| 10 | 90.0% | 1 | 2 of 2 | 12 |"));
+                assert!(!evidence.contains("100.0%"));
+                assert!(!evidence.contains("9-11"));
+            } else {
+                assert_eq!(question, "Which core went idle?");
+                assert_eq!(lines, [13, 25, 2, 14]);
+                assert!(evidence.contains("Pinned interval 1 · Current interval 2"));
+                assert!(evidence.contains("| 11 | 89.0% | 0.0% | -89.0 pp | 13 | 25 |"));
+                assert!(evidence.contains("| 0 | 100.0% | 20.0% | -80.0 pp | 2 | 14 |"));
+                assert!(!evidence.contains("90.0%"));
+            }
+        },
+    );
 }
 
 fn sample_report() -> Value {

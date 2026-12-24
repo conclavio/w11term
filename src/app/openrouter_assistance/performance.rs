@@ -229,11 +229,14 @@ impl TerminalApp {
         target: &triage::VisibleLines,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some((report, index, _)) = self.triage.report_selection()
-            && self.can_start_triage_excerpt(report)
+        if let Some((report, index)) = self
+            .triage
+            .report_selection()
+            .filter(|(report, _, _)| self.can_start_triage_excerpt(report))
+            .map(|(report, index, _)| (report.clone(), index))
             && let Some(excerpt) = self.triage.quote_visible_lines(target)
         {
-            self.review_triage_with_openrouter(&report.clone(), Some(index), Some(excerpt), ctx);
+            self.review_triage_with_openrouter(&report, Some(index), Some(excerpt), ctx);
         }
     }
 
@@ -242,10 +245,24 @@ impl TerminalApp {
         ctx: &ViewContext<Self>,
     ) -> triage::SampleActions {
         let Some((target, report)) = self.selected_triage_sample() else {
-            if let Some(lines) = self.triage.visible_lines()
-                && let Some((report, _, _)) = self.triage.report_selection()
-                && self.can_start_triage_excerpt(report)
-            {
+            let Some((report, _, _)) = self.triage.report_selection() else {
+                return triage::SampleActions::default();
+            };
+            if !self.can_start_triage_excerpt(report) {
+                return triage::SampleActions::default();
+            }
+            let ranking = self.triage.ranking_lines().map(|lines| {
+                title_tools::button("Review resource ranking")
+                    .grid_column(1)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ReviewTriageLines(lines.clone()))),
+                    )
+                    .content(FontIcon::new().glyph("\u{e8bd}"))
+                    .tooltip_with(title_tools::below(
+                        "Review all matching rows, including resource names, before sending",
+                    ))
+            });
+            if let Some(lines) = self.triage.visible_lines() {
                 let label = "Review visible triage lines";
                 let review = title_tools::button(label)
                     .grid_column(1)
@@ -269,9 +286,13 @@ impl TerminalApp {
                     sample: review,
                     search: None,
                     pinned,
+                    ranking,
                 };
             }
-            return triage::SampleActions::default();
+            return triage::SampleActions {
+                ranking,
+                ..Default::default()
+            };
         };
         let recheck = if self
             .suggestion_source(target.source)
@@ -385,6 +406,21 @@ impl TerminalApp {
             sample,
             search: quote,
             pinned,
+            ranking: self
+                .triage
+                .ranking_lines()
+                .filter(|_| target.turns > 0)
+                .map(|lines| {
+                    title_tools::button("Attach resource ranking to follow-up")
+                        .grid_column(1)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::AttachSample(target, Some(lines.clone())))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e723}"))
+                        .tooltip_with(title_tools::below(
+                            "Attach matching rows and resource names for review",
+                        ))
+                }),
         }
     }
 

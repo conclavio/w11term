@@ -3,7 +3,7 @@
 use super::{FindingTimeline, Intervals, ResourceReading};
 use crate::triage_comparison::markdown_cell;
 use std::fmt::Write;
-
+#[derive(Clone, Copy)]
 pub enum ResourceTable<'a> {
     Peaks,
     Interval {
@@ -136,5 +136,55 @@ impl FindingTimeline {
             }
         }
         (text.len() <= crate::clipboard::MAX_TEXT).then_some(text)
+    }
+
+    /// Keep citations limited to the same rows as the draft. A source line
+    /// identifies the evidence without copying the raw row or its neighbors.
+    pub fn resource_review(&self, table: ResourceTable<'_>, order: &[usize]) -> Option<String> {
+        let sample = &self.report.collection.samples[self.probe];
+        let values = self.resource_text(table, order)?.replace("\r\n", "\n");
+        let scope = match table {
+            ResourceTable::Peaks => {
+                "Compare each resource's own maximum. The peaks may occur at different intervals."
+            }
+            ResourceTable::Interval { pinned: None, .. } => {
+                "Compare resources at the same interval. Each peak is that resource's maximum across the capture."
+            }
+            ResourceTable::Interval {
+                pinned: Some(_), ..
+            } => {
+                "Compare the same two intervals for every resource. The pinned baseline may occur later. Missing readings are not zeros."
+            }
+        };
+        let mut text = format!(
+            "Linux performance sample · {} · {}\n\
+             {scope} Only matching rows are included. Resource names are captured data. \
+             Identify outliers and explain what the readings can establish.\n\n{values}\n\n{} stdout excerpt\n",
+            sample.id,
+            crate::triage_comparison::status_label(sample.status),
+            sample.id
+        );
+        for (i, &index) in order.iter().enumerate() {
+            let mut cite = |line, role| writeln!(text, "{line}: Table row {} · {role}", i + 1).ok();
+            match table {
+                ResourceTable::Peaks => {
+                    cite(self.resource_peaks().get(index)?.stdout_line, "Peak")?
+                }
+                ResourceTable::Interval { rows, pinned, .. } => {
+                    let row = rows.get(index)?;
+                    if pinned.is_some()
+                        && let Some(line) = row.baseline_line
+                        && line != row.stdout_line
+                    {
+                        cite(line, "Pinned")?;
+                    }
+                    cite(row.stdout_line, "Current")?;
+                }
+            }
+            if text.len() > crate::openrouter::HARD_INPUT {
+                return None;
+            }
+        }
+        Some(text)
     }
 }

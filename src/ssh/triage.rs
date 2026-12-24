@@ -1160,6 +1160,19 @@ mod tests {
         );
         assert!(!peaks.contains("12:00:"));
         assert!(timeline.resource_text(ResourceTable::Peaks, &[]).is_none());
+        // A Markdown table can fit on the clipboard while its citation
+        // index pushes the review over the hard input limit.
+        let many = vec![1; 20_000];
+        assert!(
+            timeline
+                .resource_text(ResourceTable::Peaks, &many)
+                .is_some()
+        );
+        assert!(
+            timeline
+                .resource_review(ResourceTable::Peaks, &many)
+                .is_none()
+        );
         assert!(
             timeline
                 .resource_text(ResourceTable::Peaks, &[0, 4])
