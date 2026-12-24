@@ -67,10 +67,28 @@ try {
     $null = Wait-Until 'first copy mode closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
+    $null = Wait-Until 'copy mode for a count' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x30,0x31,0x32) { Press-Key $key } # g 0 12
+    $null = Wait-Until 'show the pending count' { (Get-NativeTextLabels) -like "Copy mode*Count 12 *" }
+    Press-Key 0x08 # 12 becomes 1
+    Press-Key 0x30 # 10
+    Press-Key 0x4a # j
+    Press-Key 0x56 # v
+    Press-Key 0x36
+    Press-Key 0x4c # 6l
+    Wait-Selection 'fixture' 'ten rows down and six columns across'
+    Press-Key 0x30 # unprefixed 0 means Home
+    Wait-Selection 'f' 'bare zero goes home'
+    foreach ($key in 0x32,0x45) { Press-Key $key } # 2e
+    Wait-Selection 'fixture line' 'counted word end'
+    Press-Key 0x1b
+    $null = Wait-Until 'counted movement closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
     $null = Wait-Until 'copy mode for word navigation' { Copy-ModeOpen }
     # Post a burst: jump to retained output, pass the path, step back and
     # select through its final cell. Only ':' is configured as punctuation.
-    foreach ($key in 0x47,0x24,0x57,0x57,0x42,0x56,0x45) { Press-Key $key } # g Home w w b v e
+    foreach ($key in 0x47,0x24,0x32,0x57,0x42,0x56,0x45) { Press-Key $key } # g Home 2w b v e
     Wait-Selection '/srv/game/zone'
     if ($verifyClipboard) {
         $before = [FixtureClipboard]::GetClipboardSequenceNumber()
