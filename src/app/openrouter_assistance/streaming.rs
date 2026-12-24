@@ -231,7 +231,7 @@ impl Preview {
         id: TabId,
         ticket: &Arc<()>,
         ctx: &mut ViewContext<TerminalApp>,
-        tag: String,
+        app: &TerminalApp,
     ) -> View {
         let back = ticket.clone();
         let toggle = ticket.clone();
@@ -246,7 +246,7 @@ impl Preview {
             None => reason.to_owned(),
         };
         let body = if let Some(find) = &self.find {
-            find.view(page, id, ctx, tag)
+            find.view(page, id, ctx, app.keyboard.find_tag())
         } else {
             let content = if source {
                 selectable_text(&self.text, "openrouter-preview")
@@ -275,7 +275,7 @@ impl Preview {
                 TextBlock::new().text(format!("{} · Incomplete reply", page.assistance_title()))
                     .font_size(22.0).text_wrapping(TextWrapping::Wrap),
                 TextBlock::new().grid_row(1)
-                    .text(format!("{notice}\nLocal preview only. Copy anything you want to keep before returning to the draft."))
+                    .text(format!("{notice}\nLocal preview only. Copy or save anything you want to keep before returning to the draft."))
                     .text_wrapping(TextWrapping::Wrap),
                 Grid::new().grid_row(2).column_spacing(6.0)
                     .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -289,13 +289,18 @@ impl Preview {
                                 message(Action::PartialReply(id, toggle.clone(), PartialAction::Source(!source)))
                             }))
                             .content(if source { "Formatted" } else { "Markdown source" }),
-                        title_tools::button("Copy partial reply").grid_column(2)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::PartialReply(id, copy.clone(), PartialAction::Copy))
-                            }))
-                            .content(FontIcon::new().glyph("\u{e8c8}")
-                                .tooltip_with(title_tools::below("Copy partial reply as Markdown"))),
+                        StackPanel::new().grid_column(2).orientation(Orientation::Horizontal)
+                            .children((
+                                title_tools::button("Copy partial reply")
+                                    .horizontal_alignment(HorizontalAlignment::Left)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::PartialReply(id, copy.clone(), PartialAction::Copy))
+                                    }))
+                                    .content(FontIcon::new().glyph("\u{e8c8}")
+                                        .tooltip_with(title_tools::below("Copy partial reply as Markdown"))),
+                                reply_export::Target::Partial(ticket.clone())
+                                    .button(id, app.export.pending.is_none(), ctx),
+                            )),
                         find::stream_button(id, ticket, self.find.is_none(), ctx),
                     )),
                 Grid::new().grid_row(3).children((body,)),
@@ -308,16 +313,16 @@ impl Preview {
         id: TabId,
         ticket: &Arc<()>,
         ctx: &mut ViewContext<TerminalApp>,
-        tag: String,
+        app: &TerminalApp,
     ) -> View {
         if let Some(partial) = &self.partial {
-            return self.partial_view(partial, page, id, ticket, ctx, tag);
+            return self.partial_view(partial, page, id, ticket, ctx, app);
         }
         let paused = self.paused_at.is_some();
         let reader = self
             .find
             .as_ref()
-            .map(|panel| panel.view(page, id, ctx, tag));
+            .map(|panel| panel.view(page, id, ctx, app.keyboard.find_tag()));
         let search = find::stream_button(
             id,
             ticket,

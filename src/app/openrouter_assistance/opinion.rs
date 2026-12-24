@@ -46,13 +46,19 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         reply: &Reply,
         idle: bool,
+        save: View,
     ) -> View {
         let sequence = self.sequence;
         let count = self.turns.len();
         let label = "Get a second opinion";
         Grid::new()
             .element_ref(&self.anchors.reply)
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(8.0)
             .children((
                 TextBlock::new()
@@ -69,6 +75,7 @@ impl PageState {
                             .glyph("\u{e8ab}")
                             .tooltip_with(title_tools::below(label)),
                     ),
+                Border::new().grid_column(3).content(save),
             ))
     }
 
