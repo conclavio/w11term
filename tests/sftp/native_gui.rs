@@ -11694,6 +11694,57 @@ fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the system and kernel journals at actual SSH interruption times"]
+async fn native_ssh_health_opens_journals_around_disconnect_and_recovery() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 3, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let sample = "w11term-health-v1\nboot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615\nuptime 105\nload 0 0 0\ncpu cpu 100 0 0 800\nmemory MemTotal 8192\nmemory MemFree 4096\noom-kill 9\nend\n"
+        .replace(' ', "\t");
+    for (name, content) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("health-sample", sample.as_str()),
+        ("health-process-sample", ""),
+        ("log-history-mode", "journal-windows"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("keyboard-input.bin", ""),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-interruption-journal-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let shells = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shells.lines().count(), 2);
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let expected = fs::read_to_string(root.join("log-history-journal-windows")).unwrap();
+    assert_eq!(trace.lines().count(), 2, "{trace}");
+    for (line, query) in trace.lines().zip(expected.lines()) {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(Some(channel), shells.lines().last());
+        assert_eq!(
+            command,
+            format!(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {query}"
+            )
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "tracks Linux OOM kills and opens the original boot and sample interval in the kernel journal"]
 async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

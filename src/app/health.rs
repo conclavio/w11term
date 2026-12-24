@@ -12,6 +12,7 @@ mod disk;
 pub(in crate::app) mod group_comparison;
 mod group_saved;
 mod history_comparison;
+mod interruption;
 mod inventory;
 mod inventory_control;
 mod journal_services;
@@ -172,6 +173,7 @@ pub enum Action {
     ),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
+    InterruptionJournal(interruption::Request),
     SavedPeakJournal(saved_logs::PeakRequest),
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
@@ -1638,6 +1640,7 @@ impl TerminalApp {
             Action::OpenOomJournal(request) => {
                 self.open_oom_journal(request);
             }
+            Action::InterruptionJournal(request) => self.open_interruption_journal(request),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
             Action::InspectRecent(source, peak) => self.inspect_recent_health(source, peak, ctx),
@@ -2107,6 +2110,7 @@ impl TerminalApp {
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
+            body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
                     self,
