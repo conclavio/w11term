@@ -231,9 +231,9 @@ impl TerminalApp {
     ) {
         if let Some((report, index, _)) = self.triage.report_selection()
             && self.can_start_triage_excerpt(report)
-            && let Some(text) = self.triage.quote_visible_lines(target)
+            && let Some(excerpt) = self.triage.quote_visible_lines(target)
         {
-            self.review_triage_with_openrouter(&report.clone(), Some(index), Some(text), ctx);
+            self.review_triage_with_openrouter(&report.clone(), Some(index), Some(excerpt), ctx);
         }
     }
 
@@ -415,14 +415,19 @@ impl TerminalApp {
             Some(lines) => self.triage.quote_visible_lines(lines),
             None if self.triage.visible_lines().is_none() => {
                 excerpt(report, target.sample, target.line, target.limit)
+                    .map(|text| triage::Excerpt { text, pair: None })
             }
             None => None,
         };
-        let Some(triage_sample) = quote else {
+        let Some(excerpt) = quote else {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
-            page.stage_excerpt(Attachment::TriageSample { triage_sample });
+            let pair = citations::ReviewedPair::new(&excerpt);
+            page.stage_excerpt(Attachment::TriageSample {
+                triage_sample: excerpt.text,
+            });
+            page.staged_output = pair.map(CapturedOutput::PinnedPair);
         }
     }
 
@@ -871,7 +876,10 @@ pub(super) mod tests {
             report: original.clone(),
             origin: None,
             selected: Some(2),
-            lines: Some(quote.into()),
+            lines: Some(triage::Excerpt {
+                text: quote.into(),
+                pair: None,
+            }),
         }
         .prepare()
         .unwrap();

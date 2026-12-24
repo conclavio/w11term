@@ -3,6 +3,29 @@ use super::*;
 use crate::app::triage::Focus;
 use std::collections::BTreeSet;
 
+// This mapping never comes from a provider response. Approve only an
+// intact generated table, including its direction and numbered references.
+#[derive(Clone, Copy)]
+pub(super) struct ReviewedPair {
+    pair: triage::PinnedPair,
+    digest: [u8; 32],
+    approved: bool,
+}
+
+impl ReviewedPair {
+    pub(super) fn new(excerpt: &triage::Excerpt) -> Option<Self> {
+        Some(Self {
+            pair: excerpt.pair?,
+            digest: triage_changes::table_digest(&excerpt.text),
+            approved: false,
+        })
+    }
+
+    pub(super) fn approve(&mut self, text: &str) {
+        self.approved = self.digest == triage_changes::table_digest(text);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
     sample: usize,
@@ -98,6 +121,51 @@ fn resolve(report: &TriageReport, rows: &BTreeSet<Reference>, reply: &str) -> Ve
 }
 
 impl PageState {
+    fn last_pair(&self) -> Option<triage::PinnedPair> {
+        self.turns.last()?;
+        // An edited attachment invalidates this shortcut. Never silently
+        // substitute the baseline from an earlier turn.
+        let last = self
+            .turns
+            .iter()
+            .rev()
+            .find_map(|turn| match &turn.output {
+                Some(CapturedOutput::PinnedPair(pair)) => Some(pair),
+                _ => None,
+            })
+            .or(self.report_pair.as_ref())?;
+        last.approved.then_some(last.pair)
+    }
+
+    pub(super) fn pinned_pair_button(
+        &self,
+        id: TabId,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        if !self.linked_report(app.triage.report_source()?) {
+            return None;
+        }
+        let pair = self.last_pair()?;
+        if app.triage.active_pair() == Some(pair) {
+            return None;
+        }
+        let sequence = self.sequence;
+        let turns = self.turns.len();
+        let label = "Show pinned comparison";
+        Some(
+            title_tools::button(label)
+                .grid_column(2)
+                .on_click(
+                    ctx.callback(move |_| message(Action::ShowPinnedPair(id, sequence, turns))),
+                )
+                .content(FontIcon::new().glyph("\u{e81c}"))
+                .tooltip_with(title_tools::below(
+                    "Show pinned comparison · Restore the last reviewed intervals in this report",
+                )),
+        )
+    }
+
     fn citations(&self, report: &Arc<TriageReport>) -> Vec<Reference> {
         let Some(last) = self.turns.last() else {
             return Vec::new();
@@ -290,6 +358,8 @@ impl PageState {
             "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {
             "Inspect original readings locally, including details omitted from the request. Process links show names and PIDs here. Interval links keep your current baseline pinned."
+        } else if self.last_pair().is_some() {
+            "The latest Current line reopens the pinned comparison. Other citations open the original lines. Local output may include redacted values."
         } else {
             "Inspect original lines locally, including any text removed before sending."
         };
@@ -316,13 +386,32 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(super) fn show_pinned_pair(&mut self, id: TabId, sequence: u64, turns: usize) {
+        if let Some((page, _)) = self.report_conversation(id, sequence, turns)
+            && let Some(pair) = page.last_pair()
+        {
+            if !self.triage.open {
+                self.reveal_report();
+            }
+            self.triage.restore_pinned_pair(pair);
+        }
+    }
+
     pub(super) fn inspect_citation(&mut self, target: Target) {
         if let Some((page, report)) =
             self.report_conversation(target.tab, target.sequence, target.turns)
             && page.citations(report).contains(&target.reference)
         {
+            // A baseline citation must still center the actual cited row.
+            // Only restore a pair when its Current row is the requested line.
+            let pair = page
+                .last_pair()
+                .filter(|pair| pair.is_current(target.reference.sample, target.reference.focus));
             if !self.triage.open {
                 self.reveal_report();
+            }
+            if pair.is_some_and(|pair| self.triage.restore_pinned_pair(pair)) {
+                return;
             }
             self.triage
                 .inspect_source(target.reference.sample, target.reference.focus);
@@ -334,6 +423,59 @@ impl TerminalApp {
 mod tests {
     use super::super::performance::tests::report;
     use super::*;
+
+    #[test]
+    fn triage_pair_navigation_follows_only_reviewed_unedited_turns() {
+        let excerpt = |line| triage::Excerpt {
+            text: format!("vmstat stdout excerpt\n5: Pinned\n{line}: Current\n"),
+            pair: Some(triage::PinnedPair::for_test(line)),
+        };
+        let initial = excerpt(3);
+        let followup = excerpt(4);
+        let report = report();
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&report);
+        page.report_pair = ReviewedPair::new(&initial);
+        page.evidence = initial.text.replace('\n', "\r");
+        assert!(page.last_pair().is_none());
+        let commit = |page: &mut PageState| {
+            let output = page.commit_output();
+            page.turns.push(Turn {
+                question: "Compare".into(),
+                reply: Reply {
+                    text: "Answer".into(),
+                    model: None,
+                    truncated: false,
+                    usage: None,
+                },
+                attachment: page.attachment.take(),
+                formatted: Default::default(),
+                output,
+            });
+        };
+        commit(&mut page);
+        assert!(page.last_pair() == initial.pair);
+        page.stage_excerpt(Attachment::TriageSample {
+            triage_sample: followup.text.clone(),
+        });
+        page.staged_output = ReviewedPair::new(&followup).map(CapturedOutput::PinnedPair);
+        assert!(page.last_pair() == initial.pair);
+        commit(&mut page);
+        assert!(page.last_pair() == followup.pair);
+        page.switch_away();
+        assert!(page.last_pair().is_none());
+        page.resume(page.sequence);
+        assert!(page.last_pair() == followup.pair);
+        page.branch(page.sequence, 1);
+        assert!(page.last_pair() == initial.pair);
+        page.stage_excerpt(Attachment::TriageSample {
+            triage_sample: followup.text.replace("4: Current", "7: Current"),
+        });
+        page.staged_output = ReviewedPair::new(&followup).map(CapturedOutput::PinnedPair);
+        commit(&mut page);
+        assert!(page.last_pair().is_none());
+    }
 
     #[test]
     fn only_supplied_existing_rows_resolve_and_in_reply_order() {

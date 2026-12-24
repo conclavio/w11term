@@ -5,7 +5,13 @@ use w11term::ssh::TriageMetric;
 
 mod reading_cursor;
 use reading_cursor::Cursor;
+pub(in crate::app) use reading_cursor::PinnedPair;
 pub use reading_cursor::ReadingAction;
+
+pub(in crate::app) struct Excerpt {
+    pub text: String,
+    pub pair: Option<PinnedPair>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
@@ -234,7 +240,7 @@ impl Panel {
         self.source.as_ref()?.pinned_lines()
     }
 
-    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<String> {
+    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<Excerpt> {
         let (report, index, _) = self.report_selection()?;
         let selection = self.source.as_ref()?;
         if target.pinned.is_some() {
@@ -265,13 +271,16 @@ impl Panel {
         } else {
             ""
         };
-        Some(format!(
-            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
-            sample.id,
-            status_label(sample.status),
-            target.focus.label(),
-            excerpt_heading(&sample.id, stream, sample.fallback_source())
-        ))
+        Some(Excerpt {
+            pair: None,
+            text: format!(
+                "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
+                sample.id,
+                status_label(sample.status),
+                target.focus.label(),
+                excerpt_heading(&sample.id, stream, sample.fallback_source())
+            ),
+        })
     }
 
     pub(super) fn focus_line(&mut self, focus: Option<Focus>) {

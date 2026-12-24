@@ -27,8 +27,8 @@ pub(super) mod reading;
 mod source;
 mod trace;
 use flame_graph::Connection;
-pub(super) use source::Focus;
 pub(crate) use source::VisibleLines;
+pub(super) use source::{Excerpt, Focus, PinnedPair};
 
 pub(super) struct SampleActions {
     pub sample: View,

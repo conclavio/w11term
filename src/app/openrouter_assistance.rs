@@ -120,6 +120,7 @@ pub enum Action {
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
+    ShowPinnedPair(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
     AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
@@ -343,7 +344,7 @@ enum Evidence {
         report: Arc<TriageReport>,
         origin: Option<(u64, u64)>,
         selected: Option<usize>,
-        lines: Option<String>,
+        lines: Option<triage::Excerpt>,
     },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
     Memory(std::sync::Weak<()>, usize, String),
@@ -408,8 +409,9 @@ impl Evidence {
             Self::Saved => Ok(String::new()),
             Self::Scratchpad(_) => Ok("SSH scratchpad".into()),
             Self::Report {
-                lines: Some(text), ..
-            } => Ok(text),
+                lines: Some(excerpt),
+                ..
+            } => Ok(excerpt.text),
             Self::Report {
                 report, selected, ..
             } => {
@@ -472,6 +474,7 @@ enum CapturedOutput {
     TimelineEvent(log_timeline::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
+    PinnedPair(citations::ReviewedPair),
     PacketRange(packets::Reading),
     WatchPoint(watch::Extra),
 }
@@ -636,6 +639,7 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    report_pair: Option<citations::ReviewedPair>,
     // Only a draft built from the whole report can be regenerated when
     // the input budget changes. A quote always keeps its original scope.
     report_bytes: Option<usize>,
@@ -727,7 +731,7 @@ impl TerminalApp {
         &mut self,
         report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
-        lines: Option<String>,
+        lines: Option<triage::Excerpt>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
@@ -1462,11 +1466,12 @@ impl TerminalApp {
                 report,
                 origin,
                 selected,
-                ..
+                lines,
             } => {
                 page.scratchpad.triage = *origin;
                 page.report = Arc::downgrade(report);
                 page.report_selection = *selected;
+                page.report_pair = lines.as_ref().and_then(citations::ReviewedPair::new);
                 None
             }
             Evidence::Command {
@@ -1705,6 +1710,10 @@ impl TerminalApp {
                 {
                     self.reveal_report();
                 }
+                return;
+            }
+            Action::ShowPinnedPair(id, sequence, turns) => {
+                self.show_pinned_pair(*id, *sequence, *turns);
                 return;
             }
             Action::InspectCitation(target) => {
@@ -4007,15 +4016,15 @@ impl PageState {
                 .children((heading, source))
         };
         let link = self.link_heading(id, app, ctx);
-        if let Some(target) = self.reviewed_interval(id, app) {
+        if let Some(restore) = self
+            .reviewed_interval(id, app)
+            .map(|target| target.restore_button(ctx))
+            .or_else(|| self.pinned_pair_button(id, app, ctx))
+        {
             return Grid::new()
                 .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                 .column_spacing(6.0)
-                .children((
-                    heading,
-                    link.unwrap_or_else(View::empty),
-                    target.restore_button(ctx),
-                ));
+                .children((heading, link.unwrap_or_else(View::empty), restore));
         }
         if (self.task == Some(Task::Triage) && link.is_none() || self.triage_changes.is_some())
             && self.conversation_visible()

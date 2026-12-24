@@ -148,6 +148,9 @@ impl PageState {
             if let Some(source) = &mut self.triage_changes {
                 source.retain_reviewed(&self.evidence);
             }
+            if let Some(pair) = &mut self.report_pair {
+                pair.approve(&self.evidence);
+            }
             if let Some(source) = &mut self.cpu_comparison {
                 source.retain_reviewed(&self.evidence);
             }
@@ -188,6 +191,9 @@ impl PageState {
             }
             (CapturedOutput::TriageChange(extra), Attachment::TriageChange { triage_change }) => {
                 self.triage_changes.as_mut()?.approve(extra, triage_change);
+            }
+            (CapturedOutput::PinnedPair(pair), Attachment::TriageSample { triage_sample }) => {
+                pair.approve(triage_sample);
             }
             (CapturedOutput::CpuChange(extra), Attachment::CpuChange { cpu_change }) => {
                 self.cpu_comparison.as_mut()?.approve(extra, cpu_change);
@@ -236,6 +242,7 @@ impl PageState {
                 | CapturedOutput::TimelineEvent(_)
                 | CapturedOutput::CpuChange(_)
                 | CapturedOutput::TriageChange(_)
+                | CapturedOutput::PinnedPair(_)
                 | CapturedOutput::PacketRange(_)
                 | CapturedOutput::WatchPoint(_)
                 | CapturedOutput::Cpu(_)

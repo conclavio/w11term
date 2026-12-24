@@ -414,6 +414,8 @@ fn native_triage_reviews_only_pinned_measurements() {
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     let mut report = sample_report();
+    report["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b us sy id\n0 0 0 0 100\n1 0 10 0 90\n2 0 80 0 20\n");
     report["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
         "00:00:00 UID PID %CPU Command\n",
         "00:00:01 7721 58327 15.0 private-worker\n",
@@ -428,12 +430,21 @@ fn native_triage_reviews_only_pinned_measurements() {
         [
             "See [pidstat:stdout:5] vs [pidstat:stdout:2]. Omitted [pidstat:stdout:3].",
             "Second pair [pidstat:stdout:4]. Omitted [pidstat:stdout:3].",
+            "The last check showed lower user CPU.",
         ],
         |index, evidence, question| {
             let rows: Vec<_> = evidence
                 .lines()
                 .filter_map(|s| s.split_once(": ")?.0.parse::<usize>().ok())
                 .collect();
+            if index == 2 {
+                assert_eq!(rows, [4, 3]);
+                assert!(evidence.contains("vmstat stdout excerpt"));
+                assert!(evidence.contains("| us | 80 | 10 | -70 pp |"));
+                assert!(!evidence.contains("pidstat"));
+                assert_eq!(question, "And the CPU intervals?");
+                return;
+            }
             assert!(evidence.contains("pidstat stdout excerpt"));
             assert!(evidence.contains("Current minus Pinned"));
             assert!(evidence.contains("| Field | Pinned | Current | Change | Meaning |"));
@@ -503,10 +514,10 @@ fn native_triage_reviews_only_compared_columns() {
     );
 }
 
-fn check_column_reviews(
+fn check_column_reviews<const N: usize>(
     dir: &std::path::Path,
     script: &str,
-    answers: [&'static str; 2],
+    answers: [&'static str; N],
     check: impl Fn(usize, &str, &Value) + Send + 'static,
 ) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
