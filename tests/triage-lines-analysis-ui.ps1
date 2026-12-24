@@ -9,6 +9,7 @@ $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 
 $dot = ' ' + [char]0xb7 + ' '
 $preview = 'OpenRouter request preview'
 $single = Test-Path -LiteralPath (Join-Path $State 'single-match')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pins.txt'
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -21,6 +22,31 @@ try {
         Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 4')
     }
     if ($single) {
+        Click 'Pin triage match'
+        $null = Wait-Until 'first match pinned' { Find-Element 'Unpin triage match' $button }
+        Set-Field 'Search triage output' 'missing counter'
+        $null = Wait-Until 'the stderr match' {
+            Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stderr line 1')
+        }
+        Click 'Pin triage match'
+        $null = Wait-Until 'two pinned matches' { Find-Element ('Pinned matches' + $dot + '2') }
+        Click 'Inspect triage match'
+        Click 'Back to triage search'
+        Set-Field 'Search triage output' 'no such line'
+        $null = Wait-Until 'no current result' { Find-Element 'No matching lines' }
+        Click 'Copy pinned matches'
+        $null = Wait-Until 'copy only the selected lines' {
+            $text = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+            $text.Contains("vmstat stdout excerpt`n4: queue peak") -and
+                $text.Contains("vmstat stderr excerpt`n1: missing counter") -and
+                $text -cnotmatch 'private-|queue [2356]|sample ready|QUEUE PEAK|no such line'
+        }
+        Set-NativeExpansion 'Pinned matches' $true
+        Click ('Remove vmstat' + $dot + 'stderr line 1')
+        $null = Wait-Until 'only the first pin remains' { Find-Element ('Pinned matches' + $dot + '1') }
+        Set-Field 'Search triage output' 'QUEUE PEAK'
+        Click 'Unpin triage match'
+        $null = Wait-Until 'last pin removed' { !(Find-Element 'Copy pinned matches' $button) }
         Click 'Review triage search excerpt'
     } else {
         Click 'Inspect triage match'
