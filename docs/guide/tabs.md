@@ -62,6 +62,8 @@ To go straight to tab 10, press **Ctrl+Tab**, keep holding **Ctrl**, type **10**
 
 The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
 
+**Ctrl+Tab** shows terminal progress, analysis replies and SSH checks alongside the destination. Short windows use the same compact marks as the tab strip. Hover for the full status. Pressing Escape leaves a completed check or reply marked until you visit its tab.
+
 The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. Both the tooltip and **Ctrl+Tab** show SSH prompts, pending connections and offline panes even with the sidebar hidden. Split tabs count each affected pane once. For a split tab, the last focused pane comes first, followed by up to three other panes.
 
 The **Folder** line shows the last focused pane’s reported working directory, even in a background tab. SSH, PowerShell and named WSL shells can report folders. Reports for other hosts and invalid paths clear the line. The directory is a hint from the shell and may differ from the folder a program is using.
@@ -79,6 +81,8 @@ Choose **More → Find → Find tab…** or search for **Find tab** in the comma
 Filter **Find tab** by `is:pinned`, `is:unread`, `is:split`, `is:zoomed` or a color such as `color:blue`. The color follows the tab’s displayed marker, including profile defaults and `color:none`. Try `is:unread !is:pinned` for unread work outside your pins or `Window 2 is:split color:red | color:orange` for red or orange splits. Positive filters show their matches beside the tab number. Use `'is:pinned` to search for that literal text in a title.
 
 Use `has:status` in **Find tab** or **Find window** for live program reports, analysis replies and SSH scratchpad checks. Try `is:working`, `is:waiting` (a program needs input), `is:paused`, `is:done` or `is:error`. Add a word from the status, as in `is:error interrupted` or `is:done ready`. Waiting for a model counts as work in progress. Results update while you search. Returning to the analysis clears its completion indicator.
+
+Run **Show tab activity** in the command palette to open **Find tab** with `has:status` already filled in. Refine the search or clear it to browse all tabs. You can assign a shortcut under **Settings → Keyboard** (`find_tab_activity`).
 
 A split tab uses the same overall status as its tab header. To find the specific pane reporting a status, use **Find pane**. Activity filters use the reported state, so a tab named “Error” alone won’t match `is:error`.
 

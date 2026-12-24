@@ -1954,6 +1954,7 @@ impl TerminalApp {
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindAlert
                         | Shortcut::FindPaneActivity
+                        | Shortcut::FindTabActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
                         | Shortcut::FindRecentPanes

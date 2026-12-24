@@ -1807,6 +1807,7 @@ struct CachedHeader {
     drawer: Option<ActiveDrawer>,
     sidebar: Option<View>,
     connections: Rc<BTreeMap<TabId, String>>,
+    search_tabs: Rc<[command_palette::SearchTab]>,
 }
 
 pub struct TerminalApp {
@@ -5494,6 +5495,7 @@ impl TerminalApp {
                 drawer: self.active_drawer(),
                 sidebar: None,
                 connections,
+                search_tabs,
             };
         }
         let headers = self.tabs.headers();
@@ -5724,6 +5726,7 @@ impl TerminalApp {
             back_enabled: self.toolbar_back().is_some(),
             drawer: self.active_drawer(),
             connections,
+            search_tabs,
         }
     }
 
@@ -8932,7 +8935,8 @@ impl Component for TerminalApp {
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
                 Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),
-                Shortcut::FindTab => self.open_tab_search(context),
+                Shortcut::FindTab => self.open_tab_search("", context),
+                Shortcut::FindTabActivity => self.open_tab_search("has:status ", context),
                 Shortcut::RenameWindow => {
                     self.edit_tab_title(tab_title::Action::ShowWindow, context)
                 }
@@ -10467,6 +10471,7 @@ impl Component for TerminalApp {
             bar: header,
             sidebar,
             connections,
+            search_tabs,
         } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
@@ -10655,7 +10660,7 @@ impl Component for TerminalApp {
         if let Some(switcher) = &self.switcher {
             views.push(KeyedView::new(
                 "switcher",
-                switcher.view(self, application_titles, &connections, context),
+                switcher.view(self, &search_tabs, &connections, context),
             ));
         }
         if let Some(picker) = &self.picker {
