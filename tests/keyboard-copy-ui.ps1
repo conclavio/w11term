@@ -51,6 +51,12 @@ try {
     Press-Key 0x27 # Right
     Post-Key 0x102 0x71 # unrelated WM_CHAR stays local
     Wait-Selection 'his'
+    Press-Key 0x58 # x, move the active end to the first h
+    Press-Key 0x4c # l, leave the final s in place
+    Wait-Selection 'is' 'trim from the start'
+    Press-Key 0x48
+    Press-Key 0x58
+    Wait-Selection 'his' 'return to the original end'
     if ($verifyClipboard) {
         $before = [FixtureClipboard]::GetClipboardSequenceNumber()
         Press-Key 0x59 # y
@@ -89,6 +95,12 @@ try {
     Wait-Selection '7' 'r anchor'
     foreach ($key in 0x4a,0x4a,0x4c,0x4c) { Press-Key $key } # j j l l
     Wait-Selection $column 'forward r selection'
+    Press-Key 0x58
+    Press-Key 0x4a
+    Wait-Selection @('42 ','8  ') 'trim the top of a padded rectangle'
+    Press-Key 0x4b
+    Press-Key 0x58
+    Wait-Selection $column 'restore the rectangle before copying'
     if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
         # Start a fresh rectangle at the lower right corner with the real chord.
         Press-Key 0x52
