@@ -240,7 +240,7 @@ impl TerminalApp {
     pub(in crate::app) fn triage_sample_actions(
         &self,
         ctx: &ViewContext<Self>,
-    ) -> (View, Option<View>) {
+    ) -> triage::SampleActions {
         let Some((target, report)) = self.selected_triage_sample() else {
             if let Some(lines) = self.triage.visible_lines()
                 && let Some((report, _, _)) = self.triage.report_selection()
@@ -256,9 +256,22 @@ impl TerminalApp {
                     .tooltip_with(title_tools::below(
                         "Start an analysis with the numbered rows and any selected reading guide",
                     ));
-                return (review, None);
+                let pinned = self.triage.pinned_lines().map(|pair| {
+                    title_tools::button("Review pinned intervals")
+                        .grid_column(1)
+                        .on_click(ctx.callback(move |_| message(Action::ReviewTriageLines(pair.clone()))))
+                        .content(FontIcon::new().glyph("\u{e8bd}"))
+                        .tooltip_with(title_tools::below(
+                            "Start an analysis with only the paired numeric measurements and changes",
+                        ))
+                });
+                return triage::SampleActions {
+                    sample: review,
+                    search: None,
+                    pinned,
+                };
             }
-            return (View::empty(), None);
+            return triage::SampleActions::default();
         };
         let recheck = if self
             .suggestion_source(target.source)
@@ -353,7 +366,26 @@ impl TerminalApp {
                             "Attach just the displayed excerpt to your follow-up",
                         ))
                 });
-        (sample, quote)
+        let pinned = self
+            .triage
+            .pinned_lines()
+            .filter(|_| target.turns > 0)
+            .map(|pair| {
+                title_tools::button("Attach pinned intervals to follow-up")
+                    .grid_column(1)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::AttachSample(target, Some(pair.clone())))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e723}"))
+                    .tooltip_with(title_tools::below(
+                        "Attach only the paired numeric measurements and changes to your follow-up",
+                    ))
+            });
+        triage::SampleActions {
+            sample,
+            search: quote,
+            pinned,
+        }
     }
 
     pub(super) fn triage_recheck(

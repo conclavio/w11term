@@ -30,6 +30,22 @@ use flame_graph::Connection;
 pub(super) use source::Focus;
 pub(crate) use source::VisibleLines;
 
+pub(super) struct SampleActions {
+    pub sample: View,
+    pub search: Option<View>,
+    pub pinned: Option<View>,
+}
+
+impl Default for SampleActions {
+    fn default() -> Self {
+        Self {
+            sample: View::empty(),
+            search: None,
+            pinned: None,
+        }
+    }
+}
+
 pub enum Action {
     Open,
     Close,
@@ -462,7 +478,7 @@ impl Panel {
         app: &TerminalApp,
         panel_width: f64,
         export_idle: bool,
-        attachments: (View, Option<View>),
+        attachments: SampleActions,
         tool_help: Option<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -476,7 +492,7 @@ impl Panel {
                 inspection.probe,
                 &inspection.selection,
                 Some(&inspection.context()),
-                View::empty(),
+                SampleActions::default(),
                 panel_width,
                 ctx,
             );
@@ -485,7 +501,7 @@ impl Panel {
             && let Some(source) = &self.source
             && !matches!(source.focus, Focus::Finding { .. })
         {
-            return source::view(report, index, source, None, attachments.0, panel_width, ctx);
+            return source::view(report, index, source, None, attachments, panel_width, ctx);
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -774,7 +790,7 @@ impl Panel {
         &self,
         report: &TriageReport,
         app: &TerminalApp,
-        attachments: (View, Option<View>),
+        attachments: SampleActions,
         tool_help: Option<KeyedView>,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
@@ -917,7 +933,7 @@ impl Panel {
                                 message(Action::Sample(index))
                             })
                         })),
-                    attachments.0,
+                    attachments.sample,
                     StackPanel::new().grid_column(2).children((
                         match (self.search.is_none(), self.report_source()) {
                             (true, Some(owner)) => find::button(Arc::downgrade(owner), ctx),
@@ -927,7 +943,7 @@ impl Panel {
                 )),
         ));
         if let Some(search) = &self.search {
-            search.fields(report, attachments.1, fields, ctx);
+            search.fields(report, attachments.search, fields, ctx);
         }
         let Some((probe, sample)) = report
             .target

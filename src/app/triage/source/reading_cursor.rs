@@ -333,11 +333,68 @@ impl Selection {
             .tooltip_with(title_tools::below(title))
     }
 
+    pub(super) fn pinned_lines(&self) -> Option<VisibleLines> {
+        self.active_metric()?;
+        let cursor = self.cursor.as_ref()?;
+        let pinned = cursor.pinned?;
+        if pinned == cursor.selected || self.focus != Focus::Stdout(cursor.line()) {
+            return None;
+        }
+        Some(VisibleLines {
+            pinned: Some(pinned),
+            ..self.visible_lines()?
+        })
+    }
+
+    pub(super) fn quote_pinned(
+        &self,
+        report: &TriageReport,
+        index: usize,
+        target: &VisibleLines,
+    ) -> Option<String> {
+        if !target.matches(&self.pinned_lines()?) {
+            return None;
+        }
+        let cursor = self.cursor.as_ref()?;
+        let sample = report.collection.samples.get(index)?;
+        let mut table = cursor.comparison(report, index)?;
+        // A delta requires a known measurement and two validated decimals.
+        // Drop identity columns, arbitrary headers and non-numeric output
+        // before building either the table or the numbered citation lines.
+        table.fields.retain(|f| f.delta.is_some());
+        let values = table.copy_text()?.replace("\r\n", "\n");
+        let mut text = format!(
+            "Linux performance sample · {} · {}\n\
+             Compare two readings of the same series in one capture. Change is Current minus Pinned. \
+             The baseline may be later in time. Only paired numeric measurements are included.\n\n{values}\n",
+            sample.id,
+            status_label(sample.status),
+        );
+        text.push_str(&excerpt_heading(&sample.id, "stdout", None));
+        for (side, i) in [cursor.pinned?, cursor.selected].into_iter().enumerate() {
+            let row = &cursor.rows[i];
+            let fields = table
+                .fields
+                .iter()
+                .filter_map(|field| Some((field.name, field.values[side]?)))
+                .collect::<Vec<_>>();
+            let summary = reading::interval_summary(row.interval, self.active_metric()?, &fields)
+                .unwrap_or_else(|| format!("Interval {}", row.interval));
+            text.push_str(&format!(
+                "{}: {} · {summary}\n",
+                row.line,
+                table.labels()[side]
+            ));
+        }
+        Some(text)
+    }
+
     pub(super) fn pinned_table(
         &self,
         report: &TriageReport,
         sample: usize,
         width: f64,
+        review: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let metric = self.active_metric()?;
@@ -353,6 +410,7 @@ impl Selection {
             ));
         }
         let table = cursor.comparison(report, sample)?;
+        let review = review.filter(|_| table.fields.iter().any(|f| f.delta.is_some()));
         let target = cursor.request(true);
         Some(KeyedView::new(
             "pinned-table",
@@ -360,10 +418,13 @@ impl Selection {
                 &table,
                 [Some(metric); 2],
                 width,
-                true,
                 cursor.feedback,
-                move || Action::ReadingAction(target.clone()),
-                ctx,
+                review,
+                compare::column_table::copy_button(
+                    true,
+                    move || Action::ReadingAction(target.clone()),
+                    ctx,
+                ),
             ),
         ))
     }
@@ -432,6 +493,36 @@ mod tests {
         active.selected = 1;
         active.pinned = None;
         assert!(!active.accepts(&copy));
+    }
+
+    #[test]
+    fn pinned_analysis_cannot_change_scope_after_navigation_or_repinning() {
+        let open = || {
+            let mut source = Selection::new(
+                "header\nsda 0\nsdb 75\nheader\nsda 80\nsdb 9\nheader\nsda 50",
+                Focus::Stdout(5),
+            )
+            .unwrap();
+            source.cursor = cursor(3, 3);
+            source.mark_reading(Some(TriageMetric::DeviceBusy));
+            source.cursor.as_mut().unwrap().pinned = Some(0);
+            source
+        };
+        let mut selection = open();
+        let pair = selection.pinned_lines().unwrap();
+        assert!(pair.matches(&selection.pinned_lines().unwrap()));
+        assert!(!pair.matches(&open().pinned_lines().unwrap()));
+        assert!(!pair.matches(&selection.visible_lines().unwrap()));
+        assert!(selection.quote(&pair, "wrong stream").is_none());
+        assert!(selection.apply(&selection.step(true)));
+        assert!(selection.pinned_lines().is_none());
+        assert!(selection.apply(&selection.step(false)));
+        selection.cursor.as_mut().unwrap().pinned = Some(2);
+        assert!(!pair.matches(&selection.pinned_lines().unwrap()));
+        selection.cursor.as_mut().unwrap().pinned = Some(1);
+        assert!(selection.pinned_lines().is_none());
+        selection.cursor.as_mut().unwrap().pinned = None;
+        assert!(selection.pinned_lines().is_none());
     }
 
     #[test]
