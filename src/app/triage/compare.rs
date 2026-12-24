@@ -690,53 +690,39 @@ impl Comparison {
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
-            CheckBox::new()
-                .min_width(0.0)
-                .automation_name("Windows local timestamps")
-                .is_checked(local_timestamps)
-                .on_is_checked_changed(
-                    ctx.callback(|local| message(Action::LocalTimestamps(local))),
-                )
-                .content(
-                    TextBlock::new()
-                        .text("Local time")
-                        .text_wrapping(TextWrapping::Wrap),
-                )
-                .tooltip_with(title_tools::below(
-                    "Show sample times in the Windows time zone. Clear to see the original clocks.",
-                )),
-            StackPanel::new()
-                .grid_column(1)
-                .orientation(Orientation::Horizontal)
-                .children((
-                    toolbar_button(
-                        "Swap reports",
-                        "\u{e8ab}",
-                        idle,
-                        ctx.callback(move |_| {
-                            message(Action::SwapComparison(swap_revision.clone()))
-                        }),
-                    ),
-                    toolbar_button(
-                        "Export comparison…",
-                        "\u{e72d}",
-                        idle && export_idle,
-                        ctx.callback(|_| message(Action::ExportComparison)),
-                    ),
-                    toolbar_button(
-                        "Save bundle…",
-                        "\u{e74e}",
-                        idle && export_idle,
-                        ctx.callback(|_| message(Action::SaveComparisonBundle)),
-                    ),
-                    toolbar_button(
-                        "Review comparison with OpenRouter…",
-                        "\u{e8f2}",
-                        idle,
-                        ctx.callback(|_| message(Action::OpenRouterComparison)),
-                    ),
-                )),
-        ))
+                local_time_toggle(local_timestamps, ctx),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        toolbar_button(
+                            "Swap reports",
+                            "\u{e8ab}",
+                            idle,
+                            ctx.callback(move |_| {
+                                message(Action::SwapComparison(swap_revision.clone()))
+                            }),
+                        ),
+                        toolbar_button(
+                            "Export comparison…",
+                            "\u{e72d}",
+                            idle && export_idle,
+                            ctx.callback(|_| message(Action::ExportComparison)),
+                        ),
+                        toolbar_button(
+                            "Save bundle…",
+                            "\u{e74e}",
+                            idle && export_idle,
+                            ctx.callback(|_| message(Action::SaveComparisonBundle)),
+                        ),
+                        toolbar_button(
+                            "Review comparison with OpenRouter…",
+                            "\u{e8f2}",
+                            idle,
+                            ctx.callback(|_| message(Action::OpenRouterComparison)),
+                        ),
+                    )),
+            ))
     }
 
     fn filters(&self, idle: bool, width: f64, ctx: &ViewContext<TerminalApp>) -> View {
@@ -1041,8 +1027,12 @@ impl Comparison {
             let key = format!("source-{}", row.interval);
             fields.push(match columns {
                 Some(columns) => {
-                    let clock = local_timestamps.then_some(row.text);
-                    reading::table(&key, sample, &columns, clock, metric)
+                    let clock = local_timestamps
+                        .then(|| {
+                            w11term::triage_comparison::local_observation_time(sample, row.text)
+                        })
+                        .flatten();
+                    reading::table(&key, sample, &columns, clock.as_deref(), metric)
                 }
                 None => raw_reading(&key, report, change.probe, row.text, local_timestamps),
             });

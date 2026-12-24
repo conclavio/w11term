@@ -232,6 +232,22 @@ fn detail(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
     )
 }
 
+fn local_time_toggle(local_timestamps: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    CheckBox::new()
+        .min_width(0.0)
+        .automation_name("Windows local timestamps")
+        .is_checked(local_timestamps)
+        .on_is_checked_changed(ctx.callback(|local| message(Action::LocalTimestamps(local))))
+        .content(
+            TextBlock::new()
+                .text("Local time")
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .tooltip_with(title_tools::below(
+            "Show sample times in the Windows time zone. Clear to see the original clocks.",
+        ))
+}
+
 pub(super) fn fallback_label(source: &str) -> String {
     if source == "/proc/meminfo" {
         return "Snapshot from /proc/meminfo · free unavailable".into();
@@ -495,9 +511,12 @@ impl Panel {
                 &view.model.reports()[inspection.side],
                 inspection.probe,
                 &inspection.selection,
-                Some(&inspection.context()),
                 SampleActions::default(),
-                panel_width,
+                source::Presentation {
+                    comparison_side: Some(&inspection.context()),
+                    panel_width,
+                    local_timestamps: !self.original_timestamps,
+                },
                 ctx,
             );
         }
@@ -505,7 +524,18 @@ impl Panel {
             && let Some(source) = &self.source
             && !matches!(source.focus, Focus::Finding { .. })
         {
-            return source::view(report, index, source, None, attachments, panel_width, ctx);
+            return source::view(
+                report,
+                index,
+                source,
+                attachments,
+                source::Presentation {
+                    comparison_side: None,
+                    panel_width,
+                    local_timestamps: !self.original_timestamps,
+                },
+                ctx,
+            );
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {

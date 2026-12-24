@@ -9,6 +9,7 @@ impl Selection {
         &self,
         report: &TriageReport,
         index: usize,
+        local_clock: Option<&str>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         self.active_metric()?;
@@ -23,7 +24,10 @@ impl Selection {
             match tasks.get_or_init(|| processes::at_cpu_reading(report, index, cursor.line())) {
                 Err(reason) => fields.push(detail("unavailable", *reason)),
                 Ok(tasks) => {
-                    header = format!("Processes at {} UTC · pidstat", tasks.clock);
+                    header = match local_clock {
+                        Some(time) => format!("Processes at {time} · pidstat"),
+                        None => format!("Processes at {} UTC · pidstat", tasks.clock),
+                    };
                     if !tasks.complete {
                         fields.push(detail(
                             "incomplete",

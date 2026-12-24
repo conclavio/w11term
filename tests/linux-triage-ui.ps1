@@ -650,9 +650,10 @@ try {
     }
     Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After mpstat interval 2 stdout line 4'
-    $null = Wait-Until 'inspection after swapping follows the current side and original clock' {
+    $null = Wait-Until 'inspection after swapping follows the current side and local clock' {
         (Find-Element "After${dot}Interval 2${dot}mpstat${dot}stdout line 4") -and
-        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' '09:00:01')
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' $afterTime) -and
+        (Find-Element '4: 09:00:01 2 10 0 10 6 0 0 4 0 0 70')
     }
     Click 'Back to triage comparison'
     Set-NativeExpansion 'Logical CPU busy by interval' $false
@@ -697,10 +698,22 @@ try {
     Click 'Inspect Before pidstat interval 2 stdout line 4'
     $null = Wait-Until 'process reading uses the recorded interval PID and complete command' {
         (Find-Element "Before${dot}Interval 2${dot}pidstat${dot}stdout line 4") -and
-        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01') -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' $afterTime) -and
         (Find-Element '%CPU = process CPU usage (100% is one logical CPU)')
     }
+    (Wait-CheckBox 'Windows local timestamps' On).Toggle()
+    $null = Wait-Until 'the comparison inspector can switch back to the printed clock' {
+        Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01'
+    }
     Click 'Back to triage comparison'
+    $null = Wait-Until 'the comparison keeps the source clock choice' {
+        (Find-Element 'Inspect Before pidstat interval 2 stdout line 4') -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01')
+    }
+    (Wait-CheckBox 'Windows local timestamps' Off).Toggle()
+    $null = Wait-Until 'the same comparison interval returns to client time' {
+        Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' $afterTime
+    }
     Click "Before interval 3${dot}Process not observed"
     $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
         (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
@@ -936,6 +949,9 @@ try {
     $null = Wait-Until 'new collection and baseline show their exact measured rows' {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+} catch {
+    Write-Host $_.ScriptStackTrace
+    throw
 } finally {
     Close-FixtureApp $app
 }

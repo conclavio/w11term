@@ -125,7 +125,8 @@ pub(super) fn view(
 ) -> Option<KeyedView> {
     let sample = report.collection.samples.get(probe)?;
     let fields = sample.reading_columns(line)?;
-    Some(table(key, sample, &fields, local_time_row, metric))
+    let clock = local_time_row.and_then(|raw| local_observation_time(sample, raw));
+    Some(table(key, sample, &fields, clock.as_deref(), metric))
 }
 
 /// Show columns that were already read, for a timeline of many rows.
@@ -133,14 +134,13 @@ pub(super) fn table(
     key: &str,
     sample: &TriageSample,
     fields: &[(&str, &str)],
-    local_time_row: Option<&str>,
+    local_time: Option<&str>,
     metric: Option<TriageMetric>,
 ) -> KeyedView {
-    let local_time = local_time_row.and_then(|raw| local_observation_time(sample, raw));
     let (time, fields) = match fields {
         // A column that top itself calls "Time" is ordinary captured text.
         [("Time", clock), rest @ ..] if sample.id != "top" => {
-            (Some(local_time.as_deref().unwrap_or(clock)), rest)
+            (Some(local_time.unwrap_or(clock)), rest)
         }
         rest => (None, rest),
     };

@@ -29,11 +29,14 @@ try {
             $text.Contains('| CPU | Peak | Interval | Observed intervals | Line |') -and
             $text.Contains('| 0 | 100.0% | 1 | 2 of 2 | 2 |') -and $text.EndsWith('| 11 | 89.0% | 1 | 2 of 2 | 13 |')
     }
+    $localOne = [DateTimeOffset]::FromUnixTimeSeconds(1).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $localTwo = [DateTimeOffset]::FromUnixTimeSeconds(2).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
     Click $last
     $null = Wait-Until 'CPU 10 opens its own peak with the original headers' {
         (Find-Element "Interval 1${dot}mpstat${dot}stdout line 12") -and
             (Find-Element "mpstat interval 1${dot}90.0%${dot}Selected" $button) -and
-            (Test-TriageReading 'CPU %idle %iowait %steal' '10 10 0 0' '00:00:01')
+            (Test-TriageReading 'CPU %idle %iowait %steal' '10 10 0 0' $localOne) -and
+            (Find-Element '12: 00:00:01 10 10 0 0')
     }
     Click 'Pin interval as baseline'
     Click 'Next reading'
@@ -91,7 +94,8 @@ try {
     $null = Wait-Until 'the selected process opens at its first observation, with its own clock and fields' {
         (Find-Element "Interval 1${dot}pidstat${dot}stdout line 2") -and
             (Find-Element 'PID 56 process CPU chart') -and
-            (Test-TriageReading 'UID PID %CPU Command' '1000 56 25 sync worker' '12:00:02 AM')
+            (Test-TriageReading 'UID PID %CPU Command' '1000 56 25 sync worker' $localTwo) -and
+            (Find-Element '2: 12:00:02 AM 1000 56 25 sync worker')
     }
     Click 'Jump to peak'
     $null = Wait-Until 'the process peak is distinct from the selected CPU second' {
@@ -108,8 +112,20 @@ try {
     $null = Wait-Until 'the previous second has no task sample and does not reuse the next one' {
         (Find-Element 'No pidstat rows were recorded at this second.') -and !(Find-Element $worker $button)
     }
+    (Wait-CheckBox 'Windows local timestamps' On).Toggle()
+    $null = Wait-Until 'using the captured clock on CPU 1' {
+        Test-TriageReading 'CPU %idle %iowait %steal' '1 1 0 0' '00:00:01'
+    }
     Click 'Next reading'
-    $null = Wait-Until 'the process list follows the chart' { Find-Element $worker $button }
+    $null = Wait-Until 'the process list follows the chart' {
+        (Find-Element $worker $button) -and
+            (Test-TriageReading 'CPU %idle %iowait %steal' '1 80 0 0' '00:00:02')
+    }
+    (Wait-CheckBox 'Windows local timestamps' Off).Toggle()
+    $null = Wait-Until 'switching to local time leaves the selected second and list intact' {
+        (Find-Element $worker $button) -and
+            (Test-TriageReading 'CPU %idle %iowait %steal' '1 80 0 0' $localTwo)
+    }
     Set-NativeExpansion 'Processes at this second' $false
     Set-Field 'Filter CPUs at this interval' ''
     (Wait-CheckBox 'Largest changes first' On).Toggle()
