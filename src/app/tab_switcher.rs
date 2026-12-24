@@ -142,7 +142,7 @@ impl TabSwitcher {
     pub(super) fn view(
         &self,
         app: &TerminalApp,
-        application_titles: bool,
+        search_tabs: &[command_palette::SearchTab],
         connections: &BTreeMap<TabId, String>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -155,11 +155,15 @@ impl TabSwitcher {
                 .iter()
                 .enumerate()
                 .find(|(_, tab)| tab.group_id() == group)?;
-            let title = app.tab_label(header.id, application_titles);
-            let mut detail = tab_title::switcher_detail(&header.value, title.as_ref());
-            if let Some(connection) = connections.get(&group) {
-                detail = Some(ssh_status::with_destination(connection, detail));
-            }
+            let entry = search_tabs.get(position).filter(|tab| tab.group == group)?;
+            let title = entry.title.as_str();
+            let (caption, detail) = switcher_labels(
+                title,
+                entry.activity.as_ref(),
+                tab_title::switcher_detail(&header.value, title),
+                connections.get(&group).map(String::as_str),
+                layout.details,
+            );
             let selected = target == Some(group);
             let name = format!("Tab {} · {title}", position + 1);
             let mut button = Button::new()
@@ -204,7 +208,7 @@ impl TabSwitcher {
                         .vertical_alignment(VerticalAlignment::Center)
                         .children((
                             TextBlock::new()
-                                .text(title.as_ref())
+                                .text(caption)
                                 .text_trimming(TextTrimming::CharacterEllipsis),
                             subtitle,
                         )),
@@ -242,6 +246,28 @@ impl TabSwitcher {
                     .children((heading, StackPanel::new().spacing(2.0).keyed_children(rows))),
             )
     }
+}
+
+// Keep the accessibility name and number stable as reports change. The
+// tooltip and help text include the full status even on a single-line row.
+fn switcher_labels(
+    title: &str,
+    activity: Option<&taskbar::Activity>,
+    mut detail: Option<String>,
+    connection: Option<&str>,
+    detailed: bool,
+) -> (String, Option<String>) {
+    if let Some(activity) = activity {
+        detail = Some(ssh_status::with_destination(&activity.label, detail));
+    }
+    if let Some(connection) = connection {
+        detail = Some(ssh_status::with_destination(connection, detail));
+    }
+    let caption = match activity {
+        Some(activity) if !detailed => format!("{} {title}", tab_caption::activity_badge(activity)),
+        _ => title.to_owned(),
+    };
+    (caption, detail)
 }
 
 struct Layout {
@@ -285,6 +311,39 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_keeps_the_destination_and_shows_a_badge_in_short_windows() {
+        let activity = taskbar::Activity {
+            kind: taskbar::ActivityKind::Error,
+            label: "Reply interrupted".into(),
+        };
+        assert_eq!(
+            switcher_labels("Review", Some(&activity), None, None, false),
+            ("! Review".into(), Some("Reply interrupted".into())),
+        );
+        let paused = taskbar::Activity {
+            kind: taskbar::ActivityKind::Paused,
+            label: "Paused 68%".into(),
+        };
+        assert_eq!(
+            switcher_labels(
+                "Build",
+                Some(&paused),
+                Some("ops@build".into()),
+                Some("SSH sign-in required"),
+                true
+            ),
+            (
+                "Build".into(),
+                Some("SSH sign-in required · Paused 68% · ops@build".into())
+            ),
+        );
+        assert_eq!(
+            switcher_labels("Done · host", None, None, None, false),
+            ("Done · host".into(), None),
+        );
+    }
 
     #[test]
     fn a_full_page_always_contains_the_selected_tab_including_on_wrap() {

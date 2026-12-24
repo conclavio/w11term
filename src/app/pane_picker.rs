@@ -1742,8 +1742,8 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn open_tab_search(&mut self, ctx: &ComponentContext<Self>) {
-        self.start_picker(Mode::Commands(command_palette::Search::Tabs), ctx);
+    pub(super) fn open_tab_search(&mut self, query: &str, ctx: &ComponentContext<Self>) {
+        self.start_picker_from(Mode::Commands(Search::Tabs), None, None, query, ctx);
     }
 
     pub(super) fn open_alert_search(&mut self, ctx: &ComponentContext<Self>) {
@@ -2978,7 +2978,7 @@ impl TerminalApp {
         mode: Mode,
         previous: Option<WindowHistoryReturn>,
         open_panes: Option<open_panes::Scope>,
-        pane_query: &str,
+        initial_query: &str,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_copy_mode();
@@ -3016,11 +3016,11 @@ impl TerminalApp {
             if mode == Mode::Commands(Search::Window) {
                 self.reload_palette_check_sets();
             }
-            (vec![], self.picker_command_rows(mode, ""))
+            (vec![], self.picker_command_rows(mode, initial_query))
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())
         } else {
-            let matches = self.filtered_pane_choices(mode, pane_query, open_panes.as_ref());
+            let matches = self.filtered_pane_choices(mode, initial_query, open_panes.as_ref());
             (matches, CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
@@ -3056,9 +3056,9 @@ impl TerminalApp {
             launch,
             input: ElementRef::new(),
             default_side: ElementRef::new(),
-            query: pane_query.to_owned(),
+            query: initial_query.to_owned(),
             batch: reconnect::Batch::new(mode, &matches),
-            reconnect_report: self.reconnect_report(mode, pane_query),
+            reconnect_report: self.reconnect_report(mode, initial_query),
             matches,
             open_panes,
             open_tabs: None,

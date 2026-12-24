@@ -64,8 +64,15 @@ function Test-BackgroundReply([string]$Stage, [string]$Status, [string]$Result) 
     }
     $dot = ' ' + [char]0xb7 + ' '
     $prefix = "OpenRouter assistance    Tab 2$dot"
-    Run-Palette ('Find tab' + [char]0x2026)
-    Set-Field 'Search tabs' 'has:status'
+    if ($Stage -eq 'background') {
+        Run-Palette 'Show tab activity' -Enter
+        $null = Wait-Until 'the palette opens an editable activity query' {
+            ([string](Read-AnalysisField 'Search tabs')).Trim() -ceq 'has:status'
+        }
+    } else {
+        Run-Palette ('Find tab' + [char]0x2026)
+        Set-Field 'Search tabs' 'has:status'
+    }
     $null = Wait-Until 'the ongoing reply appears in Find tab' {
         (Find-Element ($prefix + 'Receiving reply') $button) -or (Find-Element ($prefix + 'Waiting for reply') $button)
     }

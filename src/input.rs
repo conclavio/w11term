@@ -414,6 +414,7 @@ pub enum Shortcut {
     FindOfflineSsh,
     FindSshPrompts,
     FindTab,
+    FindTabActivity,
     RenameTab,
     RenamePane,
     RenameWindow,
@@ -2949,6 +2950,7 @@ impl State {
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts
                             | Shortcut::FindTab
+                            | Shortcut::FindTabActivity
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
                             | Shortcut::FindUnsavedDrafts
@@ -2986,7 +2988,9 @@ impl State {
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
                             Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
-                            Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
+                            Shortcut::FindTab
+                            | Shortcut::FindTabActivity
+                            | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
                             Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
                                 PickerStage::SearchSyntax
                             }
@@ -3395,6 +3399,7 @@ impl From<Action> for Shortcut {
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
             Action::FindTab => Self::FindTab,
+            Action::FindTabActivity => Self::FindTabActivity,
             Action::RenameTab => Self::RenameTab,
             Action::RenamePane => Self::RenamePane,
             Action::RenameWindow => Self::RenameWindow,
@@ -4115,6 +4120,7 @@ mod tests {
             Action::FindUnsavedDrafts,
             Action::FindAlert,
             Action::FindPaneActivity,
+            Action::FindTabActivity,
             Action::FindWaitingPanes,
             Action::FindUnreadPanes,
             Action::FindRecentPanes,
@@ -4153,6 +4159,7 @@ mod tests {
             let stage = match action {
                 Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
                 Action::FindAlert => PickerStage::Alerts,
+                Action::FindTabActivity => PickerStage::WindowsOrTabs,
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes
