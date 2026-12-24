@@ -24,9 +24,11 @@ In **Findings by resource**, each row shows the measurement, its value and its s
 
 Select a peak in a single report to see its interval chart above the evidence. The lighter bar marks the peak. For a per-CPU, disk or interface finding, the chart follows the same resource throughout. A gap means there was no valid reading for that interval. A short line at the bottom represents a measured zero. The `vmstat` chart starts after the since-boot row.
 
-Choose a bar to inspect its numbered output and column headings. **Back to triage finding** returns to the same selection. Long captures group intervals into at most 40 bars. Each group opens its highest reading. Snapshots and checks with only one interval keep the single evidence row.
+Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.
+
+Long captures group intervals into at most 40 bars. Each bar opens its highest reading. The tooltip identifies the exact selected and pinned interval numbers, even when both are in the same group. Snapshots and checks with only one interval keep the single evidence row.
 
 To compare two intervals in **one** report, open a chart reading and choose **Pin interval as baseline**. Pick another reading or jump to the peak. The table shows both interval numbers, original line numbers and named fields. **Change** is Current minus Pinned, even when you go backwards. Use the copy icon to copy just the table and its caption. **Clear pinned interval** leaves the current reading selected. The pin stays with this chart visit. Raw lines for other resources hide the table, and Back clears the pin. Pinning makes no SSH request and adds nothing to an analysis draft.
 

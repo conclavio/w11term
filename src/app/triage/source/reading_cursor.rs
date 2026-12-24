@@ -31,7 +31,12 @@ impl PinnedPair {
                 let finding = report.findings.get(index)?;
                 let timeline = FindingTimeline::new(report, self.sample, index)?;
                 (
-                    Cursor::new(self.anchor, &timeline.series()?, self.current.interval)?,
+                    Cursor::new(
+                        self.anchor,
+                        &timeline.series()?,
+                        self.current.interval,
+                        &report.collection.samples.get(self.sample)?.id,
+                    )?,
                     finding.resource,
                     finding.metric()?,
                 )
@@ -76,13 +81,9 @@ impl Panel {
     }
 }
 
-enum Origin {
-    Finding(Focus),
-    Process(compare::interval_chart::ProcessPlot),
-}
-
 pub(super) struct Cursor {
-    origin: Origin,
+    finding: Option<Focus>,
+    plot: compare::interval_chart::ReadingPlot,
     rows: Arc<[Position]>,
     labels: Option<Vec<String>>,
     selected: usize,
@@ -92,7 +93,12 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    pub(super) fn new(anchor: Focus, series: &Intervals<'_>, interval: usize) -> Option<Self> {
+    pub(super) fn new(
+        anchor: Focus,
+        series: &Intervals<'_>,
+        interval: usize,
+        probe: &str,
+    ) -> Option<Self> {
         let Intervals::Metric(metric) = series else {
             return None;
         };
@@ -113,7 +119,8 @@ impl Cursor {
             })
             .collect();
         Some(Self {
-            origin: Origin::Finding(anchor),
+            finding: Some(anchor),
+            plot: compare::interval_chart::ReadingPlot::measurement(probe, series)?,
             rows,
             labels,
             selected,
@@ -124,7 +131,7 @@ impl Cursor {
     }
 
     pub(super) fn process(history: processes::History) -> Self {
-        let origin = Origin::Process(compare::interval_chart::ProcessPlot::new(&history));
+        let plot = compare::interval_chart::ReadingPlot::process(&history);
         let labels = (history.rows.len() <= compare::MAX_INLINE_INTERVALS).then(|| {
             history
                 .rows
@@ -141,7 +148,8 @@ impl Cursor {
             })
             .collect();
         Self {
-            origin,
+            finding: None,
+            plot,
             rows,
             labels,
             selected: history.peak,
@@ -152,10 +160,7 @@ impl Cursor {
     }
 
     pub(super) fn finding(&self) -> Option<Focus> {
-        match self.origin {
-            Origin::Finding(anchor) => Some(anchor),
-            Origin::Process(_) => None,
-        }
+        self.finding
     }
 
     pub(super) fn line(&self) -> usize {
@@ -168,9 +173,6 @@ impl Cursor {
 
     fn view(&self, source: &Selection, ctx: &ViewContext<TerminalApp>) -> View {
         let controls = self.controls(source, ctx);
-        let Origin::Process(plot) = &self.origin else {
-            return controls;
-        };
         let rows = self.rows.clone();
         let owner = Arc::downgrade(&source.starts);
         let from = source.focus;
@@ -186,7 +188,8 @@ impl Cursor {
                 destination: Destination::Reading(index),
             }))
         });
-        let chart = plot.view(self.interval(), &pick);
+        let pinned = self.pinned.map(|i| self.rows[i].interval);
+        let chart = self.plot.view(self.interval(), pinned, &pick);
         StackPanel::new().spacing(4.0).children((chart, controls))
     }
 
@@ -558,6 +561,7 @@ mod tests {
             },
             &series,
             selected,
+            "iostat",
         )
         .map(Box::new)
     }
