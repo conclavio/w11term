@@ -32,6 +32,8 @@ On hosts with more than eight resources, filter either table before paging. Use 
 
 With a baseline pinned, the last column shows each resource’s own change since that interval. Select **Largest changes first** to rank both increases and decreases by magnitude. Equal changes keep their current-value order. Clear it to return to highest current value first. A dash sorts last in change order and means the resource had no reading at the pinned interval. Selecting it clears the pin and explains why. Otherwise the selected resource keeps both interval numbers. These tables are local and add nothing to an analysis draft.
 
+Use the Copy icon in either ranking to copy all matching rows across pages in the current order as a plain-text Markdown table. It includes the measurement, intervals and original output line numbers. With a pin, each row includes both readings and the signed change. Device and interface names are included. The SSH account, host address, filter text and unrelated output stay out of the table. If the result exceeds 1 MiB, narrow the filter and copy again.
+
 Choose a bar to inspect its numbered output and column headings. The chart stays above the reading controls. Click another bar to move within the same series. The lighter bar now follows the selected reading, and a gold stripe marks the pinned baseline. **Back to triage finding** returns to the same finding.
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.

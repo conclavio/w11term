@@ -1,6 +1,6 @@
 //! Ranked resources for one measured finding, kept local to this report.
 use super::*;
-use w11term::triage_comparison::{MetricIntervals, ResourcePeak};
+use w11term::triage_comparison::{MetricIntervals, ResourcePeak, ResourceTable};
 
 mod list;
 pub use list::ListAction;
@@ -33,7 +33,11 @@ impl Panel {
         if peaks.len() < 2 {
             return;
         }
-        if let Some(index) = source.peak_list.update(action)
+        if let ListAction::Copy(target) = action {
+            source
+                .peak_list
+                .copy(&target, timeline, ResourceTable::Peaks);
+        } else if let Some(index) = source.peak_list.update(action)
             && let Some(peak) = peaks.get(index)
         {
             let (interval, line) = (peak.interval, peak.stdout_line);
@@ -66,6 +70,7 @@ pub(super) fn view(
         heading: format!("{title} · {}", peaks.len()),
         comparison: None,
         headers: [kind, "Peak", "Interval"],
+        format: metric.format(),
         state,
         total: peaks.len(),
     }.view(ctx, move |action| message(Action::PeakList(owner.clone(),action)), peaks.iter().map(|p| p.name.as_str()), |index| {
@@ -86,6 +91,7 @@ pub(super) struct Table<'a> {
     pub heading: String,
     pub headers: [&'static str; 3],
     pub state: &'a ListState,
+    pub format: w11term::triage_comparison::MetricFormat,
     pub total: usize,
     pub comparison: Option<&'a [w11term::triage_comparison::ResourceReading]>,
 }
@@ -111,6 +117,7 @@ impl Table<'_> {
             headers,
             state,
             total,
+            format,
             comparison,
         } = self;
         let click = |action: ListAction| {
@@ -123,7 +130,7 @@ impl Table<'_> {
             let observed = names.len();
             let indices = state.indices(cpu, names, comparison);
             let count = indices.len();
-            if total > PAGE {
+            let toolbar: View = if total > PAGE {
                 let change = event.clone();
                 let hint = match headers[0] {
                     "CPU" => "CPU numbers, e.g. 2, 5-8",
@@ -135,30 +142,63 @@ impl Table<'_> {
                 } else {
                     format!("Filter {title}")
                 };
+                TextBox::new()
+                    .automation_name(label)
+                    .placeholder_text(hint)
+                    .text(&state.query)
+                    .on_text_changed(ctx.callback(move |query| change(ListAction::Filter(query))))
+                    .into()
+            } else {
+                TextBlock::new()
+                    .text(format.measurement_label())
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into()
+            };
+            let copy = if peaks {
+                "Copy resource peaks"
+            } else {
+                "Copy interval resources"
+            };
+            fields.push(KeyedView::new(
+                "tools",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        toolbar,
+                        title_tools::button(copy)
+                            .grid_column(1)
+                            .is_enabled(count > 0)
+                            .on_click(click(state.copy_action()))
+                            .content(FontIcon::new().glyph("\u{e8c8}"))
+                            .tooltip_with(title_tools::below(
+                                "Copy all matching rows across pages as a plain-text table",
+                            )),
+                    )),
+            ));
+            if let Some(status) = &state.feedback {
                 fields.push(KeyedView::new(
-                    "filter",
-                    TextBox::new()
-                        .automation_name(label)
-                        .placeholder_text(hint)
-                        .text(&state.query)
-                        .on_text_changed(
-                            ctx.callback(move |query| change(ListAction::Filter(query))),
-                        ),
+                    "copied",
+                    TextBlock::new()
+                        .text(status)
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
                 ));
-                if !state.query.trim().is_empty() {
-                    let summary = if count == 0 {
-                        "No matching readings. Edit or clear the filter.".to_owned()
-                    } else {
-                        format!("{count} of {observed} match")
-                    };
-                    fields.push(KeyedView::new(
-                        "matches",
-                        TextBlock::new()
-                            .font_size(12.0)
-                            .text(summary)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ));
-                }
+            }
+            if !state.query.trim().is_empty() {
+                let summary = if count == 0 {
+                    "No matching readings. Edit or clear the filter.".to_owned()
+                } else {
+                    format!("{count} of {observed} match")
+                };
+                fields.push(KeyedView::new(
+                    "matches",
+                    TextBlock::new()
+                        .font_size(12.0)
+                        .text(summary)
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
             }
             if comparison.is_some() {
                 let sort = event.clone();
