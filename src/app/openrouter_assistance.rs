@@ -125,7 +125,7 @@ pub enum Action {
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
     AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
-    AttachTriageMatch(performance::MatchTarget),
+    TriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
@@ -1852,8 +1852,8 @@ impl TerminalApp {
                 self.attach_triage_sample(*target, lines.as_ref());
                 return;
             }
-            Action::AttachTriageMatch(target) => {
-                self.attach_triage_match(target);
+            Action::TriageMatch(target) => {
+                self.triage_match(target, ctx);
                 return;
             }
             Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),

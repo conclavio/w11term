@@ -8,6 +8,7 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $dot = ' ' + [char]0xb7 + ' '
 $preview = 'OpenRouter request preview'
+$single = Test-Path -LiteralPath (Join-Path $State 'single-match')
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -19,19 +20,32 @@ try {
     $null = Wait-Until 'the middle row of the vmstat stream' {
         Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 4')
     }
-    Click 'Inspect triage match'
-    $null = Wait-Until 'inspect five rows before starting an analysis' {
-        (Find-Element '2: queue 2') -and (Find-Element '6: queue 6') -and !(Find-Element $preview $edit)
+    if ($single) {
+        Click 'Review triage search excerpt'
+    } else {
+        Click 'Inspect triage match'
+        $null = Wait-Until 'inspect five rows before starting an analysis' {
+            (Find-Element '2: queue 2') -and (Find-Element '6: queue 6') -and !(Find-Element $preview $edit)
+        }
+        Click 'Review visible triage lines'
     }
-    Click 'Review visible triage lines'
     $draft = Wait-Until 'a draft from the selected stream' {
         $text = Read-AnalysisField $preview
         if ($text.Contains('vmstat stdout excerpt')) { $text }
     }
     $lines = $draft -split '\r\n?|\n' | Where-Object { $_ -match '^\d+: ' }
-    if (($lines -join '|') -cne '2: queue 2|3: queue 3|4: queue peak|5: queue 5|6: queue 6' -or
+    $expected = if ($single) { '4: queue peak' } else { '2: queue 2|3: queue 3|4: queue peak|5: queue 5|6: queue 6' }
+    if (($lines -join '|') -cne $expected -or
         $draft -cmatch 'QUEUE PEAK|private-|SHA256:fixture|sample\.json|missing counter|sample ready|unrelated data') {
-        throw 'The initial draft must contain only the five inspected vmstat rows'
+        throw 'The initial draft must contain only the requested vmstat excerpt'
+    }
+    if ($single) {
+        Set-Field 'Search triage output' 'private-after'
+        $null = Wait-Until 'a later search cannot expand or replace the independent draft' {
+            (Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 7')) -and
+                !(Find-Element 'Review triage search excerpt' $button) -and
+                (Read-AnalysisField $preview) -ceq $draft
+        }
     }
     $limit = 'Input limit for this analysis'
     $null = Select-NativeComboItem $limit '512 KiB' -Close
@@ -55,12 +69,13 @@ try {
         Find-Element ('Cited evidence' + $dot + '1')
     }
     Set-NativeExpansion 'Cited evidence' $true
-    $inspect = 'Inspect vmstat' + $dot + 'stdout line 2'
+    $first = if ($single) { 4 } else { 2 }
+    $inspect = 'Inspect vmstat' + $dot + "stdout line $first"
     $null = Wait-Until 'the omitted row cannot be opened from the response' {
         (Find-Element $inspect $button) -and !(Find-Element ('Inspect vmstat' + $dot + 'stdout line 7') $button)
     }
     Click $inspect
     $null = Wait-Until 'the supplied citation resolves to its original position' {
-        (Find-Element ('vmstat' + $dot + 'stdout line 2')) -and (Find-Element '2: queue 2')
+        (Find-Element ('vmstat' + $dot + "stdout line $first")) -and (Find-Element (($expected -split '\|')[0]))
     }
 } finally { Close-FixtureApp $app }
