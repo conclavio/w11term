@@ -95,11 +95,13 @@ impl Pins {
         &self,
         report: &TriageReport,
         review: Option<View>,
+        can_inspect: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> KeyedView {
         let rows =
             self.hits.iter().enumerate().map(|(index, &hit)| {
                 let revision = self.revision.clone();
+                let inspect = self.revision.clone();
                 let id = &report.collection.samples[hit.sample()].id;
                 let title = format!("{id} · {} line {}", hit.stream(), hit.line());
                 let label = format!("Remove {title}");
@@ -110,7 +112,14 @@ impl Pins {
                         .column_spacing(4.0)
                         .children((
                             StackPanel::new().children((
-                                TextBlock::new().text(title).opacity(0.75),
+                                HyperlinkButton::new()
+                                    .horizontal_alignment(HorizontalAlignment::Left)
+                                    .is_enabled(can_inspect)
+                                    .automation_name(format!("Inspect pinned {title}"))
+                                    .on_click(ctx.callback(move |_| {
+                                        send(Event::InspectPin(inspect.clone(), hit))
+                                    }))
+                                    .content(title),
                                 TextBlock::new()
                                     .text(hit.excerpt(report))
                                     .text_wrapping(TextWrapping::Wrap)

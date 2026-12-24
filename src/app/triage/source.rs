@@ -57,7 +57,7 @@ impl Focus {
 // click to this particular opening of the report, check and stream.
 pub(super) struct Selection {
     pub(super) focus: Focus,
-    pub(super) search: Option<Box<find::Search>>,
+    pub(super) search: Option<Box<find::Visit>>,
     reading: Option<(Focus, TriageMetric)>,
     timeline: Option<Arc<FindingTimeline>>,
     peak_list: resources::ListState,
@@ -180,7 +180,7 @@ impl Selection {
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
         let number = self.focus.number();
         let start = number.saturating_sub(3);
-        let hit = self.search.as_ref().and_then(|search| search.hit());
+        let hit = self.search.as_ref().map(|visit| visit.inspected);
         text[self.starts[start]..]
             .lines()
             .take(number + 2 - start)
@@ -752,8 +752,7 @@ mod tests {
         assert!(!quote.contains("outside") && !quote.contains("secret"));
         assert!(source.apply(&source.step(true)));
         assert!(source.quote(&target, &text).is_none());
-        let mut reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
-        reopened.search = Some(Box::default());
+        let reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
         assert!(reopened.quote(&target, &text).is_none());
     }
 
