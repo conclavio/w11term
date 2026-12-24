@@ -228,7 +228,7 @@ pub enum Action {
     ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
-    ReadNewText(TabId, Arc<()>, usize),
+    ReadPreview(TabId, Arc<()>, streaming::Read),
     PartialReply(TabId, Arc<()>, streaming::PartialAction),
     SaveReply(TabId, reply_export::Target),
     RecoverReply(TabId, Arc<()>, streaming::Recovery),
@@ -2048,7 +2048,7 @@ impl TerminalApp {
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
-            | Action::ReadNewText(id, ..)
+            | Action::ReadPreview(id, ..)
             | Action::PartialReply(id, ..)
             | Action::SaveReply(id, ..)
             | Action::RecoverReply(id, ..)
@@ -2121,6 +2121,7 @@ impl TerminalApp {
                 | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
                 | Action::PartialReply(..)
+                | Action::ReadPreview(..)
                 | Action::SaveReply(..)
                 | Action::RecoverReply(..)
                 | Action::Copy(_)
@@ -2156,9 +2157,7 @@ impl TerminalApp {
             Action::ScrollPreview(_, ticket, follow) => {
                 page.scroll_preview(&ticket, follow);
             }
-            Action::ReadNewText(_, ticket, previous_len) => {
-                page.read_new_text(&ticket, previous_len);
-            }
+            Action::ReadPreview(_, ticket, action) => page.read_preview(&ticket, action),
             Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
             Action::RecoverReply(_, ticket, action) => page.recover_reply(&ticket, action),
             Action::SaveReply(_, target) => {

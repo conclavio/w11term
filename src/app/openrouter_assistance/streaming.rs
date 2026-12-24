@@ -40,6 +40,14 @@ pub enum PartialAction {
     Copy,
 }
 
+pub enum Read {
+    More(usize),
+    Format {
+        paused_at: Option<usize>,
+        formatted: bool,
+    },
+}
+
 pub enum Recovery {
     Reopen,
     Discard,
@@ -67,6 +75,8 @@ pub(super) struct Preview {
     text: String,
     paused_at: Option<usize>,
     completion: Option<Completion>,
+    // Only parse a frozen prefix, never the growing buffer on every tick.
+    formatted: Option<Box<std::cell::OnceCell<View>>>,
     partial: Option<Box<PartialReader>>,
     pub(super) updates: Arc<std::sync::Mutex<Updates>>,
     end: ElementRef<Grid>,
@@ -84,7 +94,7 @@ impl PageState {
         }
     }
 
-    pub(super) fn read_new_text(&mut self, ticket: &Arc<()>, previous_len: usize) {
+    pub(super) fn read_preview(&mut self, ticket: &Arc<()>, action: Read) {
         let preview = if let Some(pending) = &mut self.pending {
             if !Arc::ptr_eq(ticket, &pending.ticket) {
                 return;
@@ -97,14 +107,29 @@ impl PageState {
                 .map(|(_, preview)| preview)
         };
         let Some(preview) = preview else { return };
-        if preview.paused_at != Some(previous_len) || preview.find.is_some() {
+        if preview.interrupted() || preview.find.is_some() {
             return;
         }
-        if let Some(tail) = preview.final_tail(&self.turns, self.opinion.as_deref()) {
-            preview.text.push_str(tail);
-        }
-        if preview.has_buffered_text() {
-            preview.include_buffered_text();
+        match action {
+            Read::More(previous_len) if preview.paused_at == Some(previous_len) => {
+                if let Some(tail) = preview.final_tail(&self.turns, self.opinion.as_deref()) {
+                    preview.text.push_str(tail);
+                }
+                if preview.has_buffered_text() {
+                    preview.include_buffered_text();
+                }
+            }
+            Read::Format {
+                paused_at,
+                formatted,
+            } if paused_at == preview.paused_at
+                && !preview.visible().is_empty()
+                && formatted != preview.formatted.is_some() =>
+            {
+                preview.follow(false);
+                preview.formatted = formatted.then(Box::default);
+            }
+            _ => (),
         }
     }
 
@@ -265,6 +290,7 @@ impl Preview {
             return None;
         }
         self.include_buffered_text();
+        self.formatted = None;
         self.partial = Some(Box::new(PartialReader {
             reason: reason.to_owned(),
             ..Default::default()
@@ -282,6 +308,7 @@ impl Preview {
     pub(super) fn follow(&mut self, enabled: bool) {
         if enabled {
             self.find = None;
+            self.formatted = None;
             self.paused_at = None;
             let _ = self.end.request_bring_into_view();
         } else {
@@ -300,6 +327,9 @@ impl Preview {
     pub(super) fn include_buffered_text(&mut self) {
         // Advance the pause point once. Further chunks must stay buffered.
         self.paused_at = Some(self.text.len());
+        if let Some(formatted) = &mut self.formatted {
+            formatted.take();
+        }
         if let Some(mut panel) = self.find.take() {
             panel.extend_snapshot(self.search_snapshot());
             self.find = Some(panel);
@@ -320,6 +350,37 @@ impl Preview {
             Completion::Ready
         });
         Some(self)
+    }
+
+    fn format_button(&self, id: TabId, ticket: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        let stream = ticket.clone();
+        let paused_at = self.paused_at;
+        let formatted = self.formatted.is_none();
+        let (name, glyph) = if !formatted {
+            ("Show preview source", "\u{e943}")
+        } else if paused_at.is_some() {
+            ("Format paused preview", "\u{e736}")
+        } else {
+            ("Pause and format preview", "\u{e736}")
+        };
+        title_tools::button(name)
+            .grid_column(4)
+            .is_enabled(!self.visible().is_empty() && self.find.is_none())
+            .on_click(ctx.callback(move |_| {
+                message(Action::ReadPreview(
+                    id,
+                    stream.clone(),
+                    Read::Format {
+                        paused_at,
+                        formatted,
+                    },
+                ))
+            }))
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(name)),
+            )
     }
 
     // An interrupted answer never becomes a Turn. In particular, a code fence
@@ -491,7 +552,11 @@ impl Preview {
                     .automation_name("Read new text")
                     .is_enabled(enabled)
                     .on_click(ctx.callback(move |_| {
-                        message(Action::ReadNewText(id, stream.clone(), previous_len))
+                        message(Action::ReadPreview(
+                            id,
+                            stream.clone(),
+                            Read::More(previous_len),
+                        ))
                     }))
                     .content(TextBlock::new().text("Read new text").tooltip_with(
                         title_tools::below("Show the latest text below without jumping to the end"),
@@ -499,6 +564,7 @@ impl Preview {
             } else {
                 View::empty()
             };
+        let format_button = self.format_button(id, ticket, ctx);
         let ticket = ticket.clone();
         let caption = if let Some(status) = self.completion {
             match status {
@@ -532,6 +598,7 @@ impl Preview {
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                     ])
                     .children((
@@ -575,6 +642,7 @@ impl Preview {
                                     .vertical_alignment(VerticalAlignment::Center),
                             )),
                         search,
+                        format_button,
                     )),
                 Grid::new()
                     .grid_row(2)
@@ -590,7 +658,13 @@ impl Preview {
                                     .margin(14.0)
                                     .horizontal_alignment(HorizontalAlignment::Stretch)
                                     .children((
-                                        selectable_text(self.visible(), "openrouter-preview"),
+                                        if let Some(formatted) = &self.formatted {
+                                            formatted
+                                                .get_or_init(|| read_only_answer(self.visible()))
+                                                .clone()
+                                        } else {
+                                            selectable_text(self.visible(), "openrouter-preview")
+                                        },
                                         Grid::new()
                                             .element_ref(&self.end)
                                             .height(1.0)
@@ -841,21 +915,78 @@ mod tests {
     }
 
     #[test]
+    fn formatting_freezes_text_until_advanced_and_discards_stale_switches() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, false);
+        let format = |paused_at, formatted| Read::Format {
+            paused_at,
+            formatted,
+        };
+        page.read_preview(&Arc::new(()), format(None, true));
+        assert!(page.stream_preview().unwrap().1.formatted.is_none());
+        page.read_preview(&ticket, format(None, true));
+        let preview = page.pending.as_mut().unwrap().preview.as_mut().unwrap();
+        assert!(preview.formatted.is_some());
+        let first = preview.visible().len();
+        preview.append("\n## Next");
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        page.read_preview(&ticket, Read::More(first));
+        page.read_preview(&ticket, format(Some(first), false));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert!(preview.formatted.is_some());
+        assert_eq!(preview.visible(), "first 雪 buffered\n## Next");
+        let end = preview.paused_at;
+        page.read_preview(&ticket, format(end, false));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert!(preview.formatted.is_none());
+        assert_eq!(preview.paused_at, end);
+        page.read_preview(&ticket, format(end, true));
+        page.scroll_preview(&ticket, true);
+        page.read_preview(&ticket, format(end, true));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert!(preview.formatted.is_none() && preview.paused_at.is_none());
+        assert!(page.turns.is_empty());
+    }
+
+    #[test]
+    fn formatting_a_paused_reply_does_not_reveal_new_text_until_requested() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        let first = "first 雪".len();
+        page.read_preview(
+            &ticket,
+            Read::Format {
+                paused_at: Some(first),
+                formatted: true,
+            },
+        );
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(false))));
+        assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
+        page.read_preview(&ticket, Read::More(first));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(preview.visible(), "first 雪 buffered and final");
+        assert!(preview.formatted.is_some());
+        page.scroll_preview(&ticket, true);
+        assert!(page.stream_preview().is_none());
+        assert_eq!(page.turns.len(), 1);
+    }
+
+    #[test]
     fn advance_shows_one_batch_and_keeps_a_stable_position_through_completion() {
         let mut page = PageState::default();
         let ticket = pending_reply(&mut page, true);
         let first = "first 雪".len();
-        page.read_new_text(&Arc::new(()), first);
+        page.read_preview(&Arc::new(()), Read::More(first));
         assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
-        page.read_new_text(&ticket, first);
+        page.read_preview(&ticket, Read::More(first));
         let preview = page.pending.as_mut().unwrap().preview.as_mut().unwrap();
         assert_eq!(preview.visible(), "first 雪 buffered");
         let shown = preview.visible().len();
         preview.append(" and");
-        page.read_new_text(&ticket, first);
+        page.read_preview(&ticket, Read::More(first));
         assert_eq!(page.stream_preview().unwrap().1.visible().len(), shown);
         page.finish(ticket.clone(), Ok(Outcome::Reply(reply(true))));
-        page.read_new_text(&ticket, shown);
+        page.read_preview(&ticket, Read::More(shown));
         let (_, preview) = page.stream_preview().unwrap();
         assert_eq!(preview.visible(), "first 雪 buffered and final");
         assert_eq!(preview.paused_at, Some(preview.text.len()));
@@ -876,7 +1007,7 @@ mod tests {
         let mut answer = reply(false);
         answer.text = "first 雪 from the other model".into();
         page.finish(second.clone(), Ok(Outcome::Reply(answer)));
-        page.read_new_text(&second, "first 雪".len());
+        page.read_preview(&second, Read::More("first 雪".len()));
         assert_eq!(
             page.stream_preview().unwrap().1.visible(),
             "first 雪 from the other model"
@@ -891,7 +1022,7 @@ mod tests {
         let mut changed = reply(false);
         changed.text = "different final answer".into();
         page.finish(ticket.clone(), Ok(Outcome::Reply(changed)));
-        page.read_new_text(&ticket, "first 雪".len());
+        page.read_preview(&ticket, Read::More("first 雪".len()));
         assert_eq!(page.stream_preview().unwrap().1.visible(), "first 雪");
         page.scroll_preview(&ticket, true);
         assert_eq!(page.turns[0].reply.text, "different final answer");
