@@ -32,6 +32,15 @@ impl Panel {
         !self.filtered() || self.results.contains_key(&id)
     }
 
+    // Interrupted text can be read explicitly from the unfiltered list. Keep
+    // it outside the completed-turn indices used for search and attachments.
+    fn interrupted<'a>(&self, entry: &'a Analysis) -> Option<&'a streaming::InterruptedReply> {
+        if self.filtered() {
+            return None;
+        }
+        entry.draft.as_ref()?.interrupted_reply.as_ref()
+    }
+
     fn filter(&mut self, query: String, recent: &[Analysis]) {
         if self.query == query {
             return;
@@ -74,6 +83,7 @@ enum Detail {
     #[default]
     List,
     Preview(u64, usize, std::cell::OnceCell<View>),
+    Interrupted(u64, std::cell::OnceCell<View>),
     Remove(Option<u64>),
 }
 
@@ -432,8 +442,15 @@ impl PageState {
             }
             (_, Change::List) => Detail::List,
             (Detail::List, Change::Resume(id)) if panel.visible(id) => return self.resume(id),
-            (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
+            (Detail::Preview(entry, ..) | Detail::Interrupted(entry, _), Change::Resume(id))
+                if *entry == id =>
+            {
                 return self.resume(id);
+            }
+            (Detail::Interrupted(entry, _), Change::Step(false))
+                if let Some(last) = item(*entry).and_then(|a| a.turns.len().checked_sub(1)) =>
+            {
+                Detail::Preview(*entry, last, Default::default())
             }
             (Detail::Preview(entry, index, _), Change::Step(later)) => {
                 let Some(next) = (if later {
@@ -443,10 +460,16 @@ impl PageState {
                 }) else {
                     return;
                 };
-                if item(*entry).and_then(|item| item.turns.get(next)).is_none() {
+                let Some(analysis) = item(*entry) else {
+                    return;
+                };
+                if next < analysis.turns.len() {
+                    Detail::Preview(*entry, next, Default::default())
+                } else if next == analysis.turns.len() && panel.interrupted(analysis).is_some() {
+                    Detail::Interrupted(*entry, Default::default())
+                } else {
                     return;
                 }
-                Detail::Preview(*entry, next, Default::default())
             }
             (Detail::Preview(entry, index, _), Change::QuoteMatch(id)) if *entry == id => {
                 let Some(range) = panel
@@ -476,6 +499,11 @@ impl PageState {
                     });
                 }
                 return;
+            }
+            (Detail::List, Change::Preview(id))
+                if panel.visible(id) && item(id).and_then(|a| panel.interrupted(a)).is_some() =>
+            {
+                Detail::Interrupted(id, Default::default())
             }
             (Detail::List, Change::Preview(id))
                 if panel.visible(id)
@@ -652,6 +680,65 @@ mod tests {
         page.recent_action(panel.input.clone(), Change::Filter(String::new()));
         assert!(page.recent_panel.as_ref().unwrap().visible(1));
         assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn recent_preview_reads_partial_markdown_without_exposing_it_as_a_turn() {
+        let mut page = PageState::default();
+        page.turns.push(turn("finished answer"));
+        page.question = "private edits".into();
+        let saved = streaming::tests::interrupt_and_go_back(&mut page);
+        page.recover_reply(&saved, streaming::Recovery::KeepWithDraft(true));
+        page.switch_away();
+        let key = page.recent[0].id;
+        assert!(!page.recent[0].label().contains("buffered"));
+        page.turns.push(turn("active answer"));
+        page.question = "current draft".into();
+        page.recent_panel = Some(Box::default());
+
+        let act = |p: &mut PageState, change| p.recent_action(ticket(p), change);
+        let filter = |p: &mut PageState, text: &str| {
+            let input = p.recent_panel.as_ref().unwrap().input.clone();
+            p.recent_action(input, Change::Filter(text.into()));
+        };
+        filter(&mut page, "buffered");
+        assert!(!page.recent_panel.as_ref().unwrap().visible(key));
+        filter(&mut page, "finished answer");
+        act(&mut page, Change::Preview(key));
+        act(&mut page, Change::Step(true));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+
+        act(&mut page, Change::List);
+        filter(&mut page, "");
+        act(&mut page, Change::Preview(key));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Step(false));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+        let stale = ticket(&page);
+        act(&mut page, Change::Step(true));
+        page.recent_action(stale, Change::Attach(key));
+        act(&mut page, Change::Attach(key));
+        act(&mut page, Change::QuoteMatch(key));
+        assert!(page.attachment.is_none() && page.pending.is_none());
+        assert_eq!(page.question, "current draft");
+        assert_eq!(page.turns[0].reply.text, "active answer");
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Resume(key));
+        assert_eq!(page.question, "private edits");
+        assert!(page.interrupted_reply.is_some());
+        assert_eq!(page.turns.len(), 1);
     }
 
     #[test]

@@ -97,8 +97,8 @@ pub enum Recovery {
 // search state and all callbacks while the draft is open.
 pub(super) struct InterruptedReply {
     ticket: Arc<()>,
-    text: String,
-    reason: String,
+    pub(super) text: String,
+    pub(super) reason: String,
     source: bool,
     pub(super) keep_with_draft: bool,
 }
@@ -830,7 +830,7 @@ impl Preview {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn pending_reply(page: &mut PageState, pause: bool) -> Arc<()> {
@@ -934,7 +934,9 @@ mod tests {
         assert_eq!(page.status.as_deref(), Some("Disconnected"));
     }
 
-    fn interrupt_and_go_back(page: &mut PageState) -> Arc<()> {
+    pub(in crate::app::openrouter_assistance) fn interrupt_and_go_back(
+        page: &mut PageState,
+    ) -> Arc<()> {
         let live = pending_reply(page, true);
         page.finish(live, Err("Timed out".into()));
         let reader = page.stream_preview().unwrap().0.clone();
