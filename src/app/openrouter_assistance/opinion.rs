@@ -91,6 +91,7 @@ impl PageState {
             {
                 self.review = None;
                 self.status = None;
+                self.interrupted_reply = None;
                 self.opinion = Some(Box::new(Panel {
                     ticket: Arc::new(()),
                     picker: self
@@ -126,6 +127,7 @@ impl PageState {
             _ if panel.second.is_some() => (),
             Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
                 self.opinion = None;
+                self.interrupted_reply = None;
                 self.status = None;
                 self.review = None;
             }
@@ -279,6 +281,7 @@ impl Panel {
                 panel_button(id, ctx)("Stop waiting", true, super::Action::Cancel),
             ));
         }
+        page.recovery_controls(id, ctx, &mut fields);
         if let Some(status) = &page.status {
             fields.push(line("status", status));
         }

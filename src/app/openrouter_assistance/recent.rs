@@ -273,6 +273,8 @@ impl PageState {
     }
 
     fn archive_with(&mut self, draft: Option<Draft>, scratchpad: scratchpad::State) {
+        // An incomplete reply stays only with the open draft, never in Recent.
+        self.interrupted_reply = None;
         self.find = None;
         self.link_commands = false;
         self.output_focus = None;
