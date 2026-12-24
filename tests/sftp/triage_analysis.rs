@@ -65,7 +65,12 @@ fn native_triage_inspects_each_recorded_resource() {
     let mut cpu = String::from("00:00:00 CPU %idle %iowait %steal\n");
     for interval in 1..=2 {
         for n in 0..12 {
-            let idle = if interval == 1 { n } else { 80 };
+            // CPU 11 is last by current value but has the largest drop.
+            let idle = match (interval, n) {
+                (1, _) => n,
+                (_, 11) => 100,
+                _ => 80,
+            };
             writeln!(cpu, "00:00:0{interval} {n} {idle} 0 0").unwrap();
         }
     }

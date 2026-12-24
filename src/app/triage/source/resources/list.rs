@@ -1,5 +1,6 @@
 //! Paging and filtering shared by the peak and same-interval tables.
 use std::sync::{Arc, OnceLock};
+use w11term::triage_comparison::ResourceReading;
 
 pub(super) const PAGE: usize = 8;
 
@@ -7,6 +8,7 @@ pub(super) const PAGE: usize = 8;
 pub enum ListAction {
     Expand(bool),
     Filter(String),
+    LargestChanges(bool),
     Page { from: usize, to: usize },
     Inspect(usize),
 }
@@ -15,6 +17,7 @@ pub enum ListAction {
 pub(in crate::app::triage::source) struct ListState {
     pub(super) page: Option<usize>,
     pub(super) query: String,
+    pub(super) largest_changes: bool,
     // Offsets in the original ranking, never in a shortened list.
     indices: OnceLock<Arc<[usize]>>,
 }
@@ -36,6 +39,12 @@ impl ListState {
                 self.query = query;
                 self.reset_rows();
             }
+            ListAction::LargestChanges(enabled)
+                if self.expanded() && enabled != self.largest_changes =>
+            {
+                self.largest_changes = enabled;
+                self.reset_rows();
+            }
             ListAction::Page { from, to } if self.page == Some(from) => {
                 if to < self.indices.get()?.len().div_ceil(PAGE) {
                     self.page = Some(to);
@@ -50,11 +59,16 @@ impl ListState {
         None
     }
 
-    pub(super) fn indices<'a>(&self, cpu: bool, names: impl Iterator<Item = &'a str>) -> &[usize] {
+    pub(super) fn indices<'a>(
+        &self,
+        cpu: bool,
+        names: impl Iterator<Item = &'a str>,
+        comparison: Option<&[ResourceReading]>,
+    ) -> &[usize] {
         self.indices.get_or_init(|| {
             let query = self.query.trim().to_lowercase();
             let ranges = cpu.then(|| cpu_ranges(&query)).flatten();
-            names
+            let mut order: Vec<_> = names
                 .enumerate()
                 .filter_map(|(index, name)| {
                     let matched = if query.is_empty() {
@@ -67,7 +81,19 @@ impl ListState {
                     };
                     matched.then_some(index)
                 })
-                .collect()
+                .collect();
+            if self.largest_changes
+                && let Some(rows) = comparison
+            {
+                // Sort only the displayed offsets. Queued clicks still identify the
+                // same original row, and ties keep the current-value ranking.
+                let magnitude = |index: usize| {
+                    let row = &rows[index];
+                    row.baseline.map_or(-1.0, |v| (row.value - v).abs())
+                };
+                order.sort_by(|&a, &b| magnitude(b).total_cmp(&magnitude(a)));
+            }
+            order.into()
         })
     }
 }
@@ -101,23 +127,26 @@ mod tests {
         let mut list = ListState::default();
         let cpus = ["1", "10", "11", "2", "4", "0", "8", "9", "3", "5", "7", "6"];
         list.update(ListAction::Expand(true));
-        assert_eq!(list.indices(true, cpus.into_iter()).len(), 12);
+        assert_eq!(list.indices(true, cpus.into_iter(), None).len(), 12);
         list.update(ListAction::Page { from: 0, to: 1 });
         assert_eq!(list.update(ListAction::Inspect(0)), None);
         list.update(ListAction::Filter("1".into()));
         assert_eq!(list.page, Some(0));
         assert_eq!(list.update(ListAction::Inspect(11)), None);
-        assert_eq!(list.indices(true, cpus.into_iter()), &[0]);
+        assert_eq!(list.indices(true, cpus.into_iter(), None), &[0]);
         assert_eq!(list.update(ListAction::Inspect(1)), None);
         list.update(ListAction::Filter("CPU 2, 5–8, 7".into()));
-        assert_eq!(list.indices(true, cpus.into_iter()), &[3, 6, 9, 10, 11]);
+        assert_eq!(
+            list.indices(true, cpus.into_iter(), None),
+            &[3, 6, 9, 10, 11]
+        );
         assert_eq!(list.update(ListAction::Inspect(11)), Some(11));
         for invalid in ["5-2", "3,,4", "0-4294967296", "cpu", "1,x"] {
             list.update(ListAction::Filter(invalid.into()));
-            assert!(list.indices(true, cpus.into_iter()).is_empty());
+            assert!(list.indices(true, cpus.into_iter(), None).is_empty());
         }
         list.update(ListAction::Filter("0-4294967295".into()));
-        assert_eq!(list.indices(true, cpus.into_iter()).len(), 12);
+        assert_eq!(list.indices(true, cpus.into_iter(), None).len(), 12);
         list.update(ListAction::Page { from: 0, to: 1 });
         list.update(ListAction::Filter("0-4294967295".into()));
         assert_eq!(list.page, Some(1));
@@ -129,14 +158,49 @@ mod tests {
         list.update(ListAction::Expand(true));
         list.update(ListAction::Filter(" NvMe ".into()));
         assert_eq!(
-            list.indices(false, ["sda", "nvme0n1", "nvme1n1"].into_iter()),
+            list.indices(false, ["sda", "nvme0n1", "nvme1n1"].into_iter(), None),
             &[1, 2]
         );
         list.reset_rows();
-        assert!(list.indices(false, ["sdb"].into_iter()).is_empty());
+        assert!(list.indices(false, ["sdb"].into_iter(), None).is_empty());
         list.reset_rows();
-        assert_eq!(list.indices(false, ["NVMe0n1"].into_iter()), &[0]);
+        assert_eq!(list.indices(false, ["NVMe0n1"].into_iter(), None), &[0]);
         list.update(ListAction::Filter("".into()));
-        assert_eq!(list.indices(false, ["sda", "nvme0n1"].into_iter()), &[0, 1]);
+        assert_eq!(
+            list.indices(false, ["sda", "nvme0n1"].into_iter(), None),
+            &[0, 1]
+        );
+    }
+
+    #[test]
+    fn triage_largest_changes_use_both_signs_and_keep_unmeasured_rows_last() {
+        let mut list = ListState::default();
+        let names = ["7", "6", "5", "4", "3", "2", "1"];
+        let row = |value, baseline| ResourceReading {
+            resource: 0,
+            stdout_line: 0,
+            value,
+            baseline,
+            change: None,
+        };
+        let rows = [
+            row(99.0, None),
+            row(98.0, Some(98.0)),
+            row(85.0, Some(5.0)),
+            row(80.0, Some(0.0)),
+            row(30.0, Some(45.0)),
+            row(5.0, Some(85.0)),
+            row(0.0, Some(90.0)),
+        ];
+        let indices = |s: &ListState| s.indices(true, names.into_iter(), Some(&rows)).to_vec();
+        list.update(ListAction::Expand(true));
+        assert_eq!(indices(&list), [0, 1, 2, 3, 4, 5, 6]);
+        list.update(ListAction::LargestChanges(true));
+        assert_eq!(indices(&list), [6, 2, 3, 5, 4, 1, 0]);
+        list.update(ListAction::Filter("1-3".into()));
+        assert_eq!(indices(&list), [6, 5, 4]);
+        assert_eq!(list.update(ListAction::Inspect(6)), Some(6));
+        list.update(ListAction::LargestChanges(false));
+        assert_eq!(indices(&list), [4, 5, 6]);
     }
 }
