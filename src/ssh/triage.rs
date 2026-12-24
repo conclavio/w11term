@@ -1052,6 +1052,24 @@ mod tests {
         assert_eq!(other.value_at(2), Some((60.0, 6)));
         assert_eq!(other.value_at(3), None);
         assert_eq!(timeline.resource_peaks()[1].stdout_line, 3);
+        let rows = timeline.resources_at(1, Some(2));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].resource, rows[0].value, rows[0].baseline),
+            (1, 75.0, Some(60.0))
+        );
+        assert_eq!(rows[0].change.unwrap().to_string(), "+15.0 pp");
+        assert_eq!(
+            (rows[1].resource, rows[1].value, rows[1].baseline),
+            (0, 0.0, None)
+        );
+        assert!(rows[1].change.is_none());
+        let sparse = timeline.resources_at(2, Some(3));
+        assert_eq!(sparse.len(), 1);
+        assert_eq!(sparse[0].stdout_line, 6);
+        assert!(sparse[0].baseline.is_none());
+        assert!(timeline.resources_at(0, None).is_empty());
+        assert!(timeline.resources_at(4, None).is_empty());
     }
 
     #[test]
@@ -1110,6 +1128,15 @@ mod tests {
         assert!(series.observations[0].peak);
         assert!(!series.observations[1].peak);
         assert_eq!(timeline.series().unwrap().value_at(2), Some((95.0, 10)));
+        let readings = timeline.resources_at(2, Some(1));
+        assert_eq!(
+            readings.iter().map(|r| r.stdout_line).collect::<Vec<_>>(),
+            [10, 8, 9]
+        );
+        assert!(readings[0].baseline.is_none());
+        assert_eq!(readings[1].baseline, Some(80.0));
+        assert!(readings[1].change.is_none());
+        assert_eq!(readings[2].change.unwrap().to_string(), "-10.0 pp");
     }
 
     #[test]

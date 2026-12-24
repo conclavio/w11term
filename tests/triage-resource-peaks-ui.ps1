@@ -30,6 +30,18 @@ try {
         (Find-Element "Interval 2${dot}mpstat${dot}stdout line 24") -and
             (Find-Element "%idle${dot}Pinned 10${dot}Current 80${dot}Change +70 pp")
     }
+    Set-NativeExpansion 'CPUs at this interval' $true
+    Click "Inspect CPU 1${dot}Interval 2${dot}20.0%${dot}Pinned 99.0%${dot}Change -79.0 pp"
+    $null = Wait-Until 'CPU 1 keeps interval 2 and uses its own interval 1 baseline' {
+        (Find-Element "Interval 2${dot}mpstat${dot}stdout line 15") -and
+            (Find-Element "%idle${dot}Pinned 1${dot}Current 80${dot}Change +79 pp") -and
+            (Find-Element "mpstat interval 1${dot}99.0%${dot}Pinned" $button)
+    }
+    Click 'Next resources'
+    Click "Inspect CPU 10${dot}Interval 2${dot}20.0%${dot}Pinned 90.0%${dot}Change -70.0 pp"
+    $null = Wait-Until 'switching back also keeps the original interval and pin' {
+        Find-Element "Interval 2${dot}mpstat${dot}stdout line 24"
+    }
     Click 'Jump to peak'
     $null = Wait-Until 'peak still means CPU 10' { Find-Element "Interval 1${dot}mpstat${dot}stdout line 12" }
     Click 'Back to triage finding'
@@ -47,6 +59,20 @@ try {
             (Find-Element "iostat interval 3${dot}No valid reading") -and
             (Test-TriageReading 'Device %util' 'sdb 60')
     }
+    Set-NativeExpansion 'Devices at this interval' $true
+    $null = Wait-Until 'the unobserved device is absent from interval 2' {
+        (Find-Element "Devices at interval 2${dot}1 of 2 observed") -and
+            !(Find-Element "Inspect Device sda${dot}Interval 2${dot}0.0%${dot}Peak 80.0%" $button)
+    }
+    Click 'Pin interval as baseline'
+    Click 'Previous reading'
+    Click "Inspect Device sda${dot}Interval 1${dot}0.0%${dot}No reading at interval 2${dot}Selecting clears the pin"
+    $null = Wait-Until 'no baseline is invented when the new resource has a gap' {
+        (Find-Element "Devices at interval 1${dot}2 of 2 observed${dot}Pin cleared, no reading at interval 2") -and
+            (Find-Element "Interval 1${dot}iostat${dot}stdout line 2") -and
+            (Find-Element 'Pin interval as baseline' $button) -and
+            !(Find-Element 'Copy column comparison' $button)
+    }
     Click 'Back to triage finding'
     $null = Select-NativeComboItem 'Triage resources' 'Network' -Close
     Click 'Show evidence for Peak interface traffic'
@@ -57,5 +83,10 @@ try {
             !(Find-Element 'Pin interval as baseline' $button) -and
             !(Find-Element 'sar-dev measurement chart') -and
             (Test-TriageReading 'IFACE rxkB/s txkB/s' 'eth1 0 0' '00:00:01')
+    }
+    Set-NativeExpansion 'Interfaces at this interval' $true
+    Click "Inspect Interface tap0${dot}Interval 1${dot}39.00 KiB/s${dot}Peak 39.00 KiB/s"
+    $null = Wait-Until 'a different interface can be inspected with just one interval' {
+        Find-Element "Interval 1${dot}sar-dev${dot}stdout line 3"
     }
 } finally { Close-FixtureApp $app }

@@ -8,7 +8,7 @@ mod resources;
 use reading_cursor::Cursor;
 pub(in crate::app) use reading_cursor::PinnedPair;
 pub use reading_cursor::ReadingAction;
-pub use resources::PeakAction;
+pub use resources::ListAction;
 
 pub(in crate::app) struct Excerpt {
     pub text: String,
@@ -370,13 +370,13 @@ impl Panel {
         if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
             return;
         }
-        let series = match resource_line {
-            Some(line) => timeline.series_for_line(line),
-            None => timeline.series(),
-        };
-        let Some(cursor) = series
-            .and_then(|s| Cursor::new(anchor, &s, interval, &report.collection.samples[sample].id))
-        else {
+        let Some(cursor) = Cursor::from_timeline(
+            anchor,
+            timeline,
+            interval,
+            resource_line,
+            &report.collection.samples[sample].id,
+        ) else {
             return;
         };
         let peak_page = source.peak_page;
@@ -585,6 +585,7 @@ pub(super) fn view(
                         StackPanel::new().spacing(2.0).keyed_children(
                             reading
                                 .into_iter()
+                                .chain(selection.other_resources(ctx))
                                 .chain(selection.pinned_table(
                                     report,
                                     index,

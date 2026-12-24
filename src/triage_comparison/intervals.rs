@@ -186,6 +186,17 @@ pub struct ResourcePeak {
     pub observed: usize,
 }
 
+/// One observation in the same probe interval as the inspected resource.
+/// The index points into FindingTimeline::resource_peaks, so labels need
+/// not be cloned for every change of interval.
+pub struct ResourceReading {
+    pub resource: usize,
+    pub stdout_line: usize,
+    pub value: f64,
+    pub baseline: Option<f64>,
+    pub change: Option<TriageDelta>,
+}
+
 /// A single finding's source is fixed for the lifetime of its chart. Index
 /// the immutable output once even if the user resizes the report repeatedly.
 pub struct FindingTimeline {
@@ -253,6 +264,43 @@ impl FindingTimeline {
             });
             peaks
         })
+    }
+
+    /// Rank only resources observed at this exact ordinal. A baseline is
+    /// resolved separately for each name. Missing samples never become zero.
+    pub fn resources_at(&self, interval: usize, pinned: Option<usize>) -> Vec<ResourceReading> {
+        let Some(index) = self.lines.intervals.get() else {
+            return Vec::new();
+        };
+        let Some(metric) = self.report.findings[self.finding].metric() else {
+            return Vec::new();
+        };
+        let mut readings: Vec<_> = self
+            .resource_peaks()
+            .iter()
+            .enumerate()
+            .filter_map(|(resource, peak)| {
+                let rows = index.readings(&peak.name, metric);
+                let at = |n| {
+                    rows.binary_search_by_key(&n, |r| r.interval)
+                        .ok()
+                        .map(|i| &rows[i])
+                };
+                let current = at(interval)?;
+                let baseline = pinned.and_then(at).map(|r| r.value);
+                Some(ResourceReading {
+                    resource,
+                    stdout_line: current.line,
+                    value: current.value,
+                    baseline,
+                    change: baseline
+                        .and_then(|v| TriageDelta::from_measurements(v, current.value, metric)),
+                })
+            })
+            .collect();
+        // Stable ties retain the order of the independent peak ranking.
+        readings.sort_by(|a, b| b.value.total_cmp(&a.value));
+        readings
     }
 
     /// Reopen the series containing a particular reading. A physical line
@@ -370,8 +418,27 @@ impl LineIndex {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct MetricFormat {
+    metric: Metric,
+    unit: &'static str,
+}
+
 impl MetricIntervals<'_> {
+    pub fn format(&self) -> MetricFormat {
+        MetricFormat {
+            metric: self.metric,
+            unit: self.unit,
+        }
+    }
+
     pub fn value_label(&self, value: f64) -> String {
+        self.format().value_label(value)
+    }
+}
+
+impl MetricFormat {
+    pub fn value_label(self, value: f64) -> String {
         match self.metric {
             Metric::CpuBusy
             | Metric::SystemIoWait

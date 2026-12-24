@@ -23,8 +23,8 @@ mod filter;
 pub use filter::Filter;
 mod intervals;
 pub use intervals::{
-    FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricInterval, MetricIntervals,
-    ResourcePeak,
+    FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricFormat, MetricInterval,
+    MetricIntervals, ResourcePeak, ResourceReading,
 };
 mod json;
 mod named;
