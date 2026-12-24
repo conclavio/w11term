@@ -46,6 +46,7 @@ function Wait-RouterSettings([string]$Marker) {
 function Wait-DirectStartup {
     Show-ModelSettings
     $null = Wait-Until 'the saved direct endpoint and preferred model are selected on startup' {
+        (Find-Element 'OpenAI compatible' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element $defaultLabel) -and (Find-Element 'Edit OpenAI connection' $button) -and
             (Read-AnalysisField 'OpenAI model ID') -ceq 'local-reviewer' -and
             (Read-AnalysisField 'OpenAI request preview') -ceq '' -and
@@ -99,6 +100,7 @@ $offlineKey = Join-Path $State 'offline-openai.dpapi'
 [IO.File]::Move($directKey, $offlineKey)
 Invoke-AnalysisLaunch 'missing-key.log' {
     $null = Wait-Until 'a missing direct key requires an explicit provider choice' {
+        (Find-Element 'Choose provider' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element 'Choose an analysis provider') -and (Find-Element 'Use OpenRouter' $button) -and
             (Find-Element 'Use OpenAI' $button) -and (Find-Element 'Use Open WebUI' $button)
     }

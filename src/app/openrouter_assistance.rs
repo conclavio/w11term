@@ -3158,9 +3158,19 @@ impl PageState {
         self.server().is_some_and(|server| server.is_openai())
     }
 
-    fn assistance_title(&self) -> &'static str {
-        match self.server() {
-            Some(s) if s.is_openai() => "OpenAI assistance",
+    // Shared by the page, tab strip and cross-window search. Never expose
+    // connection names, URLs, model IDs or evidence in a window title.
+    pub(super) fn assistance_title(&self) -> &'static str {
+        if self.needs_provider {
+            return "Choose provider";
+        }
+        if self.waiting_for_checks() {
+            return "SSH scratchpad";
+        }
+        match self.web_model.as_deref() {
+            Some(active) if !active.current => "Choose provider",
+            Some(active) if active.server.is_official_openai() => "OpenAI assistance",
+            Some(active) if active.server.is_openai() => "OpenAI compatible",
             Some(_) => "Open WebUI assistance",
             None => LABEL,
         }
