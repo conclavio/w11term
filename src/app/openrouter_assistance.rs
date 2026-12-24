@@ -2188,7 +2188,7 @@ impl TerminalApp {
                 };
                 page.finish(ticket, result);
                 if !background {
-                    page.acknowledge_reply();
+                    page.acknowledge_analysis_activity();
                 }
                 if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
                     if page.loaded {
@@ -2431,7 +2431,7 @@ impl PageState {
     }
 
     fn dismiss_analysis_panels(&mut self) {
-        self.acknowledge_reply();
+        self.acknowledge_analysis_activity();
         self.paused_reply = None;
         self.interrupted_reply = None;
         self.anchors.matched = None;
@@ -2703,7 +2703,7 @@ impl PageState {
     }
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
-        self.acknowledge_reply();
+        self.acknowledge_analysis_activity();
         self.paused_reply = None;
         self.anchors.matched = None;
         self.cancel_earlier_jump();
