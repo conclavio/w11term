@@ -711,6 +711,7 @@ pub(super) struct PageState {
     pending: Option<Pending>,
     paused_reply: Option<(Arc<()>, streaming::Preview)>,
     interrupted_reply: Option<streaming::InterruptedReply>,
+    reply_notice: Option<streaming::ReplyNotice>,
     anchors: outline::Anchors,
     status: Option<String>,
 }
@@ -2096,6 +2097,7 @@ impl TerminalApp {
             | Action::CopyCode(id, _)
             | Action::Copy(id) => *id,
         };
+        let background = self.tabs.active_id() != Some(id);
         if matches!(
             action,
             Action::Send(..)
@@ -2127,7 +2129,7 @@ impl TerminalApp {
                 | Action::Copy(_)
                 | Action::Recent(..)
                 | Action::Branch(..)
-        ) && self.tabs.active_id() != Some(id)
+        ) && background
         {
             return;
         }
@@ -2185,6 +2187,9 @@ impl TerminalApp {
                     _ => None,
                 };
                 page.finish(ticket, result);
+                if !background {
+                    page.acknowledge_reply();
+                }
                 if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
                     if page.loaded {
                         page.open_library(id, ctx);
@@ -2426,6 +2431,7 @@ impl PageState {
     }
 
     fn dismiss_analysis_panels(&mut self) {
+        self.acknowledge_reply();
         self.paused_reply = None;
         self.interrupted_reply = None;
         self.anchors.matched = None;
@@ -2697,6 +2703,7 @@ impl PageState {
     }
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
+        self.acknowledge_reply();
         self.paused_reply = None;
         self.anchors.matched = None;
         self.cancel_earlier_jump();
@@ -2851,6 +2858,11 @@ impl PageState {
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                self.reply_notice = Some(if reply.truncated {
+                    streaming::ReplyNotice::Limited
+                } else {
+                    streaming::ReplyNotice::Ready
+                });
                 self.interrupted_reply = None;
                 // Commit the actual reply immediately. Only the reader stays
                 // on the paused preview, without a worker or timer attached.
@@ -2894,12 +2906,14 @@ impl PageState {
             Err(error) => {
                 // Retire the live callbacks. A failed retry with no new text
                 // must not destroy an interrupted answer from this draft.
-                if let Some(preview) = pending
-                    .preview
-                    .and_then(|preview| preview.interrupt(&error))
-                {
-                    self.interrupted_reply = None;
-                    self.paused_reply = Some((Arc::new(()), preview));
+                if let Some(preview) = pending.preview {
+                    if let Some(preview) = preview.interrupt(&error) {
+                        self.reply_notice = Some(streaming::ReplyNotice::Interrupted);
+                        self.interrupted_reply = None;
+                        self.paused_reply = Some((Arc::new(()), preview));
+                    } else {
+                        self.reply_notice = Some(streaming::ReplyNotice::Failed);
+                    }
                 }
                 self.status = Some(error);
             }

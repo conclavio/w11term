@@ -121,6 +121,16 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             "## New answer\n\n{}\n## Next steps",
             "An early observation.\n\n".repeat(60)
         );
+        let wait_for = |stage: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(25);
+            while !path.join(stage).is_file() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "UI never reached stream stage {stage}"
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
         for (gate, preview) in [
             ("cancelled", "Discard this"),
             ("interrupted", "Local fragment"),
@@ -145,16 +155,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 first["usage"] = json!({"total_tokens":43,"cost":1.25});
             }
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: OPENROUTER PROCESSING\n\ndata: {first}\n\n").unwrap();
-            let wait_for = |stage: &str| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(25);
-                while !path.join(stage).is_file() {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "UI never reached stream stage {stage}"
-                    );
-                    std::thread::sleep(Duration::from_millis(30));
-                }
-            };
+
             if gate == "cancelled" {
                 for (stage, delta) in [
                     (
@@ -203,6 +204,9 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages[1]["content"], "show the uptime");
+            if index == 2 {
+                wait_for("background");
+            }
             if index == 14 {
                 assert!(path.join("latest-approved").is_file());
                 assert_eq!(messages.len(), 27);

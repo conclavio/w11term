@@ -66,6 +66,14 @@ enum Completion {
     Limited,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReplyNotice {
+    Ready,
+    Limited,
+    Interrupted,
+    Failed,
+}
+
 pub enum PartialAction {
     Source(bool),
     Copy,
@@ -116,6 +124,35 @@ pub(super) struct Preview {
 }
 
 impl PageState {
+    // Tab captions and accessibility names may be visible outside the
+    // analysis page. Do not include model output, prompt or error details.
+    pub(in crate::app) fn background_activity(&self) -> Option<taskbar::Activity> {
+        use taskbar::ActivityKind;
+        let (kind, label) = if let Some(pending) = &self.pending {
+            let preview = pending.preview.as_ref()?;
+            if preview.text.is_empty() || preview.quiet_seconds > 0 {
+                (ActivityKind::Working, "Waiting for reply")
+            } else {
+                (ActivityKind::Working, "Receiving reply")
+            }
+        } else {
+            match self.reply_notice? {
+                ReplyNotice::Ready => (ActivityKind::Done, "Reply ready"),
+                ReplyNotice::Limited => (ActivityKind::Error, "Reply limit reached"),
+                ReplyNotice::Interrupted => (ActivityKind::Error, "Reply interrupted"),
+                ReplyNotice::Failed => (ActivityKind::Error, "Request failed"),
+            }
+        };
+        Some(taskbar::Activity {
+            kind,
+            label: label.into(),
+        })
+    }
+
+    pub(in crate::app) fn acknowledge_reply(&mut self) {
+        self.reply_notice = None;
+    }
+
     pub(super) fn stream_preview(&self) -> Option<(&Arc<()>, &Preview)> {
         if let Some(pending) = &self.pending {
             Some((&pending.ticket, pending.preview.as_ref()?))
@@ -761,6 +798,42 @@ mod tests {
             truncated,
             usage: None,
         }
+    }
+
+    #[test]
+    fn only_the_current_request_sets_a_background_result_until_the_tab_is_seen() {
+        let mut page = PageState::default();
+        let status = |p: &PageState| p.background_activity().map(|a| (a.kind, a.label));
+        use taskbar::ActivityKind::{Done, Error, Working};
+        assert_eq!(status(&page), None);
+        let ticket = pending_reply(&mut page, true);
+        assert_eq!(status(&page), Some((Working, "Receiving reply".into())));
+        page.finish(Arc::new(()), Err("stale details".into()));
+        assert_eq!(status(&page), Some((Working, "Receiving reply".into())));
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(false))));
+        page.finish(ticket, Err("late failure".into()));
+        assert_eq!(status(&page), Some((Done, "Reply ready".into())));
+        page.acknowledge_reply();
+        assert!(page.paused_reply.is_some());
+        assert_eq!(status(&page), None);
+        let limited = pending_reply(&mut page, false);
+        page.finish(limited, Ok(Outcome::Unrecorded(reply(true))));
+        assert_eq!(status(&page), Some((Error, "Reply limit reached".into())));
+        let interrupted = pending_reply(&mut page, true);
+        page.finish(interrupted, Err("private details".into()));
+        assert_eq!(status(&page), Some((Error, "Reply interrupted".into())));
+        page.acknowledge_reply();
+        assert!(page.stream_preview().unwrap().1.interrupted());
+        assert_eq!(status(&page), None);
+        let (empty, _) = page.begin("Waiting", true);
+        page.pending.as_mut().unwrap().preview = Some(Preview::default());
+        assert_eq!(status(&page), Some((Working, "Waiting for reply".into())));
+        page.finish(empty, Err("no answer".into()));
+        assert_eq!(status(&page), Some((Error, "Request failed".into())));
+        let (settings, _) = page.begin("Updating preferences", false);
+        assert_eq!(status(&page), None);
+        page.finish(settings, Err("settings".into()));
+        assert_eq!(status(&page), None);
     }
 
     #[test]
