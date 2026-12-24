@@ -51,6 +51,8 @@ While a reply streams, the text fills the available tab and follows the newest l
 
 The status line shows the size of the displayed Markdown as UTF-8 text. When paused, it shows how much more you can reveal with **Read new text**. After ten seconds without new answer text it shows the wait in ten-second steps. This includes time spent waiting for the first words. The provider can still be working or sending keepalives, so this timer does not predict a connection timeout.
 
+Switch to another tab while you wait. The analysis tab and its sidebar row show **Waiting for reply** or **Receiving reply**, then **Reply ready**, **Reply limit reached**, **Reply interrupted** or **Request failed**. Narrow tabs use a progress symbol, check mark or exclamation point. Select the tab to clear the result indicator. Reply text stays in the analysis view. No inbox entry is created.
+
 To read headings, tables and code blocks as they arrive, choose **Pause and format preview** beside Find. If you already paused, choose **Format paused preview**. Only the lines visible at the pause point are formatted. **Show preview source** switches back to Markdown without resuming. Find searches the Markdown source in either view. The preview is read-only because a command may still be incomplete.
 
 Choose **Read new text** to reveal the lines that arrived since you paused. Your position stays fixed and later lines wait for another click. This also works after completion if the final answer continues the text you were reading. While Find is open, use **Search new text** instead.

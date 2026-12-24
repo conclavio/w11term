@@ -47,6 +47,41 @@ function Get-StreamControl([string]$Id) {
     Find-NativeFixtureElement $condition
 }
 
+function Test-BackgroundReply([string]$Stage, [string]$Status, [string]$Result) {
+    $tabType = [System.Windows.Automation.ControlType]::TabItem
+    $selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $suffix = ' ' + [char]0xb7 + ' OpenRouter assistance'
+    $null = Wait-Until "switch away during $Stage" {
+        try {
+            $lab = Find-Element 'Terminal lab' $tabType
+            if (!$lab) { return }
+            $select = $lab.GetCurrentPattern($selectionItem)
+            if (!$select.Current.IsSelected) { $select.Select(); return }
+            Find-Element ($Status + $suffix) $tabType
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $State $Stage), '')
+    $null = Wait-Until "background tab reports $Result" {
+        Find-Element ($Result + $suffix) $tabType
+    }
+    $lab = Find-Element 'Terminal lab' $tabType
+    if (!$lab.GetCurrentPattern($selectionItem).Current.IsSelected) {
+        throw 'Background analysis took focus from the terminal'
+    }
+    $null = Wait-Until "returning clears $Result" {
+        try {
+            $selected = Find-Element 'OpenRouter assistance' $tabType
+            if ($selected -and $selected.GetCurrentPattern($selectionItem).Current.IsSelected) { return $true }
+            $ready = Find-Element ($Result + $suffix) $tabType
+            if ($ready) { $ready.GetCurrentPattern($selectionItem).Select() }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Test-StreamViewport {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $viewport = Get-StreamControl 'openrouter-stream-viewport'
@@ -525,7 +560,7 @@ try {
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' 'Last partial line'
     $null = Wait-Until 'search starts before the last chunk' { Find-Element 'No matches in the paused reply' }
-    [IO.File]::WriteAllText((Join-Path $State 'interrupted'), '')
+    Test-BackgroundReply 'interrupted' 'Receiving reply' 'Reply interrupted'
     $null = Wait-Until 'an interrupted answer keeps Find and catches the final delta' {
         (Find-Element 'Back to draft' $button) -and
             (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
@@ -701,6 +736,7 @@ try {
         if ($index -eq 2) { Wait-BudgetStatus }
         if ($index -eq 3) { Wait-BudgetStatus -Reached }
         Click 'Send reviewed request'
+        if ($index -eq 2) { Test-BackgroundReply 'background' 'Waiting for reply' 'Reply ready' }
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
         if ($index -eq 2) {
             $null = Wait-Until 'conversation cost includes both completed replies' {

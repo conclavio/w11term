@@ -4103,6 +4103,14 @@ impl TerminalApp {
     }
 
     fn activate(&mut self, context: &ComponentContext<Self>) {
+        if let Some(active) = self.tabs.active_id()
+            && let Some(AppTab {
+                page: Page::OpenRouter(page),
+                ..
+            }) = self.tabs.get_mut(active)
+        {
+            page.acknowledge_reply();
+        }
         self.update_host_group_timer(context);
         self.watch_automatic_forwards(context);
         if self.pointer_over.is_some_and(|id| !self.tabs.visible(id)) {
@@ -5546,7 +5554,12 @@ impl TerminalApp {
                 let program = programs
                     .get(&group)
                     .filter(|(_, s)| taskbar::prefer_program(s, legacy));
-                let activity = taskbar::pane_activity(legacy, program.map(|(_, s)| s.as_ref()));
+                let activity = match &tab.value.page {
+                    Page::OpenRouter(page) if self.tabs.active_id() != Some(tab.id) => {
+                        page.background_activity()
+                    }
+                    _ => taskbar::pane_activity(legacy, program.map(|(_, s)| s.as_ref())),
+                };
                 let label = taskbar::tab_header(title.as_ref(), activity.as_ref());
                 let tooltip = (!left_only).then(|| match program {
                     Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
