@@ -28,6 +28,8 @@ Choose a bar to inspect its numbered output and column headings. **Back to triag
 
 Use **Previous reading** and **Next reading** to follow the same CPU, disk or interface. They skip gaps and keep the interval numbers from the report. The picker lists each observed interval and value. Above 256 readings, enter a reading number and press **Enter**. **Jump to peak** returns to the reading behind the finding.
 
+To compare two intervals in **one** report, open a chart reading and choose **Pin interval as baseline**. Pick another reading or jump to the peak. The table shows both interval numbers, original line numbers and named fields. **Change** is Current minus Pinned, even when you go backwards. Use the copy icon to copy just the table and its caption. **Clear pinned interval** leaves the current reading selected. The pin stays with this chart visit. Raw lines for other resources hide the table, and Back clears the pin. Pinning makes no SSH request and adds nothing to an analysis draft.
+
 The up and down arrows still move by source line, including headings and other devices. The interval label and reading controls return when you move back to the selected row.
 
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.

@@ -1,7 +1,7 @@
 //! Move between observed rows of a single finding, independently of the
 //! adjacent physical lines (which may describe other CPUs or devices).
 use super::*;
-use w11term::triage_comparison::Intervals;
+use w11term::triage_comparison::{ColumnComparison, Intervals};
 
 struct Position {
     interval: usize,
@@ -19,6 +19,8 @@ pub(super) struct Cursor {
     labels: Option<Vec<String>>,
     selected: usize,
     peak: usize,
+    pinned: Option<usize>,
+    feedback: Option<&'static str>,
 }
 
 impl Cursor {
@@ -48,6 +50,8 @@ impl Cursor {
             labels,
             selected,
             peak,
+            pinned: None,
+            feedback: None,
         })
     }
 
@@ -74,6 +78,8 @@ impl Cursor {
             labels,
             selected: history.peak,
             peak: history.peak,
+            pinned: None,
+            feedback: None,
         }
     }
 
@@ -230,9 +236,136 @@ impl Selection {
             return false;
         }
         cursor.selected = index;
+        cursor.feedback = None;
         self.focus = Focus::Stdout(row.line);
         self.mark_reading(Some(metric));
         true
+    }
+}
+
+/// Each chart has its own immutable list of observed positions. A delayed
+/// click must still belong to that chart, its selection and its baseline.
+#[derive(Clone)]
+pub struct ReadingAction {
+    rows: Weak<[Position]>,
+    selected: usize,
+    pinned: Option<usize>,
+    copy: bool,
+}
+
+impl Cursor {
+    fn request(&self, copy: bool) -> ReadingAction {
+        ReadingAction {
+            rows: Arc::downgrade(&self.rows),
+            selected: self.selected,
+            pinned: self.pinned,
+            copy,
+        }
+    }
+
+    fn accepts(&self, request: &ReadingAction) -> bool {
+        self.rows.len() > 1
+            && request.rows.ptr_eq(&Arc::downgrade(&self.rows))
+            && request.selected == self.selected
+            && request.pinned == self.pinned
+    }
+
+    fn comparison<'a>(
+        &self,
+        report: &'a TriageReport,
+        sample: usize,
+    ) -> Option<ColumnComparison<'a>> {
+        let positions = [self.pinned?, self.selected].map(|i| {
+            let row = &self.rows[i];
+            (row.interval, row.line)
+        });
+        ColumnComparison::within_report(report, sample, positions)
+    }
+}
+
+impl Panel {
+    pub(in crate::app::triage) fn apply_reading_action(&mut self, request: ReadingAction) {
+        let Some((report, sample, _)) = self.report_selection() else {
+            return;
+        };
+        let report = report.clone();
+        let Some(source) = self.source.as_mut().filter(|s| s.active_metric().is_some()) else {
+            return;
+        };
+        let Some(cursor) = source.cursor.as_mut().filter(|c| c.accepts(&request)) else {
+            return;
+        };
+        if request.copy {
+            let Some(text) = cursor
+                .comparison(&report, sample)
+                .and_then(|t| t.copy_text())
+            else {
+                return;
+            };
+            cursor.feedback = Some(match w11term::clipboard::write(&text) {
+                Ok(()) => "Copied column comparison",
+                Err(_) => "Could not copy column comparison. Try again.",
+            });
+        } else {
+            cursor.pinned = cursor.pinned.is_none().then_some(cursor.selected);
+            cursor.feedback = None;
+        }
+    }
+}
+
+impl Selection {
+    pub(super) fn pin_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(cursor) = self.cursor.as_ref().filter(|c| c.rows.len() > 1) else {
+            return View::empty();
+        };
+        if self.active_metric().is_none() {
+            return View::empty();
+        }
+        let (title, glyph) = if cursor.pinned.is_some() {
+            ("Clear pinned interval", "\u{e77a}")
+        } else {
+            ("Pin interval as baseline", "\u{e718}")
+        };
+        let request = cursor.request(false);
+        title_tools::button(title)
+            .on_click(ctx.callback(move |_| message(Action::ReadingAction(request.clone()))))
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(title))
+    }
+
+    pub(super) fn pinned_table(
+        &self,
+        report: &TriageReport,
+        sample: usize,
+        width: f64,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let metric = self.active_metric()?;
+        let cursor = self.cursor.as_ref()?;
+        let pinned = cursor.pinned?;
+        if pinned == cursor.selected {
+            return Some(detail(
+                "pinned-note",
+                format!(
+                    "Pinned interval {} · Choose another reading to compare.",
+                    cursor.interval()
+                ),
+            ));
+        }
+        let table = cursor.comparison(report, sample)?;
+        let target = cursor.request(true);
+        Some(KeyedView::new(
+            "pinned-table",
+            compare::column_table::table_view(
+                &table,
+                [Some(metric); 2],
+                width,
+                true,
+                cursor.feedback,
+                move || Action::ReadingAction(target.clone()),
+                ctx,
+            ),
+        ))
     }
 }
 
@@ -281,6 +414,24 @@ mod tests {
         let long = cursor(301, 601).unwrap();
         assert!(long.labels.is_none());
         assert_eq!((long.selected, long.peak, long.line()), (300, 300, 902));
+    }
+
+    #[test]
+    fn pinned_readings_belong_to_one_cursor_selection_and_baseline() {
+        let mut active = cursor(3, 1).unwrap();
+        let request = active.request(false);
+        assert!(active.accepts(&request));
+        assert!(!cursor(3, 1).unwrap().accepts(&request));
+        active.pinned = Some(0);
+        assert!(!active.accepts(&request));
+        active.selected = 1;
+        let copy = active.request(true);
+        assert!(active.accepts(&copy));
+        active.selected = 2;
+        assert!(!active.accepts(&copy));
+        active.selected = 1;
+        active.pinned = None;
+        assert!(!active.accepts(&copy));
     }
 
     #[test]

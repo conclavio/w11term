@@ -2045,6 +2045,40 @@ fn column_index(model: &w11term::triage_comparison::Comparison, name: &str) -> u
 }
 
 #[test]
+fn one_report_uses_the_pinned_reading_even_when_it_is_later() {
+    use w11term::triage_comparison::ColumnComparison;
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b us sy id\n4 0 70 0 30\n1 0 12 0 88\n1 0 75 5 20\n");
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(
+        "09:00:00 UID PID %CPU Command\n09:00:01 1000 52 6 agent\n09:00:02 1000 79 18 agent\n"
+    );
+    let model = column_reports(after.clone());
+    let report = &model.reports()[1];
+    let pair = ColumnComparison::within_report(report, 2, [(2, 4), (1, 3)]).unwrap();
+    assert_eq!(
+        pair.caption(),
+        "vmstat · Pinned interval 2 (line 4) · Current interval 1 (line 3)"
+    );
+    let text = pair.copy_text().unwrap();
+    assert!(text.contains("| Field | Pinned | Current | Change | Meaning |"));
+    assert!(text.contains("| us | 75 | 12 | -63 pp |"));
+    assert!(!text.contains("Before") && !text.contains("09:00:01"));
+    assert!(ColumnComparison::within_report(report, 2, [(1, 3), (1, 3)]).is_none());
+    assert!(ColumnComparison::within_report(report, 2, [(0, 2), (1, 3)]).is_none());
+    let processes = ColumnComparison::within_report(report, 4, [(1, 2), (2, 3)]).unwrap();
+    assert_eq!(processes.issue, Some("Different resources"));
+    assert!(processes.fields.iter().all(|f| f.delta.is_none()));
+    after["collection"]["samples"][2]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][2]["status"] = json!("output-limit");
+    let model = column_reports(after);
+    let incomplete =
+        ColumnComparison::within_report(&model.reports()[1], 2, [(1, 3), (2, 4)]).unwrap();
+    assert_eq!(incomplete.issue, Some("Incomplete probe"));
+    assert!(incomplete.fields.iter().all(|f| f.delta.is_none()));
+}
+
+#[test]
 fn columns_align_by_name_with_gaps_and_follow_the_selected_interval() {
     let mut after = fixture(true);
     after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(

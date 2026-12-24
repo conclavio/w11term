@@ -5,6 +5,7 @@ use w11term::ssh::TriageMetric;
 
 mod reading_cursor;
 use reading_cursor::Cursor;
+pub use reading_cursor::ReadingAction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
@@ -383,6 +384,7 @@ pub(super) fn view(
     selection: &Selection,
     comparison_side: Option<&str>,
     attach: View,
+    panel_width: f64,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let sample = &report.collection.samples[index];
@@ -500,6 +502,7 @@ pub(super) fn view(
                                     .grid_column(2)
                                     .orientation(Orientation::Horizontal)
                                     .children((
+                                        selection.pin_button(ctx),
                                         button("Previous source line", "\u{e70e}", false),
                                         button("Next source line", "\u{e70d}", true),
                                     )),
@@ -512,9 +515,13 @@ pub(super) fn view(
                         TextBlock::new()
                             .text(notice)
                             .text_wrapping(TextWrapping::Wrap),
-                        StackPanel::new()
-                            .spacing(2.0)
-                            .keyed_children(reading.into_iter().chain(rows).collect::<Vec<_>>()),
+                        StackPanel::new().spacing(2.0).keyed_children(
+                            reading
+                                .into_iter()
+                                .chain(selection.pinned_table(report, index, panel_width, ctx))
+                                .chain(rows)
+                                .collect::<Vec<_>>(),
+                        ),
                     )),
                 ),
             ),
