@@ -1234,9 +1234,13 @@ function Wait-CheckProgress([switch]$WithWarning, [switch]$Partial) {
 function Visit-ScratchpadActivity([switch]$Ready) {
     $null = Control @('focus-pane','--pane',"$ssh")
     Wait-Focus $ssh
+    $dot = [char]0xb7
+    $tabName = if ($Ready) { 'OpenRouter assistance' } else { "Running check $dot OpenRouter assistance" }
+    $null = Wait-Until 'only a running SSH check has a background tab indicator after returning' {
+        Find-Element $tabName ([System.Windows.Automation.ControlType]::TabItem)
+    }
     Run-Palette 'Diagnostics overview'
     $action = 'Open SSH scratchpad activity'
-    $dot = [char]0xb7
     $null = Wait-Until 'the overview identifies the original SSH pane and check state' {
         if (!(Find-Element $action $button) -or !(Find-Element "SSH pane $ssh")) { return }
         $labels = Get-NativeTextLabels

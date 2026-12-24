@@ -110,6 +110,21 @@ impl Running {
         matches!(self.state, Collection::Collecting(_))
     }
 
+    fn finished_count(&self) -> usize {
+        self.rows.iter().filter(|row| row.ended).count()
+    }
+
+    pub(super) fn tab_label(&self) -> String {
+        match self.state {
+            Collection::Keeping => "Keeping results".into(),
+            Collection::Discarding => "Discarding results".into(),
+            Collection::Collecting(_) if self.rows.len() == 1 => "Running check".into(),
+            Collection::Collecting(_) => {
+                format!("{} of {} finished", self.finished_count(), self.rows.len())
+            }
+        }
+    }
+
     pub(super) fn activity_summary(&self) -> String {
         match self.state {
             Collection::Keeping => "Keeping results…".to_owned(),
@@ -118,7 +133,7 @@ impl Running {
                 format!("Running · {} s", self.seconds)
             }
             Collection::Collecting(_) => {
-                let ended = self.rows.iter().filter(|row| row.ended).count();
+                let ended = self.finished_count();
                 format!(
                     "{ended} of {} checks finished · {} s",
                     self.rows.len(),

@@ -128,6 +128,9 @@ impl PageState {
     // analysis page. Do not include model output, prompt or error details.
     pub(in crate::app) fn background_activity(&self) -> Option<taskbar::Activity> {
         use taskbar::ActivityKind;
+        if let Some(checks) = self.check_tab_activity() {
+            return Some(checks);
+        }
         let (kind, label) = if let Some(pending) = &self.pending {
             let preview = pending.preview.as_ref()?;
             if preview.text.is_empty() || preview.quiet_seconds > 0 {
@@ -149,8 +152,9 @@ impl PageState {
         })
     }
 
-    pub(in crate::app) fn acknowledge_reply(&mut self) {
+    pub(in crate::app) fn acknowledge_analysis_activity(&mut self) {
         self.reply_notice = None;
+        self.acknowledge_checks();
     }
 
     pub(super) fn stream_preview(&self) -> Option<(&Arc<()>, &Preview)> {
@@ -813,7 +817,7 @@ mod tests {
         page.finish(ticket.clone(), Ok(Outcome::Reply(reply(false))));
         page.finish(ticket, Err("late failure".into()));
         assert_eq!(status(&page), Some((Done, "Reply ready".into())));
-        page.acknowledge_reply();
+        page.acknowledge_analysis_activity();
         assert!(page.paused_reply.is_some());
         assert_eq!(status(&page), None);
         let limited = pending_reply(&mut page, false);
@@ -822,7 +826,7 @@ mod tests {
         let interrupted = pending_reply(&mut page, true);
         page.finish(interrupted, Err("private details".into()));
         assert_eq!(status(&page), Some((Error, "Reply interrupted".into())));
-        page.acknowledge_reply();
+        page.acknowledge_analysis_activity();
         assert!(page.stream_preview().unwrap().1.interrupted());
         assert_eq!(status(&page), None);
         let (empty, _) = page.begin("Waiting", true);

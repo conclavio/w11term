@@ -4109,7 +4109,7 @@ impl TerminalApp {
                 ..
             }) = self.tabs.get_mut(active)
         {
-            page.acknowledge_reply();
+            page.acknowledge_analysis_activity();
         }
         self.update_host_group_timer(context);
         self.watch_automatic_forwards(context);
