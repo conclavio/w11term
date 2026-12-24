@@ -300,6 +300,8 @@ While searching, narrow **All checks** to one check such as **pidstat** and **Al
 
 Choose **Inspect triage match** beside a result to see the numbered line and up to two neighbors on each side. The preview keeps even a late match on a long row in view. Step through that stream with the arrows. **Back to triage search** returns to your query, match number and original page.
 
+Use **Pin triage match** to keep up to 12 displayed excerpts across searches, checks and streams. Expand **Pinned matches** to compare them in the order you picked them or remove a row. **Copy pinned matches** copies the excerpts with their check status, stream and line numbers. Two searches that show the same excerpt on the same line share one pin. Different parts of a long line can be pinned separately. Pins stay local to this search. Closing search clears them.
+
 Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
 
 Choose **Review triage search excerpt** beside the match count to start a new analysis with only the displayed excerpt, check status, stream and original line number. Adjacent lines stay out of the request. The app doesn’t add your search query as a separate field. A long match stays shortened even if you increase the input limit. You can edit or redact the excerpt and add a question before reviewing and sending.

@@ -20,6 +20,7 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod find;
+pub(super) use find::match_excerpt;
 mod findings;
 mod journal;
 mod pages;
@@ -2196,6 +2197,33 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn process_report(output: &str, fallback: Option<&str>) -> TriageReport {
+        let probe = serde_json::json!({"id":"uptime", "command":"uptime", "sampling":""});
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "target": {
+                "connection_generation": 1, "host": "example", "user": "test", "port": 22,
+                "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
+                "max_bytes_per_stream": 16384, "probes": vec![probe; 10]
+            },
+            "collection": {
+                "started_unix_ms": 1000, "finished_unix_ms": 3000, "supervisor_status": 0,
+                "samples": [{
+                    "id": "pidstat", "status": "missing", "exit_status": 127,
+                    "started_unix_ms": 1000, "finished_unix_ms": 3000,
+                    "fallback_source": fallback,
+                    "stdout": {"text": output, "at_byte_limit": false},
+                    "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
+                }, {
+                    "id": "top", "status": "ok", "exit_status": 0,
+                    "stdout": {"text": "PID %CPU COMMAND\n13 240 stale\n", "at_byte_limit": false},
+                    "stderr": {"text": "", "at_byte_limit": false}
+                }]
+            }
+        }))
+        .unwrap()
+    }
 
     #[test]
     fn triage_return_requires_the_original_pane_generation_and_transport() {

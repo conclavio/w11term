@@ -43,23 +43,7 @@ impl MatchTarget {
             }
             _ => return None,
         };
-        let check = report.collection.samples.get(hit.sample())?;
-        let stream = hit.stream();
-        let output = if stream == "stderr" {
-            &check.stderr
-        } else {
-            &check.stdout
-        };
-        let mut text = format!(
-            "Linux performance sample · {} · {}\nSingle matching line · An ellipsis can indicate omitted text\n{}",
-            check.id,
-            status_label(check.status),
-            excerpt_heading(&check.id, stream, check.fallback_source())
-        );
-        if output.at_byte_limit {
-            text.push_str("[Capture byte limit reached]\n");
-        }
-        let _ = writeln!(text, "{}: {}", hit.line(), hit.excerpt(report));
+        let text = triage::match_excerpt(report, &[hit])?;
         (text.len() <= limit).then_some(text)
     }
 }

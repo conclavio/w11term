@@ -3,6 +3,9 @@ use super::*;
 use crate::ui_timer::RetryTimer;
 use w11term::triage_search::{Hit, Scope as SearchScope, search_in};
 
+mod pins;
+pub(in crate::app) use pins::match_excerpt;
+
 pub enum Event {
     Open(Weak<TriageReport>),
     Query(Arc<()>, String),
@@ -12,6 +15,10 @@ pub enum Event {
     Ready(Arc<()>, Result<Vec<Hit>, String>),
     Step(Arc<()>, bool),
     Inspect(Arc<()>, Hit),
+    TogglePin(Arc<()>, Arc<()>, Hit),
+    RemovePin(Arc<()>, Hit),
+    ExpandPins(Arc<()>, bool),
+    CopyPins(Arc<()>),
     Close(Arc<()>),
 }
 
@@ -32,6 +39,7 @@ pub(super) struct Search {
     status: String,
     hits: Vec<Hit>,
     current: usize,
+    pins: pins::Pins,
 }
 
 impl Search {
@@ -128,7 +136,11 @@ impl Search {
                             title_tools::button("Close triage search")
                                 .on_click(ctx.callback(move |_| send(Event::Close(close.clone()))))
                                 .content(FontIcon::new().glyph("\u{e711}"))
-                                .tooltip_with(title_tools::below("Close triage search")),
+                                .tooltip_with(title_tools::below(if self.pins.hits.is_empty() {
+                                    "Close triage search"
+                                } else {
+                                    "Close search and clear pinned matches"
+                                })),
                         )),
                 )),
         ));
@@ -214,6 +226,8 @@ impl Search {
                                     .tooltip_with(title_tools::below(
                                         "Inspect this match with nearby lines",
                                     )),
+                                self.pins
+                                    .toggle_button(report, hit, self.revision.clone(), ctx),
                                 attach.unwrap_or_else(View::empty),
                             )),
                     )),
@@ -239,6 +253,12 @@ impl Search {
                     self.status.as_str()
                 },
             ));
+        }
+        if !self.pins.hits.is_empty() {
+            fields.push(self.pins.list(report, ctx));
+            if let Some(note) = self.pins.feedback {
+                fields.push(detail("pins-feedback", note));
+            }
         }
     }
 }
@@ -303,6 +323,7 @@ impl Panel {
             search.id = log_text::next_view_id();
             search.field = Arc::new(());
             search.revision = Arc::new(());
+            search.pins.revision = Arc::new(());
             self.search = Some(*search);
             self.reveal_match();
         }
@@ -332,6 +353,24 @@ impl Panel {
         match event {
             Event::Close(field) if Arc::ptr_eq(&field, &state.field) => {
                 self.search = None;
+                return;
+            }
+            Event::TogglePin(query, pins, hit)
+                if Arc::ptr_eq(&query, &state.revision) && state.hit() == Some(hit) =>
+            {
+                state.pins.toggle(&report, &pins, hit);
+                return;
+            }
+            Event::RemovePin(pins, hit) => {
+                state.pins.remove(&pins, hit);
+                return;
+            }
+            Event::ExpandPins(pins, show) if Arc::ptr_eq(&pins, &state.pins.revision) => {
+                state.pins.expanded = show;
+                return;
+            }
+            Event::CopyPins(pins) if Arc::ptr_eq(&pins, &state.pins.revision) => {
+                state.pins.copy(&report);
                 return;
             }
             Event::Check(field, sample)
