@@ -49,6 +49,8 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 While a reply streams, the text fills the available tab and follows the newest line. Scroll up to pause at an earlier line. You can also choose **Pause scrolling** before selecting text. The provider continues responding while you read. **Resume scrolling** reveals any buffered text and jumps to the latest line.
 
+The status line shows the size of the displayed Markdown as UTF-8 text. When paused, it shows how much more you can reveal with **Read new text**. After ten seconds without new answer text it shows the wait in ten-second steps. This includes time spent waiting for the first words. The provider can still be working or sending keepalives, so this timer does not predict a connection timeout.
+
 To read headings, tables and code blocks as they arrive, choose **Pause and format preview** beside Find. If you already paused, choose **Format paused preview**. Only the lines visible at the pause point are formatted. **Show preview source** switches back to Markdown without resuming. Find searches the Markdown source in either view. The preview is read-only because a command may still be incomplete.
 
 Choose **Read new text** to reveal the lines that arrived since you paused. Your position stays fixed and later lines wait for another click. This also works after completion if the final answer continues the text you were reading. While Find is open, use **Search new text** instead.

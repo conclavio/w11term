@@ -1,24 +1,55 @@
 use super::*;
+use std::time::Instant;
+use w11term::diagnostic_text::bytes;
 
 /// The stream parser reports the cumulative, append-only answer. Batch just
 /// the new UTF-8 bytes for the next UI tick, even if many events arrived.
-#[derive(Default)]
 pub(super) struct Updates {
     received: usize,
     delta: String,
     tick_queued: bool,
+    last_text: Instant,
+    quiet_seconds: u64,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            received: 0,
+            delta: String::new(),
+            tick_queued: false,
+            last_text: Instant::now(),
+            quiet_seconds: 0,
+        }
+    }
 }
 
 impl Updates {
     pub(super) fn receive(&mut self, answer: &str) {
-        self.delta.push_str(&answer[self.received..]);
-        self.received = answer.len();
+        if answer.len() != self.received {
+            self.delta.push_str(&answer[self.received..]);
+            self.received = answer.len();
+            self.last_text = Instant::now();
+            self.quiet_seconds = 0;
+        }
     }
 
     pub(super) fn queue_tick(&mut self) -> bool {
-        if self.delta.is_empty() || self.tick_queued {
+        self.queue_at(Instant::now())
+    }
+
+    // Reuse the preview timer. Only wake the reader on a delta or a new
+    // ten-second bucket. Keepalives and usage events aren't answer text.
+    fn queue_at(&mut self, now: Instant) -> bool {
+        if self.tick_queued {
             return false;
         }
+        let elapsed = now.saturating_duration_since(self.last_text).as_secs();
+        let quiet = elapsed / 10 * 10;
+        if self.delta.is_empty() && quiet == self.quiet_seconds {
+            return false;
+        }
+        self.quiet_seconds = quiet;
         self.tick_queued = true;
         true
     }
@@ -73,6 +104,7 @@ struct PartialReader {
 #[derive(Default)]
 pub(super) struct Preview {
     text: String,
+    quiet_seconds: u64,
     paused_at: Option<usize>,
     completion: Option<Completion>,
     // Only parse a frozen prefix, never the growing buffer on every tick.
@@ -274,7 +306,11 @@ impl Preview {
     }
 
     pub(super) fn flush(&mut self) {
-        let delta = self.updates.lock().unwrap().take();
+        let delta = {
+            let mut updates = self.updates.lock().unwrap();
+            self.quiet_seconds = updates.quiet_seconds;
+            updates.take()
+        };
         if let Some(delta) = delta {
             self.append(&delta);
         }
@@ -503,6 +539,37 @@ impl Preview {
             ))
     }
 
+    fn buffered_bytes(&self, page: &PageState) -> usize {
+        self.final_tail(&page.turns, page.opinion.as_deref())
+            .map_or_else(|| self.text.len() - self.visible().len(), str::len)
+    }
+
+    fn caption(&self, page: &PageState, buffered: usize) -> String {
+        let quiet = self.quiet_seconds;
+        let status = match self.completion {
+            Some(Completion::Ready) => "Reply ready".into(),
+            Some(Completion::Limited) => "Reply limit reached".into(),
+            None if self.text.is_empty() => {
+                let waiting = page.waiting_label();
+                return if quiet == 0 {
+                    waiting.to_owned()
+                } else {
+                    format!("{waiting} {quiet} s")
+                };
+            }
+            None if quiet > 0 => format!("No new text for {quiet} s"),
+            None => "Receiving reply".into(),
+        };
+        let detail = if buffered > 0 {
+            format!("{} buffered", bytes(buffered as u64))
+        } else if self.paused_at.is_some() {
+            "scrolling paused".into()
+        } else {
+            bytes(self.text.len() as u64)
+        };
+        format!("{status} · {detail}")
+    }
+
     pub(super) fn view(
         &self,
         page: &PageState,
@@ -539,18 +606,15 @@ impl Preview {
                 ctx.callback(move |_| message(Action::ScrollPreview(id, stream.clone(), false))),
             )
         };
+        let buffered = self.buffered_bytes(page);
         let advance =
             if paused && reader.is_none() {
                 let stream = ticket.clone();
                 let previous_len = self.visible().len();
-                let enabled = self.has_buffered_text()
-                    || self
-                        .final_tail(&page.turns, page.opinion.as_deref())
-                        .is_some();
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .automation_name("Read new text")
-                    .is_enabled(enabled)
+                    .is_enabled(buffered > 0)
                     .on_click(ctx.callback(move |_| {
                         message(Action::ReadPreview(
                             id,
@@ -566,20 +630,7 @@ impl Preview {
             };
         let format_button = self.format_button(id, ticket, ctx);
         let ticket = ticket.clone();
-        let caption = if let Some(status) = self.completion {
-            match status {
-                Completion::Ready => "Reply ready · scrolling paused",
-                Completion::Limited => "Reply limit reached · scrolling paused",
-            }
-        } else if self.text.is_empty() {
-            page.waiting_label()
-        } else if self.has_buffered_text() {
-            "Receiving reply · new text below"
-        } else if paused {
-            "Receiving reply · scrolling paused"
-        } else {
-            "Receiving reply"
-        };
+        let caption = self.caption(page, buffered);
         // Only the body scrolls. The tab defines both dimensions even when the
         // next chunk is a single word or a command wider than the viewport.
         Grid::new()
@@ -637,9 +688,11 @@ impl Preview {
                                 advance,
                                 TextBlock::new()
                                     .grid_column(1)
-                                    .text(caption)
+                                    .automation_id("openrouter-stream-status")
+                                    .text(caption.clone())
                                     .text_trimming(TextTrimming::CharacterEllipsis)
-                                    .vertical_alignment(VerticalAlignment::Center),
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .tooltip_with(title_tools::below(caption)),
                             )),
                         search,
                         format_button,
@@ -912,6 +965,87 @@ mod tests {
         answer.push_str("final 🎯");
         updates.receive(&answer);
         assert_eq!(updates.take().as_deref(), Some("final 🎯"));
+    }
+
+    #[test]
+    fn quiet_notices_are_coalesced_and_only_answer_text_resets_the_clock() {
+        use std::time::Duration;
+        let page = PageState::default();
+        let mut preview = Preview::default();
+        let updates = preview.updates.clone();
+        let start = updates.lock().unwrap().last_text;
+        let at = |t, s| updates.lock().unwrap().queue_at(t + Duration::from_secs(s));
+        assert!(!at(start, 9));
+        assert!(at(start, 10));
+        assert!(!at(start, 11));
+        preview.flush();
+        assert_eq!(
+            preview.caption(&page, 0),
+            format!("{} 10 s", page.waiting_label())
+        );
+        assert!(preview.visible().is_empty());
+        assert!(!at(start, 19));
+        let last = {
+            let mut u = updates.lock().unwrap();
+            u.receive("雪");
+            u.last_text
+        };
+        assert!(at(last, 0));
+        preview.flush();
+        assert_eq!(preview.caption(&page, 0), "Receiving reply · 3 B");
+        preview.follow(false);
+        assert!(at(last, 10));
+        updates.lock().unwrap().receive("雪");
+        preview.flush();
+        assert_eq!(
+            preview.caption(&page, 0),
+            "No new text for 10 s · scrolling paused"
+        );
+        assert!(!at(last, 19));
+        assert!(at(last, 20));
+        // The next delta can race an already queued quiet notice.
+        updates.lock().unwrap().receive("雪fall");
+        preview.flush();
+        assert_eq!(
+            preview.caption(&page, preview.buffered_bytes(&page)),
+            "Receiving reply · 4 B buffered"
+        );
+        assert_eq!(preview.visible(), "雪");
+        let last = updates.lock().unwrap().last_text;
+        assert!(at(last, 60));
+        preview.flush();
+        assert_eq!(
+            preview.caption(&page, preview.buffered_bytes(&page)),
+            "No new text for 60 s · 4 B buffered"
+        );
+        preview.follow(true);
+        assert_eq!(preview.visible(), "雪fall");
+        assert_eq!(preview.caption(&page, 0), "No new text for 60 s · 7 B");
+    }
+
+    #[test]
+    fn completed_reader_counts_only_the_available_tail_and_stops_reporting_wait_time() {
+        let mut page = PageState::default();
+        let ticket = pending_reply(&mut page, true);
+        page.pending
+            .as_mut()
+            .unwrap()
+            .preview
+            .as_mut()
+            .unwrap()
+            .quiet_seconds = 10;
+        page.finish(ticket.clone(), Ok(Outcome::Reply(reply(true))));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(
+            preview.caption(&page, preview.buffered_bytes(&page)),
+            "Reply limit reached · 19 B buffered"
+        );
+        page.read_preview(&ticket, Read::More("first 雪".len()));
+        let (_, preview) = page.stream_preview().unwrap();
+        assert_eq!(
+            preview.caption(&page, preview.buffered_bytes(&page)),
+            "Reply limit reached · scrolling paused"
+        );
     }
 
     #[test]
