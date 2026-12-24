@@ -462,7 +462,10 @@ impl TerminalApp {
         display_label(
             self.tabs.title_for(entry),
             tab.pane_name(),
-            &tab.label,
+            match &tab.page {
+                Page::OpenRouter(page) => page.assistance_title(),
+                _ => &tab.label,
+            },
             follow_application,
             || {
                 let Page::Terminal(pane) = &tab.page else {

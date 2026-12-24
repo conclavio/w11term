@@ -1011,6 +1011,7 @@ function Test-StandaloneScratchpad {
     $action = 'Open SSH scratchpad' + [char]0x2026
     Run-Palette $action
     $null = Wait-Until 'a blank check review without a terminal capture or API key' {
+        (Find-Element 'SSH scratchpad' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element 'Scratchpad command' $edit) -and
             (Find-Element ('Check sets' + [char]0x2026) $button) -and
             !(Find-Element 'OpenRouter request preview' $edit) -and !(Find-Element $send $button)
@@ -1057,6 +1058,9 @@ function Test-StandaloneScratchpad {
             !(Find-Element 'Scratchpad results' $edit)
     }
     Click $include
+    $null = Wait-Until 'the tab identifies the destination after staging results' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
     $copy = Wait-Until 'only the explicitly included result is editable' {
         $text = Read-AnalysisField 'Scratchpad results'
         if ($text.Contains('uptime-result') -and !(Find-Element 'Edit terminal text' $button)) { $text }

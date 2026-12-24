@@ -381,6 +381,36 @@ mod tests {
     }
 
     #[test]
+    fn analysis_titles_follow_the_selected_destination_without_connection_details() {
+        let mut page = PageState::default();
+        assert_eq!(page.assistance_title(), LABEL);
+        page.use_server(lab(1).into());
+        assert_eq!(page.assistance_title(), "Open WebUI assistance");
+        page.check_server(Some(&lab(2)));
+        assert_eq!(page.assistance_title(), "Choose provider");
+
+        for (address, label) in [
+            ("https://api.openai.com/v1/", "OpenAI assistance"),
+            ("https://example.org/private/", "OpenAI compatible"),
+        ] {
+            let direct: Server = serde_json::from_value(serde_json::json!({
+                "name":"Private connection", "address":address, "revision":2, "is_openai":true
+            }))
+            .unwrap();
+            page.use_server(direct.into());
+            assert_eq!(page.assistance_title(), label);
+        }
+        page.task = Some(Task::Scratchpad);
+        assert_eq!(page.assistance_title(), "SSH scratchpad");
+        page.attachment = Some(Attachment::Scratchpad {
+            scratchpad: "private".into(),
+        });
+        assert_eq!(page.assistance_title(), "OpenAI compatible");
+        page.needs_provider = true;
+        assert_eq!(page.assistance_title(), "Choose provider");
+    }
+
+    #[test]
     fn quoted_chat_drafts_and_attachments_name_only_the_current_destination() {
         let mut page = PageState::default();
         page.task = Some(Task::WebChat);

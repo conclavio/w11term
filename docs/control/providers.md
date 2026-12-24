@@ -9,6 +9,8 @@
 - [Save a new chat on Open WebUI](#save-a-new-chat-on-open-webui)
 - [Check for replies after an Open WebUI export](#check-for-replies-after-an-open-webui-export)
 
+The default tab title follows the analysis destination. **OpenAI assistance** means the official API is selected. **OpenAI compatible** means a custom endpoint is selected. **Choose provider** appears when the connection is unavailable. The standalone **SSH scratchpad** keeps its own title until you include results for review. A custom tab name takes precedence. Always check the destination on the request review before sending.
+
 ## Use OpenAI directly
 
 When the destination is the official OpenAI API, entering a known model ID shows its standard text rates from the [local pricing table](../analysis-pricing.md#check-a-model-before-sending). After **Refresh OpenAI models**, sort the list by **Lowest input rate** or **Lowest output rate**. Unknown rates sort last. Model selection and sending remain separate actions.

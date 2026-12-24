@@ -55,6 +55,7 @@ try {
     Set-MaskedKey 'Open WebUI API key' 'model-only-key'
     Click 'Save and use Open WebUI'
     $null = Wait-Until 'setup selects the saved connection in this tab' {
+        (Find-Element 'Open WebUI assistance' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element 'Open WebUI model ID' $edit) -and !(Find-Element 'Open WebUI history')
     }
     $modelField = 'Open WebUI model ID'
