@@ -25,6 +25,7 @@ pub enum CopyKey {
     Character,
     Line,
     Block,
+    SwapEnds,
     Copy,
     CopyOneLine,
     PinText,
@@ -70,6 +71,7 @@ impl CopyKey {
             0x56 if shift => Line,
             0x56 => Character,
             0x52 if !shift => Block,
+            0x58 if !shift => SwapEnds,
             0x50 if !shift => PinText,
             0x44 if !shift => CompareText,
             0x53 if !shift => SaveText,
@@ -85,6 +87,7 @@ impl CopyKey {
             Self::Character
                 | Self::Line
                 | Self::Block
+                | Self::SwapEnds
                 | Self::Copy
                 | Self::CopyOneLine
                 | Self::PinText
@@ -237,7 +240,7 @@ impl CopyMode {
                 concat!(
                     "Copy mode · ",
                     $kind,
-                    " · y/Enter copy · o one line · s save · p pin · d compare · Esc cancel"
+                    " · x swap ends · y/Enter copy · o one line · s save · p pin · d compare · Esc cancel"
                 )
             };
         }
@@ -304,6 +307,15 @@ impl CopyMode {
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
+            SwapEnds => {
+                if let Some((anchor, _)) = &mut self.anchor {
+                    std::mem::swap(anchor, &mut self.cursor);
+                    // Exchanging existing endpoints must not convert Select All
+                    // into an inclusive character selection at an empty last row.
+                    self.reveal_cursor(frame);
+                }
+                return;
+            }
             Word(_) | Copy | CopyOneLine | PinText | CompareText | SaveText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
@@ -326,6 +338,12 @@ impl CopyMode {
             row,
             col: point.col.min(cols.saturating_sub(1)),
         };
+        self.reveal_cursor(frame);
+    }
+
+    fn reveal_cursor(&mut self, frame: &Snapshot) {
+        let height = frame.rows.len().max(1) as isize;
+        let last_top = frame.first_stable_row + frame.scroll_offset as isize;
         self.top = self
             .top
             .clamp(self.cursor.row - height + 1, self.cursor.row)
@@ -488,9 +506,11 @@ mod tests {
         for initial in ["", "previous\r\n"] {
             let mut t = terminal(initial);
             let frame = view(&t, 0);
-            let mode = CopyMode::select_all(&t, 0, (&frame).into(), &frame).unwrap();
+            let mut mode = CopyMode::select_all(&t, 0, (&frame).into(), &frame).unwrap();
+            let last = mode.cursor;
+            mode.navigate(SwapEnds, &frame);
             let selection = mode.selection().unwrap();
-            assert_eq!(selection.span(selection.end.row, frame.cols), Some(0..0));
+            assert_eq!(selection.span(last.row, frame.cols), Some(0..0));
             t.advance_bytes("new");
             assert_eq!(
                 selected_text(&t, 0, mode.screen, selection, true).as_deref(),
@@ -565,6 +585,20 @@ mod tests {
             Ok("123456789\r\nblue\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven".into())
         );
         assert_eq!(m.top, frame.oldest_stable_row);
+        m.navigate(SwapEnds, &frame);
+        assert_eq!(m.top, frame.first_stable_row);
+        assert_eq!(
+            m.selection().unwrap().anchor,
+            Point {
+                row: frame.oldest_stable_row,
+                col: 0
+            }
+        );
+        m.navigate(Up, &frame);
+        assert_eq!(
+            selected_text(&t, 0, m.screen, m.selection().unwrap(), true).unwrap(),
+            "123456789\r\nblue\r\nthree\r\nfour\r\nfive\r\nsix"
+        );
         m.navigate(Line, &frame);
         assert!(m.selection().is_none());
     }
@@ -615,6 +649,15 @@ mod tests {
             );
             assert_eq!(
                 selected_text(&t, 0, mode.screen, block, false).as_deref(),
+                Ok("界e\u{301}X\r\n L \r\n   \r\nZ  ")
+            );
+            mode.navigate(SwapEnds, &frame);
+            let swapped = mode.selection().unwrap();
+            assert_eq!(mode.cursor, anchor);
+            assert_eq!(swapped.anchor, end);
+            assert!(swapped.block);
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, swapped, false).as_deref(),
                 Ok("界e\u{301}X\r\n L \r\n   \r\nZ  ")
             );
         }
@@ -779,8 +822,35 @@ mod tests {
     }
 
     #[test]
+    fn exchange_moves_the_active_end_and_preserves_the_original_viewport() {
+        let t = terminal("first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        let frame = view(&t, 1);
+        let mut mode = CopyMode::new(&frame);
+        let start = mode.cursor;
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, start);
+        assert!(mode.selection().is_none());
+        mode.navigate(Character, &frame);
+        mode.navigate(Last, &frame);
+        let end = mode.cursor;
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, start);
+        assert_eq!(mode.top, start.row);
+        assert_eq!(mode.original_top, Some(start.row));
+        mode.navigate(Right, &frame);
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, end);
+        assert_eq!(mode.selection().unwrap().anchor.col, 1);
+        assert_eq!(
+            selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+            "econd\r\nthird\r\nfourth\r\nf"
+        );
+    }
+
+    #[test]
     fn selection_capture_keys_are_explicit_single_presses() {
         for (key, action) in [
+            (0x58, SwapEnds),
             (0x4f, CopyOneLine),
             (0x50, PinText),
             (0x44, CompareText),
