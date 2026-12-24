@@ -36,6 +36,10 @@ impl Extra {
 impl Source {
     pub(in crate::app::openrouter_assistance) fn approve(&mut self, extra: &mut Extra, text: &str) {
         self.last_extra = extra.number;
+        if self.columns {
+            extra.approved = extra.digest == table_digest(text);
+            return;
+        }
         let tag = format!("[triage-extra:{}]", extra.number);
         let mut lines = text
             .split(['\r', '\n'])
@@ -62,6 +66,7 @@ pub struct Target {
     turns: usize,
     selection: Selection,
     number: usize,
+    columns: bool,
 }
 
 impl Target {
@@ -94,7 +99,35 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn can_review_triage_columns(&self) -> bool {
+        !self.tabs.entries().iter().any(|tab| {
+            matches!(&tab.value.page, Page::OpenRouter(page)
+                if page.pending.is_some()
+                || (self.tabs.active_id() == Some(tab.id) && page.linked_pair(self).is_some()))
+        })
+    }
+
+    pub(in crate::app) fn triage_column_attachment(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let target = self.change_target(true)?;
+        Some(
+            title_tools::button("Attach compared columns to follow-up")
+                .grid_column(1)
+                .on_click(ctx.callback(move |_| message(Action::AttachTriageChange(target))))
+                .content(FontIcon::new().glyph("\u{e723}"))
+                .tooltip_with(title_tools::below(
+                    "Attach only these paired numeric measurements and changes to your follow-up",
+                )),
+        )
+    }
+
     pub(in crate::app::openrouter_assistance) fn triage_change_target(&self) -> Option<Target> {
+        self.change_target(false)
+    }
+
+    fn change_target(&self, columns: bool) -> Option<Target> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;
         };
@@ -103,6 +136,9 @@ impl TerminalApp {
         }
         let source = page.linked_pair(self)?;
         let selection = self.triage.selected_change()?;
+        if source.columns != columns {
+            return None;
+        }
         if source.includes(selection)
             || page.triage_extras().any(|item| item.selection == selection)
         {
@@ -114,12 +150,17 @@ impl TerminalApp {
             turns: page.turns.len(),
             selection,
             number: source.last_extra.checked_add(1)?,
+            columns,
         })
     }
 
     pub(in crate::app::openrouter_assistance) fn attach_triage_change(&mut self, target: Target) {
-        if self.triage_change_target() == Some(target)
-            && let Some(metric) = self.triage.change_metric(target.selection)
+        if self.change_target(target.columns) == Some(target)
+            && let Some(metric) = (if target.columns {
+                self.triage.column_measurements(target.selection)
+            } else {
+                self.triage.change_metric(target.selection)
+            })
             && let Some(page) = self.openrouter_page(target.tab)
         {
             let (extra, triage_change) = Extra::capture(target.selection, target.number, &metric);
@@ -159,5 +200,22 @@ mod tests {
             interval: Some(1),
             ..selection
         }));
+    }
+
+    #[test]
+    fn a_follow_up_table_cannot_keep_a_link_after_an_edit() {
+        let (_, mut source) =
+            Source::columns(&Arc::new(()), false, Scope::Cpus, 0, None, "Summary\nCPU").unwrap();
+        let selection = Selection {
+            scope: Scope::Cpus,
+            index: 1,
+            interval: Some(2),
+        };
+        let (mut extra, text) =
+            Extra::capture(selection, 1, "Interval 2\n| %usr | 5 | 6 | +1 pp |");
+        source.approve(&mut extra, &text.replace('\n', "\r\n"));
+        assert!(extra.approved);
+        source.approve(&mut extra, &text.replace("+1", "+2"));
+        assert!(!extra.approved);
     }
 }
