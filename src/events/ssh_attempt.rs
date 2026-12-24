@@ -379,7 +379,8 @@ impl Events {
         drop(state);
         self.changed.notify_waiters();
         if let Some(inbox) = inbox {
-            inbox.refresh();
+            // A retry offer can appear or expire without changing the SSH phase.
+            inbox.activity_changed(false);
         }
     }
 }
@@ -434,13 +435,19 @@ mod tests {
         use std::time::Duration;
         let events = Events::default();
         let (attempt, _) = events.begin_ssh_attempt();
+        let inbox = crate::events::Inbox::new(|| {});
+        events.connect_inbox(1, "SSH", &inbox);
+        inbox.acknowledge_wake();
         let mut first = attempt
             .offer_retry(Instant::now() + Duration::from_secs(2))
             .unwrap();
         let old = events.pending_ssh_retry().unwrap();
         assert_eq!(events.connection_snapshot().retry, Some(old));
+        assert!(inbox.acknowledge_wake().activity_changed);
         assert!(events.retry_ssh_now(old));
         assert_eq!(first.requested.try_recv(), Ok(()));
+        assert!(inbox.acknowledge_wake().activity_changed);
+        assert_eq!(inbox.unread_count(), 0);
         assert!(!events.retry_ssh_now(old));
 
         let second = attempt

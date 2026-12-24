@@ -64,6 +64,9 @@ try {
     if ($LASTEXITCODE -ne 1 -or $stillLive.ok -or $stillLive.error -notmatch 'wait-ssh-disconnected timed out') {
         throw 'The active generation should remain connected through the timeout'
     }
+    # Prepare the picker outside the short retry delay. Enter still selects
+    # the reconnecting SSH pane after the background CLI request below.
+    Picker-Query 'palette-ssh'
     $lossLog = Join-Path $State 'disconnect.json'
     $lossWaiter = Start-Process -FilePath $Cli -ArgumentList @('--pid',"$($app.Id)",'wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$generation",'--timeout','30') -WindowStyle Hidden -PassThru -RedirectStandardOutput $lossLog
     $null = $lossWaiter.Handle
@@ -104,7 +107,6 @@ try {
     }
     Wait-Focus $local
 
-    Picker-Query 'palette-ssh'
     Press-Key 13
     Wait-Focus $remote
     $menu = Wait-Retry 4
