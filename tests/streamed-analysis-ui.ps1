@@ -124,8 +124,9 @@ function Test-StreamViewport {
             (Find-Element 'Resume scrolling' $button) -and $scroll.Current.VerticalScrollPercent -le 1
     }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
-    $null = Wait-Until 'an update arrived while the previous text stayed in place' {
-        Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
+    $bufferedBytes = ("`n" + ("another line`n" * 22) + 'Buffered marker').Length
+    $null = Wait-Until 'the status counts the exact update held behind the paused reader' {
+        (Get-StreamControl 'openrouter-stream-status').Current.Name -like "* $bufferedBytes B buffered"
     }
     if ($scroll.Current.VerticalScrollPercent -gt 1 -or
         (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
