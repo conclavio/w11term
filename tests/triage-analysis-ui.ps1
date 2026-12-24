@@ -192,6 +192,32 @@ try {
     $null = Wait-Until 'removing the excerpt restores both attachment actions' {
         (Find-Element $quote $button) -and (Find-Element $attach $button)
     }
+    Click 'Pin triage match'
+    $null = Wait-Until 'first error pinned' { Find-Element 'Unpin triage match' $button }
+    Set-Field $search 'WORKER-159'
+    $null = Wait-Until 'process from a different check' {
+        Find-Element "1 of 1${dot}pidstat${dot}stdout line 161"
+    }
+    Click 'Pin triage match'
+    $null = Wait-Until 'process pinned' { Find-Element 'Unpin triage match' $button }
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up ready before adding pins' { Find-Element 'Send reviewed request' $button }
+    $addPins = 'Attach pinned matches to follow-up'
+    Click $addPins
+    $null = Wait-Until 'attaching pins retires prior approval and preserves the question' {
+        $text = Get-Draft
+        $text -and $text.Contains('1: missing counter') -and $text.Contains('161: 09:00:01') -and
+            $text.Contains('worker-159') -and !$text.Contains('worker-158') -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element $addPins $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed?'
+    }
+    $pinnedDraft = Get-Draft
+    Click 'Unpin triage match'
+    $null = Wait-Until 'unpinning leaves the staged attachment alone' {
+        (Find-Element 'Pin triage match' $button) -and (Get-Draft) -ceq $pinnedDraft
+    }
+    Click 'Remove triage sample'
+    $null = Wait-Until 'pinned attachment can be added again' { Find-Element $addPins $button }
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up ready before adding source lines' { Find-Element 'Send reviewed request' $button }
     Set-Field $search 'WORKER-155'

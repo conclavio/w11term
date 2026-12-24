@@ -91,7 +91,12 @@ impl Pins {
             }))
     }
 
-    pub(super) fn list(&self, report: &TriageReport, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    pub(super) fn list(
+        &self,
+        report: &TriageReport,
+        review: Option<View>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
         let rows =
             self.hits.iter().enumerate().map(|(index, &hit)| {
                 let revision = self.revision.clone();
@@ -145,12 +150,19 @@ impl Pins {
                                 StackPanel::new().spacing(8.0).keyed_children(rows),
                             ),
                         ]),
-                    title_tools::button(label)
+                    StackPanel::new()
                         .grid_column(1)
                         .vertical_alignment(VerticalAlignment::Top)
-                        .on_click(ctx.callback(move |_| send(Event::CopyPins(copy.clone()))))
-                        .content(FontIcon::new().glyph("\u{e8c8}"))
-                        .tooltip_with(title_tools::below(label)),
+                        .orientation(Orientation::Horizontal)
+                        .children((
+                            title_tools::button(label)
+                                .on_click(
+                                    ctx.callback(move |_| send(Event::CopyPins(copy.clone()))),
+                                )
+                                .content(FontIcon::new().glyph("\u{e8c8}"))
+                                .tooltip_with(title_tools::below(label)),
+                            review.unwrap_or_else(View::empty),
+                        )),
                 )),
         )
     }

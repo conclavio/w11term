@@ -9,6 +9,7 @@ $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 
 $dot = ' ' + [char]0xb7 + ' '
 $preview = 'OpenRouter request preview'
 $single = Test-Path -LiteralPath (Join-Path $State 'single-match')
+$pinned = Test-Path -LiteralPath (Join-Path $State 'pinned-matches')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pins.txt'
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -21,7 +22,7 @@ try {
     $null = Wait-Until 'the middle row of the vmstat stream' {
         Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 4')
     }
-    if ($single) {
+    if ($single -or $pinned) {
         Click 'Pin triage match'
         $null = Wait-Until 'first match pinned' { Find-Element 'Unpin triage match' $button }
         Set-Field 'Search triage output' 'missing counter'
@@ -30,10 +31,23 @@ try {
         }
         Click 'Pin triage match'
         $null = Wait-Until 'two pinned matches' { Find-Element ('Pinned matches' + $dot + '2') }
-        Click 'Inspect triage match'
-        Click 'Back to triage search'
+        if ($pinned) {
+            Set-Field 'Search triage output' 'SAMPLE READY'
+            $null = Wait-Until 'one match in another check' {
+                Find-Element ('1 of 1' + $dot + 'uptime' + $dot + 'stdout line 1')
+            }
+            Click 'Pin triage match'
+            $null = Wait-Until 'all excerpts pinned' { Find-Element 'Unpin triage match' $button }
+        } else {
+            Click 'Inspect triage match'
+            Click 'Back to triage search'
+        }
         Set-Field 'Search triage output' 'no such line'
         $null = Wait-Until 'no current result' { Find-Element 'No matching lines' }
+    }
+    if ($pinned) {
+        Click 'Review pinned matches'
+    } elseif ($single) {
         Click 'Copy pinned matches'
         $null = Wait-Until 'copy only the selected lines' {
             $text = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
@@ -60,12 +74,21 @@ try {
         if ($text.Contains('vmstat stdout excerpt')) { $text }
     }
     $lines = $draft -split '\r\n?|\n' | Where-Object { $_ -match '^\d+: ' }
-    $expected = if ($single) { '4: queue peak' } else { '2: queue 2|3: queue 3|4: queue peak|5: queue 5|6: queue 6' }
+    $expected = if ($pinned) { '4: queue peak|1: missing counter|1: sample ready' }
+        elseif ($single) { '4: queue peak' } else { '2: queue 2|3: queue 3|4: queue peak|5: queue 5|6: queue 6' }
     if (($lines -join '|') -cne $expected -or
-        $draft -cmatch 'QUEUE PEAK|private-|SHA256:fixture|sample\.json|missing counter|sample ready|unrelated data') {
-        throw 'The initial draft must contain only the requested vmstat excerpt'
+        $draft -cmatch 'QUEUE PEAK|SAMPLE READY|private-|SHA256:fixture|sample\.json|unrelated data|no such line') {
+        throw 'The initial draft must contain only the requested excerpts'
     }
-    if ($single) {
+    if ($pinned) {
+        Set-NativeExpansion 'Pinned matches' $true
+        Click ('Remove vmstat' + $dot + 'stderr line 1')
+        $null = Wait-Until 'changing pins leaves draft frozen' {
+            !(Find-Element ('Remove vmstat' + $dot + 'stderr line 1') $button) -and
+                !(Find-Element 'Review pinned matches' $button) -and
+                (Read-AnalysisField $preview) -ceq $draft
+        }
+    } elseif ($single) {
         Set-Field 'Search triage output' 'private-after'
         $null = Wait-Until 'a later search cannot expand or replace the independent draft' {
             (Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 7')) -and
@@ -91,11 +114,18 @@ try {
     $null = Wait-Until 'the scoped request awaits approval' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
     Click 'Send reviewed request'
-    $null = Wait-Until 'only the supplied citation is linked' {
-        Find-Element ('Cited evidence' + $dot + '1')
+    $count = if ($pinned) { '3' } else { '1' }
+    $null = Wait-Until 'only supplied citations are linked' {
+        Find-Element ('Cited evidence' + $dot + $count)
     }
     Set-NativeExpansion 'Cited evidence' $true
-    $first = if ($single) { 4 } else { 2 }
+    if ($pinned) {
+        $null = Wait-Until 'citations from separate checks and streams can be inspected' {
+            (Find-Element ('Inspect uptime' + $dot + 'stdout line 1') $button) -and
+                (Find-Element ('Inspect vmstat' + $dot + 'stderr line 1') $button)
+        }
+    }
+    $first = if ($single -or $pinned) { 4 } else { 2 }
     $inspect = 'Inspect vmstat' + $dot + "stdout line $first"
     $null = Wait-Until 'the omitted row cannot be opened from the response' {
         (Find-Element $inspect $button) -and !(Find-Element ('Inspect vmstat' + $dot + 'stdout line 7') $button)

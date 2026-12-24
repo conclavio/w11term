@@ -33,9 +33,15 @@ use flame_graph::Connection;
 pub(crate) use source::VisibleLines;
 pub(super) use source::{Excerpt, Focus, TablePosition};
 
+#[derive(Default)]
+pub(super) struct SearchActions {
+    pub current: Option<View>,
+    pub pins: Option<View>,
+}
+
 pub(super) struct SampleActions {
     pub sample: View,
-    pub search: Option<View>,
+    pub search: SearchActions,
     pub pinned: Option<View>,
     pub ranking: Option<View>,
 }
@@ -44,7 +50,7 @@ impl Default for SampleActions {
     fn default() -> Self {
         Self {
             sample: View::empty(),
-            search: None,
+            search: SearchActions::default(),
             pinned: None,
             ranking: None,
         }
