@@ -49,10 +49,14 @@ impl Server {
         self.is_openai
     }
 
+    pub fn is_official_openai(&self) -> bool {
+        self.is_openai && self.address.trim_end_matches('/') == "https://api.openai.com/v1"
+    }
+
     pub fn provider(&self) -> &'static str {
         if !self.is_openai {
             "Open WebUI"
-        } else if self.address.trim_end_matches('/') == "https://api.openai.com/v1" {
+        } else if self.is_official_openai() {
             "OpenAI"
         } else {
             "OpenAI compatible"

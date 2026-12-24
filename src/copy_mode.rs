@@ -7,10 +7,56 @@ use crate::{
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
 
 mod words;
+pub(crate) use words::counted_word_target;
 pub use words::{WordMotion, word_target};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Mark {
+    Output,
+    Failure,
+    Bookmark,
+}
+
+impl Mark {
+    fn target(self, frame: &Snapshot, row: isize, previous: bool, count: usize) -> Option<isize> {
+        if frame.alternate || frame.prompt.is_some() {
+            return None;
+        }
+        let mut rows: Vec<_> = match self {
+            Self::Output => frame.command_output_rows().collect(),
+            Self::Failure => frame.failed_command_rows.to_vec(),
+            Self::Bookmark => frame.scrollback_bookmarks.to_vec(),
+        };
+        // A later command may have moved the cursor up, or reused a row.
+        // Count distinct stops in screen order, relative to the copy cursor.
+        rows.sort_unstable();
+        rows.dedup();
+        if previous {
+            let end = rows.partition_point(|&r| r < row);
+            rows[..end].get(end.saturating_sub(count)).copied()
+        } else {
+            let start = rows.partition_point(|&r| r <= row);
+            let next = &rows[start..];
+            next.get(count - 1).or_else(|| next.last()).copied()
+        }
+    }
+
+    pub fn unavailable(self, previous: bool) -> &'static str {
+        match (self, previous) {
+            (Self::Output, true) => "No earlier command output · Requires OSC 133",
+            (Self::Output, false) => "No later command output · Requires OSC 133",
+            (Self::Failure, true) => "No earlier failed command · Requires OSC 133 exit codes",
+            (Self::Failure, false) => "No later failed command · Requires OSC 133 exit codes",
+            (Self::Bookmark, true) => "No earlier bookmark",
+            (Self::Bookmark, false) => "No later bookmark",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum CopyKey {
+    Digit(u8),
+    Backspace,
     Left,
     Down,
     Up,
@@ -22,9 +68,11 @@ pub enum CopyKey {
     First,
     Last,
     Word(WordMotion),
+    Jump { mark: Mark, previous: bool },
     Character,
     Line,
     Block,
+    SwapEnds,
     Copy,
     CopyOneLine,
     PinText,
@@ -57,6 +105,9 @@ impl CopyKey {
             0x28 | 0x4a => Down,
             0x26 | 0x4b => Up,
             0x27 | 0x4c => Right,
+            0x30..=0x39 if !shift => Digit((vk - 0x30) as u8),
+            0x60..=0x69 if !shift => Digit((vk - 0x60) as u8),
+            0x08 if !shift => Backspace,
             0x24 | 0x30 => Home,
             0x34 if shift => End,
             0x23 => End,
@@ -67,9 +118,18 @@ impl CopyKey {
             0x57 if !shift => Word(WordMotion::NextStart),
             0x42 if !shift => Word(WordMotion::PreviousStart),
             0x45 if !shift => Word(WordMotion::NextEnd),
+            0xdb | 0xdd => Jump {
+                mark: if shift { Mark::Failure } else { Mark::Output },
+                previous: vk == 0xdb,
+            },
+            0xbc | 0xbe if !shift => Jump {
+                mark: Mark::Bookmark,
+                previous: vk == 0xbc,
+            },
             0x56 if shift => Line,
             0x56 => Character,
             0x52 if !shift => Block,
+            0x58 if !shift => SwapEnds,
             0x50 if !shift => PinText,
             0x44 if !shift => CompareText,
             0x53 if !shift => SaveText,
@@ -82,9 +142,11 @@ impl CopyKey {
     pub fn repeats(self) -> bool {
         !matches!(
             self,
-            Self::Character
+            Self::Digit(_)
+                | Self::Character
                 | Self::Line
                 | Self::Block
+                | Self::SwapEnds
                 | Self::Copy
                 | Self::CopyOneLine
                 | Self::PinText
@@ -237,7 +299,7 @@ impl CopyMode {
                 concat!(
                     "Copy mode · ",
                     $kind,
-                    " · y/Enter copy · o one line · s save · p pin · d compare · Esc cancel"
+                    " · x swap ends · y/Enter copy · o one line · s save · p pin · d compare · Esc cancel"
                 )
             };
         }
@@ -250,7 +312,7 @@ impl CopyMode {
             Some((_, Shape::Line)) => selection!("Line selection"),
             Some((_, Shape::Block)) => selection!("Rectangular selection"),
             None => {
-                "Copy mode · Arrows or hjkl move · w/b/e words · v character · Shift+V line · Ctrl+V or r block · Esc exit"
+                "Copy mode · Arrows/hjkl move · w/b/e words · 3j down 3 · [ ] outputs · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
             }
         }
     }
@@ -264,7 +326,12 @@ impl CopyMode {
     }
 
     pub fn navigate(&mut self, key: CopyKey, frame: &Snapshot) {
+        self.navigate_by(key, 1, frame);
+    }
+
+    pub fn navigate_by(&mut self, key: CopyKey, count: u16, frame: &Snapshot) {
         use CopyKey::*;
+        let count = count.max(1) as isize;
         let height = frame.rows.len().max(1) as isize;
         let last_top = frame.first_stable_row + frame.scroll_offset as isize;
         let last_row = last_top + height - 1;
@@ -276,35 +343,50 @@ impl CopyMode {
         let line = row.and_then(|i| frame.rows.get(i));
         match key {
             Left | Right => {
-                let mut next = if key == Left {
-                    self.cursor.col.saturating_sub(1)
-                } else {
-                    self.cursor.col.saturating_add(1).min(last_col)
-                };
-                if let Some(cell) = line.and_then(|line| {
-                    line.visible_cells()
-                        .find(|c| c.cell_index() < next && next < c.cell_index() + c.width())
-                }) {
-                    next = if key == Right && cell.cell_index() + cell.width() <= last_col {
-                        cell.cell_index() + cell.width()
-                    } else {
-                        cell.cell_index()
-                    };
-                }
-                self.cursor.col = next;
+                self.cursor.col = horizontal(
+                    line.map(AsRef::as_ref),
+                    self.cursor.col,
+                    last_col,
+                    key == Right,
+                    count as usize,
+                );
             }
-            Up => self.cursor.row -= 1,
-            Down => self.cursor.row += 1,
-            PageUp => self.cursor.row -= height,
-            PageDown => self.cursor.row += height,
+            Up => self.cursor.row = self.cursor.row.saturating_sub(count),
+            Down => self.cursor.row = self.cursor.row.saturating_add(count),
+            PageUp => {
+                self.cursor.row = self.cursor.row.saturating_sub(height.saturating_mul(count))
+            }
+            PageDown => {
+                self.cursor.row = self.cursor.row.saturating_add(height.saturating_mul(count))
+            }
             First => self.cursor.row = frame.oldest_stable_row,
             Last => self.cursor.row = last_row,
+            Jump { mark, previous } => {
+                let Some(target) = mark.target(frame, self.cursor.row, previous, count as usize)
+                else {
+                    return;
+                };
+                self.cursor.row = target;
+                if !matches!(self.anchor, Some((_, Shape::Block))) {
+                    self.cursor.col = 0;
+                }
+            }
             Home => self.cursor.col = 0,
             End => self.cursor.col = last_col,
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
-            Word(_) | Copy | CopyOneLine | PinText | CompareText | SaveText | Cancel => return,
+            SwapEnds => {
+                if let Some((anchor, _)) = &mut self.anchor {
+                    std::mem::swap(anchor, &mut self.cursor);
+                    // Exchanging existing endpoints must not convert Select All
+                    // into an inclusive character selection at an empty last row.
+                    self.reveal_cursor(frame);
+                }
+                return;
+            }
+            Digit(_) | Backspace | Word(_) | Copy | CopyOneLine | PinText | CompareText
+            | SaveText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -326,6 +408,12 @@ impl CopyMode {
             row,
             col: point.col.min(cols.saturating_sub(1)),
         };
+        self.reveal_cursor(frame);
+    }
+
+    fn reveal_cursor(&mut self, frame: &Snapshot) {
+        let height = frame.rows.len().max(1) as isize;
+        let last_top = frame.first_stable_row + frame.scroll_offset as isize;
         self.top = self
             .top
             .clamp(self.cursor.row - height + 1, self.cursor.row)
@@ -355,6 +443,49 @@ impl CopyMode {
         selection.cols = self.screen.cols;
         Some(selection)
     }
+}
+
+// A wide grapheme costs one movement. Walk the row once, accounting for
+// skipped columns in travel order, including when starting on a trailing cell.
+fn horizontal(
+    line: Option<&wezterm_term::Line>,
+    from: usize,
+    last: usize,
+    right: bool,
+    count: usize,
+) -> usize {
+    let mut target = if right {
+        from.saturating_add(count).min(last)
+    } else {
+        from.saturating_sub(count)
+    };
+    let Some(line) = line else { return target };
+    let wide = line
+        .visible_cells()
+        .filter(|c| c.width() > 1)
+        .map(|c| c.cell_index()..c.cell_index() + c.width());
+    if right {
+        for cell in wide.take_while(|cell| cell.start < last) {
+            if cell.start >= target {
+                break;
+            }
+            if cell.end > last {
+                return cell.start;
+            }
+            let skipped = cell.end.saturating_sub(cell.start.max(from) + 1);
+            target = (target + skipped).min(last);
+        }
+    } else {
+        // The line exposes only a forward iterator. ASCII rows need no buffer.
+        let before: Vec<_> = wide.take_while(|cell| cell.start < from).collect();
+        for cell in before.into_iter().rev() {
+            if cell.end <= target {
+                break;
+            }
+            target = target.saturating_sub(cell.end.min(from) - cell.start - 1);
+        }
+    }
+    target
 }
 
 /// Read the entire selected range from the worker, even if a page jump skipped rows.
@@ -431,6 +562,63 @@ mod tests {
     }
 
     #[test]
+    fn marked_jumps_follow_screen_order_and_retain_the_selection() {
+        let mut term = terminal(concat!(
+            "head\r\n",
+            "\x1b]133;C\x07bad1\x1b]133;D;1\x07\r\n",
+            "\x1b]133;C\x07good\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C\x07unknown\x1b]133;D\x07\r\n",
+            "\x1b]133;C\x07bad2\x1b]133;D;7\x07\r\n",
+            "tail"
+        ));
+        assert!(term.screen_mut().toggle_scrollback_bookmark(0, 1));
+        assert!(term.screen_mut().toggle_scrollback_bookmark(3, 2));
+        let frame = view(&term, 0);
+        let mut mode = CopyMode::new(&frame);
+        let key = |vk, mods| CopyKey::from_vk(vk, mods).unwrap();
+        mode.navigate(key(0xdb, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 0 });
+        mode.navigate(Line, &frame);
+        mode.navigate_by(key(0xdb, Mods::NONE), 2, &frame);
+        assert_eq!(mode.cursor.row, 2);
+        mode.navigate(key(0xdb, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor.row, 1);
+        assert_eq!(mode.top, 1);
+        let copied = selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true);
+        assert_eq!(copied.unwrap(), "bad1\r\ngood\r\nunknown\r\nbad2");
+        mode.navigate(key(0xdd, Mods::SHIFT), &frame);
+        assert_eq!(mode.cursor.row, 4);
+        mode.navigate(Line, &frame);
+        mode.navigate(Right, &frame);
+        mode.navigate(Block, &frame);
+        mode.navigate_by(key(0xbc, Mods::NONE), 7, &frame);
+        assert_eq!(mode.cursor, Point { row: 0, col: 1 });
+        mode.navigate(key(0xbe, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 3, col: 1 });
+        assert!(mode.selection().unwrap().block);
+        mode.navigate(key(0xdd, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 1 });
+        mode.navigate(key(0xdd, Mods::NONE), &frame);
+        assert_eq!(mode.cursor, Point { row: 4, col: 1 });
+    }
+
+    #[test]
+    fn jumps_count_shared_rows_once_and_stay_on_the_primary_screen() {
+        let mut frame = view(&terminal("1\r\n2\r\n3\r\n4\r\n5"), 0);
+        frame.failed_command_rows = vec![3, 1, 1, 2].into();
+        assert_eq!(Mark::Failure.target(&frame, 4, true, 2), Some(2));
+        assert_eq!(Mark::Failure.target(&frame, 0, false, 2), Some(2));
+        assert_eq!(Mark::Failure.target(&frame, 1, true, 1), None);
+        frame.alternate = true;
+        assert_eq!(Mark::Failure.target(&frame, 0, false, 1), None);
+        for vk in [0xdb, 0xdd, 0xbc, 0xbe] {
+            for mods in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, mods), None);
+            }
+        }
+    }
+
+    #[test]
     fn select_all_keeps_the_viewport_and_selects_wrapped_unicode_history_through_the_last_cell() {
         let mut t = terminal("123456789\r\n\r\n\x1b[35me\u{301}\x1b[0m\r\nlast界");
         let frame = view(&t, 1);
@@ -488,9 +676,11 @@ mod tests {
         for initial in ["", "previous\r\n"] {
             let mut t = terminal(initial);
             let frame = view(&t, 0);
-            let mode = CopyMode::select_all(&t, 0, (&frame).into(), &frame).unwrap();
+            let mut mode = CopyMode::select_all(&t, 0, (&frame).into(), &frame).unwrap();
+            let last = mode.cursor;
+            mode.navigate(SwapEnds, &frame);
             let selection = mode.selection().unwrap();
-            assert_eq!(selection.span(selection.end.row, frame.cols), Some(0..0));
+            assert_eq!(selection.span(last.row, frame.cols), Some(0..0));
             t.advance_bytes("new");
             assert_eq!(
                 selected_text(&t, 0, mode.screen, selection, true).as_deref(),
@@ -565,6 +755,20 @@ mod tests {
             Ok("123456789\r\nblue\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven".into())
         );
         assert_eq!(m.top, frame.oldest_stable_row);
+        m.navigate(SwapEnds, &frame);
+        assert_eq!(m.top, frame.first_stable_row);
+        assert_eq!(
+            m.selection().unwrap().anchor,
+            Point {
+                row: frame.oldest_stable_row,
+                col: 0
+            }
+        );
+        m.navigate(Up, &frame);
+        assert_eq!(
+            selected_text(&t, 0, m.screen, m.selection().unwrap(), true).unwrap(),
+            "123456789\r\nblue\r\nthree\r\nfour\r\nfive\r\nsix"
+        );
         m.navigate(Line, &frame);
         assert!(m.selection().is_none());
     }
@@ -615,6 +819,15 @@ mod tests {
             );
             assert_eq!(
                 selected_text(&t, 0, mode.screen, block, false).as_deref(),
+                Ok("界e\u{301}X\r\n L \r\n   \r\nZ  ")
+            );
+            mode.navigate(SwapEnds, &frame);
+            let swapped = mode.selection().unwrap();
+            assert_eq!(mode.cursor, anchor);
+            assert_eq!(swapped.anchor, end);
+            assert!(swapped.block);
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, swapped, false).as_deref(),
                 Ok("界e\u{301}X\r\n L \r\n   \r\nZ  ")
             );
         }
@@ -680,6 +893,91 @@ mod tests {
         assert_eq!(m.cursor.row, alt.first_stable_row);
         assert_eq!(CopyKey::from_vk(0x56, Mods::SHIFT), Some(Line));
         assert_eq!(CopyKey::from_vk(0x56, Mods::CTRL), Some(Block));
+    }
+
+    #[test]
+    fn counted_columns_equal_repeated_keys_with_wide_text_padding_and_both_edges() {
+        for input in ["a界e\u{301}z", "ab界界界", "abc", ""] {
+            let t = terminal(input);
+            let frame = view(&t, 0);
+            for start in 0..frame.cols {
+                for motion in [Left, Right] {
+                    let mut repeated = CopyMode::new(&frame);
+                    repeated.move_to(Point { row: 0, col: start }, &frame);
+                    for steps in 1..=10 {
+                        repeated.navigate(motion, &frame);
+                        let mut counted = CopyMode::new(&frame);
+                        counted.move_to(Point { row: 0, col: start }, &frame);
+                        counted.navigate_by(motion, steps, &frame);
+                        assert_eq!(
+                            counted.cursor, repeated.cursor,
+                            "{input} {start} {steps} {motion:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let t = terminal("ab界界界");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.navigate(Home, &frame);
+        mode.navigate_by(Right, 3, &frame);
+        assert_eq!(mode.cursor.col, 4);
+        mode.navigate_by(Right, 99, &frame);
+        assert_eq!(mode.cursor.col, 6);
+        mode.navigate_by(Left, 2, &frame);
+        assert_eq!(mode.cursor.col, 2);
+    }
+
+    #[test]
+    fn counted_vertical_motions_keep_the_anchor_and_clamp_at_history_bounds() {
+        let t = terminal(&"abc\r\n".repeat(50));
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.navigate(First, &frame);
+        mode.navigate(Line, &frame);
+        let first = mode.cursor.row;
+        mode.navigate_by(Down, 9, &frame);
+        assert_eq!(mode.cursor.row, first + 9);
+        let selection = mode.selection().unwrap();
+        assert_eq!(
+            selected_text(&t, 0, mode.screen, selection, true)
+                .unwrap()
+                .lines()
+                .count(),
+            10
+        );
+        mode.navigate_by(PageUp, 2, &frame);
+        assert_eq!(mode.cursor.row, first + 3);
+        mode.navigate_by(PageDown, 9999, &frame);
+        assert_eq!(mode.cursor.row, frame.first_stable_row + 2);
+        mode.navigate_by(Up, 9999, &frame);
+        assert_eq!(mode.cursor.row, first);
+    }
+
+    #[test]
+    fn counted_word_scan_matches_individual_stops_across_hard_breaks_and_wraps() {
+        use WordMotion::*;
+        let t = terminal("one twoABCDEFGHI\r\nJK\r\n\r\nnext//界x\r\nα β");
+        let frame = view(&t, 0);
+        let id = (&frame).into();
+        for motion in [NextStart, PreviousStart, NextEnd] {
+            for row in frame.oldest_stable_row..frame.first_stable_row + 3 {
+                for col in 0..frame.cols {
+                    let from = Point { row, col };
+                    let mut point = from;
+                    for steps in 1..=12 {
+                        point = word_target(&t, 0, id, point, motion, "/").unwrap();
+                        assert_eq!(
+                            counted_word_target(&t, 0, id, from, motion, steps, "/"),
+                            Some(point),
+                            "{motion:?} {steps} from {from:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -779,8 +1077,35 @@ mod tests {
     }
 
     #[test]
+    fn exchange_moves_the_active_end_and_preserves_the_original_viewport() {
+        let t = terminal("first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        let frame = view(&t, 1);
+        let mut mode = CopyMode::new(&frame);
+        let start = mode.cursor;
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, start);
+        assert!(mode.selection().is_none());
+        mode.navigate(Character, &frame);
+        mode.navigate(Last, &frame);
+        let end = mode.cursor;
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, start);
+        assert_eq!(mode.top, start.row);
+        assert_eq!(mode.original_top, Some(start.row));
+        mode.navigate(Right, &frame);
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, end);
+        assert_eq!(mode.selection().unwrap().anchor.col, 1);
+        assert_eq!(
+            selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+            "econd\r\nthird\r\nfourth\r\nf"
+        );
+    }
+
+    #[test]
     fn selection_capture_keys_are_explicit_single_presses() {
         for (key, action) in [
+            (0x58, SwapEnds),
             (0x4f, CopyOneLine),
             (0x50, PinText),
             (0x44, CompareText),
@@ -792,6 +1117,20 @@ mod tests {
                 assert_eq!(CopyKey::from_vk(key, modifier), None);
             }
         }
+    }
+
+    #[test]
+    fn typed_counts_do_not_repeat_or_intercept_modified_digits() {
+        for vk in [0x30, 0x31, 0x39, 0x60, 0x69] {
+            let key = CopyKey::from_vk(vk, Mods::NONE).unwrap();
+            assert!(matches!(key, Digit(_)));
+            assert!(!key.repeats());
+            for mods in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, mods), None);
+            }
+        }
+        assert_eq!(CopyKey::from_vk(0x34, Mods::SHIFT), Some(End));
+        assert_eq!(CopyKey::from_vk(0x08, Mods::NONE), Some(Backspace));
     }
 
     #[test]

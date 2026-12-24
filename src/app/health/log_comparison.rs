@@ -92,6 +92,7 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     HealthPeaks,
+    Triage { borrowed_health: bool },
     WatchRounds,
     SingleWatch,
     ServiceRuns,
@@ -105,6 +106,7 @@ impl Origin {
     fn back_label(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Back to history comparison",
+            Self::Triage { .. } => "Back to Linux triage",
             Self::WatchRounds => "Back to watch host history",
             Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
@@ -116,6 +118,7 @@ impl Origin {
     fn loading(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Capturing journals around SSH Health peaks…",
+            Self::Triage { .. } => "Comparing journals for both triage readings…",
             Self::WatchRounds | Self::SingleWatch => {
                 "Capturing journals around the selected watch rounds…"
             }
@@ -1272,6 +1275,51 @@ impl TerminalApp {
         true
     }
 
+    pub(in crate::app) fn compare_triage_journals(
+        &mut self,
+        source: flame_graph::Connection,
+        windows: w11term::triage_comparison::JournalPair,
+        scope: w11term::ssh::health::HostJournal,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(session) = self
+            .triage_session()
+            .filter(|session| session.pane_id == source.pane)
+        else {
+            return;
+        };
+        let choice = w11term::ssh::health::log_snapshot::capture::JournalChoice::from(scope);
+        let requests = windows
+            .ranges
+            .map(|range| choice.options(JournalSeverity::All, None, Some(range)));
+        if requests.iter().any(|options| options.validate().is_err()) {
+            return;
+        }
+        let targets = (|| {
+            Ok([
+                session.health_target(source.generation)?,
+                session.health_target(source.generation)?,
+            ])
+        })();
+
+        let borrowed_health = self.active_health_capture() == Some(super::Capture::Triage);
+        if borrowed_health {
+            self.health.capture_return = None;
+        } else {
+            self.close_health();
+        }
+        // Keep the exact comparison, interval and pin behind the two temporary snapshots.
+        self.triage.open = false;
+        self.health.open = true;
+        self.compare_health_logs(
+            Origin::Triage { borrowed_health },
+            targets,
+            requests.map(CaptureSource::TriageJournal),
+            None,
+            ctx,
+        );
+    }
+
     pub(super) fn compare_logs_from_saved_view(
         &mut self,
         origin: Origin,
@@ -1489,6 +1537,10 @@ impl TerminalApp {
                 {
                     self.health.log_comparison_origin = None;
                     match origin {
+                        Origin::Triage { borrowed_health } => {
+                            self.health.saved = None;
+                            self.resume_triage_after_logs(borrowed_health);
+                        }
                         Origin::HealthPeaks
                         | Origin::WatchRounds
                         | Origin::SingleWatch

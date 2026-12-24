@@ -43,10 +43,14 @@ pub struct SshInterruption {
     pub connection_generation: u64,
     pub started_unix_ms: u64,
     started: Instant,
-    duration: Option<std::time::Duration>,
+    recovery: Option<Recovery>,
 }
 
 impl SshInterruption {
+    pub fn restored_unix_ms(&self) -> Option<u64> {
+        self.recovery.map(|result| result.unix_ms)
+    }
+
     pub(super) fn observe(
         state: &mut State,
         was_connected: bool,
@@ -64,25 +68,36 @@ impl SshInterruption {
                 connection_generation: state.last_ssh_generation,
                 started_unix_ms: timestamp_ms,
                 started: Instant::now(),
-                duration: None,
+                recovery: None,
             });
         } else if connected
             && let Some(last) = &mut state.ssh_interruption
             && last.in_progress()
         {
-            last.duration = Some(last.started.elapsed());
+            last.recovery = Some(Recovery {
+                unix_ms: timestamp_ms,
+                elapsed: last.started.elapsed(),
+            });
         }
     }
 
     pub fn in_progress(&self) -> bool {
-        self.duration.is_none()
+        self.recovery.is_none()
     }
 
     pub fn elapsed_ms(&self) -> u64 {
-        self.duration
-            .unwrap_or_else(|| self.started.elapsed())
+        self.recovery
+            .map_or_else(|| self.started.elapsed(), |result| result.elapsed)
             .as_millis() as u64
     }
+}
+
+// An adjustment to the Windows clock can occur while the connection is down.
+// Do not derive the journal timestamp from the monotonic outage duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Recovery {
+    unix_ms: u64,
+    elapsed: std::time::Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,8 +222,14 @@ impl Events {
     /// Sample the phase and available session actions under the same lock.
     /// Each action still needs its original token when invoked.
     pub fn connection_snapshot(&self) -> SshConnectionSnapshot {
+        self.connection_with_interruption().0
+    }
+
+    /// Keep the latest interruption paired with the same phase and retry
+    /// token, even if login completes while an open search is refreshing.
+    pub fn connection_with_interruption(&self) -> (SshConnectionSnapshot, Option<SshInterruption>) {
         let state = self.state.lock().unwrap();
-        SshConnectionSnapshot {
+        let connection = SshConnectionSnapshot {
             restart_token: state.restart_token,
             phase: state.ssh_connection_phase.clone(),
             attempt: state
@@ -217,7 +238,8 @@ impl Events {
                 .as_ref()
                 .map(|attempt| attempt.id),
             retry: state.ssh_attempts.pending_retry(),
-        }
+        };
+        (connection, state.ssh_interruption)
     }
 
     pub(crate) async fn wait_ssh_connected(
@@ -379,7 +401,8 @@ impl Events {
         drop(state);
         self.changed.notify_waiters();
         if let Some(inbox) = inbox {
-            inbox.refresh();
+            // A retry offer can appear or expire without changing the SSH phase.
+            inbox.activity_changed(false);
         }
     }
 }
@@ -434,13 +457,19 @@ mod tests {
         use std::time::Duration;
         let events = Events::default();
         let (attempt, _) = events.begin_ssh_attempt();
+        let inbox = crate::events::Inbox::new(|| {});
+        events.connect_inbox(1, "SSH", &inbox);
+        inbox.acknowledge_wake();
         let mut first = attempt
             .offer_retry(Instant::now() + Duration::from_secs(2))
             .unwrap();
         let old = events.pending_ssh_retry().unwrap();
         assert_eq!(events.connection_snapshot().retry, Some(old));
+        assert!(inbox.acknowledge_wake().activity_changed);
         assert!(events.retry_ssh_now(old));
         assert_eq!(first.requested.try_recv(), Ok(()));
+        assert!(inbox.acknowledge_wake().activity_changed);
+        assert_eq!(inbox.unread_count(), 0);
         assert!(!events.retry_ssh_now(old));
 
         let second = attempt
@@ -581,6 +610,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn recovery_records_the_actual_clock_even_when_windows_time_moves_back() {
+        let mut state = State::default();
+        SshInterruption::observe(&mut state, true, false, 30_000);
+        assert_eq!(state.ssh_interruption.unwrap().restored_unix_ms(), None);
+        tokio::time::advance(std::time::Duration::from_millis(1250)).await;
+        SshInterruption::observe(&mut state, false, true, 27_000);
+        let gap = state.ssh_interruption.unwrap();
+        assert_eq!(gap.started_unix_ms, 30_000);
+        assert_eq!(gap.elapsed_ms(), 1250);
+        assert_eq!(gap.restored_unix_ms(), Some(27_000));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn interruptions_only_measure_time_between_established_ssh_connections() {
         use SshConnectionPhase::*;
         use std::time::Duration;
@@ -588,6 +630,7 @@ mod tests {
         pane.set_ssh_connection_phase(Connecting);
         pane.set_ssh_connection_phase(Failed("pre-login failure".into()));
         pane.set_ssh_connection_phase(Disconnected);
+        assert!(pane.connection_with_interruption().1.is_none());
         pane.terminal_connected(3, true);
         assert!(pane.inspection().ssh_interruption.is_none());
 
@@ -602,6 +645,9 @@ mod tests {
         );
         tokio::time::advance(Duration::from_millis(1500)).await;
         pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+        let (session, gap) = pane.connection_with_interruption();
+        assert_eq!(session.phase, Some(Reconnecting { attempt: Some(1) }));
+        assert_eq!(gap, Some(first));
         pane.pane_exited(1, Some(Stopped), true);
         assert_eq!(pane.inspection().ssh_interruption, Some(first));
         assert_eq!(first.elapsed_ms(), 1500);
@@ -612,12 +658,24 @@ mod tests {
         assert!(!recovered.in_progress());
         assert_eq!(recovered.elapsed_ms(), 3500);
         assert_eq!(recovered.count, 1);
+        let journal = pane.since(0);
+        let restored = journal
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "ssh-connection")
+            .unwrap();
+        assert_eq!(recovered.restored_unix_ms(), Some(restored.timestamp_ms));
+        let (session, gap) = pane.connection_with_interruption();
+        assert_eq!(session.phase, Some(Connected));
+        assert_eq!(gap, Some(recovered));
         pane.pane_exited(2, Some(Failed("post-login failure".into())), true);
         let next = pane.inspection().ssh_interruption.unwrap();
         assert_eq!(next.count, 2);
         assert_eq!(next.connection_generation, 7);
         assert_eq!(next.elapsed_ms(), 0);
         assert!(next.in_progress());
+        assert_eq!(next.restored_unix_ms(), None);
         pane.terminal_connected(8, true);
         pane.close_restart();
         assert_eq!(pane.inspection().ssh_interruption.unwrap().count, 2);

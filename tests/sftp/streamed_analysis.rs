@@ -121,8 +121,25 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             "## New answer\n\n{}\n## Next steps",
             "An early observation.\n\n".repeat(60)
         );
+        let wait_for = |stage: &str| {
+            // The two background gates include opening Find tab before the next delta.
+            let seconds = if matches!(stage, "background" | "interrupted") {
+                50
+            } else {
+                25
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+            while !path.join(stage).is_file() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "UI never reached stream stage {stage}"
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
         for (gate, preview) in [
             ("cancelled", "Discard this"),
+            ("kept", "## Early result\n\nFirst sample"),
             ("interrupted", "Local fragment"),
             ("received", long.as_str()),
         ] {
@@ -137,6 +154,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             assert_eq!(request["stream"], true);
             assert_eq!(request["messages"].as_array().unwrap().len(), 2);
             assert!(!request.to_string().contains("Discard this"));
+            assert!(!request.to_string().contains("Early result"));
             assert!(!request.to_string().contains("Local fragment"));
             assert!(!request.to_string().contains("Last partial line"));
             let mut first =
@@ -145,16 +163,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 first["usage"] = json!({"total_tokens":43,"cost":1.25});
             }
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: OPENROUTER PROCESSING\n\ndata: {first}\n\n").unwrap();
-            let wait_for = |stage: &str| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(25);
-                while !path.join(stage).is_file() {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "UI never reached stream stage {stage}"
-                    );
-                    std::thread::sleep(Duration::from_millis(30));
-                }
-            };
+
             if gate == "cancelled" {
                 for (stage, delta) in [
                     (
@@ -176,9 +185,14 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                     write!(client, "data: {next}\n\n").unwrap();
                 }
             }
+            if gate == "kept" {
+                wait_for("paused-for-stop");
+                let tail = json!({"choices":[{"delta":{"content":"\n\n**Buffered result**\n\n```bash\nvmstat 1"}}]});
+                write!(client, "data: {tail}\n\n").unwrap();
+            }
             wait_for(gate);
             if gate == "interrupted" {
-                let tail = json!({"choices":[{"delta":{"content":"\nLast partial line"}}]});
+                let tail = json!({"choices":[{"delta":{"content":"\n\n## Memory checks\n\n**Last partial line**\n\n```bash\nvmstat 1"}}]});
                 // Close immediately without [DONE], racing the preview timer.
                 write!(client, "data: {tail}\n\n").unwrap();
                 continue;
@@ -203,6 +217,9 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages[1]["content"], "show the uptime");
+            if index == 2 {
+                wait_for("background");
+            }
             if index == 14 {
                 assert!(path.join("latest-approved").is_file());
                 assert_eq!(messages.len(), 27);

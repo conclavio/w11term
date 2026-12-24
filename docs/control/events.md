@@ -183,6 +183,10 @@ a slot in a group launch. Failed includes a short
 with the same data shape. The connection snapshot and restart token describe
 the pane at reply time, including when recorded transitions have aged out.
 
+The optional [`ssh_interruption`](inspect.md) describes the most recent
+disconnect and when the pane reconnected. It is part of that current
+snapshot even if `--kind` or `--since` excludes both transitions.
+
 With **Notify on SSH disconnect** enabled for that pane, the first
 `ssh-connection` event leaving an established connection also has
 `"alert":"disconnected"`. Retries do not repeat it. The next successful

@@ -44,6 +44,22 @@ Start **Find pane** or **Move pane** with `has:status` to see live program repor
 
 Use `ssh:all` in **Find pane** or **Move pane** to see SSH connections and their current states across windows. `ssh:offline` finds disconnected, stopped and failed sessions. `ssh:pending` shows queued connections, initial logins and reconnect attempts. Narrow it to an exact state with `ssh:connected`, `ssh:queued`, `ssh:connecting`, `ssh:reconnecting`, `ssh:disconnected`, `ssh:stopped` or `ssh:failed`. Add a host, profile or position, for example `ssh:offline prod` or `ssh:pending Window 2`. The list updates even when the remote shell is silent. Selecting an offline result takes you to the pane without starting another connection.
 
+After a network interruption, try `ssh:interruptions` in **Find pane** or **Move pane**. Each open SSH pane that lost a connection appears once, most recent disconnect first. The second line shows when it dropped in Windows local time, how long recovery took and the total number of disconnects. Manual disconnects count too. Failed first logins stay out of this list, and retries during the same outage count once.
+
+Use `ssh:down` to find panes still waiting for recovery, including ones retrying, or `ssh:restored` to see those that reconnected. Try `addr:here ssh:down` for the current SSH address or `ssh:interruptions prod` to watch matching panes recover without changing the search. This works with disconnect alerts turned off.
+
+In **Find pane**, use the circular arrow beside a disconnected result to **Reconnect** in place. During an automatic retry delay the same button offers **Retry now**. The search stays open and your active shell keeps its place, even when the result belongs to another window. In `ssh:offline`, the row disappears when login starts. Use `ssh:all` to watch it connect or `ssh:prompt` to find a sign-in request. Clicking the row itself or pressing Enter still just opens the pane.
+
+These buttons appear only in SSH status searches for direct shells. A saved startup command, durable session or game attachment still uses its own launch path. If the session changes before the click reaches its window, refresh the search or use the new row.
+
+When two or more matching shells have exited, check the panes to reconnect together or choose **Check all** across every results page. **Reconnect checked** starts fresh sessions in place, with up to four logins at once across these batches. The number on the button includes checked panes on other pages and in other windows. **Clear checks** or editing the search clears the selection.
+
+Only the exits you checked can restart. A new failure in the same pane needs a new check. Panes already retrying keep their scheduled retries and individual **Retry now** buttons. Try `ssh:interruptions` to watch the sessions recover or `ssh:prompt` to find those that need your attention.
+
+**Last reconnect** shows the current state of the checked panes, even when they leave the offline results. Choose the summary to see those panes and the back arrow to restore your search. A prompt counts as **awaiting input**. An unavailable pane may have closed. These counts reflect later changes too, including another disconnect.
+
+Reopen **Find pane** in the window that started the reconnect and type `ssh:batch` to revisit that set. Try `ssh:batch ssh:prompt`, `ssh:batch ssh:offline` or `ssh:batch prod`. This window remembers only the pane IDs from its last checked reconnect until you close it or start another batch. Restarting one pane leaves the set intact.
+
 Use **Find SSH prompts** or start **Find pane** with `ssh:prompt` to locate sessions waiting for host-key verification, sign-in or a key passphrase. Press Enter to focus the pane and review its dialog. The search never answers a prompt. Results use fixed labels and omit challenge text, fingerprints and key paths. `is:waiting` continues to search for input requested by running programs. You can assign `find_ssh_prompts` under **Settings → Keyboard**.
 
 Run **Show SSH connections** or **Find offline SSH panes** in the command palette to start one of these searches. Type a host or profile to narrow the results. Both actions accept optional shortcuts under **Settings → Keyboard** (`find_ssh_connections` and `find_offline_ssh`).

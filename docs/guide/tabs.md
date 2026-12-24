@@ -62,6 +62,8 @@ To go straight to tab 10, press **Ctrl+Tab**, keep holding **Ctrl**, type **10**
 
 The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
 
+**Ctrl+Tab** shows terminal progress, analysis replies and SSH checks alongside the destination. Short windows use the same compact marks as the tab strip. Hover for the full status. Pressing Escape leaves a completed check or reply marked until you visit its tab.
+
 The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. Both the tooltip and **Ctrl+Tab** show SSH prompts, pending connections and offline panes even with the sidebar hidden. Split tabs count each affected pane once. For a split tab, the last focused pane comes first, followed by up to three other panes.
 
 The **Folder** line shows the last focused pane’s reported working directory, even in a background tab. SSH, PowerShell and named WSL shells can report folders. Reports for other hosts and invalid paths clear the line. The directory is a hint from the shell and may differ from the folder a program is using.
@@ -77,6 +79,12 @@ Choose **Move tab to position…** in the palette or right-click a tab in the st
 Choose **More → Find → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, window name, pane name, profile, SSH address or reported folder across this w11term instance, including tabs beyond the visible strip. A query like `Window 2 ops@conclav.dev /srv/logs` finds a connection even if you renamed the tab. The profile, address and folder must match the same pane. Each tab appears once, with the folder shown when it explains the match.
 
 Filter **Find tab** by `is:pinned`, `is:unread`, `is:split`, `is:zoomed` or a color such as `color:blue`. The color follows the tab’s displayed marker, including profile defaults and `color:none`. Try `is:unread !is:pinned` for unread work outside your pins or `Window 2 is:split color:red | color:orange` for red or orange splits. Positive filters show their matches beside the tab number. Use `'is:pinned` to search for that literal text in a title.
+
+Use `has:status` in **Find tab** or **Find window** for live program reports, analysis replies and SSH scratchpad checks. Try `is:working`, `is:waiting` (a program needs input), `is:paused`, `is:done` or `is:error`. Add a word from the status, as in `is:error interrupted` or `is:done ready`. Waiting for a model counts as work in progress. Results update while you search. Returning to the analysis clears its completion indicator.
+
+Run **Show tab activity** in the command palette to open **Find tab** with `has:status` already filled in. Refine the search or clear it to browse all tabs. You can assign a shortcut under **Settings → Keyboard** (`find_tab_activity`).
+
+A split tab uses the same overall status as its tab header. To find the specific pane reporting a status, use **Find pane**. Activity filters use the reported state, so a tab named “Error” alone won’t match `is:error`.
 
 In **Find tab**, type `Tab 10` to jump to the tenth position, even beyond the visible strip. In **Find pane** and the move destination picker, combine positions such as `Window 2 Tab 3 Pane 1` with names or addresses. These are one-based positions in each window and tab. Filtering keeps the original positions. To search for the phrase “Tab 1” in a title, escape the space as `Tab\ 1`.
 
@@ -221,6 +229,8 @@ Choose **Pane layout → Rename focused pane…** to tell two shells on the same
 ## Restart and disconnect
 
 To restart a background shell, right-click its tab and choose **Restart exited pane**. This acts on that tab’s focused pane. For another split, expand the tab in the sidebar and right-click the individual pane, even if a sibling is zoomed. The current shell keeps focus. The action appears only when that pane can restart.
+
+To recover a different window’s SSH shell without switching to it, run **Find offline SSH panes** and use the [reconnect button](search.md#find-a-pane) beside its result.
 
 When a direct SSH shell or local program has exited, choose **Panes → Restart exited pane** or find the action in the command palette. It opens a fresh login or local process in the same split, with the same pane ID and retained scrollback. The action becomes available after the previous transport finishes, including any automatic reconnect attempts. Durable sessions use their own reattach actions. Saved remote startup commands require an explicit new launch.
 

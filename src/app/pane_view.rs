@@ -821,7 +821,7 @@ impl TerminalApp {
             .borrow()
             .as_ref()
             .filter(|m| m.pane == id)
-            .map(|m| m.instructions().to_owned())
+            .map(|m| m.instructions())
             .or_else(|| {
                 self.hints
                     .borrow()

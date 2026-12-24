@@ -721,6 +721,13 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     assert_eq!(report["changes"][0]["title"], "sda · Peak device busy time");
     assert_eq!(report["changes"][0]["delta"]["amount"], 55.0);
 
+    let columns = compare_batches(path, &[selected.as_slice(), &["--columns"]].concat());
+    assert!(columns.status.success(), "{columns:?}");
+    let fields: Value = serde_json::from_slice(&columns.stdout).unwrap();
+    assert_eq!(fields["probe_id"], "iostat");
+    assert_eq!(fields["fields"][3]["delta"], "+55 pp");
+    assert_eq!(columns.stdout, direct(&["--columns"]).stdout);
+
     let text_options = ["--format", "text"];
     let text = compare_batches(path, &[selected.as_slice(), &text_options].concat());
     let direct_text = direct(&text_options);
@@ -749,6 +756,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
         .unwrap();
     assert!(reopened.status.success(), "{reopened:?}");
     assert_eq!(reopened.stdout, structured.stdout);
+    let reopened = cli(path)
+        .args(["compare-linux-triage", saved_name, "--columns"])
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, columns.stdout);
 }
 
 #[test]
@@ -816,6 +829,7 @@ fn triage_batch_selected_pair_rejects_missing_unpaired_and_rotated_reports() {
             &["--scope", "summary"],
             "Scope and filtering require --endpoint",
         ),
+        (&["--columns"], "--columns requires --endpoint"),
     ] {
         let output = compare_batches(
             path,
@@ -2024,6 +2038,297 @@ fn triage_checks_reject_invalid_limits_before_opening_inputs() {
 fn reports(path: &Path, after: Value) {
     fs::write(path.join("before report.json"), fixture(false).to_string()).unwrap();
     fs::write(path.join("after report.json"), after.to_string()).unwrap();
+}
+
+fn column_reports(after: Value) -> w11term::triage_comparison::Comparison {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+    let dir = tempfile::tempdir().unwrap();
+    reports(dir.path(), after);
+    let sources = ["before report.json", "after report.json"]
+        .map(|name| Arc::new(TriageReport::load(&dir.path().join(name)).unwrap()));
+    Comparison::new(sources, [None, None])
+}
+
+fn column_index(model: &w11term::triage_comparison::Comparison, name: &str) -> usize {
+    model
+        .changes()
+        .iter()
+        .position(|change| model.title(change) == name)
+        .unwrap()
+}
+
+#[test]
+fn one_report_uses_the_pinned_reading_even_when_it_is_later() {
+    use w11term::triage_comparison::ColumnComparison;
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] =
+        json!("r b us sy id\n4 0 70 0 30\n1 0 12 0 88\n1 0 75 5 20\n");
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(
+        "09:00:00 UID PID %CPU Command\n09:00:01 1000 52 6 agent\n09:00:02 1000 79 18 agent\n"
+    );
+    let model = column_reports(after.clone());
+    let report = &model.reports()[1];
+    let pair = ColumnComparison::within_report(report, 2, [(2, 4), (1, 3)]).unwrap();
+    assert_eq!(
+        pair.caption(),
+        "vmstat · Pinned interval 2 (line 4) · Current interval 1 (line 3)"
+    );
+    let text = pair.copy_text().unwrap();
+    assert!(text.contains("| Field | Pinned | Current | Change | Meaning |"));
+    assert!(text.contains("| us | 75 | 12 | -63 pp |"));
+    assert!(!text.contains("Before") && !text.contains("09:00:01"));
+    assert!(ColumnComparison::within_report(report, 2, [(1, 3), (1, 3)]).is_none());
+    assert!(ColumnComparison::within_report(report, 2, [(0, 2), (1, 3)]).is_none());
+    let processes = ColumnComparison::within_report(report, 4, [(1, 2), (2, 3)]).unwrap();
+    assert_eq!(processes.issue, Some("Different resources"));
+    assert!(processes.fields.iter().all(|f| f.delta.is_none()));
+    assert!(processes.into_measurements().is_none());
+    after["collection"]["samples"][2]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][2]["status"] = json!("output-limit");
+    let model = column_reports(after);
+    let incomplete =
+        ColumnComparison::within_report(&model.reports()[1], 2, [(1, 3), (2, 4)]).unwrap();
+    assert_eq!(incomplete.issue, Some("Incomplete probe"));
+    assert!(incomplete.fields.iter().all(|f| f.delta.is_none()));
+    assert!(incomplete.into_measurements().is_none());
+}
+
+#[test]
+fn offline_columns_follow_the_visible_pair_without_the_rest_of_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b sy id us wa st gu\n99 0 0 10 90 0 0 0\n",
+        "1 0 3 90 7 0 0 0\n2 0 12 10 78 0 0 0\n"
+    ));
+    reports(path, after);
+    let options = ["--columns", "--query", "vmstat busy"];
+    let read = |args: &[&str]| -> Value {
+        let out = compare(path, &[options.as_slice(), args].concat());
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for excluded in [
+            "99 0 0 10",
+            "lab.example",
+            "fixture-key",
+            "report.json",
+            "dmesg",
+            "changed_checks",
+        ] {
+            assert!(!text.contains(excluded), "{text}");
+        }
+        serde_json::from_str(&text).unwrap()
+    };
+    let peak = read(&[]);
+    assert_eq!(peak["before_line"], 3);
+    assert_eq!(peak["after_line"], 4);
+    assert!(peak["interval"].is_null());
+    assert_eq!(peak["fields"][4]["name"], "us");
+    assert_eq!(peak["fields"][4]["before"], "40");
+    assert_eq!(peak["fields"][4]["after"], "78");
+    assert_eq!(peak["fields"][4]["delta"], "+38 pp");
+    assert!(peak["fields"][4]["meaning"].is_string());
+    assert!(peak["fields"][2]["after"].is_null());
+    assert!(peak["fields"][9]["before"].is_null());
+
+    let first = read(&["--interval", "1"]);
+    assert_eq!(first["interval"], 1);
+    assert_eq!(first["after_line"], 3);
+    assert_eq!(first["fields"][4]["delta"], "-33 pp");
+    let gap = read(&["--interval", "2"]);
+    assert_eq!(gap["issue"], "No paired reading");
+    assert!(gap["before_line"].is_null());
+    assert!(
+        gap["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field["before"].is_null() && field["delta"].is_null())
+    );
+
+    let list = compare(path, &["--query", "vmstat"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let rows = list["changes"].as_array().unwrap();
+    assert!(rows.len() > 1);
+    let row = rows
+        .iter()
+        .position(|r| r["title"] == "Peak CPU busy")
+        .unwrap()
+        + 1;
+    let args = [
+        "--columns",
+        "--query",
+        "vmstat",
+        "--row",
+        &row.to_string(),
+        "--format",
+        "text",
+        "--output-file",
+        "fields.txt",
+    ];
+    let written = compare(path, &args);
+    assert!(written.status.success(), "{written:?}");
+    let target = path.join("fields.txt");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.contains("| Field | Before | After | Change | Meaning |"));
+    assert!(text.contains("| us | 40 | 78 | +38 pp |"));
+    assert!(!text.contains("lab.example"));
+    assert!(!compare(path, &args).status.success());
+    assert_eq!(fs::read_to_string(target).unwrap(), text);
+}
+
+#[test]
+fn offline_columns_require_an_unambiguous_reading_before_creating_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    reports(path, fixture(true));
+    for (args, expected) in [
+        (&["--columns"][..], "rows matched"),
+        (&["--columns", "--query", "absent-fixture"], "No matching"),
+        (
+            &["--columns", "--query", "dmesg check status"],
+            "no column comparison",
+        ),
+        (
+            &["--columns", "--query", "vmstat busy", "--interval", "2"],
+            "interval is unavailable",
+        ),
+        (&["--columns", "--row", "999"], "outside"),
+        (&["--columns", "--interval", "0"], "positive integer"),
+        (&["--columns", "--row", "-1"], "positive integer"),
+        (&["--columns", "--row", "1", "--row", "2"], "only once"),
+        (&["--columns", "--columns"], "only once"),
+        (&["--columns", "--format", "bundle"], "JSON or text"),
+        (&["--interval", "1"], "require --columns"),
+        (&["--row", "1"], "require --columns"),
+    ] {
+        let out = compare(
+            path,
+            &[args, &["--output-file", "unpublished.json"]].concat(),
+        );
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+        assert!(out.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{args:?} {error}"
+        );
+        assert!(!path.join("unpublished.json").exists());
+    }
+}
+
+#[test]
+fn columns_align_by_name_with_gaps_and_follow_the_selected_interval() {
+    let mut after = fixture(true);
+    after["collection"]["samples"][2]["stdout"]["text"] = json!(concat!(
+        "r b sy id us wa st gu\n99 0 0 10 90 0 0 0\n",
+        "1 0 3 90 7 0 0 0\n2 0 12 10 78 0 0 0\n"
+    ));
+    let model = column_reports(after);
+    let cpu = "Peak CPU busy";
+    let index = column_index(&model, cpu);
+    let peak = model.compare_columns(index, None).unwrap();
+    assert_eq!(peak.issue, None);
+    assert_eq!(peak.lines, [Some(3), Some(4)]);
+    assert_eq!(
+        peak.fields.iter().map(|f| f.name).collect::<Vec<_>>(),
+        ["r", "b", "si", "so", "us", "sy", "id", "wa", "st", "gu"]
+    );
+    assert_eq!(peak.fields[2].values, [Some("0"), None]);
+    assert!(peak.fields[2].delta.is_none());
+    assert_eq!(peak.fields[4].delta.as_deref(), Some("+38 pp"));
+    assert_eq!(peak.fields[9].values, [None, Some("0")]);
+    let measurements = peak.into_measurements().unwrap();
+    assert_eq!(
+        measurements
+            .fields
+            .iter()
+            .map(|f| f.name)
+            .collect::<Vec<_>>(),
+        ["r", "b", "us", "sy", "id", "wa", "st"]
+    );
+    let first = model.compare_columns(index, Some(1)).unwrap();
+    assert_eq!(first.interval, Some(1));
+    assert_eq!(first.lines, [Some(3), Some(3)]);
+    assert_eq!(first.fields[4].delta.as_deref(), Some("-33 pp"));
+    let second = model.compare_columns(index, Some(2)).unwrap();
+    assert_eq!(second.issue, Some("No paired reading"));
+    assert!(!second.has_measurements());
+    assert_eq!(second.lines, [None, Some(4)]);
+    assert!(
+        second
+            .fields
+            .iter()
+            .all(|f| f.values[0].is_none() && f.delta.is_none())
+    );
+    assert_eq!(
+        model.compare_columns(index, Some(3)).unwrap().interval,
+        None
+    );
+    let swapped = model.swapped();
+    let reversed = swapped
+        .compare_columns(column_index(&swapped, cpu), None)
+        .unwrap();
+    assert_eq!(
+        reversed
+            .fields
+            .iter()
+            .find(|f| f.name == "us")
+            .unwrap()
+            .delta
+            .as_deref(),
+        Some("-38 pp")
+    );
+    assert!(!model.has_columns(usize::MAX));
+}
+
+#[test]
+fn columns_preserve_sources_but_withhold_incompatible_changes() {
+    let disk = "Peak device busy time";
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device: %util await wMB/s\nsda 75 9.99 7\n");
+    let model = column_reports(after.clone());
+    let table = model
+        .compare_columns(column_index(&model, disk), None)
+        .unwrap();
+    assert_eq!(table.issue, None);
+    assert_eq!(table.fields[0].values, [Some("sda"); 2]);
+    assert_eq!(table.fields[1].values, [Some("3"), None]);
+    assert_eq!(table.fields[2].delta.as_deref(), Some("+0.15"));
+    assert_eq!(table.fields[3].delta.as_deref(), Some("+55 pp"));
+    let review = table.into_measurements().unwrap().copy_text().unwrap();
+    assert!(review.contains("| await | 9.84 | 9.99 | +0.15 |"));
+    for excluded in ["sda", "Device", "r/s", "wMB/s"] {
+        assert!(!review.contains(excluded));
+    }
+    let check = |after, issue| {
+        let model = column_reports(after);
+        let index = column_index(&model, disk);
+        for interval in [None, Some(1)] {
+            let table = model.compare_columns(index, interval).unwrap();
+            assert_eq!(table.issue, Some(issue));
+            assert!(table.fields.iter().all(|f| f.delta.is_none()));
+            assert!(!table.has_measurements());
+            assert!(table.into_measurements().is_none());
+        }
+    };
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util r/s\nsda 3 9.99 75 2\n");
+    check(after.clone(), "Duplicate column headings");
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsdb 3 9.99 75\n");
+    check(after, "Different resources");
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["at_byte_limit"] = json!(true);
+    after["collection"]["samples"][5]["status"] = json!("output-limit");
+    check(after.clone(), "Incomplete probe");
+    after["target"]["probes"][5]["sampling"] = json!("Different intervals");
+    check(after.clone(), "Different sampling settings");
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other-fixture-key");
+    check(after, "Different SSH targets");
 }
 
 #[test]

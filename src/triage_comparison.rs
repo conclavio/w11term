@@ -16,19 +16,25 @@ pub use archive::BundlePosition;
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric, ProcessTarget};
+mod columns;
+pub use columns::{ColumnChange, ColumnComparison};
 mod export;
 mod filter;
 pub use filter::Filter;
 mod intervals;
 pub use intervals::{
-    FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricInterval, MetricIntervals,
+    FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricFormat, MetricInterval,
+    MetricIntervals, ResourcePeak, ResourceReading, ResourceTable,
 };
 mod json;
 mod named;
 mod processes;
 pub use processes::{ProcessInterval, ProcessIntervals};
 mod time;
-pub use time::{compact_local_window, local_observation_time, local_sample_output, local_window};
+pub use time::{
+    JournalPair, compact_local_window, journal_window, local_observation_time, local_sample_output,
+    local_window, pidstat_clock_for_cpu,
+};
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
@@ -596,6 +602,10 @@ pub fn status_label(status: TriageSampleStatus) -> &'static str {
 
 pub fn display_output(text: &str) -> String {
     escape_display(text, |c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
+fn markdown_cell(text: &str) -> String {
+    crate::diagnostic_text::approval_text(&text.replace('\\', "\\\\")).replace('|', "\\|")
 }
 
 #[cfg(test)]

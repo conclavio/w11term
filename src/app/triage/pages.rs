@@ -52,8 +52,12 @@ impl Pages {
         }
     }
 
+    pub(super) fn offset(&self) -> usize {
+        self.starts.get(self.current).copied().unwrap_or(0)
+    }
+
     pub(super) fn render(&self, text: &str, format: impl FnOnce(&str) -> String) -> String {
-        let start = self.starts.get(self.current).copied().unwrap_or(0);
+        let start = self.offset();
         let end = self
             .starts
             .get(self.current + 1)

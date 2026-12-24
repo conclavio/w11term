@@ -9,6 +9,9 @@ use crate::ssh::{
 };
 use serde::Serialize;
 
+mod resource_table;
+pub use resource_table::ResourceTable;
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Intervals<'a> {
@@ -176,6 +179,28 @@ impl Comparison {
     }
 }
 
+/// Peak of this metric for one observed logical CPU, device or interface.
+/// The line and interval are one-based positions in the original capture.
+pub struct ResourcePeak {
+    pub name: String,
+    pub value: f64,
+    pub interval: usize,
+    pub stdout_line: usize,
+    pub observed: usize,
+}
+
+/// One observation in the same probe interval as the inspected resource.
+/// The index points into FindingTimeline::resource_peaks, so labels need
+/// not be cloned for every change of interval.
+pub struct ResourceReading {
+    pub resource: usize,
+    pub stdout_line: usize,
+    pub value: f64,
+    pub baseline: Option<f64>,
+    pub baseline_line: Option<usize>,
+    pub change: Option<TriageDelta>,
+}
+
 /// A single finding's source is fixed for the lifetime of its chart. Index
 /// the immutable output once even if the user resizes the report repeatedly.
 pub struct FindingTimeline {
@@ -183,6 +208,7 @@ pub struct FindingTimeline {
     probe: usize,
     finding: usize,
     lines: LineIndex,
+    resources: std::sync::OnceLock<Vec<ResourcePeak>>,
 }
 
 impl FindingTimeline {
@@ -197,11 +223,117 @@ impl FindingTimeline {
             probe,
             finding,
             lines: LineIndex::default(),
+            resources: Default::default(),
         };
         let Intervals::Metric(series) = timeline.series()? else {
             return None;
         };
-        (series.reported > 1 && series.observations.iter().any(|r| r.peak)).then_some(timeline)
+        ((series.reported > 1 || timeline.resource_peaks().len() > 1)
+            && series.observations.iter().any(|r| r.peak))
+        .then_some(timeline)
+    }
+
+    /// Reuse the interval index used for the main finding. A tie within a
+    /// resource goes to its last maximum, just like the report summary.
+    pub fn resource_peaks(&self) -> &[ResourcePeak] {
+        self.resources.get_or_init(|| {
+            let Some(index) = self.lines.intervals.get() else {
+                return Vec::new();
+            };
+            let finding = &self.report.findings[self.finding];
+            let Some(metric) = finding.metric() else {
+                return Vec::new();
+            };
+            let mut peaks: Vec<_> = index
+                .named_readings(metric)
+                .filter_map(|(name, rows)| {
+                    let row = rows.iter().max_by(|a, b| a.value.total_cmp(&b.value))?;
+                    Some(ResourcePeak {
+                        name: name.to_owned(),
+                        value: row.value,
+                        interval: row.interval,
+                        stdout_line: row.line,
+                        observed: rows.len(),
+                    })
+                })
+                .collect();
+            peaks.sort_unstable_by(|a, b| {
+                b.value.total_cmp(&a.value).then_with(|| {
+                    if finding.sample_id == "mpstat" {
+                        super::named::cpu_id(&a.name).cmp(&super::named::cpu_id(&b.name))
+                    } else {
+                        a.name.cmp(&b.name)
+                    }
+                })
+            });
+            peaks
+        })
+    }
+
+    /// Rank only resources observed at this exact ordinal. A baseline is
+    /// resolved separately for each name. Missing samples never become zero.
+    pub fn resources_at(&self, interval: usize, pinned: Option<usize>) -> Vec<ResourceReading> {
+        let Some(index) = self.lines.intervals.get() else {
+            return Vec::new();
+        };
+        let Some(metric) = self.report.findings[self.finding].metric() else {
+            return Vec::new();
+        };
+        let mut readings: Vec<_> = self
+            .resource_peaks()
+            .iter()
+            .enumerate()
+            .filter_map(|(resource, peak)| {
+                let rows = index.readings(&peak.name, metric);
+                let at = |n| {
+                    rows.binary_search_by_key(&n, |r| r.interval)
+                        .ok()
+                        .map(|i| &rows[i])
+                };
+                let current = at(interval)?;
+                let before = pinned.and_then(at);
+                let baseline = before.map(|r| r.value);
+                Some(ResourceReading {
+                    resource,
+                    stdout_line: current.line,
+                    value: current.value,
+                    baseline,
+                    baseline_line: before.map(|r| r.line),
+                    change: baseline
+                        .and_then(|v| TriageDelta::from_measurements(v, current.value, metric)),
+                })
+            })
+            .collect();
+        // Stable ties retain the order of the independent peak ranking.
+        readings.sort_by(|a, b| b.value.total_cmp(&a.value));
+        readings
+    }
+
+    /// Reopen the series containing a particular reading. A physical line
+    /// must belong to the requested metric, even on an interleaved device table.
+    pub fn series_for_line(&self, line: usize) -> Option<Intervals<'_>> {
+        let finding = &self.report.findings[self.finding];
+        let metric = finding.metric()?;
+        let index = self.lines.intervals.get()?;
+        if finding.measurement(metric)?.subject.is_none() {
+            return index
+                .readings("", metric)
+                .iter()
+                .any(|r| r.line == line)
+                .then(|| self.series())?;
+        }
+        let (name, readings) = index
+            .named_readings(metric)
+            .find(|(_, rows)| rows.binary_search_by_key(&line, |r| r.line).is_ok())?;
+        let peak = readings.iter().max_by(|a, b| a.value.total_cmp(&b.value))?;
+        self.lines.metric_series(
+            &self.report,
+            self.probe,
+            metric,
+            Some(name),
+            Some(peak.line),
+            true,
+        )
     }
 
     pub fn series(&self) -> Option<Intervals<'_>> {
@@ -292,8 +424,33 @@ impl LineIndex {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct MetricFormat {
+    metric: Metric,
+    unit: &'static str,
+}
+
 impl MetricIntervals<'_> {
+    pub fn format(&self) -> MetricFormat {
+        MetricFormat {
+            metric: self.metric,
+            unit: self.unit,
+        }
+    }
+
     pub fn value_label(&self, value: f64) -> String {
+        self.format().value_label(value)
+    }
+}
+
+impl MetricFormat {
+    pub fn measurement_label(self) -> String {
+        let label = self.metric.label();
+        let measurement = label.strip_prefix("Peak ").unwrap_or(label);
+        format!("{} · {measurement}", self.metric.probe())
+    }
+
+    pub fn value_label(self, value: f64) -> String {
         match self.metric {
             Metric::CpuBusy
             | Metric::SystemIoWait

@@ -1011,6 +1011,7 @@ function Test-StandaloneScratchpad {
     $action = 'Open SSH scratchpad' + [char]0x2026
     Run-Palette $action
     $null = Wait-Until 'a blank check review without a terminal capture or API key' {
+        (Find-Element 'SSH scratchpad' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element 'Scratchpad command' $edit) -and
             (Find-Element ('Check sets' + [char]0x2026) $button) -and
             !(Find-Element 'OpenRouter request preview' $edit) -and !(Find-Element $send $button)
@@ -1053,17 +1054,42 @@ function Test-StandaloneScratchpad {
     Click 'Run on SSH'
     $null = Wait-Until 'local check before provider setup' {
         $review = Find-Element 'Review OpenRouter request' $button
-        $review -and !$review.Current.IsEnabled -and (Find-Element $include $button) -and
-            !(Find-Element 'Scratchpad results' $edit)
+        $local = if ($missingProvider) {
+            !$review -and !(Find-Element 'Use OpenRouter' $button) -and !(Find-Element 'Model settings' $button)
+        } else {
+            $review -and !$review.Current.IsEnabled
+        }
+        $local -and (Find-Element $include $button) -and !(Find-Element 'Scratchpad results' $edit)
     }
     Click $include
+    if ($missingProvider) {
+        foreach ($attempt in 1..2) {
+            $null = Wait-Until 'choose a provider before exposing a review' {
+                (Find-Element 'Choose provider' ([System.Windows.Automation.ControlType]::TabItem)) -and
+                    (Find-Element 'Use OpenRouter' $button) -and !(Find-Element $send $button) -and
+                    !(Find-Element 'OpenRouter request preview' $edit)
+            }
+            if ($attempt -eq 1) {
+                Click 'Back to SSH scratchpad'
+                $null = Wait-Until 'back retains the result for another review' {
+                    (Find-Element 'SSH scratchpad' ([System.Windows.Automation.ControlType]::TabItem)) -and
+                        (Find-Element $include $button) -and !(Find-Element 'Use OpenRouter' $button)
+                }
+                Click $include
+            }
+        }
+        Click 'Use OpenRouter'
+    }
+    $null = Wait-Until 'the tab identifies the destination after staging results' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
     $copy = Wait-Until 'only the explicitly included result is editable' {
         $text = Read-AnalysisField 'Scratchpad results'
         if ($text.Contains('uptime-result') -and !(Find-Element 'Edit terminal text' $button)) { $text }
     }
     Set-Field 'Scratchpad results' ($copy.Replace('uptime-result', '[masked reading]'))
     Set-Field 'Question or context (optional)' 'Compare the two readings'
-    Click 'Model settings'
+    if (!$missingProvider) { Click 'Model settings' }
     Set-MaskedKey 'OpenRouter API key' 'router-only-key'
     Click 'Save OpenRouter key'
     $null = Wait-Until 'fixture key ready' { Find-Element 'OpenRouter API key saved' }
@@ -1234,9 +1260,13 @@ function Wait-CheckProgress([switch]$WithWarning, [switch]$Partial) {
 function Visit-ScratchpadActivity([switch]$Ready) {
     $null = Control @('focus-pane','--pane',"$ssh")
     Wait-Focus $ssh
+    $dot = [char]0xb7
+    $tabName = if ($Ready) { 'OpenRouter assistance' } else { "Running check $dot OpenRouter assistance" }
+    $null = Wait-Until 'only a running SSH check has a background tab indicator after returning' {
+        Find-Element $tabName ([System.Windows.Automation.ControlType]::TabItem)
+    }
     Run-Palette 'Diagnostics overview'
     $action = 'Open SSH scratchpad activity'
-    $dot = [char]0xb7
     $null = Wait-Until 'the overview identifies the original SSH pane and check state' {
         if (!(Find-Element $action $button) -or !(Find-Element "SSH pane $ssh")) { return }
         $labels = Get-NativeTextLabels
@@ -1283,6 +1313,12 @@ function Release-LateOutput([string]$Gate) {
     }
 }
 
+$missingProvider = [IO.File]::Exists((Join-Path $peer 'missing-provider'))
+if ($missingProvider) {
+    if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'data')) { throw 'Expected isolated provider settings' }
+    $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+    [IO.File]::WriteAllText((Join-Path $env:W11TERM_DATA_DIR 'analysis-provider.json'), '{"provider":"openai","revision":1}')
+}
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '96', '--rows', '20') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow

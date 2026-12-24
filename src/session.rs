@@ -234,6 +234,7 @@ pub enum Command {
         screen: crate::copy_mode::ScreenId,
         cursor: crate::interaction::Point,
         motion: crate::copy_mode::WordMotion,
+        count: u16,
         delimiters: String,
         reply: tokio::sync::oneshot::Sender<Option<crate::interaction::Point>>,
     },
@@ -383,6 +384,7 @@ pub struct PaneDescription {
     pub(crate) activity: crate::events::activity::Snapshot,
     pub(crate) watches: crate::events::PaneWatches,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
+    pub(crate) ssh_interruption: Option<crate::events::SshInterruption>,
     pub(crate) ssh_transport_id: Option<u64>,
 }
 
@@ -1748,11 +1750,13 @@ async fn run(
                         let frame = live_frames.load();
                         let ssh_transport_id = published_ssh.connection_at(frame.connection_generation)
                             .map(|link| link.transport_id());
+                        let (connection, ssh_interruption) = events.connection_with_interruption();
                         let _ = reply.send(PaneDescription {
                             frame,
                             activity: events.activity_snapshot(),
                             watches: events.pane_watches(),
-                            connection: events.connection_snapshot(),
+                            connection,
+                            ssh_interruption,
                             ssh_transport_id,
                         });
                         Ok(())
@@ -1977,9 +1981,9 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::CopyWord { screen, cursor, motion, delimiters, reply }) => {
+                    Some(Command::CopyWord { screen, cursor, motion, count, delimiters, reply }) => {
                         if !reply.is_closed() {
-                            let target = crate::copy_mode::word_target(&terminal, connection_generation, screen, cursor, motion, &delimiters);
+                            let target = crate::copy_mode::counted_word_target(&terminal, connection_generation, screen, cursor, motion, count, &delimiters);
                             let _ = reply.send(target);
                         }
                         Ok(())

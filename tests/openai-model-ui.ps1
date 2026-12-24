@@ -31,6 +31,7 @@ function Wait-DirectDraft {
 function Review-DirectDraft {
     Click 'Review OpenAI request'
     $null = Wait-Until 'review identifies the exact custom destination and model' {
+        (Find-Element 'OpenAI compatible' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element "Destination $base/chat/completions") -and (Find-Element 'Model gpt-4.1') -and
             ((Get-NativeTextLabels) -like 'OpenAI compatible*') -and (Find-Element $send $button) -and
             !((Get-NativeTextLabels) -like 'OpenRouter catalog*') -and
@@ -113,6 +114,7 @@ try {
     Wait-DirectDraft
     $standard = 'OpenAI standard rates * $2.00 input / $8.00 output per 1M tokens'
     $null = Wait-Until 'manual IDs have local prices before a catalog refresh' {
+        (Find-Element 'OpenAI assistance' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Get-NativeTextLabels) -like $standard
     }
     Click 'Review OpenAI request'
@@ -139,6 +141,7 @@ try {
     Review-DirectDraft
     Click 'Use OpenRouter'
     $null = Wait-Until 'router settings return without restoring either review' {
+        (Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)) -and
         (Find-Element 'OpenRouter API key is stored with Windows protection') -and
             (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/router' -and
             (Find-Element 'Require Zero Data Retention routing') -and !(Find-Element 'Reviewed input') -and

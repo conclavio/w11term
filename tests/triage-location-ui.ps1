@@ -30,7 +30,7 @@ $triage.collection.samples[2].stdout.text = 'vmstat selected'
 $triage.collection.samples[3].stdout.text = "09:00:00 CPU %usr %idle`n09:00:01 all 20 80`n09:00:01 CPU %idle %usr`n09:00:02 3 63 37"
 $triage.collection.samples[3].stderr.text = "stderr`nmessage"
 $triage.collection.samples[0].stdout.text = 'first match at tail of original row'
-$triage.collection.samples[1].stdout.text = ('x' * 4000) + "tail of original row`nkernel queue recovered"
+$triage.collection.samples[1].stdout.text = ('x' * 4000) + "tail of original row`nkernel queue recovered" + "`n[Sun Nov  1 09:00:01 2026] link up"
 $triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
 $triage.collection.samples[9].stdout.text = "COMMAND USER %CPU PID %MEM`nrender job root 120.0 45 3.0`nidle root 0.0 60 0.1"
 $file = Join-Path $State 'saved triage.json'
@@ -108,7 +108,8 @@ Test-TriageLaunch @('--check','vmstat') {
     }
     $null = Control ($open + @('--check','mpstat','--line','2'))
     $null = Wait-Until 'a direct link to a data row keeps the recorded clock' {
-        (Find-Element '2: 09:00:01 all 20 80') -and (Test-TriageReading 'CPU %usr %idle' 'all 20 80' '09:00:01')
+        (Find-Element '2: 09:00:01 all 20 80') -and (Test-TriageReading 'CPU %usr %idle' 'all 20 80' '09:00:01') -and
+            !(Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox))
     }
     $null = Control ($open + @('--check','mpstat','--line','3'))
     $null = Wait-Until 'a repeated header is only shown as original text' {
@@ -128,12 +129,18 @@ Test-TriageLaunch @('--check','vmstat') {
     if ($receipt.check -cne 'vmstat' -or $receipt.stream -cne 'stderr' -or $receipt.line -ne 2) {
         throw 'Control did not confirm the error stream'
     }
-    $null = Wait-Until 'existing window switched to the error stream' { Find-Element '2: missing counter' }
+    $null = Wait-Until 'existing window switched to the error stream' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '2: missing counter')
+    }
     $invalid = & $Cli --pid $app.Id @open --check pidstat --line 162 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notlike '*has no line 162*') {
         throw 'Out-of-range control target was not rejected'
     }
-    if (!(Find-Element '2: missing counter')) { throw 'Invalid line displaced the selected source' }
+    # The pipe can return the error while WinUI is still replacing the
+    # pending view. Require both the original position and its exact row.
+    $null = Wait-Until 'rejected pidstat line leaves the selected vmstat error in place' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '2: missing counter')
+    }
     $receipt = Control ($open + @('--check','vmstat'))
     if ($receipt.check -cne 'vmstat' -or $receipt.line -or $receipt.stream) {
         throw 'An entire sample reported an incorrect stream or row'
@@ -141,6 +148,11 @@ Test-TriageLaunch @('--check','vmstat') {
     $null = Wait-Until 'control can return to a whole check' { Find-Element 'vmstat selected' }
     if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
         throw 'Opening a diagnostic activated the viewer'
+    }
+    $null = Control ($open + @('--check','dmesg','--line','3'))
+    $stamp = [DateTimeOffset]::FromUnixTimeSeconds(1793523601).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'a dated kernel message keeps the raw clock and shows the local timestamp' {
+        (Find-Element "Local time${dot}$stamp") -and (Find-Element '3: [Sun Nov  1 09:00:01 2026] link up')
     }
     $null = Control ($open + @('--check','dmesg','--line','1'))
     $null = Wait-Until 'long row preview is bounded and clearly labeled' {

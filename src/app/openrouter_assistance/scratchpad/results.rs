@@ -29,7 +29,7 @@ pub(super) struct Entry {
     // establish whether a line was deliberately masked or deleted.
     shared_lines: std::collections::BTreeSet<usize>,
     status: String,
-    failed: bool,
+    pub(super) failed: bool,
     source: Origin,
     pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved

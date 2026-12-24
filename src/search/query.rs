@@ -11,7 +11,7 @@ mod tab;
 mod workspace;
 pub use command::{CommandBinding, CommandState};
 pub use profile::ProfileState;
-pub use tab::TabState;
+pub use tab::{ActivityFilter, TabState};
 pub use workspace::WorkspaceState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

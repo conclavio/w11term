@@ -1511,6 +1511,11 @@ struct ProcessSource {
     destination: ProcessDestination,
 }
 
+struct JournalReturn {
+    reading: triage::JournalReading,
+    borrowed_health: bool,
+}
+
 pub(super) struct Browser {
     service_status: ServiceStatus,
     service_order: ServiceOrder,
@@ -1546,6 +1551,7 @@ pub(super) struct Browser {
     inspection_path: Vec<inspection::Inspection>,
     timers: Option<timers::Picker>,
     return_browser: Option<Box<Browser>>,
+    triage_return: Option<JournalReturn>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -1751,6 +1757,7 @@ impl Browser {
             inspection_path: Vec::new(),
             timers: None,
             return_browser: None,
+            triage_return: None,
             history: history::History::default(),
             pending: None,
             started: false,
@@ -3815,6 +3822,86 @@ impl TerminalApp {
         self.insert_tab(child, ctx);
     }
 
+    pub(in crate::app) fn show_triage_journal(
+        &mut self,
+        reading: triage::JournalReading,
+        scope: HostJournal,
+        range: LogRange,
+        event: Option<chrono::DateTime<chrono::Utc>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let source = Connection {
+            pane: reading.source.pane,
+            generation: reading.source.generation,
+        };
+        let origin = JournalReturn {
+            reading,
+            borrowed_health: self.active_health_capture() == Some(Capture::Triage),
+        };
+        // Suspend instead of closing. Closing drops the comparison inspection
+        // and the active search, including any return to a chart or pairing.
+        if origin.borrowed_health {
+            self.health.capture_return = None;
+        } else {
+            self.close_health();
+            self.select_health_connection(source, ctx);
+        }
+        if self.health.connection != Some(source)
+            || self.health.transport != Some(origin.reading.transport)
+        {
+            self.close_health();
+            return;
+        }
+        self.triage.open = false;
+        self.show_live_health(ctx);
+        let mut browser = LogDestination::Host(scope)
+            .browser(range, "Back to Linux triage", None)
+            .with_event(event);
+        browser.triage_return = Some(origin);
+        self.open_health_inventory(browser);
+    }
+
+    fn return_from_triage_journal(&mut self, origin: JournalReturn) {
+        if !origin.reading.matches(&self.triage) {
+            self.close_health();
+            return;
+        }
+        self.resume_triage_after_logs(origin.borrowed_health);
+    }
+
+    pub(super) fn resume_triage_after_logs(&mut self, borrowed_health: bool) {
+        if borrowed_health
+            && self.profile_connection().is_some_and(|active| {
+                self.health.connection
+                    == Some(Connection {
+                        pane: active.pane,
+                        generation: active.generation,
+                    })
+            })
+        {
+            self.health.inventory = None;
+            self.preserve_health_for_capture(Capture::Triage);
+        } else {
+            self.close_health();
+        }
+        self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
+    }
+
+    // Historical requests cannot follow the active pane, even on a shared transport.
+    pub(super) fn leave_triage_journal(&mut self) -> bool {
+        let Some(mut browser) = self.health.inventory.as_mut() else {
+            return false;
+        };
+        while let Some(parent) = browser.return_browser.as_deref_mut() {
+            browser = parent;
+        }
+        let Some(origin) = browser.triage_return.take() else {
+            return false;
+        };
+        self.return_from_triage_journal(origin);
+        true
+    }
+
     pub(super) fn open_health_inventory(&mut self, browser: Browser) {
         self.health.pending = None;
         self.health.history.interrupt();
@@ -4215,7 +4302,9 @@ impl TerminalApp {
             }
             Action::Back if browser.compose_projects.is_some() => browser.leave_compose_view(),
             Action::Back => {
-                if self.health.command_logs.is_some() {
+                if let Some(origin) = browser.triage_return.take() {
+                    self.return_from_triage_journal(origin);
+                } else if self.health.command_logs.is_some() {
                     self.close_health();
                 } else if !self.return_from_saved_health_logs() {
                     self.health.inventory = None;

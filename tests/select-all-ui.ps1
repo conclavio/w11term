@@ -54,7 +54,7 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
     elseif ($real) { Send-Chord '^+a' }
     else { Press-Key 0x79 } # F10 rebound to the same shortcut.
     $dot = ' ' + [char]0xb7 + ' '
-    $name = "Copy mode$dot$Scope${dot}y/Enter copy${dot}o one line${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
+    $name = "Copy mode$dot$Scope${dot}x swap ends${dot}y/Enter copy${dot}o one line${dot}s save${dot}p pin${dot}d compare${dot}Esc cancel"
     $null = Wait-Until "selection of $Scope" { Find-Element $name }
     $null = Wait-Until "UI Automation selection includes $Marker" {
         $doc = Find-Element "Terminal${dot}palette-ssh"

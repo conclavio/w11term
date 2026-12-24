@@ -155,6 +155,9 @@ pub(super) enum Purpose {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineMarkdown,
+    ReplyMarkdown {
+        incomplete: bool,
+    },
     SshLogSourceComparisonMarkdown,
     SshLogTimelineBundle,
     SshOomEvidence,
@@ -1984,6 +1987,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
             | Purpose::SshLogTimelineMarkdown
+            | Purpose::ReplyMarkdown { .. }
             | Purpose::SshLogSourceComparisonMarkdown
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
@@ -2185,6 +2189,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         "ssh-log-timeline.md",
                         w!("md"),
                     ),
+                    Purpose::ReplyMarkdown { incomplete: true } => (
+                        w!("Save incomplete reply as Markdown"),
+                        "analysis-reply-incomplete.md",
+                        w!("md"),
+                    ),
+                    Purpose::ReplyMarkdown { incomplete: false } => {
+                        (w!("Save reply as Markdown"), "analysis-reply.md", w!("md"))
+                    }
                     Purpose::SshLogSourceComparisonMarkdown => (
                         w!("Export SSH log source comparison as Markdown"),
                         "ssh-log-source-comparison.md",
@@ -2471,6 +2483,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshGroupHealthWatchShownHostsMarkdown
                         | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                         | Purpose::SshLogTimelineMarkdown
+                        | Purpose::ReplyMarkdown { .. }
                         | Purpose::SshLogSourceComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -2583,6 +2596,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
                             | Purpose::SshLogTimelineMarkdown
+                            | Purpose::ReplyMarkdown { .. }
                             | Purpose::SshLogSourceComparisonMarkdown
                             | Purpose::SshLogTimelineBundle
                             | Purpose::SshOomEvidence

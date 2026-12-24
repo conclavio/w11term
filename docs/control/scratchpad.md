@@ -13,6 +13,8 @@ To start without capturing any terminal text, open the command palette in a writ
 
 Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
 
+If the saved provider is unavailable, the scratchpad still opens and keeps your commands and results. Including results opens **Choose provider**. Choose **Back to SSH scratchpad** to keep working locally, or pick a provider to edit the attached copy. Nothing goes to a model until you review and send the request.
+
 From **SSH Health**, expand **CPU** or **Memory** and choose the review icon beside the chart caption. **Run 2 together** collects fresh readings over the current SSH connection. The CPU pair checks load averages and per-core activity. The memory pair checks available RAM and swap, then measures paging, swapping and major faults. The counter checks wait two seconds between samples. **Summaries only** lets you review the measurements without including the commands or raw rows. **Back** restores the charts.
 
 From **SSH Health → Services**, inspect a service and choose **Review service checks in SSH scratchpad** beside **Recent service runs**. Review or edit the commands for the canonical unit’s current state and its last 60 system journal entries. Choose **Run 2 together** to collect both or remove one first. Journal entries can include details from earlier invocations and may contain sensitive text.
@@ -78,6 +80,8 @@ To keep a local text file, check the readings you need and choose **Save selecte
 During a comparison the same button becomes **Save scratchpad differences…**. Apply or clear a pending filter first. The file contains exactly the displayed comparison, with the current pair selection, direction and line numbers. Both saves suggest timestamped names. They leave your selection and any staged attachment unchanged.
 
 While a check runs, switch to another tab in the same window and open **Diagnostics overview → Activity → SSH scratchpad** to return to the analysis. The row identifies the original SSH pane and shows elapsed time or progress for a group. After collection, it shows the result count and exit status while the scratchpad notice is available. Commands, captured output and remote error messages stay out of the overview. Returning to the analysis leaves the results local.
+
+The background tab and its sidebar row show **Running check** or how many checks have finished. If collection ends while you are away, the indicator shows the result count or flags partial results, a nonzero exit, limited output or missing results. Return to the tab to clear the indicator. The Activity row remains available while its scratchpad notice is open.
 
 With multiple results, use **Select scratchpad results** beside the count. **Select failed results** checks only commands with a recorded nonzero exit. **Select finished results** checks all completed readings, including those without an exit status. Both skip empty and partial results. Check a partial result individually if you want it. **Clear selection** unchecks every row while keeping the readings. Changing the selection leaves an existing draft attachment intact.
 

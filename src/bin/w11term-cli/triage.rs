@@ -29,14 +29,20 @@ pub(super) const SEARCH_HELP: &str = concat!(
     "Results include one-based source line numbers in stdout or stderr."
 );
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = concat!(
+    "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n",
+    "  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
+    "  [--columns [--row N] [--interval N]] [--format json|text|bundle] [--output-file PATH]\n",
+    "  --columns exports a single filtered row as JSON or text. Row and interval numbers start at 1."
+);
 pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
 pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
     "w11term-cli compare-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY\n",
     "  [--endpoint USER@HOST:PORT] [--format json|text|bundle] [--output-file PATH]\n",
     "  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
+    "  [--columns [--row N] [--interval N]]\n",
     "  Without --endpoint, report fleet collection status in Before order, followed by After-only hosts.\n",
-    "  Scope, filtering, and bundle export require --endpoint."
+    "  Scope, filtering, column comparison and bundle export require --endpoint."
 );
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const CHECK_BATCHES_VERB: &str = "check-linux-triage-batches";
@@ -221,6 +227,10 @@ pub(super) fn compare_batches(args: &[String], stdout: &mut dyn Write) -> Result
             "--format bundle requires --endpoint"
         );
         ensure!(
+            !options.columns,
+            "--columns requires --endpoint for batch comparisons"
+        );
+        ensure!(
             options.scope.is_none() && options.query.is_none() && options.changes_only.is_none(),
             "Scope and filtering require --endpoint"
         );
@@ -247,6 +257,9 @@ struct CompareOptions<'a> {
     scope: Option<Scope>,
     query: Option<&'a str>,
     changes_only: Option<bool>,
+    columns: bool,
+    row: Option<usize>,
+    interval: Option<usize>,
     output_file: Option<&'a str>,
 }
 
@@ -256,6 +269,29 @@ impl<'a> CompareOptions<'a> {
         let mut args = args.iter().map(String::as_str);
         let mut scope = None;
         while let Some(flag) = args.next() {
+            match flag {
+                "--columns" => {
+                    ensure!(!parsed.columns, "Specify --columns only once");
+                    parsed.columns = true;
+                    continue;
+                }
+                "--row" | "--interval" => {
+                    let slot = if flag == "--row" {
+                        &mut parsed.row
+                    } else {
+                        &mut parsed.interval
+                    };
+                    ensure!(slot.is_none(), "Specify {flag} only once");
+                    let number = args
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|&n| n != 0)
+                        .with_context(|| format!("{flag} requires a positive integer"))?;
+                    *slot = Some(number);
+                    continue;
+                }
+                _ => {}
+            }
             if matches!(flag, "--changes-only" | "--all-rows") {
                 ensure!(
                     parsed
@@ -283,6 +319,14 @@ impl<'a> CompareOptions<'a> {
         ensure!(
             matches!(parsed.format, None | Some("json" | "text" | "bundle")),
             "--format requires json, text, or bundle"
+        );
+        ensure!(
+            parsed.columns || (parsed.row.is_none() && parsed.interval.is_none()),
+            "--row and --interval require --columns"
+        );
+        ensure!(
+            !parsed.columns || parsed.format != Some("bundle"),
+            "--columns supports JSON or text only"
         );
         parsed.scope = match scope {
             None => None,
@@ -314,11 +358,83 @@ impl<'a> CompareOptions<'a> {
         if let Some(changes_only) = self.changes_only {
             filter.changes_only = changes_only;
         }
+        if self.columns {
+            return self.write_columns(stdout, &comparison, &filter);
+        }
         offline::write_report(stdout, self.output_file, |dest| match self.format {
             Some("text") => comparison.write_filtered_report(&filter, dest),
             Some("bundle") => comparison.write_bundle(&filter, dest),
             _ => comparison.write_filtered_json(&filter, dest),
         })
+    }
+
+    fn write_columns(
+        &self,
+        stdout: &mut dyn Write,
+        comparison: &Comparison,
+        filter: &Filter,
+    ) -> Result<()> {
+        let matches = comparison.matching_rows(filter);
+        let count = matches.len();
+        ensure!(count > 0, "No matching triage comparisons");
+        let row = match self.row {
+            Some(row) => row,
+            None if count == 1 => 1,
+            None => bail!("{count} rows matched. Narrow --query or select --row 1 through {count}"),
+        };
+        let &index = matches
+            .get(row - 1)
+            .with_context(|| format!("Row {row} is outside the {count} matching rows"))?;
+        let table = comparison
+            .compare_columns(index, self.interval)
+            .context("This row has no column comparison. Select a measured finding")?;
+        // The interactive viewer falls back to its summary for a stale chart
+        // selection. A script requesting one interval must never get peaks.
+        ensure!(
+            table.interval == self.interval,
+            "The requested interval is unavailable for this row"
+        );
+        ensure!(
+            !table.fields.is_empty(),
+            "{}",
+            table.issue.unwrap_or("No columns for this reading")
+        );
+
+        let bytes = if self.format == Some("text") {
+            let mut text = table.copy_text().context("No columns for this reading")?;
+            text.push_str("\r\n");
+            text.into_bytes()
+        } else {
+            let change = &comparison.changes()[index];
+            let fields: Vec<_> = table
+                .fields
+                .iter()
+                .map(|field| {
+                    json!({
+                        "name": field.name,
+                        "before": field.values[0],
+                        "after": field.values[1],
+                        "delta": field.delta,
+                        "meaning": field.meaning,
+                    })
+                })
+                .collect();
+            let mut data = serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "scope": comparison.scope(),
+                "row": row,
+                "title": comparison.title(change),
+                "probe_id": comparison.reports()[0].target.probes[change.probe].id,
+                "interval": table.interval,
+                "before_line": table.lines[0],
+                "after_line": table.lines[1],
+                "issue": table.issue,
+                "fields": fields,
+            }))?;
+            data.push(b'\n');
+            data
+        };
+        offline::write_report(stdout, self.output_file, |dest| dest.write_all(&bytes))
     }
 }
 

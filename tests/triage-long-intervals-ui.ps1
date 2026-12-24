@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
 $dot = ' ' + [char]0xb7 + ' '
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pinned-comparison.txt'
 $group = "After intervals 297$([char]0x2013)300"
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -27,20 +28,28 @@ try {
             (Test-TriageReading 'UID PID %CPU Command' '1000 42 90.0 render worker' '00:04:59') -and
             !(Find-Element 'Show recorded CPU for PID 42' $button)
     }
+    Click 'Pin interval as baseline'
+    $null = Wait-Until 'pin the peak without copying data' {
+        (Find-Element "Pinned interval 299${dot}Choose another reading to compare.") -and
+        !(Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)
+    }
     Click "PID 42 intervals 257$([char]0x2013)264${dot}Peak 75.0% CPU${dot}8 of 8 reported intervals observed"
     $null = Wait-Until 'an earlier group follows the same PID with the correct line and clock' {
         (Find-Element "Interval 262${dot}pidstat${dot}stdout line 263") -and
+            (Find-Element "%CPU${dot}Pinned 90.0${dot}Current 75.0${dot}Change -15 pp") -and
             (Test-TriageReading 'UID PID %CPU Command' '1000 42 75.0 render worker' '00:04:22')
     }
     Click 'Previous reading'
     $null = Wait-Until 'a lower process reading still shows the calculation' {
         (Find-Element "Interval 261${dot}pidstat${dot}stdout line 262") -and
+            (Find-Element "%CPU${dot}Pinned 90.0${dot}Current 40.0${dot}Change -50 pp") -and
             (Find-Element '%CPU = process CPU usage (100% is one logical CPU)') -and
             (Test-TriageReading 'UID PID %CPU Command' '1000 42 40.0 render worker' '00:04:21')
     }
     Click 'Jump to peak'
     $null = Wait-Until 'the recorded process peak stays the original first maximum' {
-        Find-Element "Interval 299${dot}pidstat${dot}stdout line 300"
+        (Find-Element "Interval 299${dot}pidstat${dot}stdout line 300") -and
+        !(Find-Element 'Copy column comparison' $button)
     }
     Click 'Back to triage report'
     Click 'Show evidence for Peak CPU busy'
@@ -52,18 +61,39 @@ try {
     Click $reportGroup
     $null = Wait-Until 'the last group opens its original peak, with the fields and nearby rows' {
         (Find-Element "Interval 299${dot}vmstat${dot}stdout line 301") -and
+            (Find-Element 'Pin interval as baseline' $button) -and
             (Find-Element '301: 1 0 90 0 10') -and (Test-TriageReading 'r b us sy id' '1 0 90 0 10')
     }
+    Click 'Pin interval as baseline'
     Click 'Next reading'
     $null = Wait-Until 'next reading stops at the final observed row' {
         (Find-Element "Interval 300${dot}vmstat${dot}stdout line 302") -and
+            (Find-Element "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed${dot}Selected interval 300${dot}Pinned interval 299" $button) -and
             !(Find-Element 'Next reading' $button).Current.IsEnabled
     }
     $readings = (Find-Element 'Go to report reading').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
     $readings.SetValue(258)
     $null = Wait-Until 'a numbered jump reaches an interior reading below its group peak' {
         (Find-Element "Interval 258${dot}vmstat${dot}stdout line 260") -and
+            (Find-Element "us${dot}Pinned 90${dot}Current 10${dot}Change -80 pp") -and
             (Test-TriageReading 'r b us sy id' '1 0 10 0 90')
+    }
+    Click 'Copy column comparison'
+    $null = Wait-Until 'copy keeps the pinned interval first with both original line numbers' {
+        if (!(Find-Element 'Copied column comparison')) { return }
+        $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $copy.StartsWith("vmstat${dot}Pinned interval 299 (line 301)${dot}Current interval 258 (line 260)") -and
+            $copy.Contains('| us | 90 | 10 | -80 pp |') -and !$copy.Contains('pidstat')
+    }
+    Click 'Clear pinned interval'
+    $null = Wait-Until 'unpin removes the marker without changing groups' {
+        (Find-Element "vmstat intervals 297$([char]0x2013)300${dot}Peak 90.0%${dot}4 of 4 reported intervals observed" $button) -and
+            (Find-Element "vmstat intervals 257$([char]0x2013)264${dot}Peak 75.0%${dot}8 of 8 reported intervals observed${dot}Selected interval 258" $button)
+    }
+    $null = Wait-Until 'clearing the baseline leaves the current interval in place' {
+        (Find-Element 'Pin interval as baseline' $button) -and
+        (Find-Element "Interval 258${dot}vmstat${dot}stdout line 260") -and
+        !(Find-Element 'Copy column comparison' $button)
     }
     Click 'Jump to peak'
     $null = Wait-Until 'return to the measured peak and its guide' {
@@ -95,15 +125,24 @@ try {
             !(Find-Element 'Previous reading' $button).Current.IsEnabled -and
             (Test-TriageReading 'Device %util' 'sda 0')
     }
+    Click 'Pin interval as baseline'
     $null = Select-NativeComboItem 'Report interval' "Interval 3${dot}80.0%" -Close
     $null = Wait-Until 'picker keeps the original ordinal and peak disk' {
         (Find-Element "Interval 3${dot}iostat${dot}stdout line 9") -and
+            (Find-Element "iostat interval 1${dot}0.0%${dot}Pinned" $button) -and
+            (Find-Element "iostat interval 2${dot}No valid reading") -and
+            !(Find-Element "iostat interval 2${dot}No valid reading" $button) -and
+            (Find-Element "iostat interval 3${dot}80.0%${dot}Selected" $button) -and
+            (Find-Element "iostat${dot}Pinned interval 1 (line 2)${dot}Current interval 3 (line 9)") -and
+            (Find-Element "%util${dot}Pinned 0${dot}Current 80${dot}Change +80 pp") -and
             (Test-TriageReading 'Device %util' 'sda 80')
     }
     Click 'Previous reading'
     Click 'Next source line'
     $null = Wait-Until 'line movement still permits inspecting another device without the peak label' {
         (Find-Element "iostat${dot}stdout line 3") -and (Find-Element '3: sdb 75') -and
+            !(Find-Element 'iostat measurement chart') -and
+            !(Find-Element 'Clear pinned interval' $button) -and !(Find-Element 'Copy column comparison' $button) -and
             !(Find-Element 'Jump to peak' $button)
     }
     Click 'Back to triage finding'

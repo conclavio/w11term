@@ -169,6 +169,18 @@ impl PageState {
                         }),
                     )),
             ));
+            if self.can_return_to_local_checks() {
+                let sequence = self.sequence;
+                fields.push(KeyedView::new(
+                    "local-checks",
+                    Button::new()
+                        .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
+                        .content("Back to SSH scratchpad")
+                        .tooltip_with(title_tools::below(
+                            "Remove the attached copy and keep the local results",
+                        )),
+                ));
+            }
         }
         ScrollViewer::new().content(
             StackPanel::new()

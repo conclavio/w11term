@@ -20,15 +20,42 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod find;
+pub(super) use find::match_excerpt;
 mod findings;
+mod journal;
 mod pages;
+pub(super) use journal::Reading as JournalReading;
 mod processes;
 pub(super) mod reading;
 mod source;
 mod trace;
 use flame_graph::Connection;
-pub(super) use source::Focus;
 pub(crate) use source::VisibleLines;
+pub(super) use source::{Excerpt, Focus, TablePosition};
+
+#[derive(Default)]
+pub(super) struct SearchActions {
+    pub current: Option<View>,
+    pub pins: Option<View>,
+}
+
+pub(super) struct SampleActions {
+    pub sample: View,
+    pub search: SearchActions,
+    pub pinned: Option<View>,
+    pub ranking: Option<View>,
+}
+
+impl Default for SampleActions {
+    fn default() -> Self {
+        Self {
+            sample: View::empty(),
+            search: SearchActions::default(),
+            pinned: None,
+            ranking: None,
+        }
+    }
+}
 
 pub enum Action {
     Open,
@@ -61,17 +88,23 @@ pub enum Action {
     ComparisonPage(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
+    ComparisonColumnsExpanded(Arc<()>, bool),
+    CopyComparisonColumns(compare::ColumnTarget),
+    ReviewComparisonColumns(compare::ColumnTarget),
     ComparisonIntervalSelected(Arc<[usize]>, usize, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
     Find(find::Event),
     OutputPage(pages::Turn),
     StepSource(source::Step),
+    ReadingAction(source::ReadingAction),
+    OpenJournal(journal::Request),
     BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
     InspectFindingInterval(Weak<FindingTimeline>, usize),
+    PeakList(Weak<FindingTimeline>, source::ListAction),
     CaptureInterface(usize, Weak<TriageReport>),
     InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
@@ -207,6 +240,22 @@ fn detail(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
             .text(text.into())
             .text_wrapping(TextWrapping::Wrap),
     )
+}
+
+fn local_time_toggle(local_timestamps: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    CheckBox::new()
+        .min_width(0.0)
+        .automation_name("Windows local timestamps")
+        .is_checked(local_timestamps)
+        .on_is_checked_changed(ctx.callback(|local| message(Action::LocalTimestamps(local))))
+        .content(
+            TextBlock::new()
+                .text("Local time")
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .tooltip_with(title_tools::below(
+            "Show sample times in the Windows time zone. Clear to see the original clocks.",
+        ))
 }
 
 pub(super) fn fallback_label(source: &str) -> String {
@@ -459,7 +508,7 @@ impl Panel {
         app: &TerminalApp,
         panel_width: f64,
         export_idle: bool,
-        attachments: (View, Option<View>),
+        attachments: SampleActions,
         tool_help: Option<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -472,8 +521,13 @@ impl Panel {
                 &view.model.reports()[inspection.side],
                 inspection.probe,
                 &inspection.selection,
-                Some(&inspection.context()),
-                View::empty(),
+                SampleActions::default(),
+                source::Presentation {
+                    app,
+                    comparison_side: Some(&inspection.context()),
+                    panel_width,
+                    local_timestamps: !self.original_timestamps,
+                },
                 ctx,
             );
         }
@@ -481,7 +535,19 @@ impl Panel {
             && let Some(source) = &self.source
             && !matches!(source.focus, Focus::Finding { .. })
         {
-            return source::view(report, index, source, None, attachments.0, ctx);
+            return source::view(
+                report,
+                index,
+                source,
+                attachments,
+                source::Presentation {
+                    app,
+                    comparison_side: None,
+                    panel_width,
+                    local_timestamps: !self.original_timestamps,
+                },
+                ctx,
+            );
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -559,7 +625,13 @@ impl Panel {
         }
         match (&self.comparison, &self.content, &self.repeat) {
             (Some(comparison), _, _) => {
-                fields.extend(comparison.fields(idle, !self.original_timestamps, panel_width, ctx));
+                fields.extend(comparison.fields(
+                    app,
+                    idle,
+                    !self.original_timestamps,
+                    panel_width,
+                    ctx,
+                ));
             }
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
@@ -770,7 +842,7 @@ impl Panel {
         &self,
         report: &TriageReport,
         app: &TerminalApp,
-        attachments: (View, Option<View>),
+        attachments: SampleActions,
         tool_help: Option<KeyedView>,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
@@ -829,20 +901,27 @@ impl Panel {
             && finding.evidence_anchor() == Some(line)
         {
             if self.search.is_none()
-                && let Some(chart) = self
-                    .source
-                    .as_ref()
-                    .and_then(|s| s.finding_chart(&sample.id, ctx))
+                && let Some(source) = &self.source
             {
-                fields.push(chart);
+                source.finding_views(&sample.id, ctx, attachments.ranking, fields);
             }
             let pairs = finding.evidence_pairs();
             if !pairs.is_empty() {
-                fields.push(detail("evidence-line", format!("Evidence · {}", sample.id)));
+                fields.push(app.evidence_heading(
+                    "evidence-line".into(),
+                    format!("Evidence · {}", sample.id),
+                    None,
+                    ctx,
+                ));
             }
             let mut row = |n: usize, label: String| {
                 if let Some(text) = sample.stdout.text.lines().nth(n.saturating_sub(1)) {
-                    fields.push(detail(format!("evidence-label-{n}"), label));
+                    let heading = format!("evidence-label-{n}");
+                    fields.push(if pairs.is_empty() {
+                        app.evidence_heading(heading, label, Some(text), ctx)
+                    } else {
+                        detail(heading, label)
+                    });
                     let key = format!("evidence-{n}");
                     fields.push(
                         reading::view(
@@ -852,6 +931,7 @@ impl Panel {
                             n,
                             (!self.original_timestamps).then_some(text),
                             finding.metric(),
+                            app.triage_view_width(),
                         )
                         .unwrap_or_else(|| {
                             KeyedView::new(
@@ -913,7 +993,7 @@ impl Panel {
                                 message(Action::Sample(index))
                             })
                         })),
-                    attachments.0,
+                    attachments.sample,
                     StackPanel::new().grid_column(2).children((
                         match (self.search.is_none(), self.report_source()) {
                             (true, Some(owner)) => find::button(Arc::downgrade(owner), ctx),
@@ -923,7 +1003,7 @@ impl Panel {
                 )),
         ));
         if let Some(search) = &self.search {
-            search.fields(report, attachments.1, fields, ctx);
+            search.fields(report, attachments.search, fields, ctx);
         }
         let Some((probe, sample)) = report
             .target
@@ -1361,6 +1441,10 @@ impl TerminalApp {
         if self.triage.trace.draft.is_some() && !matches!(action, Action::Close) {
             return;
         }
+        if let Action::OpenJournal(request) = action {
+            self.open_triage_journal(request, ctx);
+            return;
+        }
         // Keep comparison inspection independent of any underlying live
         // report, its source selection and its SSH or analysis actions.
         if let Some(view) = &mut self.triage.comparison
@@ -1380,6 +1464,9 @@ impl TerminalApp {
                 | Action::ComparisonScope(..)
                 | Action::ComparisonFilter(..)
                 | Action::ComparisonIntervalsExpanded(..)
+                | Action::ComparisonColumnsExpanded(..)
+                | Action::CopyComparisonColumns(..)
+                | Action::ReviewComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
                 | Action::BackFromComparison
@@ -1393,6 +1480,17 @@ impl TerminalApp {
         }
         if let Action::LookupReady(ticket, pid, destination, result) = action {
             self.finish_triage_process_lookup(ticket, pid, destination, result, ctx);
+            return;
+        }
+        if let Action::ReviewComparisonColumns(target) = action {
+            if self.triage.open
+                && self.triage.pending.is_none()
+                && self.can_review_triage_columns()
+                && let Some(comparison) = &self.triage.comparison
+                && let Some((evidence, source)) = comparison.column_preview(&target)
+            {
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
+            }
             return;
         }
         if matches!(action, Action::OpenRouterComparison) {
@@ -1615,10 +1713,16 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::StepSource(step) => panel.step_source(&step),
+            Action::ReadingAction(request)
+                if panel.pending.is_none() && panel.comparison.is_none() =>
+            {
+                panel.apply_reading_action(request)
+            }
             Action::BackToSample if panel.comparison.is_none() => panel.back_to_sample(),
             Action::InspectFindingInterval(owner, interval) => {
                 panel.inspect_finding_interval(&owner, interval);
             }
+            Action::PeakList(owner, action) => panel.peak_list(&owner, action),
             Action::InspectComparison(request) if panel.open && panel.pending.is_none() => {
                 if let Some(view) = &mut panel.comparison {
                     view.inspect(request);
@@ -1752,6 +1856,16 @@ impl TerminalApp {
             Action::ComparisonIntervalsExpanded(visit, expanded) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.expand_intervals(&visit, expanded);
+                }
+            }
+            Action::ComparisonColumnsExpanded(visit, expanded) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.expand_columns(&visit, expanded);
+                }
+            }
+            Action::CopyComparisonColumns(target) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.copy_columns(target);
                 }
             }
             Action::ComparisonIntervalSelected(page, change, interval)
@@ -2089,6 +2203,33 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn process_report(output: &str, fallback: Option<&str>) -> TriageReport {
+        let probe = serde_json::json!({"id":"uptime", "command":"uptime", "sampling":""});
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "target": {
+                "connection_generation": 1, "host": "example", "user": "test", "port": 22,
+                "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
+                "max_bytes_per_stream": 16384, "probes": vec![probe; 10]
+            },
+            "collection": {
+                "started_unix_ms": 1000, "finished_unix_ms": 3000, "supervisor_status": 0,
+                "samples": [{
+                    "id": "pidstat", "status": "missing", "exit_status": 127,
+                    "started_unix_ms": 1000, "finished_unix_ms": 3000,
+                    "fallback_source": fallback,
+                    "stdout": {"text": output, "at_byte_limit": false},
+                    "stderr": {"text": "pidstat unavailable", "at_byte_limit": false}
+                }, {
+                    "id": "top", "status": "ok", "exit_status": 0,
+                    "stdout": {"text": "PID %CPU COMMAND\n13 240 stale\n", "at_byte_limit": false},
+                    "stderr": {"text": "", "at_byte_limit": false}
+                }]
+            }
+        }))
+        .unwrap()
+    }
 
     #[test]
     fn triage_return_requires_the_original_pane_generation_and_transport() {

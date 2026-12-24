@@ -58,6 +58,16 @@ Available SSH entries also report the current `ssh_connection` and
 `restart_token` using the same fields as `events`. One `list` request can
 show the lifecycle state of all SSH panes in a process.
 
+After a disconnect, each affected session includes [`ssh_interruption`](inspect.md)
+with the time of the loss, duration and, once reconnected, recovery time.
+For example, show only panes that are still down in PowerShell.
+
+```powershell
+(w11term-cli list | ConvertFrom-Json).result.sessions |
+    Where-Object { $_.ssh_interruption.in_progress } |
+    Select-Object window_id, tab_id, id, label, @{Name='OfflineSeconds'; Expression={ [math]::Floor($_.ssh_interruption.elapsed_ms / 1000) }}
+```
+
 ## Verification
 
 `cargo test --all-targets` includes an actual named-pipe/SSH roundtrip with raw control sequences, NUL, and invalid UTF-8, plus PNG checks for HUD text, kitty graphics, and sixel content.

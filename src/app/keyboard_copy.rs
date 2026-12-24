@@ -52,8 +52,33 @@ pub(super) struct ActiveCopy {
     pub state: CopyMode,
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
+    count: MotionCount,
     find_origin: Option<(clipboard_paste::Origin, FindTarget)>,
     error: Option<String>,
+}
+
+#[derive(Default)]
+struct MotionCount(u16);
+
+impl MotionCount {
+    // Consume digits in queue order. In particular a word lookup may still
+    // be in flight when a user starts typing the next movement.
+    fn read(&mut self, key: CopyKey) -> Option<(CopyKey, u16)> {
+        match key {
+            CopyKey::Digit(0) if self.0 == 0 => Some((CopyKey::Home, 1)),
+            CopyKey::Digit(digit) => {
+                if self.0 < 1000 && digit < 10 {
+                    self.0 = self.0 * 10 + u16::from(digit);
+                }
+                None
+            }
+            CopyKey::Backspace => {
+                self.0 /= 10;
+                None
+            }
+            _ => Some((key, std::mem::take(&mut self.0).max(1))),
+        }
+    }
 }
 
 impl ActiveCopy {
@@ -62,10 +87,17 @@ impl ActiveCopy {
         self.queued.clear();
     }
 
-    pub fn instructions(&self) -> &str {
-        self.error
-            .as_deref()
-            .unwrap_or_else(|| self.state.instructions())
+    pub fn instructions(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.clone();
+        }
+        if self.count.0 != 0 {
+            return format!(
+                "Copy mode · Count {} · Arrows, hjkl, w/b/e or Page Up/Down · Backspace edit",
+                self.count.0
+            );
+        }
+        self.state.instructions().to_owned()
     }
 
     fn enqueue(&mut self, key: CopyKey) -> bool {
@@ -151,6 +183,7 @@ impl TerminalApp {
             state: CopyMode::new(&frame),
             pending: None,
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         });
@@ -195,6 +228,7 @@ impl TerminalApp {
         let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         mode.pending = Some(Pending::SelectAll(request));
         mode.queued.clear();
+        mode.count = MotionCount::default();
         mode.error = None;
         let (reply, result) = tokio::sync::oneshot::channel();
         let _ = tab.session.input.send(Command::SelectAll {
@@ -394,6 +428,18 @@ impl TerminalApp {
         let previous = mode.state.top;
         let pane = mode.pane;
         while let Some(key) = mode.queued.pop_front() {
+            // Wait for the actual row to skip wide graphemes. Leave the
+            // prefix untouched until we can process the key that uses it.
+            if matches!(key, CopyKey::Left | CopyKey::Right)
+                && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
+                    .contains(&mode.state.cursor.row)
+            {
+                mode.queued.push_front(key);
+                break;
+            }
+            let Some((key, count)) = mode.count.read(key) else {
+                continue;
+            };
             match key {
                 CopyKey::Word(motion) => {
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -403,6 +449,7 @@ impl TerminalApp {
                         screen: mode.state.screen,
                         cursor: mode.state.cursor,
                         motion,
+                        count,
                         delimiters: self
                             .appearance
                             .read()
@@ -492,16 +539,18 @@ impl TerminalApp {
                     );
                     break;
                 }
-                // Horizontal movement needs the actual row to skip wide graphemes.
-                CopyKey::Left | CopyKey::Right
-                    if !(frame.first_stable_row
-                        ..frame.first_stable_row + frame.rows.len() as isize)
-                        .contains(&mode.state.cursor.row) =>
-                {
-                    mode.queued.push_front(key);
-                    break;
+                _ => {
+                    let before = mode.state.cursor.row;
+                    mode.state.navigate_by(key, count, &frame);
+                    if let CopyKey::Jump { mark, previous } = key
+                        && mode.state.cursor.row == before
+                    {
+                        mode.error = Some(format!(
+                            "Copy mode · {} · Esc exit",
+                            mark.unavailable(previous)
+                        ));
+                    }
                 }
-                _ => mode.state.navigate(key, &frame),
             }
         }
         if mode.find_origin.is_some() && mode.pending.is_none() && mode.queued.is_empty() {
@@ -607,6 +656,24 @@ mod tests {
     use w11term::terminal::Snapshot;
 
     #[test]
+    fn copy_mode_counts_are_editable_bounded_and_apply_to_one_key() {
+        use CopyKey::*;
+        let mut count = MotionCount::default();
+        assert_eq!(count.read(Digit(0)), Some((Home, 1)));
+        for digit in [1, 2, 3, 4, 5] {
+            assert_eq!(count.read(Digit(digit)), None);
+        }
+        assert_eq!(count.0, 1234);
+        assert_eq!(count.read(Backspace), None);
+        assert_eq!(count.read(Digit(0)), None);
+        assert_eq!(count.read(Down), Some((Down, 1230)));
+        assert_eq!(count.read(Up), Some((Up, 1)));
+        count.read(Digit(4));
+        count.read(Backspace);
+        assert_eq!(count.read(Digit(0)), Some((Home, 1)));
+    }
+
+    #[test]
     fn find_selected_text_after_a_word_and_copy_remembers_the_original_pane() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let terminal = w11term::terminal::create(TerminalSize::default(), tx);
@@ -616,6 +683,7 @@ mod tests {
             state: CopyMode::new(&frame),
             pending: Some(Pending::Word(7)),
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         };
@@ -645,6 +713,7 @@ mod tests {
             state: CopyMode::new(&frame),
             pending: Some(Pending::Word(17)),
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         };

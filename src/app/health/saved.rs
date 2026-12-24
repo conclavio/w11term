@@ -716,6 +716,9 @@ mod tests {
         for origin in [
             Origin::ServiceRuns,
             Origin::HealthPeaks,
+            Origin::Triage {
+                borrowed_health: true,
+            },
             Origin::DockerSamples,
             Origin::WatchRounds,
         ] {

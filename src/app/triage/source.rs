@@ -1,10 +1,19 @@
-//! Local inspection of one numbered report row. No new collection or network request.
+//! Local inspection of one numbered report row. Journal lookups require a separate click.
 use super::*;
 use std::borrow::Cow;
 use w11term::ssh::TriageMetric;
 
 mod reading_cursor;
+mod resources;
 use reading_cursor::Cursor;
+pub use reading_cursor::ReadingAction;
+pub(in crate::app) use reading_cursor::TablePosition;
+pub use resources::ListAction;
+
+pub(in crate::app) struct Excerpt {
+    pub text: String,
+    pub table: Option<TablePosition>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Focus {
@@ -48,10 +57,12 @@ impl Focus {
 // click to this particular opening of the report, check and stream.
 pub(super) struct Selection {
     pub(super) focus: Focus,
-    pub(super) search: Option<Box<find::Search>>,
+    pub(super) search: Option<Box<find::Visit>>,
     reading: Option<(Focus, TriageMetric)>,
     timeline: Option<Arc<FindingTimeline>>,
+    peak_list: resources::ListState,
     cursor: Option<Box<Cursor>>,
+    cpu_origin: Option<Box<(usize, Selection)>>,
     starts: Arc<[usize]>,
 }
 
@@ -59,6 +70,22 @@ pub(super) struct Selection {
 pub(crate) struct VisibleLines {
     owner: Weak<[usize]>,
     focus: Focus,
+    // Present only for the explicit comparison action, never for nearby lines.
+    pinned: Option<usize>,
+    ranking: Option<resources::Ranking>,
+}
+
+impl VisibleLines {
+    fn matches(&self, current: &Self) -> bool {
+        self.focus == current.focus
+            && self.pinned == current.pinned
+            && self.owner.ptr_eq(&current.owner)
+            && match (&self.ranking, &current.ranking) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                _ => false,
+            }
+    }
 }
 
 #[derive(Clone)]
@@ -79,6 +106,10 @@ impl Selection {
         Self::new(focus.data(report, sample)?, focus)
     }
 
+    pub(super) fn visit(&self) -> Weak<[usize]> {
+        Arc::downgrade(&self.starts)
+    }
+
     fn new(text: &str, focus: Focus) -> Option<Self> {
         let mut offset = 0;
         let starts: Arc<[usize]> = text
@@ -97,7 +128,9 @@ impl Selection {
                 search: None,
                 reading: None,
                 timeline: None,
+                peak_list: resources::ListState::default(),
                 cursor: None,
+                cpu_origin: None,
             })
     }
 
@@ -112,25 +145,42 @@ impl Selection {
         (focus == self.focus).then_some(metric)
     }
 
-    pub(super) fn finding_chart(
+    pub(super) fn finding_views(
         &self,
         probe: &str,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Option<KeyedView> {
-        let timeline = self.timeline.as_ref()?;
+        review: Option<View>,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let Some(timeline) = &self.timeline else {
+            return;
+        };
+        let Some(series) = timeline.series() else {
+            return;
+        };
         let owner = Arc::downgrade(timeline);
         let inspect = ctx.callback(move |interval: Option<usize>| {
             interval.map_or(Message::ControlIdle, |n| {
                 message(Action::InspectFindingInterval(owner.clone(), n))
             })
         });
-        compare::interval_chart::finding(&timeline.series()?, probe, &inspect)
+        if series.reported() > 1
+            && let Some(chart) = compare::interval_chart::finding(&series, probe, &inspect)
+        {
+            fields.push(chart);
+        }
+        if let w11term::triage_comparison::Intervals::Metric(metric) = &series
+            && let Some(list) =
+                resources::view(timeline, probe, metric, &self.peak_list, review, ctx)
+        {
+            fields.push(list);
+        }
     }
 
     fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
         let number = self.focus.number();
         let start = number.saturating_sub(3);
-        let hit = self.search.as_ref().and_then(|search| search.hit());
+        let hit = self.search.as_ref().map(|visit| visit.inspected);
         text[self.starts[start]..]
             .lines()
             .take(number + 2 - start)
@@ -166,12 +216,13 @@ impl Selection {
         Some(VisibleLines {
             owner: Arc::downgrade(&self.starts),
             focus: self.focus,
+            pinned: None,
+            ranking: None,
         })
     }
 
     fn quote(&self, target: &VisibleLines, text: &str) -> Option<String> {
-        let current = self.visible_lines()?;
-        if target.focus != current.focus || !target.owner.ptr_eq(&current.owner) {
+        if !target.matches(&self.visible_lines()?) {
             return None;
         }
         let mut rows = String::new();
@@ -218,15 +269,54 @@ impl Panel {
         self.source.as_ref()?.visible_lines()
     }
 
-    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<String> {
+    pub(in crate::app) fn pinned_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        self.source.as_ref()?.pinned_lines()
+    }
+
+    pub(in crate::app) fn ranking_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        if self.search.is_some() {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        let (list, _, _) = source.resource_table()?;
+        Some(VisibleLines {
+            owner: Arc::downgrade(&source.starts),
+            focus: source.focus,
+            pinned: None,
+            ranking: Some(list.ranking()),
+        })
+    }
+
+    pub(in crate::app) fn quote_visible_lines(&mut self, target: &VisibleLines) -> Option<Excerpt> {
         let (report, index, _) = self.report_selection()?;
+        let selection = self.source.as_ref()?;
+        if let Some(ranking) = &target.ranking {
+            if !target.matches(&self.ranking_lines()?) {
+                return None;
+            }
+            let (list, timeline, table) = selection.resource_table()?;
+            let order = list.displayed(ranking)?;
+            let Some(text) = timeline.resource_review(table, order) else {
+                self.source.as_mut()?.ranking_too_large();
+                return None;
+            };
+            let table = TablePosition::Ranking(Arc::new(selection.ranking_position(index)?));
+            return Some(Excerpt {
+                text,
+                table: Some(table),
+            });
+        }
+        if target.pinned.is_some() {
+            return selection.quote_pinned(report, index, target);
+        }
         let sample = report.collection.samples.get(index)?;
         let (stream, output) = match target.focus {
             Focus::Stdout(_) => ("stdout", &sample.stdout),
             Focus::Stderr(_) => ("stderr", &sample.stderr),
             Focus::Finding { .. } => return None,
         };
-        let selection = self.source.as_ref()?;
         let rows = selection.quote(target, &output.text)?;
         let mut context = String::new();
         if let Focus::Stdout(line) = target.focus
@@ -246,13 +336,16 @@ impl Panel {
         } else {
             ""
         };
-        Some(format!(
-            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
-            sample.id,
-            status_label(sample.status),
-            target.focus.label(),
-            excerpt_heading(&sample.id, stream, sample.fallback_source())
-        ))
+        Some(Excerpt {
+            table: None,
+            text: format!(
+                "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n{context}{}{warning}{rows}",
+                sample.id,
+                status_label(sample.status),
+                target.focus.label(),
+                excerpt_heading(&sample.id, stream, sample.fallback_source())
+            ),
+        })
     }
 
     pub(super) fn focus_line(&mut self, focus: Option<Focus>) {
@@ -300,27 +393,44 @@ impl Panel {
         owner: &Weak<FindingTimeline>,
         interval: usize,
     ) {
+        self.inspect_reading(owner, interval, None);
+    }
+
+    fn inspect_reading(
+        &mut self,
+        owner: &Weak<FindingTimeline>,
+        interval: usize,
+        resource_line: Option<usize>,
+    ) {
         let Some((report, sample, Some(anchor @ Focus::Finding { index, .. }))) =
             self.report_selection()
         else {
             return;
         };
-        let Some(timeline) = self.source.as_ref().and_then(|s| s.timeline.as_ref()) else {
+        let Some(source) = self.source.as_ref() else {
+            return;
+        };
+        let Some(timeline) = source.timeline.as_ref() else {
             return;
         };
         if self.search.is_some() || !owner.ptr_eq(&Arc::downgrade(timeline)) {
             return;
         }
-        let Some(cursor) = timeline
-            .series()
-            .and_then(|s| Cursor::new(anchor, &s, interval))
-        else {
+        let Some(cursor) = Cursor::from_timeline(
+            anchor,
+            timeline,
+            interval,
+            resource_line,
+            &report.collection.samples[sample].id,
+        ) else {
             return;
         };
+        let peak_list = source.peak_list.clone();
         let metric = report.findings[index].metric();
         self.select_sample(sample, Some(Focus::Stdout(cursor.line())));
         if let Some(selection) = &mut self.source {
             selection.mark_reading(metric);
+            selection.peak_list = peak_list;
             selection.cursor = Some(Box::new(cursor));
         }
     }
@@ -334,7 +444,15 @@ impl Panel {
         else {
             return false;
         };
+        let peak_list = self
+            .source
+            .as_ref()
+            .map(|s| s.peak_list.clone())
+            .unwrap_or_default();
         self.select_sample(self.sample, Some(anchor));
+        if let Some(source) = &mut self.source {
+            source.peak_list = peak_list;
+        }
         true
     }
 
@@ -377,14 +495,27 @@ fn preview(row: &str, offset: Option<usize>) -> Cow<'_, str> {
     format!("…{}", log_text::preview(suffix.into(), None)).into()
 }
 
+pub(super) struct Presentation<'a> {
+    pub comparison_side: Option<&'a str>,
+    pub app: &'a TerminalApp,
+    pub panel_width: f64,
+    pub local_timestamps: bool,
+}
+
 pub(super) fn view(
     report: &TriageReport,
     index: usize,
     selection: &Selection,
-    comparison_side: Option<&str>,
-    attach: View,
+    actions: SampleActions,
+    presentation: Presentation<'_>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let Presentation {
+        comparison_side,
+        app,
+        panel_width,
+        local_timestamps,
+    } = presentation;
     let sample = &report.collection.samples[index];
     let probe = &report.target.probes[index];
     let focus = selection.focus;
@@ -418,6 +549,8 @@ pub(super) fn view(
     }
     let back_label = if comparison_side.is_some() {
         "Back to triage comparison"
+    } else if selection.cpu_origin.is_some() {
+        "Back to CPU reading"
     } else if selection
         .cursor
         .as_ref()
@@ -432,22 +565,35 @@ pub(super) fn view(
     };
     let mut shortened = false;
     let mut reading = None;
+    let mut local_clock = None;
+    let mut timed_row = None;
     let rows: Vec<_> = selection
         .numbered(text)
         .map(|(line, label, clipped)| {
             let active = line == number;
             shortened |= clipped;
             if active && !clipped && matches!(focus, Focus::Stdout(_)) {
-                // Keep the recorded clock and numbered lines intact. The
-                // analysis guide uses only inputs visible on the active row.
-                reading = reading::view(
-                    "source-reading",
-                    report,
-                    index,
-                    line,
-                    None,
-                    selection.active_metric(),
-                );
+                // Resolve only the selected observation. Keep the numbered
+                // evidence and the text used by search and Analysis unchanged.
+                let fields = sample.reading_columns(line);
+                if fields.is_some() || matches!(sample.id.as_str(), "dmesg" | "top" | "uptime") {
+                    let raw = text[selection.starts[line - 1]..]
+                        .lines()
+                        .next()
+                        .unwrap_or_default();
+                    local_clock = w11term::triage_comparison::local_observation_time(sample, raw);
+                    timed_row = Some(raw);
+                }
+                if let Some(fields) = fields {
+                    reading = Some(reading::table(
+                        "source-reading",
+                        sample,
+                        &fields,
+                        local_clock.as_deref().filter(|_| local_timestamps),
+                        selection.active_metric(),
+                        &reading::Layout::single(panel_width),
+                    ));
+                }
             }
             let content = TextBlock::new()
                 .text(label)
@@ -471,6 +617,29 @@ pub(super) fn view(
     } else {
         "Original local output · May include redacted values"
     };
+    let stamp = local_clock.as_deref().filter(|_| local_timestamps);
+    let notice = TextBlock::new()
+        .text(notice)
+        .vertical_alignment(VerticalAlignment::Center)
+        .text_wrapping(TextWrapping::Wrap);
+    let notice = if local_clock.is_some() {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                notice,
+                Border::new()
+                    .grid_column(1)
+                    .content(local_time_toggle(local_timestamps, ctx)),
+            ))
+    } else {
+        Border::new().content(notice)
+    };
+    if reading.is_none()
+        && let Some(time) = stamp
+    {
+        reading = Some(detail("source-clock", format!("Local time · {time}")));
+    }
     Grid::new()
         .rows([GridLength::Auto, GridLength::STAR])
         .children((
@@ -495,11 +664,13 @@ pub(super) fn view(
                                     .font_weight(FontWeight::SEMI_BOLD)
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .text_wrapping(TextWrapping::Wrap),
-                                attach,
+                                actions.sample,
                                 StackPanel::new()
                                     .grid_column(2)
                                     .orientation(Orientation::Horizontal)
                                     .children((
+                                        app.triage_journals(timed_row, ctx),
+                                        selection.pin_button(ctx),
                                         button("Previous source line", "\u{e70e}", false),
                                         button("Next source line", "\u{e70d}", true),
                                     )),
@@ -509,12 +680,23 @@ pub(super) fn view(
                             .text(display_output(&probe.command))
                             .text_wrapping(TextWrapping::Wrap)
                             .is_text_selection_enabled(true),
-                        TextBlock::new()
-                            .text(notice)
-                            .text_wrapping(TextWrapping::Wrap),
-                        StackPanel::new()
-                            .spacing(2.0)
-                            .keyed_children(reading.into_iter().chain(rows).collect::<Vec<_>>()),
+                        notice,
+                        StackPanel::new().spacing(2.0).keyed_children(
+                            reading
+                                .into_iter()
+                                .chain(selection.other_resources(actions.ranking, ctx))
+                                .chain(selection.matching_processes(report, index, stamp, ctx))
+                                .chain(selection.pinned_table(
+                                    app,
+                                    report,
+                                    index,
+                                    panel_width,
+                                    actions.pinned,
+                                    ctx,
+                                ))
+                                .chain(rows)
+                                .collect::<Vec<_>>(),
+                        ),
                     )),
                 ),
             ),
@@ -570,8 +752,7 @@ mod tests {
         assert!(!quote.contains("outside") && !quote.contains("secret"));
         assert!(source.apply(&source.step(true)));
         assert!(source.quote(&target, &text).is_none());
-        let mut reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
-        reopened.search = Some(Box::default());
+        let reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
         assert!(reopened.quote(&target, &text).is_none());
     }
 

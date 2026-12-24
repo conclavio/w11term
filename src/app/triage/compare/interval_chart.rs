@@ -181,7 +181,22 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
 enum Interaction<'a> {
     Compare(Option<&'a Pick>),
     Inspect(&'a Pick),
-    Track(&'a Pick),
+    Track(&'a Pick, Option<usize>),
+}
+
+fn measurement_scale(plot: &Plot, probe: &str, metric: &MetricIntervals<'_>) -> String {
+    let mut scale = format!("Scale 0–{}", metric.value_label(plot.scale));
+    if probe == "vmstat" {
+        scale.push_str(" · Excludes the since-boot row");
+    }
+    if plot.stride > 1 {
+        let _ = write!(
+            scale,
+            " · Peak per group of up to {} intervals",
+            plot.stride
+        );
+    }
+    scale
 }
 
 pub(in crate::app::triage) fn finding(
@@ -194,17 +209,7 @@ pub(in crate::app::triage) fn finding(
     };
     let peak = metric.observations.iter().find(|r| r.peak)?.interval;
     let plot = Plot::from_series(series, None);
-    let mut scale = format!("Scale 0–{}", metric.value_label(plot.scale));
-    if probe == "vmstat" {
-        scale.push_str(" · Excludes the since-boot row");
-    }
-    if plot.stride > 1 {
-        let _ = write!(
-            scale,
-            " · Peak per group of up to {} intervals",
-            plot.stride
-        );
-    }
+    let scale = measurement_scale(&plot, probe, metric);
     let chart = plot.chart(
         probe,
         series,
@@ -237,20 +242,41 @@ struct Bars<'a> {
     side: &'a str,
     caption: &'a str,
     values: &'a [Column],
-    metric: Option<&'a MetricIntervals<'a>>,
+    metric: bool,
 }
 
-// A single process inspection can last for many UI updates. Keep only the
-// grouped columns and the label here, without retaining the captured text.
-pub(in crate::app::triage) struct ProcessPlot {
+// Keep at most MAX_COLUMNS formatted readings per visit. Moving the
+// selection doesn't rescan the report or retain any raw output.
+pub(in crate::app::triage) struct ReadingPlot {
     plot: Plot,
     values: Vec<Column>,
     side: String,
     caption: String,
+    metric: bool,
 }
 
-impl ProcessPlot {
-    pub(in crate::app::triage) fn new(history: &processes::History) -> Self {
+impl ReadingPlot {
+    pub(in crate::app::triage) fn measurement(probe: &str, series: &Intervals<'_>) -> Option<Self> {
+        let Intervals::Metric(metric) = series else {
+            return None;
+        };
+        let plot = Plot::from_series(series, None);
+        let values = plot.values(series);
+        let caption = format!(
+            "{} · {}",
+            series.coverage_label(interval_title(metric.metric)),
+            measurement_scale(&plot, probe, metric),
+        );
+        Some(Self {
+            plot,
+            values,
+            side: probe.into(),
+            caption,
+            metric: true,
+        })
+    }
+
+    pub(in crate::app::triage) fn process(history: &processes::History) -> Self {
         let peak = &history.rows[history.peak];
         let plot = Plot::scaled(history.reported, peak.cpu.max(100.0).ceil());
         let values = plot.columns(
@@ -276,20 +302,32 @@ impl ProcessPlot {
             values,
             side,
             caption,
+            metric: false,
         }
     }
 
-    pub(in crate::app::triage) fn view(&self, selected: usize, pick: &Pick) -> View {
+    pub(in crate::app::triage) fn view(
+        &self,
+        selected: usize,
+        pinned: Option<usize>,
+        pick: &Pick,
+    ) -> View {
+        if self.plot.intervals == 1 {
+            return TextBlock::new()
+                .text(&self.caption)
+                .text_wrapping(TextWrapping::Wrap)
+                .into();
+        }
         self.plot.render(
             Bars {
                 side: &self.side,
                 caption: &self.caption,
                 values: &self.values,
-                metric: None,
+                metric: self.metric,
             },
             [Color::rgb(96, 165, 230), Color::rgb(197, 226, 255)],
             Some(selected),
-            Interaction::Track(pick),
+            Interaction::Track(pick, pinned),
         )
     }
 }
@@ -299,6 +337,8 @@ struct Column {
     reported: usize,
     observed: usize,
     peak: Option<f64>,
+    // Formatted with the original metric (units, precision and task count).
+    measurement: Option<String>,
     // Open a real sample on this side. A column without an observation
     // still has a position on the shared axis, including past this capture.
     target: usize,
@@ -333,11 +373,17 @@ impl Plot {
     }
 
     fn values(&self, series: &Intervals<'_>) -> Vec<Column> {
-        self.columns(
+        let mut columns = self.columns(
             series.reported(),
             series.points(),
             matches!(series, Intervals::Metric(_)),
-        )
+        );
+        if let Intervals::Metric(metric) = series {
+            for column in &mut columns {
+                column.measurement = column.peak.map(|value| metric.value_label(value));
+            }
+        }
+        columns
     }
 
     fn columns(
@@ -391,10 +437,7 @@ impl Plot {
             Interaction::Compare(_) => side.to_owned(),
             _ => series.coverage_label(side),
         };
-        let metric = match series {
-            Intervals::Process(_) => None,
-            Intervals::Metric(metric) => Some(metric),
-        };
+        let metric = matches!(series, Intervals::Metric(_));
         self.render(
             Bars {
                 side,
@@ -421,11 +464,11 @@ impl Plot {
         interaction: Interaction<'_>,
     ) -> View {
         let selected_column = selected_interval.map(|interval| self.column_index(interval));
-        let name = if metric.is_some() {
-            "measurement"
-        } else {
-            "process CPU"
+        let pinned = match interaction {
+            Interaction::Track(_, interval) => interval,
+            _ => None,
         };
+        let name = if metric { "measurement" } else { "process CPU" };
         let cells = values.iter().enumerate().map(|(index, column)| {
             let first = index * self.stride + 1;
             let last = ((index + 1) * self.stride).min(self.intervals);
@@ -441,7 +484,7 @@ impl Plot {
                     Color::rgb(53, 56, 66),
                 ),
                 (_, None) => (
-                    if metric.is_some() {
+                    if metric {
                         "No valid reading"
                     } else {
                         NOT_OBSERVED
@@ -451,10 +494,10 @@ impl Plot {
                     Color::rgb(64, 67, 78),
                 ),
                 (reported, Some(value)) => {
-                    let reading = match metric {
-                        None => format!("{value:.1}% CPU"),
-                        Some(series) => series.value_label(value),
-                    };
+                    let reading = column
+                        .measurement
+                        .clone()
+                        .unwrap_or_else(|| format!("{value:.1}% CPU"));
                     let status = if first == last {
                         reading
                     } else {
@@ -469,15 +512,31 @@ impl Plot {
             let selected = selected_column == Some(index);
             let selection = match (&interaction, selected) {
                 (_, false) => "",
-                (Interaction::Compare(_) | Interaction::Track(_), true) => " · Selected",
+                (Interaction::Compare(_) | Interaction::Track(..), true) => " · Selected",
                 (Interaction::Inspect(_), true) if first != last => " · Report peak",
                 (Interaction::Inspect(_), true) => " · Peak",
             };
             let pick = match interaction {
                 Interaction::Compare(pick) => pick,
-                Interaction::Inspect(pick) | Interaction::Track(pick) => column.peak.map(|_| pick),
+                Interaction::Inspect(pick) | Interaction::Track(pick, _) => {
+                    column.peak.map(|_| pick)
+                }
             };
-            let label = format!("{interval} · {status}{selection}");
+            let mut label = format!("{interval} · {status}{selection}");
+            if first != last
+                && matches!(interaction, Interaction::Track(..))
+                && selected
+                && let Some(n) = selected_interval
+            {
+                let _ = write!(label, " interval {n}");
+            }
+            let pin = pinned.filter(|n| (first..=last).contains(n));
+            if let Some(n) = pin {
+                label.push_str(" · Pinned");
+                if first != last {
+                    let _ = write!(label, " interval {n}");
+                }
+            }
             let cell = Border::new().background(if selected {
                 selected_background
             } else {
@@ -498,13 +557,26 @@ impl Plot {
             } else {
                 cell.into()
             };
+            // Overlay the baseline marker independently of the measured
+            // height. A zero, or two positions in the same group, still shows it.
+            let cell = if pin.is_some() {
+                Grid::new().children((
+                    cell,
+                    Border::new()
+                        .height(3.0)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .background(Color::rgb(255, 198, 98)),
+                ))
+            } else {
+                cell
+            };
             // Use the full column as the hit area, even for tiny readings,
             // measured zeroes and gaps. Keep the plotted height unchanged.
             let slot = Grid::new().grid_column(index as i32);
             let content = if let Some(pick) = pick {
                 let pick = pick.clone();
                 let (target, hint) = match interaction {
-                    Interaction::Inspect(_) | Interaction::Track(_) => (
+                    Interaction::Inspect(_) | Interaction::Track(..) => (
                         Some(column.target),
                         format!("Inspect interval {} in the original output", column.target),
                     ),
@@ -627,6 +699,15 @@ mod tests {
                 .into(),
         });
         assert_eq!(plot.values(&idle)[0].target, 2);
+        let chart = ReadingPlot::measurement("vmstat", &idle).unwrap();
+        assert_eq!(chart.values.len(), 27);
+        assert_eq!(chart.values[0].measurement.as_deref(), Some("0.0%"));
+        assert!(chart.values[1].measurement.is_none());
+        assert!(
+            chart
+                .caption
+                .contains("Peak per group of up to 3 intervals")
+        );
     }
 
     #[test]

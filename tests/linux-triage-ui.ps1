@@ -3,8 +3,10 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+. (Join-Path $PSScriptRoot 'support/sidebar-divider.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'triage-columns.txt'
 
 $combo = [System.Windows.Automation.ControlType]::ComboBox
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -15,6 +17,48 @@ $afterReport = Join-Path $State 'after triage.json'
 $comparisonReport = Join-Path $State 'saved triage comparison.txt'
 $command = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $streamLimit = 'Triage limit per stream'
+
+function Complete-TriageDialog([IntPtr]$Dialog, [string]$Title) {
+    # ClickButton posts WM_COMMAND. Allow the native picker to close before
+    # asking UI Automation to walk the restored WinUI tree.
+    $null = Wait-Until "accept '$Title'" {
+        (Find-OwnedDialog $Title) -eq $Dialog -and [FixtureDialog]::ClickButton($Dialog, 1)
+    }
+    $null = Wait-Until "'$Title' closes" { [FixtureDialog]::Windows($app.Id) -notcontains $Dialog }
+}
+
+function Open-TriageReportFile([string]$Title, [string]$Path) {
+    $dialog = Wait-OwnedDialog $Title
+    Enter-OpenDialogPath $dialog $Path
+    Complete-TriageDialog $dialog $Title
+}
+
+function Assert-TriageColumnResize {
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $original = $root.Current.BoundingRectangle.Width / $scale
+    foreach ($width in 1010, 665, 1010) {
+        Resize-SidebarFixture $width
+        $search = @{ scroll = $null }
+        $null = Wait-Until "vmstat field and explanation occupy separate cells at $width DIPs" {
+            $wide = $width -gt 665
+            if ([bool](Find-Element 'Meaning') -ne $wide) { return }
+            $label = Find-Element 'Running or ready tasks'
+            Move-NativeControlIntoView $label $search -HalfPage
+            if (!$label -or $label.Current.IsOffscreen) { return }
+            $field = Find-Element "r${dot}Before 3${dot}After 3${dot}Change 0" -Visible
+            if (!$field) { return }
+            $a = $field.Current.BoundingRectangle
+            $b = $label.Current.BoundingRectangle
+            if ($wide) {
+                $b.Left -ge $a.Right -and [Math]::Abs($a.Top - $b.Top) -le 2
+            } else {
+                $b.Top -ge $a.Bottom - 1 -and $b.Width -gt 2 * $a.Width
+            }
+        }
+    }
+    Resize-SidebarFixture $original
+}
 
 function Wait-TriageLimit([int]$KiB) {
     $total = 2 * 10 * $KiB
@@ -199,9 +243,9 @@ try {
     }
     Show-KernelCheck
     Click 'Save report'
-    $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
+    $save = Wait-OwnedDialog 'Save Linux triage report'
     $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetTimestampedFilename($save, $report, 'linux-triage.json') }
-    $null = Wait-Until 'save through native dialog' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage report'
     $null = Wait-Until 'saved report published' { (Find-Element 'Saved Linux triage report') -and [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($saved.version -ne 1 -or !$saved.collection.stopped_by_user -or
@@ -213,9 +257,7 @@ try {
     Click 'Close performance triage'
     Run-Palette 'Linux performance triage'
     Click 'Open report'
-    $open = Wait-Until 'owned triage open dialog' { Find-OwnedDialog 'Open Linux triage report' }
-    $null = Wait-Until 'enter the saved report path' { [FixtureDialog]::SetFilename($open, $report, '') }
-    $null = Wait-Until 'open through native dialog' { [FixtureDialog]::ClickButton($open, 1) }
+    Open-TriageReportFile 'Open Linux triage report' $report
     $null = Wait-Until 'saved triage reopened without the SSH pane' {
         (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request') -and
         (Find-Element $captureTime)
@@ -242,9 +284,7 @@ try {
     ($saved.target.probes | Where-Object id -eq 'top').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
-    $open = Wait-Until 'owned after report dialog' { Find-OwnedDialog 'Choose after triage report' }
-    $null = Wait-Until 'enter the after report path' { [FixtureDialog]::SetFilename($open, $afterReport, '') }
-    $null = Wait-Until 'compare from the native dialog' { [FixtureDialog]::ClickButton($open, 1) }
+    Open-TriageReportFile 'Choose after triage report' $afterReport
     $null = Wait-Until 'both source reports and the coverage change' {
         (Find-Element "Before${dot}captured.json") -and
         (Find-Element "After${dot}after triage.json") -and
@@ -293,6 +333,28 @@ try {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+    Set-NativeExpansion 'Compare columns' $true
+    $null = Wait-Until 'vmstat column changes use the original summary rows' {
+        (Find-Element "Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
+        (Find-Element 'User CPU incl. nice (%)') -and (Find-Element 'CPU I/O wait (%)') -and
+        (Find-Element 'Tasks blocked on I/O') -and
+        (Find-Element "us${dot}Before 40${dot}After 70${dot}Change +30 pp") -and
+        (Find-Element "sy${dot}Before 12${dot}After 14${dot}Change +2 pp") -and
+        (Find-Element "id${dot}Before 46${dot}After 14${dot}Change -32 pp")
+    }
+    Assert-TriageColumnResize
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Opening columns copied without a click' }
+    Click 'Copy column comparison'
+    $null = Wait-Until 'copy includes the summary rows and source labels only' {
+        if (!(Find-Element 'Copied column comparison')) { return }
+        $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $copy.StartsWith("Summary rows${dot}vmstat${dot}Before line 3${dot}After line 3") -and
+            $copy.Contains('| Field | Before | After | Change | Meaning |') -and
+            $copy.Contains('| us | 40 | 70 | +30 pp | User CPU incl. nice (%) |') -and
+            $copy.Contains('| sy | 12 | 14 | +2 pp | Kernel CPU (%) |') -and
+            $copy.EndsWith('pp = percentage points') -and
+            $copy -notmatch 'SHA256:|vmstat 1|iostat|pidstat|@|127\.0\.0\.1'
+    }
     Click 'Inspect After vmstat stdout line 3'
     $null = Wait-Until 'inspect keeps the measured columns and the original numbered output' {
         (Find-Element "After${dot}vmstat${dot}stdout line 3") -and
@@ -324,6 +386,7 @@ try {
     $null = Wait-Until 'clicking the bar pairs the same interval on both sides' {
         (Find-Element "Before interval 1${dot}52.0%${dot}Selected" $button) -and
         (Find-Element "After interval 1${dot}84.0%${dot}Selected" $button) -and
+        (Find-Element "Interval 1${dot}vmstat${dot}Before line 3${dot}After line 3") -and
         (Find-Element "Interval 1${dot}52.0% $([char]0x2192) 84.0%${dot}+32.0 pp") -and
         !(Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4")
     }
@@ -338,10 +401,24 @@ try {
     $null = Wait-Until 'vmstat picker pairs the same interval and shows its own column headers' {
         (Find-Element "Before${dot}Interval 2${dot}Outside reported intervals") -and
         (Find-Element "Interval 2${dot}No paired reading") -and
+        (Find-Element "Interval 2${dot}vmstat${dot}Before missing${dot}After line 4") -and
+        (Find-Element "No paired reading${dot}Changes unavailable") -and
+        (Find-Element "us${dot}Before $([char]0x2014)${dot}After 10${dot}Change $([char]0x2014)") -and
         (Find-Element "After interval 2${dot}16.0%${dot}Selected") -and
         (Find-Element "Interval 2${dot}16.0%${dot}vmstat output line 4") -and
         (Test-TriageReading 'r b si so us sy id wa st' '1 0 0 0 10 6 84 0 0')
     }
+    if (Find-Element 'Copied column comparison') { throw 'Stale copy status on another interval' }
+    Click 'Copy column comparison'
+    $null = Wait-Until 'copy follows the chart and keeps gaps instead of substituting peaks' {
+        if (!(Find-Element 'Copied column comparison')) { return }
+        $copy = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $copy.StartsWith("Interval 2${dot}vmstat${dot}Before missing${dot}After line 4") -and
+            $copy.Contains("No paired reading${dot}Changes unavailable") -and
+            $copy.Contains("| us | $([char]0x2014) | 10 | $([char]0x2014) |") -and
+            !$copy.Contains('pp')
+    }
+    Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After vmstat interval 2 stdout line 4'
     $null = Wait-Until 'a non-peak interval opens its own numbered line and guide' {
         (Find-Element "After${dot}Interval 2${dot}vmstat${dot}stdout line 4") -and
@@ -422,11 +499,11 @@ try {
         (Find-Element "After${dot}84% user + system") -and !(Find-Element "Peak runnable tasks${dot}Both 3")
     }
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $save = Wait-OwnedDialog 'Save Linux triage comparison'
     $null = Wait-Until 'enter the triage comparison export path' {
         [FixtureDialog]::SetTimestampedFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
     }
-    $null = Wait-Until 'save the comparison as text' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage comparison'
     $null = Wait-Until 'triage comparison export published' { [IO.File]::Exists($comparisonReport) }
     $export = [IO.File]::ReadAllText($comparisonReport)
     if (!$export.Contains("Before${dot}captured.json") -or !$export.Contains("After${dot}after triage.json") -or
@@ -551,6 +628,7 @@ try {
     Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
     $null = Wait-Until 'logical CPU comparison shows each peak interval' {
         (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
+        (Test-PairedTriageHeaders) -and
         (Find-Element 'CPU busy = 100% - %idle - %iowait - %steal') -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 20 0 20 3 0 0 2 0 0 55' $beforeTime) -and
         (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 40 0 30 4 0 0 5 0 0 21' $afterTime)
@@ -576,10 +654,18 @@ try {
         (Find-Element "Interval 2${dot}70.0% $([char]0x2192) 20.0%${dot}-50.0 pp") -and
         (Find-Element "After interval 2${dot}20.0%${dot}Selected")
     }
+    Set-NativeExpansion 'Compare columns' $true
+    $null = Wait-Until 'mpstat columns explain the recorded CPU and distinguish the interrupt fields' {
+        (Find-Element 'Logical CPU') -and (Find-Element 'Kernel CPU excl. IRQs (%)') -and
+        (Find-Element 'Hardware interrupts (%)') -and (Find-Element 'Software interrupts (%)') -and
+        !(Find-Element 'Tasks blocked on I/O')
+    }
+    Set-NativeExpansion 'Compare columns' $false
     Click 'Inspect After mpstat interval 2 stdout line 4'
-    $null = Wait-Until 'inspection after swapping follows the current side and original clock' {
+    $null = Wait-Until 'inspection after swapping follows the current side and local clock' {
         (Find-Element "After${dot}Interval 2${dot}mpstat${dot}stdout line 4") -and
-        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' '09:00:01')
+        (Test-TriageReading 'CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle' '2 10 0 10 6 0 0 4 0 0 70' $afterTime) -and
+        (Find-Element '4: 09:00:01 2 10 0 10 6 0 0 4 0 0 70')
     }
     Click 'Back to triage comparison'
     Set-NativeExpansion 'Logical CPU busy by interval' $false
@@ -589,6 +675,7 @@ try {
     Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
     $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Test-PairedTriageHeaders) -and
         (Find-Element '%CPU = process CPU usage (100% is one logical CPU)') -and
         (Test-TriageReading 'UID PID %CPU Command' '1000 32 40.0 render worker' $beforeTime) -and (Test-TriageReading 'UID PID %CPU Command' '1000 88 105.0 render worker' $afterTime)
     }
@@ -624,10 +711,22 @@ try {
     Click 'Inspect Before pidstat interval 2 stdout line 4'
     $null = Wait-Until 'process reading uses the recorded interval PID and complete command' {
         (Find-Element "Before${dot}Interval 2${dot}pidstat${dot}stdout line 4") -and
-        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01') -and
+        (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' $afterTime) -and
         (Find-Element '%CPU = process CPU usage (100% is one logical CPU)')
     }
+    (Wait-CheckBox 'Windows local timestamps' On).Toggle()
+    $null = Wait-Until 'the comparison inspector can switch back to the printed clock' {
+        Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01'
+    }
     Click 'Back to triage comparison'
+    $null = Wait-Until 'the comparison keeps the source clock choice' {
+        (Find-Element 'Inspect Before pidstat interval 2 stdout line 4') -and
+            (Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' '09:00:01')
+    }
+    (Wait-CheckBox 'Windows local timestamps' Off).Toggle()
+    $null = Wait-Until 'the same comparison interval returns to client time' {
+        Test-TriageReading 'UID PID %CPU Command' '1000 36 20.0 render worker' $afterTime
+    }
     Click "Before interval 3${dot}Process not observed"
     $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
         (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
@@ -702,12 +801,12 @@ try {
     }
     $bundlePath = Join-Path $State 'paired triage.w11triage'
     Click ('Save bundle' + [char]0x2026)
-    $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
+    $save = Wait-OwnedDialog 'Save Linux triage bundle'
     $null = Wait-Until 'enter the triage bundle path' {
         [FixtureDialog]::SetTimestampedFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
             [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
     }
-    $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }
+    Complete-TriageDialog $save 'Save Linux triage bundle'
     $null = Wait-Until 'the triage bundle is published' { [IO.File]::Exists($bundlePath) }
     Click 'Swap reports'
     $null = Wait-Until 'original report order is restored after saving the bundle' {
@@ -863,6 +962,9 @@ try {
     $null = Wait-Until 'new collection and baseline show their exact measured rows' {
         (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 40 12 46 1 1') -and (Test-TriageReading 'r b si so us sy id wa st' '3 0 0 8 70 14 14 1 1')
     }
+} catch {
+    Write-Host $_.ScriptStackTrace
+    throw
 } finally {
     Close-FixtureApp $app
 }

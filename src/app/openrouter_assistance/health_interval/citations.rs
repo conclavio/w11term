@@ -93,6 +93,7 @@ impl PageState {
                         | CapturedOutput::TimelineEvent(_)
                         | CapturedOutput::CpuChange(_)
                         | CapturedOutput::TriageChange(_)
+                        | CapturedOutput::TriageTable(_)
                         | CapturedOutput::PacketRange(_)
                         | CapturedOutput::WatchPoint(_)
                         | CapturedOutput::Cpu(_)

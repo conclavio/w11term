@@ -961,9 +961,19 @@ pub(super) fn profile_results(
 pub(super) struct SearchTab {
     pub(super) group: TabId,
     pub(super) state: query::TabState,
+    pub(super) activity: Option<taskbar::Activity>,
     focused: Option<u64>,
     pub(super) title: String,
     draft: Option<tab_title::DraftDestination>,
+}
+
+impl SearchTab {
+    pub(super) fn status_for(&self, pattern: &query::Query) -> &str {
+        self.activity
+            .as_ref()
+            .filter(|_| pattern.searches_activity(self.state))
+            .map_or("", |a| a.label.as_str())
+    }
 }
 
 #[cfg(test)]
@@ -972,6 +982,7 @@ impl SearchTab {
         Self {
             group,
             state: query::TabState::default(),
+            activity: None,
             focused: None,
             title: title.into(),
             draft: None,
@@ -1034,10 +1045,12 @@ fn search_tabs(
             let position = format!("Tab {}", index + 1);
             let title = tab.title.to_lowercase();
             let position_query = position.to_lowercase();
+            let status = tab.status_for(&pattern);
             let fields = [
                 (tab.title.as_str(), true),
                 (name, true),
                 (position.as_str(), false),
+                (status, false),
             ];
             let draft_fields = tab
                 .draft
@@ -1122,7 +1135,7 @@ fn search_tabs(
                 );
             }
             let mut position = position;
-            for detail in pattern.tab_labels(tab.state) {
+            for detail in pattern.tab_labels(tab.state, status) {
                 position.push_str(" · ");
                 position.push_str(detail);
             }
@@ -1229,25 +1242,34 @@ impl TerminalApp {
         &self,
         follow_titles: bool,
         unread: &attention::UnreadCounts,
-    ) -> Vec<SearchTab> {
+        reports: &taskbar::Reports,
+    ) -> Rc<[SearchTab]> {
         self.tabs
             .headers()
             .into_iter()
-            .map(|tab| SearchTab {
-                group: tab.group_id(),
-                state: query::TabState {
-                    pinned: self.tabs.group_is_pinned(tab.group_id()),
-                    split: matches!(
-                        self.tabs.group_layout(tab.group_id()),
-                        Some(w11term::pane_layout::Layout::Split { .. })
-                    ),
-                    zoomed: self.tabs.group_zoomed(tab.group_id()),
-                    unread: unread.tabs.contains_key(&tab.group_id()),
-                    color: self.effective_tab_color(tab.group_id(), &tab.value.page),
-                },
-                focused: tab.value.pane_id(),
-                title: self.tab_label(tab.id, follow_titles).into_owned(),
-                draft: tab_title::draft_destination(&tab.value),
+            .map(|tab| {
+                let activity = match &tab.value.page {
+                    Page::OpenRouter(page) => page.background_activity(),
+                    _ => reports.activity(tab.group_id()),
+                };
+                SearchTab {
+                    group: tab.group_id(),
+                    state: query::TabState {
+                        activity: activity.as_ref().map(|a| a.kind),
+                        pinned: self.tabs.group_is_pinned(tab.group_id()),
+                        split: matches!(
+                            self.tabs.group_layout(tab.group_id()),
+                            Some(w11term::pane_layout::Layout::Split { .. })
+                        ),
+                        zoomed: self.tabs.group_zoomed(tab.group_id()),
+                        unread: unread.tabs.contains_key(&tab.group_id()),
+                        color: self.effective_tab_color(tab.group_id(), &tab.value.page),
+                    },
+                    activity,
+                    focused: tab.value.pane_id(),
+                    title: self.tab_label(tab.id, follow_titles).into_owned(),
+                    draft: tab_title::draft_destination(&tab.value),
+                }
             })
             .collect()
     }
@@ -1271,9 +1293,11 @@ impl TerminalApp {
         let local = tab_windows::WindowEntries {
             window: source,
             name: self.window_name.clone(),
-            entries: self
-                .tab_search_entries(follow_titles, &self.unread_counts())
-                .into(),
+            entries: self.tab_search_entries(
+                follow_titles,
+                &self.unread_counts(),
+                &taskbar::Reports::collect(&self.tabs),
+            ),
         };
         // Derive the count and preview from the same snapshots as the visible
         // results. An empty query needs no folder lookups.
@@ -1930,6 +1954,7 @@ impl TerminalApp {
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindAlert
                         | Shortcut::FindPaneActivity
+                        | Shortcut::FindTabActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
                         | Shortcut::FindRecentPanes
@@ -2875,7 +2900,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Tab search syntax",
             [
                 "Search titles, profiles, folders or user@host:port. Try is:pinned, is:unread, is:split, is:zoomed or color:blue.",
-                "'cockpit matches a literal substring. 'tools' matches a whole word.",
+                "'cockpit matches a literal substring. 'tools' matches a whole word. Try has:status, is:working, is:waiting, is:paused, is:error or is:done.",
                 r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
                 "Use cwd:here for this folder, ssh:here for this login or addr:here for this SSH address. F4 previews panes. Ctrl+Enter focuses the match.",
@@ -2885,7 +2910,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Window search syntax",
             [
                 "Search any tab title, name, Ctrl+Alt+F8, minimized, drop-down 60%, fullscreen, focus mode or always on top.",
-                "'fleet matches a literal substring. 'build' matches a whole word.",
+                "'fleet matches a literal substring. 'build' matches a whole word. Try has:status, is:working, is:waiting, is:paused, is:error or is:done.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",
                 "Try Tab 3, is:unread or color:blue. F4 previews the match. Ctrl+Enter jumps to it. Enter keeps the active tab.",
@@ -4701,6 +4726,7 @@ mod tests {
             entries: (1..=12)
                 .map(|position| SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: position + 100,
                     focused: None,
                     title: if position == 8 {
@@ -4745,6 +4771,7 @@ mod tests {
         };
         let tab = |group, title: &str| SearchTab {
             state: query::TabState::default(),
+            activity: None,
             group,
             focused: None,
             title: title.into(),
@@ -4809,6 +4836,7 @@ mod tests {
             name: None,
             entries: [SearchTab {
                 state: query::TabState::default(),
+                activity: None,
                 group: 7,
                 focused: None,
                 title: "New · Build farm".into(),
@@ -4872,6 +4900,7 @@ mod tests {
             entries: [
                 SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: 8,
                     focused: Some(81),
                     title: "Cockpit".into(),
@@ -4879,6 +4908,7 @@ mod tests {
                 },
                 SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: 9,
                     focused: Some(91),
                     title: "Tools".into(),
@@ -4886,6 +4916,7 @@ mod tests {
                 },
                 SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: 10,
                     focused: None,
                     title: "Fleet notes".into(),
@@ -4999,6 +5030,7 @@ mod tests {
             entries: [1, 2, 3]
                 .map(|group| SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group,
                     focused: Some(99),
                     title: "Build".into(),
@@ -5046,6 +5078,7 @@ mod tests {
             entries: [
                 SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: 8,
                     focused: None,
                     title: "Build logs".into(),
@@ -5053,6 +5086,7 @@ mod tests {
                 },
                 SearchTab {
                     state: query::TabState::default(),
+                    activity: None,
                     group: 9,
                     focused: None,
                     title: "Last blg".into(),
@@ -5067,6 +5101,41 @@ mod tests {
             rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
             [&CommandId::FocusTab(1, 9), &CommandId::FocusTab(1, 8)]
         );
+    }
+
+    #[test]
+    fn find_tab_uses_reported_activity_even_on_custom_titles_and_without_a_login() {
+        let mut analysis = SearchTab::fixture(3, "Triage");
+        analysis.state.activity = Some(taskbar::ActivityKind::Working);
+        analysis.activity = Some(taskbar::Activity {
+            kind: taskbar::ActivityKind::Working,
+            label: "1 of 3 finished".into(),
+        });
+        let window = tab_windows::WindowEntries {
+            window: 7,
+            name: None,
+            entries: [SearchTab::fixture(1, "is:working"), analysis].into(),
+        };
+        let find = |query, connected| {
+            search_tabs(
+                query,
+                1,
+                None,
+                [window.clone()],
+                &TabConnections::new(),
+                connected,
+            )
+            .rows
+        };
+        let rows = find("Window 7 has:status is:working finished", false);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Triage");
+        assert_eq!(rows[0].id, CommandId::FocusTab(7, 3));
+        assert_eq!(rows[0].chord, "Window 7 · Tab 2 · 1 of 3 finished");
+        assert_eq!(find("!is:working", false)[0].id, CommandId::FocusTab(7, 1));
+        assert_eq!(find("'is:working", false)[0].id, CommandId::FocusTab(7, 1));
+        assert!(find("is:working", true).is_empty());
+        assert!(find("is:done | is:error", false).is_empty());
     }
 
     fn profile_search_rows(

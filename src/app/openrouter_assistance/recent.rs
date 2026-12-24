@@ -32,6 +32,15 @@ impl Panel {
         !self.filtered() || self.results.contains_key(&id)
     }
 
+    // Interrupted text can be read explicitly from the unfiltered list. Keep
+    // it outside the completed-turn indices used for search and attachments.
+    fn interrupted<'a>(&self, entry: &'a Analysis) -> Option<&'a streaming::InterruptedReply> {
+        if self.filtered() {
+            return None;
+        }
+        entry.draft.as_ref()?.interrupted_reply.as_ref()
+    }
+
     fn filter(&mut self, query: String, recent: &[Analysis]) {
         if self.query == query {
             return;
@@ -74,6 +83,7 @@ enum Detail {
     #[default]
     List,
     Preview(u64, usize, std::cell::OnceCell<View>),
+    Interrupted(u64, std::cell::OnceCell<View>),
     Remove(Option<u64>),
 }
 
@@ -100,6 +110,7 @@ pub(super) struct Analysis {
     pub(super) created_chat: Option<webui::Snapshot>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    report_table: Option<citations::ReviewedTable>,
     report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
@@ -133,6 +144,7 @@ pub(super) struct Analysis {
 
 struct Draft {
     alternates: Vec<source::Draft>,
+    interrupted_reply: Option<streaming::InterruptedReply>,
     staged_output: Option<CapturedOutput>,
     input_edited: bool,
     staged_review: bool,
@@ -178,8 +190,11 @@ impl Analysis {
         if self.created_chat.is_some() {
             label.push_str("  ·  Open WebUI copy");
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
             label.push_str("  ·  Draft");
+            if draft.interrupted_reply.is_some() {
+                label.push_str("  ·  Interrupted reply");
+            }
         }
         if let Some(cost) = billing::recorded_cost(self.turns.iter().map(|turn| &turn.reply)) {
             label.push_str("  ·  ");
@@ -205,6 +220,10 @@ impl PageState {
             || self.attachment.is_some()
             || (self.task == Some(Task::Scratchpad) && self.scratchpad.has_results())
             || self.redaction_pending()
+            || self
+                .interrupted_reply
+                .as_ref()
+                .is_some_and(|reply| reply.keep_with_draft)
     }
 
     pub(super) fn switch_away(&mut self) {
@@ -212,8 +231,8 @@ impl PageState {
         self.direct = direct::State::default();
         self.terminal_output = None;
         let alternates = self.take_edited_alternates();
-        // Untouched captures can contain secrets. Only retain an initial
-        // request when the user has worked on it.
+        // An untouched capture may contain secrets. Retain it only when the
+        // user worked on the draft or opted to keep it with an interrupted reply.
         let draft = self.keep_draft().then(|| {
             let mut redaction = self.redaction.take();
             if let Some(editor) = &mut redaction {
@@ -222,6 +241,7 @@ impl PageState {
             }
             Draft {
                 alternates,
+                interrupted_reply: self.take_retained_reply(),
                 staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
@@ -240,6 +260,7 @@ impl PageState {
         self.saved_origin = None;
         self.report = Default::default();
         self.report_selection = None;
+        self.report_table = None;
         self.report_bytes = None;
         self.health_history = Default::default();
         self.interval_source = None;
@@ -271,6 +292,9 @@ impl PageState {
     }
 
     fn archive_with(&mut self, draft: Option<Draft>, scratchpad: scratchpad::State) {
+        // Only an explicitly retained draft can carry interrupted output.
+        // Branches, transcripts and requests use completed turns alone.
+        self.interrupted_reply = None;
         self.find = None;
         self.link_commands = false;
         self.output_focus = None;
@@ -302,6 +326,7 @@ impl PageState {
                 created_chat,
                 report: self.report.clone(),
                 report_selection: self.report_selection,
+                report_table: self.report_table.clone(),
                 report_bytes: self.report_bytes,
                 health_history: self.health_history.clone(),
                 interval_source: self.interval_source.clone(),
@@ -353,6 +378,7 @@ impl PageState {
         self.linked = saved.linked;
         self.report = saved.report;
         self.report_selection = saved.report_selection;
+        self.report_table = saved.report_table;
         self.report_bytes = saved.report_bytes;
         self.health_history = saved.health_history;
         self.interval_source = saved.interval_source;
@@ -378,6 +404,7 @@ impl PageState {
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
             self.alternates = draft.alternates;
+            self.interrupted_reply = draft.interrupted_reply;
             self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;
@@ -415,8 +442,15 @@ impl PageState {
             }
             (_, Change::List) => Detail::List,
             (Detail::List, Change::Resume(id)) if panel.visible(id) => return self.resume(id),
-            (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
+            (Detail::Preview(entry, ..) | Detail::Interrupted(entry, _), Change::Resume(id))
+                if *entry == id =>
+            {
                 return self.resume(id);
+            }
+            (Detail::Interrupted(entry, _), Change::Step(false))
+                if let Some(last) = item(*entry).and_then(|a| a.turns.len().checked_sub(1)) =>
+            {
+                Detail::Preview(*entry, last, Default::default())
             }
             (Detail::Preview(entry, index, _), Change::Step(later)) => {
                 let Some(next) = (if later {
@@ -426,10 +460,16 @@ impl PageState {
                 }) else {
                     return;
                 };
-                if item(*entry).and_then(|item| item.turns.get(next)).is_none() {
+                let Some(analysis) = item(*entry) else {
+                    return;
+                };
+                if next < analysis.turns.len() {
+                    Detail::Preview(*entry, next, Default::default())
+                } else if next == analysis.turns.len() && panel.interrupted(analysis).is_some() {
+                    Detail::Interrupted(*entry, Default::default())
+                } else {
                     return;
                 }
-                Detail::Preview(*entry, next, Default::default())
             }
             (Detail::Preview(entry, index, _), Change::QuoteMatch(id)) if *entry == id => {
                 let Some(range) = panel
@@ -459,6 +499,11 @@ impl PageState {
                     });
                 }
                 return;
+            }
+            (Detail::List, Change::Preview(id))
+                if panel.visible(id) && item(id).and_then(|a| panel.interrupted(a)).is_some() =>
+            {
+                Detail::Interrupted(id, Default::default())
             }
             (Detail::List, Change::Preview(id))
                 if panel.visible(id)
@@ -635,6 +680,65 @@ mod tests {
         page.recent_action(panel.input.clone(), Change::Filter(String::new()));
         assert!(page.recent_panel.as_ref().unwrap().visible(1));
         assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn recent_preview_reads_partial_markdown_without_exposing_it_as_a_turn() {
+        let mut page = PageState::default();
+        page.turns.push(turn("finished answer"));
+        page.question = "private edits".into();
+        let saved = streaming::tests::interrupt_and_go_back(&mut page);
+        page.recover_reply(&saved, streaming::Recovery::KeepWithDraft(true));
+        page.switch_away();
+        let key = page.recent[0].id;
+        assert!(!page.recent[0].label().contains("buffered"));
+        page.turns.push(turn("active answer"));
+        page.question = "current draft".into();
+        page.recent_panel = Some(Box::default());
+
+        let act = |p: &mut PageState, change| p.recent_action(ticket(p), change);
+        let filter = |p: &mut PageState, text: &str| {
+            let input = p.recent_panel.as_ref().unwrap().input.clone();
+            p.recent_action(input, Change::Filter(text.into()));
+        };
+        filter(&mut page, "buffered");
+        assert!(!page.recent_panel.as_ref().unwrap().visible(key));
+        filter(&mut page, "finished answer");
+        act(&mut page, Change::Preview(key));
+        act(&mut page, Change::Step(true));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+
+        act(&mut page, Change::List);
+        filter(&mut page, "");
+        act(&mut page, Change::Preview(key));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Step(false));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+        let stale = ticket(&page);
+        act(&mut page, Change::Step(true));
+        page.recent_action(stale, Change::Attach(key));
+        act(&mut page, Change::Attach(key));
+        act(&mut page, Change::QuoteMatch(key));
+        assert!(page.attachment.is_none() && page.pending.is_none());
+        assert_eq!(page.question, "current draft");
+        assert_eq!(page.turns[0].reply.text, "active answer");
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Resume(key));
+        assert_eq!(page.question, "private edits");
+        assert!(page.interrupted_reply.is_some());
+        assert_eq!(page.turns.len(), 1);
     }
 
     #[test]

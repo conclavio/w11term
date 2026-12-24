@@ -49,6 +49,12 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 While a reply streams, the text fills the available tab and follows the newest line. Scroll up to pause at an earlier line. You can also choose **Pause scrolling** before selecting text. The provider continues responding while you read. **Resume scrolling** reveals any buffered text and jumps to the latest line.
 
+The status line shows the size of the displayed Markdown as UTF-8 text. When paused, it shows how much more you can reveal with **Read new text**. After ten seconds without new answer text it shows the wait in ten-second steps. This includes time spent waiting for the first words. The provider can still be working or sending keepalives, so this timer does not predict a connection timeout.
+
+Switch to another tab while you wait. The analysis tab and its sidebar row show **Waiting for reply** or **Receiving reply**, then **Reply ready**, **Reply limit reached**, **Reply interrupted** or **Request failed**. Narrow tabs use a progress symbol, check mark or exclamation point. Select the tab to clear the result indicator. Reply text stays in the analysis view. No inbox entry is created.
+
+To read headings, tables and code blocks as they arrive, choose **Pause and format preview** beside Find. If you already paused, choose **Format paused preview**. Only the lines visible at the pause point are formatted. **Show preview source** switches back to Markdown without resuming. Find searches the Markdown source in either view. The preview is read-only because a command may still be incomplete.
+
 Choose **Read new text** to reveal the lines that arrived since you paused. Your position stays fixed and later lines wait for another click. This also works after completion if the final answer continues the text you were reading. While Find is open, use **Search new text** instead.
 
 Choose **Find in streaming reply** or press **Ctrl+Shift+F** to pause and search the text received up to that point. **Enter** and **Shift+Enter** move between matches. **Esc** closes Find and leaves scrolling paused. While the reply is streaming, **Search new text** searches the lines received since you paused. It keeps your current match selected and leaves scrolling paused. Later text waits for another click. Choose **Resume scrolling** during the request to return to the live text. Searching is local and leaves the question and evidence alone.
@@ -57,9 +63,23 @@ When the answer finishes, choose **Find in full reply** to continue searching in
 
 If the reply finishes while scrolling is paused, the text stays in place. Choose **Show formatted reply** to see the complete Markdown response, including the portion that arrived while you were reading. The conversation and usage totals update as soon as the reply finishes. With scrolling enabled, Markdown appears automatically.
 
-If the connection drops mid-reply, the text received so far stays in a **local preview**. You can select text or search it, including lines that arrived while scrolling was paused. Choose **Back to draft** to discard the partial answer and return to the original request. Review it again before trying another send. The preview stays out of the conversation, saved history and subsequent requests.
+To keep a single answer, choose the **Save reply as Markdown** icon at the right of its heading. This also works in **Earlier replies** and on an interrupted reply. The suggested filename includes local time. A reply cut short by a disconnect or token limit gets an `incomplete` filename and a warning above the text.
 
-**Stop waiting** discards the preview immediately and leaves the draft available. A request already sent can still finish at the provider and incur a charge.
+The Markdown file is unencrypted. It contains only the answer, which may quote sensitive details. The app does not append the prompt, attachments or other messages. **Save analysis…** keeps a Windows-protected conversation you can resume.
+
+If the connection drops mid-reply, **Incomplete reply** shows the reason and the received Markdown, including buffered text. Close Find to see the formatted answer. Switch to **Markdown source** for the exact displayed text, especially if a table or code block ends abruptly. **Copy partial reply** copies the whole received answer as Markdown. Incomplete code blocks have no run action.
+
+**Back to draft** keeps one incomplete reply in this tab’s memory. You can edit the draft, **Reopen incomplete reply** to read it again, or **Discard incomplete reply**. A retry that receives no text leaves this copy intact. Review the draft again before sending. w11term never automatically repeats a billable request.
+
+To switch tasks without losing the partial answer, check **Keep draft and reply in Recent analyses**. This keeps the draft, including its evidence, and this reply in the tab’s eight-entry [Recent analyses](history.md#recent-and-saved-conversations) list when you open another analysis. Use the preview icon on the **Interrupted reply** row for a quick read. Choose the row and then **Reopen incomplete reply** for Find, copy, Markdown source and save. The partial text stays out of search, saved history, usage totals and future requests. The checkbox starts off for each new interruption and is unavailable for second opinions.
+
+Copy or save the partial Markdown before closing the tab, removing the draft, branching, starting a second opinion or receiving another answer.
+
+**Idle timeout** beside Send gives this request 90 seconds to receive the first response and each subsequent chunk of data. Choose **3 minutes** or **5 minutes** for a model that can go longer without sending data. Each new review starts at 90 seconds. This setting stays on your PC. It applies to OpenRouter, direct APIs and Open WebUI.
+
+A provider keepalive counts as data, even when the status line shows no new text. The overall streaming limit remains 30 minutes, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
+
+Before any text arrives, **Stop waiting** returns to your draft. Once text appears, **Stop and keep** opens the incomplete reply as read-only Markdown, including lines buffered while scrolling was paused. If Find is open, close it to see the formatted reply. The trash icon (**Stop and discard**) drops this response and returns to the draft. Neither choice sends another request. The provider may still finish the original request and charge for it.
 
 Choose **Show in reply** beside a Find result to open the matching paragraph, heading or code block with its normal controls. Earlier replies expand automatically. Your follow-up draft stays in place. The shortcut is available for matches in a model reply. Use **Back to search results** beside **Jump in analysis** to return to the same occurrence with your search text and filter intact.
 

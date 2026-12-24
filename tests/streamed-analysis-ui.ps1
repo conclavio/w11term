@@ -2,21 +2,118 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $env:LOCALAPPDATA = Join-Path $State 'LocalAppData'
 $env:W11TERM_DATA_DIR = Join-Path $env:LOCALAPPDATA 'w11term'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'partial-reply.md'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
 $command = 'Draft a Bash command with OpenRouter'
 $budgetStart = [DateTime]::Today
 
+function Wait-IdleTimeout([string]$Expected) {
+    $null = Wait-Until "review idle timeout $Expected" {
+        try {
+            $control = Find-Element 'Idle timeout for this request' ([System.Windows.Automation.ControlType]::ComboBox)
+            if (!$control) { return }
+            $selected = @($control.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Idle timeout $([char]0xb7) $Expected"
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Test-ReplyFile([string]$Name, [string]$Stem, [string]$Body, [switch]$Partial) {
+    $title = 'Save reply as Markdown'
+    $suggestion = 'analysis-reply.md'
+    if ($Partial) {
+        $title = 'Save incomplete reply as Markdown'
+        $suggestion = 'analysis-reply-incomplete.md'
+    }
+    Click ($Name + ' as Markdown' + [char]0x2026)
+    $dialog = Wait-OwnedDialog $title
+    $path = Join-Path $State "export-$Stem.md"
+    $null = Wait-Until 'timestamped Markdown suggestion' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, "export-$Stem", $suggestion)
+    }
+    $null = Wait-Until 'save the selected reply' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "$Stem reply file with the default Markdown extension" { [IO.File]::Exists($path) }
+    $text = [IO.File]::ReadAllText($path)
+    if ($Partial) {
+        if (!$text.StartsWith('> **Incomplete reply.** ') -or !$text.Contains("`n`n")) {
+            throw 'Missing completion warning before partial reply'
+        }
+        $text = $text.Substring($text.IndexOf("`n`n") + 2)
+    }
+    if ($text -cne $Body) { throw "Unexpected content in $Stem" }
+}
+
 function Get-StreamControl([string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
     Find-NativeFixtureElement $condition
+}
+
+function Test-BackgroundReply([string]$Stage, [string]$Status, [string]$Result) {
+    $tabType = [System.Windows.Automation.ControlType]::TabItem
+    $selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $suffix = ' ' + [char]0xb7 + ' OpenRouter assistance'
+    $null = Wait-Until "switch away during $Stage" {
+        try {
+            $lab = Find-Element 'Terminal lab' $tabType
+            if (!$lab) { return }
+            $select = $lab.GetCurrentPattern($selectionItem)
+            if (!$select.Current.IsSelected) { $select.Select(); return }
+            Find-Element ($Status + $suffix) $tabType
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $dot = ' ' + [char]0xb7 + ' '
+    $prefix = "OpenRouter assistance    Tab 2$dot"
+    if ($Stage -eq 'background') {
+        Run-Palette 'Show tab activity' -Enter
+        $null = Wait-Until 'the palette opens an editable activity query' {
+            ([string](Read-AnalysisField 'Search tabs')).Trim() -ceq 'has:status'
+        }
+    } else {
+        Run-Palette ('Find tab' + [char]0x2026)
+        Set-Field 'Search tabs' 'has:status'
+    }
+    $null = Wait-Until 'the ongoing reply appears in Find tab' {
+        (Find-Element ($prefix + 'Receiving reply') $button) -or (Find-Element ($prefix + 'Waiting for reply') $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State $Stage), '')
+    $null = Wait-Until "Find tab follows the reply through $Result" {
+        (Find-Element ($Result + $suffix) $tabType) -and (Find-Element ($prefix + $Result) $button)
+    }
+    $query = if ($Stage -eq 'interrupted') { 'is:error interrupted' } else { 'is:done ready' }
+    Set-Field 'Search tabs' $query
+    $null = Wait-Until 'the matching completion status is searchable' { Find-Element ($prefix + $Result) $button }
+    Press-Key 27
+    $null = Wait-Until 'close Find tab without acknowledging the result' {
+        !(Find-Element 'Search tabs' $edit) -and (Find-Element ($Result + $suffix) $tabType)
+    }
+    $lab = Find-Element 'Terminal lab' $tabType
+    if (!$lab.GetCurrentPattern($selectionItem).Current.IsSelected) {
+        throw 'Background analysis took focus from the terminal'
+    }
+    $null = Wait-Until "returning clears $Result" {
+        try {
+            $selected = Find-Element 'OpenRouter assistance' $tabType
+            if ($selected -and $selected.GetCurrentPattern($selectionItem).Current.IsSelected) { return $true }
+            $ready = Find-Element ($Result + $suffix) $tabType
+            if ($ready) { $ready.GetCurrentPattern($selectionItem).Select() }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 
 function Test-StreamViewport {
@@ -96,8 +193,9 @@ function Test-StreamViewport {
             (Find-Element 'Resume scrolling' $button) -and $scroll.Current.VerticalScrollPercent -le 1
     }
     [IO.File]::WriteAllText((Join-Path $State 'reading'), '')
-    $null = Wait-Until 'an update arrived while the previous text stayed in place' {
-        Find-Element ('Receiving reply ' + [char]0xb7 + ' new text below')
+    $bufferedBytes = ("`n" + ("another line`n" * 22) + 'Buffered marker').Length
+    $null = Wait-Until 'the status counts the exact update held behind the paused reader' {
+        (Get-StreamControl 'openrouter-stream-status').Current.Name -like "* $bufferedBytes B buffered"
     }
     if ($scroll.Current.VerticalScrollPercent -gt 1 -or
         (Get-StreamControl 'openrouter-preview').Current.Name -like '*Buffered marker*') {
@@ -118,7 +216,7 @@ function Test-StreamViewport {
     Click 'Resume scrolling'
     $null = Wait-Until 'resume reveals all the intervening text and follows the reply again' {
         (Get-StreamControl 'openrouter-preview').Current.Name -like 'Discard this*Long reply marker*Buffered marker*' -and
-            $scroll.Current.VerticalScrollPercent -ge 97 -and (Find-Element 'Stop waiting' $button -Visible)
+            $scroll.Current.VerticalScrollPercent -ge 97 -and (Find-Element 'Stop and keep' $button -Visible)
     }
 }
 
@@ -479,37 +577,155 @@ try {
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
+    Wait-IdleTimeout '90 seconds'
+    Select-NativeComboItem 'Idle timeout for this request' ("Idle timeout " + [char]0xb7 + ' 3 minutes') -Close
+    Wait-IdleTimeout '3 minutes'
     Click 'Send reviewed request'
     $null = Wait-Until 'partial reply appears before the server sends the ending' { Find-Element 'Discard this' }
     if ((Find-Element 'Copy response' $button) -or (Find-Element 'private thoughts')) {
         throw 'Preview exposed private reasoning or a completed response action'
     }
     Test-StreamViewport
-    Click 'Stop waiting'
+    Click 'Stop and discard'
     $null = Wait-Until 'cancel drops the preview' {
         (Find-Element 'Stopped waiting for OpenRouter.') -and !(Find-Element 'Discard this')
     }
     [IO.File]::WriteAllText((Join-Path $State 'cancelled'), '')
+    function Get-RenderedLabels {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { ([string]$_.Current.Name).TrimEnd() }
+    }
     Click 'Review OpenRouter request'
+    Wait-IdleTimeout '90 seconds'
+    Click 'Send reviewed request'
+    $null = Wait-Until 'a reply to stop and keep' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name -like '*Early result*'
+    }
+    Click 'Pause scrolling'
+    $null = Wait-Until 'paused before the last chunk' { Find-Element 'Resume scrolling' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'paused-for-stop'), '')
+    $null = Wait-Until 'pending update before stopping' {
+        $read = Find-Element 'Read new text' $button
+        $read -and $read.Current.IsEnabled
+    }
+    Click 'Stop and keep'
+    $null = Wait-Until 'stopping formats the complete prefix without exposing command actions' {
+        ((Get-RenderedLabels) -contains 'Early result') -and (Find-Element 'Copy partial reply' $button) -and
+            !(Find-Element 'Stop and keep' $button) -and !(Find-Element 'Copy code block 1' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'kept'), '')
+    Click 'Markdown source'
+    $stopped = "## Early result`n`nFirst sample`n`n**Buffered result**`n`n" + '```bash' + "`nvmstat 1"
+    $null = Wait-Until 'late final text cannot replace the locally stopped answer' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $stopped
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'stopped answer stays separate from the original draft' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
+            (Find-Element 'Reopen incomplete reply' $button) -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Review OpenRouter request'
+    Wait-IdleTimeout '90 seconds'
     Click 'Send reviewed request'
     $null = Wait-Until 'partial answer before disconnect' { Find-Element 'Local fragment' }
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' 'Last partial line'
     $null = Wait-Until 'search starts before the last chunk' { Find-Element 'No matches in the paused reply' }
-    [IO.File]::WriteAllText((Join-Path $State 'interrupted'), '')
+    Test-BackgroundReply 'interrupted' 'Receiving reply' 'Reply interrupted'
     $null = Wait-Until 'an interrupted answer keeps Find and catches the final delta' {
         (Find-Element 'Back to draft' $button) -and
             (Get-NativeTextLabels) -like 'Match 1 of 1 * Paused reply *' -and
             (Read-AnalysisField 'Find in analysis') -ceq 'Last partial line'
     }
-    foreach ($name in 'Copy response','Stop waiting','Find in full reply','Show formatted reply','Send reviewed request') {
+    foreach ($name in 'Copy response','Stop waiting','Stop and keep','Stop and discard','Find in full reply','Show formatted reply','Send reviewed request') {
         if (Find-Element $name $button) { throw "Interrupted preview exposed $name" }
     }
+    Click 'Close analysis search'
+    $source = "Local fragment`n`n## Memory checks`n`n**Last partial line**`n`n" + '```bash' + "`nvmstat 1"
+    function Test-PartialHeading { (Get-RenderedLabels) -contains 'Memory checks' }
+    $null = Wait-Until 'interrupted answer opens as read-only Markdown' {
+        (Test-PartialHeading) -and (Find-Element 'Markdown source' $button) -and
+            (Find-Element 'Copy partial reply' $button) -and
+            !(Find-Element 'Copy code block 1' $button) -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Copy partial reply'
+    $null = Wait-Until 'partial copy is the entire safe Markdown prefix' {
+        (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace("`r", '') -ceq $source
+    }
+    Click 'Markdown source'
+    $null = Wait-Until 'original Markdown remains selectable' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Formatted'
+    $null = Wait-Until 'switch back to formatted partial reply' { Test-PartialHeading }
+    Test-ReplyFile 'Save partial reply' 'interrupted' $source -Partial
     Click 'Back to draft'
     $null = Wait-Until 'disconnect restores the unsent draft without a partial turn' {
         (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
             !(Get-StreamControl 'openrouter-preview') -and !(Find-Element 'Copy response' $button)
     }
+    Set-Field 'OpenRouter request preview' 'edited after interruption'
+    Click 'Reopen incomplete reply'
+    $null = Wait-Until 'reopened partial reply has formatted headings' { Test-PartialHeading }
+    Click 'Markdown source'
+    $null = Wait-Until 'reopening preserved every received character' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'returning again keeps the edits and offers local discard' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'edited after interruption' -and
+            (Find-Element 'Discard incomplete reply' $button)
+    }
+    $keepDraft = 'Keep draft and reply in Recent analyses'
+    (Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::On)
+    $lab = Find-Element 'Terminal lab' ([System.Windows.Automation.ControlType]::TabItem)
+    $lab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Run-Palette 'Draft a Bash command with OpenRouter'
+    Set-Field 'OpenRouter request preview' 'other draft'
+    Click 'Recent analyses'
+    $retained = Wait-Until 'an interrupted draft with no private text in the list' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Draft*Interrupted reply*' -and $_.Current.Name -notmatch 'edited after interruption|Memory checks' } |
+            Select-Object -First 1
+    }
+    $key = $retained.Current.Name.Split(' ')[0]
+    Click "Preview interrupted reply $key"
+    $null = Wait-Until 'read-only partial Markdown without draft edits or completed reply controls' {
+        (Test-PartialHeading) -and (Find-Element 'Open draft' $button) -and
+            !(Find-Element 'Copy code block 1' $button) -and
+            !(Find-Element 'Quote matching lines' $button) -and
+            !((Get-RenderedLabels) -like '*edited after interruption*')
+    }
+    Click 'Back to recent analyses'
+    Click 'Back to analysis'
+    $null = Wait-Until 'preview leaves the other draft in place' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'other draft' -and
+            !(Find-Element 'Reopen incomplete reply' $button)
+    }
+    Click 'Recent analyses'
+    Click "Preview interrupted reply $key"
+    Click 'Open draft'
+    $null = Wait-CheckBox $keepDraft ([System.Windows.Automation.ToggleState]::On)
+    Click 'Reopen incomplete reply'
+    $null = Wait-Until 'the restored reader keeps the source view and exact interrupted reply' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'the unsent edits are still separate from the partial answer' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'edited after interruption' -and
+            !(Find-Element 'Copy response' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
     $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
@@ -520,8 +736,17 @@ try {
         $pattern = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
         if ($pattern.Current.VerticallyScrollable) { $pattern }
     }
-    Click 'Pause scrolling'
-    $null = Wait-Until 'the retried reply is paused' { Find-Element 'Resume scrolling' $button }
+    Click 'Pause and format preview'
+    $null = Wait-Until 'formatting freezes a read-only prefix while the request is active' {
+        (Find-Element 'Resume scrolling' $button) -and (Find-Element 'Stop and keep' $button) -and
+            (Find-Element 'Show preview source' $button) -and
+            ((Get-RenderedLabels) -contains 'New answer') -and !(Find-Element 'Copy response' $button)
+    }
+    Click 'Show preview source'
+    $null = Wait-Until 'switching back keeps the exact paused Markdown' {
+        (Find-Element 'Resume scrolling' $button) -and
+            (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -ceq $prefix
+    }
     $scroll.SetScrollPercent(-1, 35)
     $position = Wait-Until 'reading in the middle of the reply' {
         $at = $scroll.Current.VerticalScrollPercent
@@ -534,7 +759,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'the completed reply waits for the reader' {
-        (Find-Element 'Find in full reply' $button -Visible) -and !(Find-Element 'Stop waiting' $button)
+        (Find-Element 'Find in full reply' $button -Visible) -and !(Find-Element 'Stop and keep' $button)
     }
     if ((Read-AnalysisField 'Find in analysis') -cne '##') { throw 'Completion closed streaming Find' }
     Click 'Close analysis search'
@@ -550,15 +775,25 @@ try {
     $null = Wait-Until 'without a search the normal formatted reply button returns' {
         Find-Element 'Show formatted reply' $button -Visible
     }
+    Click 'Format paused preview'
+    $null = Wait-Until 'formatting a paused reply does not reveal buffered text' {
+        $labels = Get-RenderedLabels
+        ($labels -contains 'Next steps') -and !($labels -like '*Complete text*') -and
+            (Find-Element 'Read new text' $button).Current.IsEnabled
+    }
     # Offset in viewport heights stays constant when the document grows.
     $before = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
     Click 'Read new text'
     $null = Wait-Until 'the last chunk can be read in place after completion' {
         $after = $scroll.Current.VerticalScrollPercent * (100 / $scroll.Current.VerticalViewSize - 1)
-        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text' -and
+        ((Get-RenderedLabels) -contains 'Complete text') -and
             [Math]::Abs($before - $after) -le 2 -and
             !(Find-Element 'Read new text' $button).Current.IsEnabled -and
             (Find-Element 'Show formatted reply' $button)
+    }
+    Click 'Show preview source'
+    $null = Wait-Until 'source includes the last chunk after formatting' {
+        (Get-StreamControl 'openrouter-preview').Current.Name -like '*Complete text'
     }
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' '##'
@@ -590,7 +825,7 @@ try {
         $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { ([string]$_.Current.Name).TrimEnd() }
         $names -contains 'New answer' -and $names -contains 'Complete text' -and
-            $names -notcontains 'Stop waiting' -and $names -notcontains 'Discard this'
+            $names -notcontains 'Stop and keep' -and $names -notcontains 'Discard this'
     }
     $sep = [char]0xb7
     $label = "Context with original input $sep 1 of 12 prior replies $sep"
@@ -598,6 +833,8 @@ try {
     $null = Wait-Until 'discarded preview is excluded from context' {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
+    Test-ReplyFile 'Save reply 1' 'complete' "$prefix`n`nComplete text"
+    if (Find-Element 'Reopen incomplete reply' $button) { throw 'A finished retry left the old preview in the draft' }
     Test-ReplyJumps
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {
@@ -611,6 +848,7 @@ try {
         if ($index -eq 2) { Wait-BudgetStatus }
         if ($index -eq 3) { Wait-BudgetStatus -Reached }
         Click 'Send reviewed request'
+        if ($index -eq 2) { Test-BackgroundReply 'background' 'Waiting for reply' 'Reply ready' }
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
         if ($index -eq 2) {
             $null = Wait-Until 'conversation cost includes both completed replies' {
@@ -685,6 +923,7 @@ try {
     $null = Wait-Until 'jump works again inside expanded earlier replies' {
         Find-Element 'answer 11' -Visible
     }
+    Test-ReplyFile 'Save reply 11' 'earlier' 'answer 11'
     Set-NativeExpansion 'Earlier replies' $false
     Invoke-NativeMenuAction $jump 'Top of analysis'
     $null = Wait-Until 'top visible after closing history' { Find-Element 'Model settings' $button -Visible }

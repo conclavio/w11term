@@ -44,6 +44,7 @@ mod processes;
 mod provider;
 mod recent;
 mod redaction;
+mod reply_export;
 mod scratchpad;
 mod source;
 mod startup;
@@ -120,10 +121,11 @@ pub enum Action {
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
+    ShowTriageTable(TabId, u64, usize),
     InspectCitation(citations::Target),
     ReviewTriageLines(triage::VisibleLines),
     AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
-    AttachTriageMatch(performance::MatchTarget),
+    TriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
@@ -200,6 +202,7 @@ pub enum Action {
     InputLimit(TabId, u64, Option<usize>),
     FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
+    IdleTimeout(TabId, Arc<()>, Option<usize>),
     ShowTerminalOutput(TabId, u64),
     OpenDiagnosticText(TabId, terminal_output::Pick),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
@@ -226,7 +229,11 @@ pub enum Action {
     ShowProcesses(TabId, u64, Option<usize>),
     Preview(TabId, Arc<()>),
     ScrollPreview(TabId, Arc<()>, bool),
-    ReadNewText(TabId, Arc<()>, usize),
+    ReadPreview(TabId, Arc<()>, streaming::Read),
+    StopReply(TabId, Arc<()>, streaming::Stop),
+    PartialReply(TabId, Arc<()>, streaming::PartialAction),
+    SaveReply(TabId, reply_export::Target),
+    RecoverReply(TabId, Arc<()>, streaming::Recovery),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -343,7 +350,7 @@ enum Evidence {
         report: Arc<TriageReport>,
         origin: Option<(u64, u64)>,
         selected: Option<usize>,
-        lines: Option<String>,
+        lines: Option<triage::Excerpt>,
     },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
     Memory(std::sync::Weak<()>, usize, String),
@@ -408,8 +415,9 @@ impl Evidence {
             Self::Saved => Ok(String::new()),
             Self::Scratchpad(_) => Ok("SSH scratchpad".into()),
             Self::Report {
-                lines: Some(text), ..
-            } => Ok(text),
+                lines: Some(excerpt),
+                ..
+            } => Ok(excerpt.text),
             Self::Report {
                 report, selected, ..
             } => {
@@ -472,6 +480,7 @@ enum CapturedOutput {
     TimelineEvent(log_timeline::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
+    TriageTable(citations::ReviewedTable),
     PacketRange(packets::Reading),
     WatchPoint(watch::Extra),
 }
@@ -636,6 +645,7 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    report_table: Option<citations::ReviewedTable>,
     // Only a draft built from the whole report can be regenerated when
     // the input budget changes. A quote always keeps its original scope.
     report_bytes: Option<usize>,
@@ -702,6 +712,8 @@ pub(super) struct PageState {
     show_settings: bool,
     pending: Option<Pending>,
     paused_reply: Option<(Arc<()>, streaming::Preview)>,
+    interrupted_reply: Option<streaming::InterruptedReply>,
+    reply_notice: Option<streaming::ReplyNotice>,
     anchors: outline::Anchors,
     status: Option<String>,
 }
@@ -727,7 +739,7 @@ impl TerminalApp {
         &mut self,
         report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
-        lines: Option<String>,
+        lines: Option<triage::Excerpt>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
@@ -1462,11 +1474,12 @@ impl TerminalApp {
                 report,
                 origin,
                 selected,
-                ..
+                lines,
             } => {
                 page.scratchpad.triage = *origin;
                 page.report = Arc::downgrade(report);
                 page.report_selection = *selected;
+                page.report_table = lines.as_ref().and_then(citations::ReviewedTable::new);
                 None
             }
             Evidence::Command {
@@ -1707,6 +1720,10 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::ShowTriageTable(id, sequence, turns) => {
+                self.show_triage_table(*id, *sequence, *turns);
+                return;
+            }
             Action::InspectCitation(target) => {
                 self.inspect_citation(*target);
                 return;
@@ -1835,8 +1852,8 @@ impl TerminalApp {
                 self.attach_triage_sample(*target, lines.as_ref());
                 return;
             }
-            Action::AttachTriageMatch(target) => {
-                self.attach_triage_match(target);
+            Action::TriageMatch(target) => {
+                self.triage_match(target, ctx);
                 return;
             }
             Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),
@@ -2034,12 +2051,17 @@ impl TerminalApp {
             | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::ScrollPreview(id, ..)
-            | Action::ReadNewText(id, ..)
+            | Action::ReadPreview(id, ..)
+            | Action::StopReply(id, ..)
+            | Action::PartialReply(id, ..)
+            | Action::SaveReply(id, ..)
+            | Action::RecoverReply(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
             | Action::FitInput(id, ..)
             | Action::ReplyLimit(id, ..)
+            | Action::IdleTimeout(id, ..)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
@@ -2079,12 +2101,14 @@ impl TerminalApp {
             | Action::CopyCode(id, _)
             | Action::Copy(id) => *id,
         };
+        let background = self.tabs.active_id() != Some(id);
         if matches!(
             action,
             Action::Send(..)
                 | Action::Jump(..)
                 | Action::RevealEarlier(..)
                 | Action::ReplyLimit(..)
+                | Action::IdleTimeout(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
                 | Action::MaskConversation(..)
@@ -2103,10 +2127,15 @@ impl TerminalApp {
                 | Action::ShowTerminalOutput(..)
                 | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
+                | Action::PartialReply(..)
+                | Action::ReadPreview(..)
+                | Action::StopReply(..)
+                | Action::SaveReply(..)
+                | Action::RecoverReply(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
                 | Action::Branch(..)
-        ) && self.tabs.active_id() != Some(id)
+        ) && background
         {
             return;
         }
@@ -2124,6 +2153,16 @@ impl TerminalApp {
                     page.change_reply_limit(*limit);
                 }
             }
+            Action::IdleTimeout(_, ticket, index) => {
+                if page.pending.is_none()
+                    && page.paused_reply.is_none()
+                    && let Some(review) = page.review.as_mut()
+                    && let Some(timeout) =
+                        index.and_then(|i| openrouter::StreamIdleTimeout::CHOICES.get(i))
+                {
+                    review.set_idle_timeout(&ticket, *timeout);
+                }
+            }
             Action::Budget(_, notice) => page.accept_reminder(notice),
             Action::Preview(_, ticket) => {
                 if let Some(pending) = &mut page.pending
@@ -2136,8 +2175,21 @@ impl TerminalApp {
             Action::ScrollPreview(_, ticket, follow) => {
                 page.scroll_preview(&ticket, follow);
             }
-            Action::ReadNewText(_, ticket, previous_len) => {
-                page.read_new_text(&ticket, previous_len);
+            Action::ReadPreview(_, ticket, action) => page.read_preview(&ticket, action),
+            Action::StopReply(_, ticket, stop) => page.stop_waiting(Some((&ticket, stop))),
+            Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
+            Action::RecoverReply(_, ticket, action) => page.recover_reply(&ticket, action),
+            Action::SaveReply(_, target) => {
+                if let Some((subject, text)) = target.snapshot(page) {
+                    self.begin_text_export(
+                        subject,
+                        move |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes())
+                        },
+                        ctx,
+                    );
+                }
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
@@ -2152,6 +2204,9 @@ impl TerminalApp {
                     _ => None,
                 };
                 page.finish(ticket, result);
+                if !background {
+                    page.acknowledge_analysis_activity();
+                }
                 if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
                     if page.loaded {
                         page.open_library(id, ctx);
@@ -2225,6 +2280,7 @@ impl TerminalApp {
             Action::Opinion(_, action)
                 if !page.needs_provider
                     && page.pending.is_none()
+                    && page.paused_reply.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
@@ -2266,6 +2322,9 @@ impl TerminalApp {
             {
                 page.billing_action(id, edit, ctx)
             }
+            Action::Detach(_, sequence) if page.can_return_to_local_checks() => {
+                page.remove_attachment(sequence);
+            }
             _ if page.needs_provider && !matches!(action, Action::UseRouter(_)) => (),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
@@ -2287,26 +2346,7 @@ impl TerminalApp {
                     });
                 }
             }
-            Action::Cancel(_) => {
-                if let Some(cancel) = page
-                    .pending
-                    .as_ref()
-                    .and_then(|pending| pending.cancel.as_ref())
-                {
-                    cancel.store(true, Ordering::Release);
-                    page.pending = None;
-                    page.status = Some(
-                        if page.is_direct() {
-                            "Stopped waiting for the OpenAI endpoint."
-                        } else if page.web_model.is_some() {
-                            "Stopped waiting for Open WebUI."
-                        } else {
-                            "Stopped waiting for OpenRouter."
-                        }
-                        .into(),
-                    );
-                }
-            }
+            Action::Cancel(_) => page.stop_waiting(None),
             Action::CommandLine(_, sequence, include) if page.pending.is_none() => {
                 if page.change_command(sequence, include) {
                     self.resize_command_preview(id);
@@ -2372,6 +2412,22 @@ impl PageState {
         self.task == Some(Task::Scratchpad) && self.turns.is_empty() && self.attachment.is_none()
     }
 
+    // Only the standalone scratchpad can work before a provider is chosen.
+    // Keep needs_provider set so no model request or fallback is authorized.
+    fn requires_provider_choice(&self) -> bool {
+        self.needs_provider && !self.waiting_for_checks()
+    }
+
+    fn can_return_to_local_checks(&self) -> bool {
+        self.needs_provider
+            && self.task == Some(Task::Scratchpad)
+            && self.turns.is_empty()
+            && matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+            && self.conversation_visible()
+            && !self.direct.editing()
+            && !self.redaction_pending()
+    }
+
     fn editable(&self) -> bool {
         (self.turns.is_empty() && !self.waiting_for_checks()) || self.attachment.is_some()
     }
@@ -2392,7 +2448,8 @@ impl PageState {
     }
 
     fn dismiss_analysis_panels(&mut self) {
-        self.paused_reply = None;
+        self.acknowledge_analysis_activity();
+        self.dismiss_reply_reader();
         self.anchors.matched = None;
         self.cancel_earlier_jump();
         self.scratchpad.dismiss();
@@ -2662,6 +2719,7 @@ impl PageState {
     }
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
+        self.acknowledge_analysis_activity();
         self.paused_reply = None;
         self.anchors.matched = None;
         self.cancel_earlier_jump();
@@ -2751,14 +2809,8 @@ impl PageState {
                 }
                 self.loaded = true;
                 self.preview_captured_text();
-                if self.task == Some(Task::Scratchpad) {
-                    if self.needs_provider {
-                        // An unavailable startup profile opens a blocking choice.
-                        // Do not leave an invisible review blocking that choice.
-                        self.scratchpad.dismiss();
-                    } else {
-                        self.set_settings_visible(false);
-                    }
+                if self.waiting_for_checks() {
+                    self.set_settings_visible(false);
                 }
             }
             Ok(Outcome::Key(saved)) => {
@@ -2816,6 +2868,12 @@ impl PageState {
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                self.reply_notice = Some(if reply.truncated {
+                    streaming::ReplyNotice::Limited
+                } else {
+                    streaming::ReplyNotice::Ready
+                });
+                self.interrupted_reply = None;
                 // Commit the actual reply immediately. Only the reader stays
                 // on the paused preview, without a worker or timer attached.
                 self.paused_reply = pending
@@ -2856,12 +2914,17 @@ impl PageState {
                 });
             }
             Err(error) => {
-                // Keep only the local reader. Retire callbacks from the live
-                // stream so a queued Resume cannot discard this preview.
-                self.paused_reply = pending
-                    .preview
-                    .and_then(streaming::Preview::interrupt)
-                    .map(|preview| (Arc::new(()), preview));
+                // Retire the live callbacks. A failed retry with no new text
+                // must not destroy an interrupted answer from this draft.
+                if let Some(preview) = pending.preview {
+                    if let Some(preview) = preview.interrupt(&error) {
+                        self.reply_notice = Some(streaming::ReplyNotice::Interrupted);
+                        self.interrupted_reply = None;
+                        self.paused_reply = Some((Arc::new(()), preview));
+                    } else {
+                        self.reply_notice = Some(streaming::ReplyNotice::Failed);
+                    }
+                }
                 self.status = Some(error);
             }
         }
@@ -3036,7 +3099,7 @@ impl PageState {
             }
             Action::MaskDraft(_, ticket) => self.mask_reviewed_draft(&ticket),
             Action::MaskConversation(_, ticket) => self.mask_conversation(&ticket),
-            Action::Send(_, ticket) => {
+            Action::Send(_, ticket) if self.paused_reply.is_none() => {
                 let Some(review) = self.take_review(&ticket) else {
                     return;
                 };
@@ -3105,9 +3168,19 @@ impl PageState {
         self.server().is_some_and(|server| server.is_openai())
     }
 
-    fn assistance_title(&self) -> &'static str {
-        match self.server() {
-            Some(s) if s.is_openai() => "OpenAI assistance",
+    // Shared by the page, tab strip and cross-window search. Never expose
+    // connection names, URLs, model IDs or evidence in a window title.
+    pub(super) fn assistance_title(&self) -> &'static str {
+        if self.requires_provider_choice() {
+            return "Choose provider";
+        }
+        if self.waiting_for_checks() {
+            return "SSH scratchpad";
+        }
+        match self.web_model.as_deref() {
+            Some(active) if !active.current => "Choose provider",
+            Some(active) if active.server.is_official_openai() => "OpenAI assistance",
+            Some(active) if active.server.is_openai() => "OpenAI compatible",
             Some(_) => "Open WebUI assistance",
             None => LABEL,
         }
@@ -3562,6 +3635,7 @@ impl PageState {
         let ssh = app.suggestion_source(self.suggestion_pane()).is_some();
         let checks = self.scratchpad.triage.is_some() || ssh;
         let button = panel_button(id, ctx);
+        let can_save = idle && app.export.pending.is_none();
         let task = self.task.unwrap_or(Task::Draft);
         if let Some(turn) = self.turns.last() {
             let Turn {
@@ -3614,7 +3688,15 @@ impl PageState {
                                     )),
                                     Grid::new().element_ref(&answer.outline.earlier).children((
                                         StackPanel::new().spacing(6.0).children((
-                                            history_heading(&turn.reply, keep),
+                                            Grid::new()
+                                                .columns([GridLength::STAR, GridLength::Auto])
+                                                .children((
+                                                    history_heading(&turn.reply, keep),
+                                                    Border::new().grid_column(1).content(
+                                                        reply_export::Target::turn(i, answer)
+                                                            .button(id, can_save, ctx),
+                                                    ),
+                                                )),
                                             answer.view.clone(),
                                         )),
                                     )),
@@ -3664,9 +3746,12 @@ impl PageState {
                 ));
             }
 
+            let index = self.turns.len() - 1;
+            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(index));
+            let save = reply_export::Target::turn(index, response).button(id, can_save, ctx);
             fields.push(KeyedView::new(
                 "reply-model",
-                self.reply_heading(id, ctx, reply, idle),
+                self.reply_heading(id, ctx, reply, idle, save),
             ));
             if reply.truncated {
                 fields.push(line(
@@ -3674,7 +3759,6 @@ impl PageState {
                     "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
-            let response = turn.answer(id, ctx, ssh, checks, self.reply_jump(self.turns.len() - 1));
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
@@ -3980,17 +4064,37 @@ impl PageState {
             } else {
                 "Send reviewed request"
             };
+            let send = if let Some(panel) = &self.opinion {
+                panel.send_button(id, ctx, idle && self.can_submit(), send_label)
+            } else {
+                let ticket = review.ticket();
+                Button::new()
+                    .is_enabled(idle && self.can_submit())
+                    .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
+                    .content(send_label)
+            };
+            let ticket = review.ticket();
+            let choices = openrouter::StreamIdleTimeout::CHOICES;
             fields.push(KeyedView::new(
                 "send",
-                if let Some(panel) = &self.opinion {
-                    panel.send_button(id, ctx, idle && self.can_submit(), send_label)
-                } else {
-                    let ticket = review.ticket();
-                    Button::new()
-                        .is_enabled(idle && self.can_submit())
-                        .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
-                        .content(send_label)
-                },
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(10.0)
+                    .children((
+                        send,
+                        ComboBox::new()
+                            .grid_column(1)
+                            .automation_name("Idle timeout for this request")
+                            .items_source(choices.map(|idle| format!("Idle timeout · {}", idle.label())))
+                            .selected_index(choices.iter().position(|&choice| choice == review.idle_timeout()))
+                            .is_enabled(idle)
+                            .on_selection_changed(ctx.callback(move |index| {
+                                message(Action::IdleTimeout(id, ticket.clone(), index))
+                            }))
+                            .tooltip_with(title_tools::below(
+                                "How long to wait for the first response or more data. Applies only to this request. The overall limit is 30 minutes.",
+                            )),
+                    )),
             ));
         }
     }
@@ -4007,15 +4111,15 @@ impl PageState {
                 .children((heading, source))
         };
         let link = self.link_heading(id, app, ctx);
-        if let Some(target) = self.reviewed_interval(id, app) {
+        if let Some(restore) = self
+            .reviewed_interval(id, app)
+            .map(|target| target.restore_button(ctx))
+            .or_else(|| self.triage_table_button(id, app, ctx))
+        {
             return Grid::new()
                 .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                 .column_spacing(6.0)
-                .children((
-                    heading,
-                    link.unwrap_or_else(View::empty),
-                    target.restore_button(ctx),
-                ));
+                .children((heading, link.unwrap_or_else(View::empty), restore));
         }
         if (self.task == Some(Task::Triage) && link.is_none() || self.triage_changes.is_some())
             && self.conversation_visible()
@@ -4140,13 +4244,16 @@ impl PageState {
         if !matches!(self.library, library::Panel::Closed) {
             return self.library_view(id, ctx);
         }
-        if self.needs_provider {
+        if self.requires_provider_choice() {
             return self.choose_provider_view(id, ctx);
         }
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
         self.scratchpad.focus_finder(ctx);
+        if self.needs_provider {
+            return self.local_checks_view(id, ctx, app, idle);
+        }
         if let Some((ticket, preview)) = self.stream_preview() {
-            return preview.view(self, id, ticket, ctx, app.keyboard.find_tag());
+            return preview.view(self, id, ticket, ctx, app);
         }
         self.reveal_reply_match(ctx);
         let button = panel_button(id, ctx);
@@ -4192,6 +4299,7 @@ impl PageState {
                     )),
             ),
         ];
+        self.recovery_controls(id, ctx, &mut fields);
         let task = self.task.unwrap_or(Task::Draft);
         if self.conversation_visible()
             && let Some(chat) = &self.created_chat

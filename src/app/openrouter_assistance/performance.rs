@@ -6,46 +6,57 @@ use w11term::triage_search::Hit;
 
 pub(super) mod report;
 
+#[derive(Clone)]
+enum MatchDestination {
+    Draft(std::sync::Weak<TriageReport>),
+    FollowUp(SampleTarget),
+}
+
+#[derive(Clone, Copy)]
+enum MatchScope {
+    Single(Hit),
+    Pinned,
+}
+
+#[derive(Clone)]
 pub struct MatchTarget {
-    sample: SampleTarget,
+    destination: MatchDestination,
     revision: std::sync::Weak<()>,
-    hit: Hit,
+    scope: MatchScope,
 }
 
 impl MatchTarget {
     fn excerpt(
         &self,
-        sample: SampleTarget,
+        sample: Option<SampleTarget>,
         revision: &std::sync::Weak<()>,
-        hit: Hit,
-        report: &TriageReport,
+        hits: &[Hit],
+        report: &Arc<TriageReport>,
     ) -> Option<String> {
-        if sample.turns == 0
-            || self.sample != sample
-            || !self.revision.ptr_eq(revision)
-            || self.hit != hit
-            || hit.sample() != sample.sample
+        if !self.revision.ptr_eq(revision)
+            || hits.is_empty()
+            || matches!(self.scope, MatchScope::Single(hit) if hits != [hit])
         {
             return None;
         }
-        let check = report.collection.samples.get(sample.sample)?;
-        let stream = hit.stream();
-        let output = if stream == "stderr" {
-            &check.stderr
-        } else {
-            &check.stdout
+        // A queued click must never switch between starting a separate
+        // analysis and attaching evidence to an existing conversation.
+        let limit = match (&self.destination, sample) {
+            (MatchDestination::Draft(owner), None) if owner.ptr_eq(&Arc::downgrade(report)) => {
+                openrouter::InputLimit::default().bytes()
+            }
+            (MatchDestination::FollowUp(expected), Some(now))
+                if *expected == now
+                    && now.turns > 0
+                    && (matches!(self.scope, MatchScope::Pinned)
+                        || hits[0].sample() == now.sample) =>
+            {
+                now.limit
+            }
+            _ => return None,
         };
-        let mut text = format!(
-            "Linux performance sample · {} · {}\nSingle matching line · An ellipsis can indicate omitted text\n{}",
-            check.id,
-            status_label(check.status),
-            excerpt_heading(&check.id, stream, check.fallback_source())
-        );
-        if output.at_byte_limit {
-            text.push_str("[Capture byte limit reached]\n");
-        }
-        let _ = writeln!(text, "{}: {}", hit.line(), hit.excerpt(report));
-        (text.len() <= sample.limit).then_some(text)
+        let text = triage::match_excerpt(report, hits)?;
+        (text.len() <= limit).then_some(text)
     }
 }
 
@@ -229,23 +240,90 @@ impl TerminalApp {
         target: &triage::VisibleLines,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some((report, index, _)) = self.triage.report_selection()
-            && self.can_start_triage_excerpt(report)
-            && let Some(text) = self.triage.quote_visible_lines(target)
+        if let Some((report, index)) = self
+            .triage
+            .report_selection()
+            .filter(|(report, _, _)| self.can_start_triage_excerpt(report))
+            .map(|(report, index, _)| (report.clone(), index))
+            && let Some(excerpt) = self.triage.quote_visible_lines(target)
         {
-            self.review_triage_with_openrouter(&report.clone(), Some(index), Some(text), ctx);
+            self.review_triage_with_openrouter(&report, Some(index), Some(excerpt), ctx);
+        }
+    }
+
+    fn triage_match_buttons(
+        &self,
+        destination: MatchDestination,
+        ctx: &ViewContext<Self>,
+    ) -> triage::SearchActions {
+        let button = |revision, scope| {
+            let (label, glyph, hint) = match (&destination, scope) {
+                (MatchDestination::Draft(_), MatchScope::Single(_)) => (
+                    "Review triage search excerpt",
+                    "\u{e8bd}",
+                    "Start an analysis with just the displayed excerpt, check, status and line number",
+                ),
+                (MatchDestination::FollowUp(_), MatchScope::Single(_)) => (
+                    "Attach search excerpt to follow-up",
+                    "\u{e723}",
+                    "Attach just the displayed excerpt to your follow-up",
+                ),
+                (MatchDestination::Draft(_), MatchScope::Pinned) => (
+                    "Review pinned matches",
+                    "\u{e8bd}",
+                    "Start an analysis with just the pinned excerpts",
+                ),
+                (MatchDestination::FollowUp(_), MatchScope::Pinned) => (
+                    "Attach pinned matches to follow-up",
+                    "\u{e723}",
+                    "Attach just the pinned excerpts to your follow-up",
+                ),
+            };
+            let target = MatchTarget {
+                destination: destination.clone(),
+                revision,
+                scope,
+            };
+            title_tools::button(label)
+                .on_click(ctx.callback(move |_| message(Action::TriageMatch(target.clone()))))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(hint))
+        };
+        triage::SearchActions {
+            current: self
+                .triage
+                .search_match()
+                .map(|(revision, hit)| button(revision, MatchScope::Single(hit))),
+            pins: self
+                .triage
+                .pinned_matches()
+                .map(|(revision, _)| button(revision, MatchScope::Pinned)),
         }
     }
 
     pub(in crate::app) fn triage_sample_actions(
         &self,
         ctx: &ViewContext<Self>,
-    ) -> (View, Option<View>) {
+    ) -> triage::SampleActions {
         let Some((target, report)) = self.selected_triage_sample() else {
-            if let Some(lines) = self.triage.visible_lines()
-                && let Some((report, _, _)) = self.triage.report_selection()
-                && self.can_start_triage_excerpt(report)
-            {
+            let Some((report, _, _)) = self.triage.report_selection() else {
+                return triage::SampleActions::default();
+            };
+            if !self.can_start_triage_excerpt(report) {
+                return triage::SampleActions::default();
+            }
+            let ranking = self.triage.ranking_lines().map(|lines| {
+                title_tools::button("Review resource ranking")
+                    .grid_column(1)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ReviewTriageLines(lines.clone()))),
+                    )
+                    .content(FontIcon::new().glyph("\u{e8bd}"))
+                    .tooltip_with(title_tools::below(
+                        "Review all matching rows, including resource names, before sending",
+                    ))
+            });
+            if let Some(lines) = self.triage.visible_lines() {
                 let label = "Review visible triage lines";
                 let review = title_tools::button(label)
                     .grid_column(1)
@@ -256,9 +334,28 @@ impl TerminalApp {
                     .tooltip_with(title_tools::below(
                         "Start an analysis with the numbered rows and any selected reading guide",
                     ));
-                return (review, None);
+                let pinned = self.triage.pinned_lines().map(|pair| {
+                    title_tools::button("Review pinned intervals")
+                        .grid_column(1)
+                        .on_click(ctx.callback(move |_| message(Action::ReviewTriageLines(pair.clone()))))
+                        .content(FontIcon::new().glyph("\u{e8bd}"))
+                        .tooltip_with(title_tools::below(
+                            "Start an analysis with only the paired numeric measurements and changes",
+                        ))
+                });
+                return triage::SampleActions {
+                    sample: review,
+                    search: triage::SearchActions::default(),
+                    pinned,
+                    ranking,
+                };
             }
-            return (View::empty(), None);
+            return triage::SampleActions {
+                ranking,
+                search: self
+                    .triage_match_buttons(MatchDestination::Draft(Arc::downgrade(report)), ctx),
+                ..Default::default()
+            };
         };
         let recheck = if self
             .suggestion_source(target.source)
@@ -334,26 +431,46 @@ impl TerminalApp {
             .grid_column(1)
             .orientation(Orientation::Horizontal)
             .children((recheck, baseline, attach));
-        let quote =
-            self.triage
-                .search_match()
+        let quote = if target.turns > 0 {
+            self.triage_match_buttons(MatchDestination::FollowUp(target), ctx)
+        } else {
+            triage::SearchActions::default()
+        };
+        let pinned = self
+            .triage
+            .pinned_lines()
+            .filter(|_| target.turns > 0)
+            .map(|pair| {
+                title_tools::button("Attach pinned intervals to follow-up")
+                    .grid_column(1)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::AttachSample(target, Some(pair.clone())))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e723}"))
+                    .tooltip_with(title_tools::below(
+                        "Attach only the paired numeric measurements and changes to your follow-up",
+                    ))
+            });
+        triage::SampleActions {
+            sample,
+            search: quote,
+            pinned,
+            ranking: self
+                .triage
+                .ranking_lines()
                 .filter(|_| target.turns > 0)
-                .map(|(revision, hit)| {
-                    let label = "Attach search excerpt to follow-up";
-                    title_tools::button(label)
+                .map(|lines| {
+                    title_tools::button("Attach resource ranking to follow-up")
+                        .grid_column(1)
                         .on_click(ctx.callback(move |_| {
-                            message(Action::AttachTriageMatch(MatchTarget {
-                                sample: target,
-                                revision: revision.clone(),
-                                hit,
-                            }))
+                            message(Action::AttachSample(target, Some(lines.clone())))
                         }))
                         .content(FontIcon::new().glyph("\u{e723}"))
                         .tooltip_with(title_tools::below(
-                            "Attach just the displayed excerpt to your follow-up",
+                            "Attach matching rows and resource names for review",
                         ))
-                });
-        (sample, quote)
+                }),
+        }
     }
 
     pub(super) fn triage_recheck(
@@ -383,28 +500,57 @@ impl TerminalApp {
             Some(lines) => self.triage.quote_visible_lines(lines),
             None if self.triage.visible_lines().is_none() => {
                 excerpt(report, target.sample, target.line, target.limit)
+                    .map(|text| triage::Excerpt { text, table: None })
             }
             None => None,
         };
-        let Some(triage_sample) = quote else {
+        let Some(excerpt) = quote else {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
-            page.stage_excerpt(Attachment::TriageSample { triage_sample });
+            let table = citations::ReviewedTable::new(&excerpt);
+            page.stage_excerpt(Attachment::TriageSample {
+                triage_sample: excerpt.text,
+            });
+            page.staged_output = table.map(CapturedOutput::TriageTable);
         }
     }
 
-    pub(super) fn attach_triage_match(&mut self, target: &MatchTarget) {
-        let Some((sample, report)) = self.selected_triage_sample() else {
+    pub(super) fn triage_match(&mut self, target: &MatchTarget, ctx: &ComponentContext<Self>) {
+        let current = self.triage.search_match();
+        let selection = match target.scope {
+            MatchScope::Single(_) => current
+                .as_ref()
+                .map(|(revision, hit)| (revision.clone(), std::slice::from_ref(hit))),
+            MatchScope::Pinned => self.triage.pinned_matches(),
+        };
+        let Some((revision, hits)) = selection else {
             return;
         };
-        let Some((revision, hit)) = self.triage.search_match() else {
-            return;
-        };
-        if let Some(triage_sample) = target.excerpt(sample, &revision, hit, report)
-            && let Some(page) = self.openrouter_page(sample.tab)
-        {
-            page.stage_excerpt(Attachment::TriageSample { triage_sample });
+        match &target.destination {
+            MatchDestination::Draft(_) => {
+                if let Some((report, _, None)) = self.triage.report_selection()
+                    && self.can_start_triage_excerpt(report)
+                    && let Some(text) = target.excerpt(None, &revision, hits, report)
+                {
+                    let excerpt = triage::Excerpt { text, table: None };
+                    self.review_triage_with_openrouter(
+                        &report.clone(),
+                        Some(hits[0].sample()),
+                        Some(excerpt),
+                        ctx,
+                    );
+                }
+            }
+            MatchDestination::FollowUp(_) => {
+                if let Some((sample, report)) = self.selected_triage_sample()
+                    && let Some(triage_sample) =
+                        target.excerpt(Some(sample), &revision, hits, report)
+                    && let Some(page) = self.openrouter_page(sample.tab)
+                {
+                    page.stage_excerpt(Attachment::TriageSample { triage_sample });
+                }
+            }
         }
     }
 }
@@ -579,12 +725,17 @@ pub(super) mod tests {
         };
         let revision = Arc::new(());
         let target = MatchTarget {
-            sample,
+            destination: MatchDestination::FollowUp(sample),
             revision: Arc::downgrade(&revision),
-            hit,
+            scope: MatchScope::Single(hit),
         };
+        assert!(
+            target
+                .excerpt(None, &target.revision, &[hit], &report)
+                .is_none()
+        );
         let text = target
-            .excerpt(sample, &target.revision, hit, &report)
+            .excerpt(Some(sample), &target.revision, &[hit], &report)
             .unwrap();
         assert!(text.contains("uptime stderr excerpt\n2: second"));
         for hidden in ["first\n", "unrelated", "private", "stdout"] {
@@ -593,12 +744,17 @@ pub(super) mod tests {
         let other = Arc::new(());
         assert!(
             target
-                .excerpt(sample, &Arc::downgrade(&other), hit, &report)
+                .excerpt(Some(sample), &Arc::downgrade(&other), &[hit], &report)
                 .is_none()
         );
         assert!(
             target
-                .excerpt(sample, &target.revision, hits.next().unwrap(), &report)
+                .excerpt(
+                    Some(sample),
+                    &target.revision,
+                    &[hits.next().unwrap()],
+                    &report
+                )
                 .is_none()
         );
         for stale in [
@@ -616,10 +772,118 @@ pub(super) mod tests {
         ] {
             assert!(
                 target
-                    .excerpt(stale, &target.revision, hit, &report)
+                    .excerpt(Some(stale), &target.revision, &[hit], &report)
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn a_first_match_review_is_bound_to_the_report_query_and_exact_excerpt() {
+        let original = report();
+        let mut hits = w11term::triage_search::search(&original, "second").unwrap();
+        let hit = hits.next().unwrap();
+        let revision = Arc::new(());
+        let target = MatchTarget {
+            destination: MatchDestination::Draft(Arc::downgrade(&original)),
+            revision: Arc::downgrade(&revision),
+            scope: MatchScope::Single(hit),
+        };
+        let text = target
+            .excerpt(None, &target.revision, &[hit], &original)
+            .unwrap();
+        assert!(text.ends_with("uptime stderr excerpt\n2: second\n"));
+        assert!(text.contains("Single matching line"));
+        for hidden in ["first", "unrelated", "private", "stdout"] {
+            assert!(!text.contains(hidden));
+        }
+        assert!(
+            target
+                .excerpt(None, &target.revision, &[hit], &report())
+                .is_none()
+        );
+        assert!(
+            target
+                .excerpt(None, &Arc::downgrade(&Arc::new(())), &[hit], &original)
+                .is_none()
+        );
+        assert!(
+            target
+                .excerpt(None, &target.revision, &[hits.next().unwrap()], &original)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pins_use_the_current_selection_revision_and_linked_conversation() {
+        let original = report();
+        let hits: Vec<_> = w11term::triage_search::search(&original, "second")
+            .unwrap()
+            .take(2)
+            .collect();
+        let revision = Arc::new(());
+        let draft = MatchTarget {
+            destination: MatchDestination::Draft(Arc::downgrade(&original)),
+            revision: Arc::downgrade(&revision),
+            scope: MatchScope::Pinned,
+        };
+        let text = draft
+            .excerpt(None, &draft.revision, &hits, &original)
+            .unwrap();
+        assert!(text.contains("uptime stderr excerpt\n2: second"));
+        assert!(text.contains("dmesg stderr excerpt\n2: second"));
+        assert!(!text.contains("first") && !text.contains("private"));
+        assert!(
+            draft
+                .excerpt(None, &draft.revision, &[], &original)
+                .is_none()
+        );
+        assert!(
+            draft
+                .excerpt(None, &draft.revision, &hits, &report())
+                .is_none()
+        );
+        assert!(
+            draft
+                .excerpt(None, &Arc::downgrade(&Arc::new(())), &hits[..1], &original)
+                .is_none()
+        );
+        let sample = SampleTarget {
+            tab: 5,
+            sequence: 2,
+            turns: 1,
+            limit: text.len(),
+            sample: 4,
+            line: None,
+            source: None,
+        };
+        let target = MatchTarget {
+            destination: MatchDestination::FollowUp(sample),
+            ..draft
+        };
+        assert_eq!(
+            target.excerpt(Some(sample), &target.revision, &hits, &original),
+            Some(text)
+        );
+        let stale = SampleTarget { turns: 2, ..sample };
+        assert!(
+            target
+                .excerpt(Some(stale), &target.revision, &hits, &original)
+                .is_none()
+        );
+        let small = SampleTarget {
+            limit: 128,
+            ..sample
+        };
+        let short = MatchTarget {
+            destination: MatchDestination::FollowUp(small),
+            ..target
+        };
+        assert!(
+            short
+                .excerpt(Some(small), &short.revision, &hits, &original)
+                .is_none()
+        );
     }
 
     pub(in crate::app::openrouter_assistance) fn report() -> Arc<TriageReport> {
@@ -839,7 +1103,10 @@ pub(super) mod tests {
             report: original.clone(),
             origin: None,
             selected: Some(2),
-            lines: Some(quote.into()),
+            lines: Some(triage::Excerpt {
+                text: quote.into(),
+                table: None,
+            }),
         }
         .prepare()
         .unwrap();

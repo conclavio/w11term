@@ -2917,6 +2917,95 @@ async fn native_ssh_health_reviews_linux_triage() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a check window and a timed comparison reading in SSH journals"]
+async fn native_linux_triage_opens_journals_at_the_selected_reading() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let state = tempfile::tempdir().unwrap();
+    let response = |headings: &str, reading: &str| {
+        let cpu = STANDARD.encode(format!("08:59:58 CPU {headings}\n{reading}\n"));
+        TRIAGE_RESPONSE
+            .replace("\t124\n", "\t0\n")
+            .replace(
+                "mpstat\t1000\t1010\t127\t\t\n",
+                &format!("mpstat\t1000\t2000\t0\t{cpu}\t\n"),
+            )
+            .replace("\t1000\t", "\t1793523598000\t")
+            .replace("\t1010\t", "\t1793523598010\t")
+            .replace("\t2000\t", "\t1793523604000\t")
+    };
+    fs::write(
+        root.join("triage-response"),
+        response(
+            "%usr %nice %sys %iowait %irq %soft %steal %guest %idle",
+            "08:59:59 2 20 0 20 3 0 0 2 0 55",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("repeat"),
+        response(
+            "%usr %nice %sys %iowait %irq %soft %guest %gnice %steal %idle",
+            "09:00:01 2 40 0 30 4 0 0 0 0 5 21",
+        ),
+    )
+    .unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(
+        root.join("log-history-journal-windows"),
+        concat!(
+            "--since=@1793523598 --until=@1793523604.999999 --system\n",
+            "--since=@1793523451 --until=@1793523750.999999 --system -- _TRANSPORT=kernel\n",
+            "--since=@1793523598 --until=@1793523599.999999 --system\n",
+            "--since=@1793523600 --until=@1793523601.999999 --system\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-0"),
+        "2026-11-01T08:59:59+0000 fixture: check-window\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-1"),
+        concat!(
+            "2026-11-01T08:59:59+0000 fixture: other-second\n",
+            "2026-11-01T09:00:01+0000 fixture: selected-second\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        "2026-11-01T08:59:59+0000 fixture: earlier cpu message\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-3"),
+        "2026-11-01T09:00:01+0000 fixture: later cpu message\n",
+    )
+    .unwrap();
+    drive_mixed_gui("linux-triage-journals-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        fs::read_to_string(root.join("log-history-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -7859,7 +7948,7 @@ async fn native_background_ssh_retry_and_stop_are_scoped_to_the_clicked_pane() {
 async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(mut ssh), remote, channels, server) =
-        fixture_counting_accepts(false, 4, accepted.clone()).await
+        fixture_counting_accepts(false, 5, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -7868,9 +7957,60 @@ async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
     drive_mixed_gui("disconnect-ssh-shell-ui.ps1", &ssh, state.path());
-    assert_eq!(accepted.load(Ordering::Relaxed), 3);
-    assert_eq!(channels.load(Ordering::Relaxed), 3);
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     assert_eq!(fs::read(trace).unwrap(), b"saved-history/after-cancel/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reconnects only checked SSH panes across windows with a shared login queue"]
+async fn native_checked_ssh_panes_share_a_login_limit_and_leave_other_shells_alone() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 12, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("ssh-picker-batch-ui.ps1", &ssh, state.path());
+    // Six initial logins, followed by just the five selected shells.
+    assert_eq!(accepted.load(Ordering::Relaxed), 11);
+    assert_eq!(channels.load(Ordering::Relaxed), 11);
+    assert!(fs::read(trace).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "recovers a background SSH pane across windows from an open status search"]
+async fn native_ssh_picker_recovers_the_exact_sibling_without_activating_it() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(mut ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 8, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    ssh.player.reconnect = true;
+    let state = tempfile::tempdir().unwrap();
+    fs::write(remote.path().join("keep-first-connection"), []).unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("ssh-picker-recovery-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 6);
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    assert_eq!(fs::read(trace).unwrap(), b"picker-marker/");
     server.abort();
 }
 
@@ -10254,7 +10394,11 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
     );
     history.push_str("01  731  running\r\n02  42   ready\r\n03  8    stopped\r\n");
     for row in 0..180 {
-        history.push_str(&format!("fixture line {row}\r\n"));
+        if matches!(row, 32 | 85 | 150) {
+            history.push_str(&format!("\x1b]133;C\x07marker{row}\x1b]133;D;0\x07\r\n"));
+        } else {
+            history.push_str(&format!("fixture line {row}\r\n"));
+        }
     }
     history.push_str("history-end\x1b[>3u");
     fs::write(remote.path().join("copy-history.vt"), history).unwrap();
@@ -11640,6 +11784,57 @@ fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
     let trace = fs::read_to_string(root.join("process-handles-trace")).unwrap();
     assert_eq!(trace.lines().count(), expected);
     assert!(trace.lines().all(|channel| channel != shell), "{trace}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the system and kernel journals at actual SSH interruption times"]
+async fn native_ssh_health_opens_journals_around_disconnect_and_recovery() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 3, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let sample = "w11term-health-v1\nboot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615\nuptime 105\nload 0 0 0\ncpu cpu 100 0 0 800\nmemory MemTotal 8192\nmemory MemFree 4096\noom-kill 9\nend\n"
+        .replace(' ', "\t");
+    for (name, content) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("health-sample", sample.as_str()),
+        ("health-process-sample", ""),
+        ("log-history-mode", "journal-windows"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("keyboard-input.bin", ""),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-interruption-journal-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    let shells = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shells.lines().count(), 2);
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let expected = fs::read_to_string(root.join("log-history-journal-windows")).unwrap();
+    assert_eq!(trace.lines().count(), 2, "{trace}");
+    for (line, query) in trace.lines().zip(expected.lines()) {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(Some(channel), shells.lines().last());
+        assert_eq!(
+            command,
+            format!(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {query}"
+            )
+        );
+    }
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

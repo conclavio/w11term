@@ -104,7 +104,13 @@ In **Keyboard copy mode**, press **s** to save the selection as text, **p** to p
 
 To copy columns from a table, move to one corner, press **Ctrl+V** or **r** in copy mode, move to the opposite corner, then press **y** or **Enter**. A rectangular selection copies each displayed row on its own line, including across a soft wrap. **Settings → Remove trailing whitespace in block selections** controls whether short rows are trimmed or padded to the selected width. Press the same selection key again to clear the selection, or switch between character, line and rectangular selection while keeping the original anchor.
 
+Press **x** to switch which end of the selection you move. If you selected one character too early, press **x**, then **Right** to trim it. Press **x** again to adjust the other end. For a rectangle, **x** moves to the opposite corner. The viewport follows the active end across scrollback. **Esc** still returns to where you entered copy mode.
+
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
+
+Type a count before a movement to repeat it. **12j** moves down twelve rows and **3w** advances three words. Counts also work with the arrows, **h/j/k/l**, **b/e**, **Ctrl+Left/Right** and **Page Up/Down**. The overlay shows up to four digits. **Backspace** removes the last digit. **0** on its own still moves to the start of the row. To select ten rows, press **Shift+V** and then **9j** because the starting row is already selected.
+
+With [shell integration](integration.md), press **[** or **]** to jump to the previous or next command output. **{** and **}** visit only failed commands with a reported nonzero exit status. Use **,** and **.** for previous and next [scrollback bookmarks](search.md). These jumps start at the copy cursor and accept counts. For example, **2[** goes back two outputs. The selection anchor stays in place. A rectangular selection keeps its column. Other jumps move to the first column of the destination row.
 
 ## Keyboard hints and links
 

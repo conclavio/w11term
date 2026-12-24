@@ -9,7 +9,12 @@ mod bookmarks;
 pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
+mod recovery;
+pub use recovery::Recovery;
+mod reconnect;
+pub use reconnect::BatchChange;
 mod here;
+mod reconnect_report;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
 mod open_tabs;
@@ -221,6 +226,7 @@ struct Choice {
     notification_detail: Option<String>,
     activity: Option<taskbar::Activity>,
     connection: Option<ssh_status::Status>,
+    recovery: Option<recovery::Action>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -289,6 +295,10 @@ impl Choice {
                 }
             })
             .min()
+    }
+
+    fn interruption(&self) -> Option<ssh_status::Interruption> {
+        self.connection?.interruption
     }
 
     fn caption(&self) -> String {
@@ -365,6 +375,7 @@ impl PreviewSource {
 pub(super) struct SearchPane {
     choice: Choice,
     shell: command_reference::ManualShell,
+    direct_ssh: bool,
     // Like the frame store, this is shared for the lifetime of the pane.
     // Only explicit status searches need to read it.
     events: w11term::events::Events,
@@ -377,6 +388,7 @@ impl PartialEq for SearchPane {
         // A pane ID identifies one frame store for the lifetime of that pane.
         self.choice == other.choice
             && self.shell == other.shell
+            && self.direct_ssh == other.direct_ssh
             && self.source.font_size == other.source.font_size
             && self.source.blocked == other.source.blocked
             && self.directory_source == other.directory_source
@@ -425,15 +437,22 @@ impl SearchPane {
         let mut row = self.choice.clone();
         let frame = self.source.frames.load();
         match query.status {
-            Some(StatusFilter::Ssh(_)) => {
+            Some(StatusFilter::Ssh(filter)) => {
                 if row.ssh {
-                    row.connection = self
-                        .events
-                        .ssh_connection_phase()
-                        .map(|phase| ssh_status::Status::new(phase, frame.prompt.as_ref()));
+                    let (session, gap) = self.events.connection_with_interruption();
+                    if self.direct_ssh && !self.source.blocked && frame.prompt.is_none() {
+                        row.recovery = recovery::Action::available(&session);
+                    }
+                    row.connection = session.phase.map(|phase| {
+                        let mut status = ssh_status::Status::new(phase, frame.prompt.as_ref());
+                        if filter.shows_interruptions() {
+                            status.interruption = gap.map(Into::into);
+                        }
+                        status
+                    });
                 }
             }
-            Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
+            Some(StatusFilter::Activity(_)) => {
                 let (progress, program) = self.events.terminal_activity();
                 row.activity = taskbar::pane_activity(progress, program.as_deref());
             }
@@ -549,38 +568,26 @@ impl Mode {
 
 #[derive(Clone, Copy)]
 enum StatusFilter {
-    Any,
-    Kind(taskbar::ActivityKind),
+    Activity(command_palette::query::ActivityFilter),
     Ssh(ssh_status::Filter),
 }
 
 impl StatusFilter {
     fn parse(mode: Mode, text: &str) -> Option<(Self, &str)> {
-        use taskbar::ActivityKind::*;
         if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
             return None;
         }
         let text = text.trim_start();
         let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        [
-            ("has:status", Self::Any),
-            ("is:waiting", Self::Kind(Waiting)),
-            ("is:working", Self::Kind(Working)),
-            ("is:paused", Self::Kind(Paused)),
-            ("is:error", Self::Kind(Error)),
-            ("is:done", Self::Kind(Done)),
-        ]
-        .into_iter()
-        .find(|(term, _)| word.eq_ignore_ascii_case(term))
-        .map(|(_, filter)| filter)
-        .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
-        .map(|filter| (filter, rest.trim_start()))
+        command_palette::query::ActivityFilter::parse(word)
+            .map(Self::Activity)
+            .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
+            .map(|filter| (filter, rest.trim_start()))
     }
 
     fn matches(self, choice: &Choice) -> bool {
         match self {
-            Self::Any => choice.activity.is_some(),
-            Self::Kind(kind) => choice.activity.as_ref().is_some_and(|a| a.kind == kind),
+            Self::Activity(filter) => filter.matches(choice.activity.as_ref().map(|a| a.kind)),
             Self::Ssh(filter) => {
                 choice.ssh && choice.connection.is_some_and(|phase| filter.matches(phase))
             }
@@ -636,6 +643,7 @@ impl NotificationFilter {
 #[derive(Default)]
 struct PaneFilters {
     here: Here,
+    batch: bool,
     notifications: Vec<NotificationFilter>,
     recent: bool,
     watched: bool,
@@ -668,6 +676,8 @@ impl PaneFilters {
                 }
             } else if word.eq_ignore_ascii_case("is:unread") {
                 flags.unread = true;
+            } else if mode == Mode::Focus && word.eq_ignore_ascii_case(reconnect_report::QUERY) {
+                flags.batch = true;
             } else if mode == Mode::Focus && word.eq_ignore_ascii_case("is:recent") {
                 flags.recent = true;
             } else {
@@ -696,8 +706,8 @@ struct PaneSearchLayout {
 
 impl PaneQuery {
     fn uses_activity(mode: Mode, text: &str) -> bool {
-        let (_, text) = PaneFilters::parse(mode, text);
-        StatusFilter::parse(mode, text).is_some()
+        let (flags, text) = PaneFilters::parse(mode, text);
+        flags.batch || StatusFilter::parse(mode, text).is_some()
     }
 
     fn uses_live_filters(mode: Mode, text: &str) -> bool {
@@ -712,7 +722,11 @@ impl PaneQuery {
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
         let (filters, text) = PaneFilters::parse(mode, text);
-        let status = StatusFilter::parse(mode, text);
+        let status = StatusFilter::parse(mode, text).or_else(|| {
+            filters
+                .batch
+                .then_some((StatusFilter::Ssh(ssh_status::Filter::All), text))
+        });
         let text = status.map_or(text, |(_, rest)| rest);
         let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
@@ -762,6 +776,8 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
+    batch: reconnect::Batch,
+    reconnect_report: Option<reconnect_report::Report>,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     profile_login: Option<profile_query::Login>,
@@ -1083,9 +1099,13 @@ impl Picker {
                 Some((rank, choice))
             })
             .collect();
-        // Recent results are ordered by committed visits after filtering.
+        // Interruption searches group panes by the time they went down.
+        // is:recent always applies visit order after filtering.
         if !query.filters.recent {
-            matches.sort_by_key(|(rank, _)| *rank);
+            matches.sort_by_key(|(rank, row)| {
+                let dropped = row.interruption().map(|gap| gap.started_unix_ms);
+                (std::cmp::Reverse(dropped), *rank)
+            });
         }
         matches.into_iter().map(|(_, choice)| choice).collect()
     }
@@ -1105,6 +1125,7 @@ impl Picker {
             .get(self.selected)
             .and_then(|previous| matches.iter().position(|row| row.pane == previous.pane))
             .unwrap_or_else(|| self.selected.min(matches.len().saturating_sub(1)));
+        self.batch.refresh(self.mode, &matches);
         self.matches = matches;
     }
 
@@ -1228,7 +1249,13 @@ impl Picker {
         } else {
             0.0
         };
-        let available_height = app.window_height - help_height;
+        let batch_height = if self.batch.visible() { 40.0 } else { 0.0 };
+        let report_height = if self.reconnect_report.is_some() {
+            40.0
+        } else {
+            0.0
+        };
+        let available_height = app.window_height - help_height - batch_height - report_height;
         let preview_height = if wide {
             (available_height - 160.0).clamp(0.0, 300.0)
         } else {
@@ -1239,8 +1266,18 @@ impl Picker {
         } else {
             preview_height + 30.0
         };
+        let row_height = if self
+            .matches
+            .first()
+            .and_then(Choice::interruption)
+            .is_some()
+        {
+            62.0
+        } else {
+            42.0
+        };
         let page_size =
-            ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+            ((available_height - 145.0 - preview_space) / row_height).clamp(1.0, 8.0) as usize;
         PaneSearchLayout {
             wide,
             help_height,
@@ -1281,13 +1318,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1355,8 +1392,25 @@ impl Picker {
         for (i, row) in self.matches.iter().enumerate().skip(first).take(page_size) {
             let id = row.pane;
             let caption = row.caption();
+            let title = TextBlock::new()
+                .text(&caption)
+                .text_trimming(TextTrimming::CharacterEllipsis);
+            let (label, content): (_, View) = if let Some(gap) = row.interruption() {
+                let detail = gap.detail();
+                let label = format!("{caption}\n{detail}");
+                let content = StackPanel::new().children((
+                    title,
+                    TextBlock::new()
+                        .font_size(12.0)
+                        .text(detail)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                ));
+                (label, content)
+            } else {
+                (caption, title.into())
+            };
             let button = Button::new()
-                .automation_name(&caption)
+                .automation_name(&label)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .style(if i == self.selected {
                     ButtonStyle::Accent
@@ -1364,17 +1418,21 @@ impl Picker {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PickerChoose(id)))
-                .content(
-                    TextBlock::new()
-                        .text(&caption)
-                        .text_trimming(TextTrimming::CharacterEllipsis)
-                        .tooltip_with(title_tools::below(caption)),
-                );
+                .content(content)
+                .tooltip_with(title_tools::below(label));
             let mut hit = Border::new();
             if i != self.selected {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
             }
-            children.push(KeyedView::new(format!("pane-{id}"), hit.content(button)));
+            let content = hit.content(button);
+            let content = match row.recovery_button(self.mode, &self.launch, ctx) {
+                Some(action) => Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((content, action, self.batch.checkbox(row, self.mode, ctx))),
+                None => content,
+            };
+            children.push(KeyedView::new(format!("pane-{id}"), content));
         }
         if self.matches.is_empty() {
             let (filters, _) = PaneFilters::parse(self.mode, &self.query);
@@ -1386,6 +1444,10 @@ impl Picker {
                     "No matching SSH hosts in this roster"
                 } else if let Some(scope) = scope {
                     scope.empty_label()
+                } else if filters.batch && app.last_picker_reconnect.is_empty() {
+                    "Use Reconnect checked in this window to start a batch."
+                } else if filters.batch {
+                    "No matching open panes in the last reconnect"
                 } else if filters.recent {
                     "No matching recent panes in this window"
                 } else if filters.here.folder {
@@ -1474,9 +1536,13 @@ impl Picker {
             View::empty()
         };
         Self::overlay(
-            StackPanel::new()
-                .spacing(6.0)
-                .children((search, help, body)),
+            StackPanel::new().spacing(6.0).children((
+                search,
+                help,
+                self.batch.toolbar(ctx),
+                self.reconnect_status(ctx),
+                body,
+            )),
             (app.width - 32.0).clamp(1.0, if wide { 1060.0 } else { 660.0 }),
         )
     }
@@ -1540,12 +1606,14 @@ impl TerminalApp {
                         };
                         choices.push(SearchPane {
                             shell: command_reference::pane_shell(Some(&live.source)),
+                            direct_ssh: live.session.is_direct_ssh_shell(),
                             events: live.session.events.clone(),
                             choice: Choice {
                                 unread: 0,
                                 notification_detail: None,
                                 activity: None,
                                 connection: None,
+                                recovery: None,
                                 read_only: live.read_only.get(),
                                 watches: if roster.is_none() {
                                     live.session.events.pane_watches()
@@ -1607,12 +1675,16 @@ impl TerminalApp {
         }
         let local = self.registry.window_id();
         let allowed = |window| query.positions.window.is_none_or(|filter| filter == window);
+        let included = |entry: &&SearchPane| {
+            (!query.filters.batch || self.last_picker_reconnect.contains(&entry.pane()))
+                && filter.includes(entry)
+        };
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
                 self.local_pane_search_entries(mode)
                     .iter()
-                    .filter(|entry| filter.includes(entry))
+                    .filter(included)
                     .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
@@ -1627,7 +1699,7 @@ impl TerminalApp {
                     choices.extend(
                         entries
                             .iter()
-                            .filter(|entry| filter.includes(entry))
+                            .filter(included)
                             .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                     );
                 }
@@ -1670,8 +1742,8 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn open_tab_search(&mut self, ctx: &ComponentContext<Self>) {
-        self.start_picker(Mode::Commands(command_palette::Search::Tabs), ctx);
+    pub(super) fn open_tab_search(&mut self, query: &str, ctx: &ComponentContext<Self>) {
+        self.start_picker_from(Mode::Commands(Search::Tabs), None, None, query, ctx);
     }
 
     pub(super) fn open_alert_search(&mut self, ctx: &ComponentContext<Self>) {
@@ -1802,9 +1874,16 @@ impl TerminalApp {
         let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
         let matches =
             self.filtered_pane_choices(picker.mode, &picker.query, picker.open_panes.as_ref());
+        let report = picker
+            .reconnect_report
+            .as_ref()
+            .map(|_| self.reconnect_summary());
         let picker = self.picker.as_mut().unwrap();
         picker._scope_timer = timer;
         picker.replace_matches(matches);
+        if let (Some(view), Some(summary)) = (&mut picker.reconnect_report, report) {
+            view.summary = summary;
+        }
         if let Some(id) = preview
             && let Some(index) = picker.matches.iter().position(|choice| choice.pane == id)
         {
@@ -2899,7 +2978,7 @@ impl TerminalApp {
         mode: Mode,
         previous: Option<WindowHistoryReturn>,
         open_panes: Option<open_panes::Scope>,
-        pane_query: &str,
+        initial_query: &str,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_copy_mode();
@@ -2937,11 +3016,11 @@ impl TerminalApp {
             if mode == Mode::Commands(Search::Window) {
                 self.reload_palette_check_sets();
             }
-            (vec![], self.picker_command_rows(mode, ""))
+            (vec![], self.picker_command_rows(mode, initial_query))
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())
         } else {
-            let matches = self.filtered_pane_choices(mode, pane_query, open_panes.as_ref());
+            let matches = self.filtered_pane_choices(mode, initial_query, open_panes.as_ref());
             (matches, CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
@@ -2977,7 +3056,9 @@ impl TerminalApp {
             launch,
             input: ElementRef::new(),
             default_side: ElementRef::new(),
-            query: pane_query.to_owned(),
+            query: initial_query.to_owned(),
+            batch: reconnect::Batch::new(mode, &matches),
+            reconnect_report: self.reconnect_report(mode, initial_query),
             matches,
             open_panes,
             open_tabs: None,
@@ -3176,9 +3257,12 @@ impl TerminalApp {
             return;
         }
         let matches = self.filtered_pane_choices(picker.mode, &query, picker.open_panes.as_ref());
+        let report = self.reconnect_report(picker.mode, &query);
         if let Some(picker) = &mut self.picker {
             picker._scope_timer = timer;
             picker.query = query;
+            picker.batch = reconnect::Batch::new(picker.mode, &matches);
+            picker.reconnect_report = report;
             picker.matches = matches;
             picker.selected = 0;
         }
@@ -3625,6 +3709,7 @@ mod tests {
             notification_detail: None,
             activity: None,
             connection: None,
+            recovery: None,
             pane,
             group: pane,
             pane_name: None,
@@ -3739,6 +3824,68 @@ mod tests {
             "ssh:offline"
         ));
         assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:all"));
+    }
+
+    #[test]
+    fn interruption_search_orders_by_latest_loss_and_distinguishes_a_failed_first_login() {
+        use w11term::events::SshConnectionPhase::*;
+        let mut rows = Vec::new();
+        for (phase, started, duration) in [
+            (Failed("private failure".into()), None, None),
+            (Connected, None, None),
+            (Reconnecting { attempt: Some(4) }, Some(1000), None),
+            (Connected, Some(3000), Some(3500)),
+            (Stopped, Some(2000), None),
+            (Failed("private failure".into()), Some(2000), None),
+        ] {
+            let mut choice = row(rows.len() as u64 + 1, "Build", "west", "ops@dev");
+            let mut status = ssh_status::Status::new(phase, None);
+            status.interruption = started.map(|started_unix_ms| ssh_status::Interruption {
+                started_unix_ms,
+                restored_after_ms: duration,
+                count: 1,
+            });
+            choice.connection = Some(status);
+            rows.push(choice);
+        }
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("ssh:interruptions"), [4, 5, 6, 3]);
+        assert_eq!(ids("SSH:DOWN west"), [5, 6, 3]);
+        assert_eq!(ids("ssh:restored ops@dev"), [4]);
+        assert_eq!(ids("is:recent ssh:interruptions"), [3, 4, 5, 6]);
+        assert!(ids("ssh:down private").is_empty());
+        assert!(ids("ssh:restored staging").is_empty());
+        assert!(PaneQuery::uses_activity(
+            Mode::Focus,
+            "addr:here ssh:interruptions"
+        ));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 2 },
+            "ssh:down"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:restored"));
+    }
+
+    #[test]
+    fn interruption_details_use_local_time_and_only_show_a_final_duration() {
+        let mut gap = ssh_status::Interruption {
+            count: 1,
+            started_unix_ms: 1_800_000_000_000,
+            restored_after_ms: None,
+        };
+        let time = command_history::timestamp_label(gap.started_unix_ms).unwrap();
+        assert_eq!(gap.detail(), format!("Down since {time} · 1 disconnect"));
+        gap.count = 2;
+        gap.restored_after_ms = Some(3500);
+        assert_eq!(
+            gap.detail(),
+            format!("Recovered in 3.500 s · Dropped {time} · 2 disconnects")
+        );
     }
 
     #[test]

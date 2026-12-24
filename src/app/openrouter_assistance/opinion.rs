@@ -46,13 +46,19 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         reply: &Reply,
         idle: bool,
+        save: View,
     ) -> View {
         let sequence = self.sequence;
         let count = self.turns.len();
         let label = "Get a second opinion";
         Grid::new()
             .element_ref(&self.anchors.reply)
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(8.0)
             .children((
                 TextBlock::new()
@@ -69,6 +75,7 @@ impl PageState {
                             .glyph("\u{e8ab}")
                             .tooltip_with(title_tools::below(label)),
                     ),
+                Border::new().grid_column(3).content(save),
             ))
     }
 
@@ -84,6 +91,7 @@ impl PageState {
             {
                 self.review = None;
                 self.status = None;
+                self.interrupted_reply = None;
                 self.opinion = Some(Box::new(Panel {
                     ticket: Arc::new(()),
                     picker: self
@@ -119,6 +127,7 @@ impl PageState {
             _ if panel.second.is_some() => (),
             Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
                 self.opinion = None;
+                self.interrupted_reply = None;
                 self.status = None;
                 self.review = None;
             }
@@ -272,6 +281,7 @@ impl Panel {
                 panel_button(id, ctx)("Stop waiting", true, super::Action::Cancel),
             ));
         }
+        page.recovery_controls(id, ctx, &mut fields);
         if let Some(status) = &page.status {
             fields.push(line("status", status));
         }

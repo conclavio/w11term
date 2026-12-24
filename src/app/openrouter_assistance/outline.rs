@@ -28,7 +28,7 @@ struct PendingJump {
 
 #[derive(Default)]
 pub(super) struct Outline {
-    ticket: Arc<()>,
+    pub(super) ticket: Arc<()>,
     pub(super) earlier: ElementRef<Grid>,
     sections: file_drawer::markdown::Sections,
     menu: std::cell::OnceCell<Menu>,

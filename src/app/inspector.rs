@@ -146,10 +146,16 @@ fn ssh_interruption_view(gap: w11term::events::SshInterruption) -> View {
         .text(format!("Disconnects   {} · {timing}", gap.count))
         .text_wrapping(TextWrapping::Wrap);
     if let Some(time) = command_history::timestamp_label(gap.started_unix_ms) {
-        let detail = format!(
+        let mut detail = format!(
             "SSH connection {} ended at {time}",
             gap.connection_generation
         );
+        if let Some(restored) = gap
+            .restored_unix_ms()
+            .and_then(command_history::timestamp_label)
+        {
+            detail.push_str(&format!("\nReconnected at {restored}"));
+        }
         line.automation_help_text(&detail)
             .tooltip_with(title_tools::below(detail))
     } else {

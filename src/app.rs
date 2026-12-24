@@ -1807,6 +1807,7 @@ struct CachedHeader {
     drawer: Option<ActiveDrawer>,
     sidebar: Option<View>,
     connections: Rc<BTreeMap<TabId, String>>,
+    search_tabs: Rc<[command_palette::SearchTab]>,
 }
 
 pub struct TerminalApp {
@@ -1907,6 +1908,7 @@ pub struct TerminalApp {
     mru_groups: Vec<TabId>,
     switcher: Option<TabSwitcher>,
     picker: Option<pane_picker::Picker>,
+    last_picker_reconnect: std::collections::BTreeSet<u64>,
     recent_palette_actions: command_palette::RecentActions,
     pinned_palette_actions: command_palette::PinnedActions,
     palette_available_only: bool,
@@ -2042,6 +2044,10 @@ pub enum Message {
     PickerChoose(u64),
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
+    PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
+    PickerBatch(pane_picker::BatchChange),
+    PickerReconnectReport(Arc<()>, String),
+    RunPickerRecovery(pane_picker::Recovery, Option<Arc<tokio::sync::Semaphore>>),
     PickerCopyTabAddress(command_palette::TabAddress),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
@@ -3826,6 +3832,17 @@ impl TerminalApp {
             .map(|tab| tab.id)
     }
 
+    fn request_pane_restart(
+        &mut self,
+        exit: ExitedPane,
+        permits: Option<Arc<tokio::sync::Semaphore>>,
+    ) {
+        if let Err(error) = self.restart_exited_pane(exit, permits) {
+            self.window_error = Some(format!("Could not restart pane {}: {error:#}", exit.pane));
+        }
+        self.refresh_open_commands();
+    }
+
     fn restart_exited_pane(
         &mut self,
         exit: ExitedPane,
@@ -4087,6 +4104,14 @@ impl TerminalApp {
     }
 
     fn activate(&mut self, context: &ComponentContext<Self>) {
+        if let Some(active) = self.tabs.active_id()
+            && let Some(AppTab {
+                page: Page::OpenRouter(page),
+                ..
+            }) = self.tabs.get_mut(active)
+        {
+            page.acknowledge_analysis_activity();
+        }
         self.update_host_group_timer(context);
         self.watch_automatic_forwards(context);
         if self.pointer_over.is_some_and(|id| !self.tabs.visible(id)) {
@@ -5396,37 +5421,24 @@ impl TerminalApp {
         active_title: &str,
     ) -> CachedHeader {
         let unread_counts = self.unread_counts();
-        self.publish_tab_search_entries(application_titles, &unread_counts);
         let mut indicators = self.tab_sidebar.indicators(&unread_counts.panes);
         let mut connections = ssh_status::Summaries::default();
-        let mut progress = BTreeMap::new();
-        let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
+        let mut reports = taskbar::Reports::default();
         for entry in self.tabs.entries() {
             if let Page::Terminal(pane) = &entry.value.page {
                 let group_id = entry.group_id();
                 let (next, status) = pane.session.events.terminal_activity();
                 let connection = connections.record(group_id, pane);
                 indicators.record(group_id, pane, connection, next, status.as_deref());
-                if next != wezterm_term::Progress::None {
-                    let group = progress.entry(group_id).or_default();
-                    *group = taskbar::most_important(*group, next);
-                }
-                if let Some(status) = status
-                    && programs
-                        .get(&group_id)
-                        .is_none_or(|(_, old)| status.state > old.state)
-                {
-                    programs.insert(group_id, (entry.id, status));
-                }
+                reports.record(group_id, entry.id, next, status);
             }
         }
+        let search_tabs = self.tab_search_entries(application_titles, &unread_counts, &reports);
+        self.publish_tab_search_entries(search_tabs.clone(), &unread_counts);
         if let Some(hwnd) = self.keyboard.hwnd() {
-            let state = progress
-                .values()
-                .copied()
-                .chain(programs.values().map(|(_, s)| taskbar::program_progress(s)))
-                .fold(wezterm_term::Progress::None, taskbar::most_important);
-            self.taskbar.borrow_mut().show(hwnd, state);
+            self.taskbar
+                .borrow_mut()
+                .show(hwnd, reports.window_progress());
         }
         // The keyboard bridge also reads these targets while the title tools are hidden.
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
@@ -5483,6 +5495,7 @@ impl TerminalApp {
                 drawer: self.active_drawer(),
                 sidebar: None,
                 connections,
+                search_tabs,
             };
         }
         let headers = self.tabs.headers();
@@ -5525,13 +5538,15 @@ impl TerminalApp {
             .filter_map(|(index, tab)| {
                 let group = tab.group_id();
                 let pinned = self.tabs.group_is_pinned(group);
-                let title = self.tab_label(tab.id, application_titles);
-                let legacy = progress.get(&group).copied().unwrap_or_default();
-                let program = programs
-                    .get(&group)
-                    .filter(|(_, s)| taskbar::prefer_program(s, legacy));
-                let activity = taskbar::pane_activity(legacy, program.map(|(_, s)| s.as_ref()));
-                let label = taskbar::tab_header(title.as_ref(), activity.as_ref());
+                let search_tab = &search_tabs[index];
+                debug_assert_eq!(search_tab.group, group);
+                let title = search_tab.title.as_str();
+                let program = reports.program(group);
+                let activity = search_tab.activity.as_ref().filter(|_| {
+                    !matches!(tab.value.page, Page::OpenRouter(_))
+                        || self.tabs.active_id() != Some(tab.id)
+                });
+                let label = taskbar::tab_header(title, activity);
                 let tooltip = (!left_only).then(|| match program {
                     Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
                     None => label.clone(),
@@ -5540,15 +5555,15 @@ impl TerminalApp {
                 let unread = unread_counts.tabs.get(&group).copied().unwrap_or_default();
                 let (header, name) = tab_header_content(label, pinned, color, unread);
                 if let Some(rows) = &mut sidebar {
-                    rows.add(tab, &title, &header, &name, unread, activity.as_ref());
+                    rows.add(tab, title, &header, &name, unread, activity);
                 }
                 let mut tooltip = tooltip?;
                 captions.measure(
                     index,
                     header,
-                    &title,
+                    title,
                     layout.caption_width(tab_count, pinned),
-                    activity.as_ref(),
+                    activity,
                 );
                 let mut item = TabViewItem::new()
                     .automation_name(name)
@@ -5565,7 +5580,7 @@ impl TerminalApp {
                     tooltip.push('\n');
                     tooltip.push_str(connection);
                 }
-                tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
+                tab_title::append_connections(&mut tooltip, &self.tabs, tab, title);
                 Some((tab, item, tooltip, details_start))
             })
             .collect::<Vec<_>>();
@@ -5711,6 +5726,7 @@ impl TerminalApp {
             back_enabled: self.toolbar_back().is_some(),
             drawer: self.active_drawer(),
             connections,
+            search_tabs,
         }
     }
 
@@ -6946,6 +6962,7 @@ impl Component for TerminalApp {
             mru_groups: Vec::new(),
             switcher: None,
             picker: None,
+            last_picker_reconnect: Default::default(),
             recent_palette_actions: command_palette::RecentActions::default(),
             pinned_palette_actions: command_palette::PinnedActions::default(),
             palette_available_only: false,
@@ -7227,14 +7244,7 @@ impl Component for TerminalApp {
             Message::ForgetVaultPassword(id, ticket, action) => {
                 self.forget_vault_password(id, ticket, action, context)
             }
-            Message::RestartExited(exit) => {
-                // A native menu may still be delivering a callback for a previous exit or pane.
-                if let Err(error) = self.restart_exited_pane(exit, None) {
-                    self.window_error =
-                        Some(format!("Could not restart pane {}: {error:#}", exit.pane));
-                }
-                self.refresh_open_commands();
-            }
+            Message::RestartExited(exit) => self.request_pane_restart(exit, None),
             Message::StopSshAttempt(attempt) => {
                 // An open flyout may still hold a token from a previous attempt.
                 if let Some(tab) = self.tabs.active()
@@ -7508,6 +7518,16 @@ impl Component for TerminalApp {
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
             Message::PickerCompare(launch, pair) => {
                 self.compare_picker_panes(Some((launch, pair)), context)
+            }
+            Message::PickerRecoverSsh(launch, target) => {
+                self.recover_picker_ssh(&launch, target, context)
+            }
+            Message::PickerBatch(change) => self.change_picker_batch(change, context),
+            Message::PickerReconnectReport(launch, query) => {
+                self.toggle_reconnect_report(&launch, query, context)
+            }
+            Message::RunPickerRecovery(target, permits) => {
+                self.run_picker_recovery(target, permits, context)
             }
             Message::PickerCopyAddress(pane, address) => {
                 self.copy_picker_address(Some((pane, address)), context)
@@ -8915,7 +8935,8 @@ impl Component for TerminalApp {
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
                 Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),
-                Shortcut::FindTab => self.open_tab_search(context),
+                Shortcut::FindTab => self.open_tab_search("", context),
+                Shortcut::FindTabActivity => self.open_tab_search("has:status ", context),
                 Shortcut::RenameWindow => {
                     self.edit_tab_title(tab_title::Action::ShowWindow, context)
                 }
@@ -10450,6 +10471,7 @@ impl Component for TerminalApp {
             bar: header,
             sidebar,
             connections,
+            search_tabs,
         } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
@@ -10638,7 +10660,7 @@ impl Component for TerminalApp {
         if let Some(switcher) = &self.switcher {
             views.push(KeyedView::new(
                 "switcher",
-                switcher.view(self, application_titles, &connections, context),
+                switcher.view(self, &search_tabs, &connections, context),
             ));
         }
         if let Some(picker) = &self.picker {
