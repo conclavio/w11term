@@ -63,7 +63,7 @@ The Markdown file is unencrypted. It contains only the answer, which may quote s
 
 If the connection drops mid-reply, **Incomplete reply** shows the reason and the received Markdown, including buffered text. Close Find to see the formatted answer. Switch to **Markdown source** for the exact displayed text, especially if a table or code block ends abruptly. **Copy partial reply** copies the whole received answer as Markdown. Incomplete code blocks have no run action.
 
-Copy or save anything you want to keep before choosing **Back to draft**. The preview stays local and is discarded when you return to the draft. It stays out of saved history, usage totals and future requests. Review the draft again before sending. w11term never automatically repeats a billable request.
+**Back to draft** keeps one incomplete reply in this tab’s memory. You can edit the draft, **Reopen incomplete reply** to read it again, or **Discard incomplete reply**. It stays out of saved history, usage totals and future requests. A retry that receives no text leaves this copy intact. Copy or save it before leaving the draft, starting a second opinion, closing the tab or receiving another answer. Review the draft again before sending. w11term never automatically repeats a billable request.
 
 Streaming requests allow 90 seconds between reads and have a 30-minute overall limit, independent of the answer token budget. Pausing or resuming scrolling only changes the view.
 

@@ -564,6 +564,20 @@ try {
         (Read-AnalysisField 'OpenRouter request preview') -ceq 'show the uptime' -and
             !(Get-StreamControl 'openrouter-preview') -and !(Find-Element 'Copy response' $button)
     }
+    Set-Field 'OpenRouter request preview' 'edited after interruption'
+    Click 'Reopen incomplete reply'
+    $null = Wait-Until 'reopened partial reply has formatted headings' { Test-PartialHeading }
+    Click 'Markdown source'
+    $null = Wait-Until 'reopening preserved every received character' {
+        $preview = Get-StreamControl 'openrouter-preview'
+        $preview -and $preview.Current.Name.Replace("`r", '') -ceq $source
+    }
+    Click 'Back to draft'
+    $null = Wait-Until 'returning again keeps the edits and offers local discard' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'edited after interruption' -and
+            (Find-Element 'Discard incomplete reply' $button)
+    }
+    Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
     $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
@@ -653,6 +667,7 @@ try {
         Find-Element "$label $bytes bytes of 1024 KiB"
     }
     Test-ReplyFile 'Save reply 1' 'complete' "$prefix`n`nComplete text"
+    if (Find-Element 'Reopen incomplete reply' $button) { throw 'A finished retry left the old preview in the draft' }
     Test-ReplyJumps
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {

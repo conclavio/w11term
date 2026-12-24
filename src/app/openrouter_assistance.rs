@@ -231,6 +231,7 @@ pub enum Action {
     ReadNewText(TabId, Arc<()>, usize),
     PartialReply(TabId, Arc<()>, streaming::PartialAction),
     SaveReply(TabId, reply_export::Target),
+    RecoverReply(TabId, Arc<()>, streaming::Recovery),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -709,6 +710,7 @@ pub(super) struct PageState {
     show_settings: bool,
     pending: Option<Pending>,
     paused_reply: Option<(Arc<()>, streaming::Preview)>,
+    interrupted_reply: Option<streaming::InterruptedReply>,
     anchors: outline::Anchors,
     status: Option<String>,
 }
@@ -2049,6 +2051,7 @@ impl TerminalApp {
             | Action::ReadNewText(id, ..)
             | Action::PartialReply(id, ..)
             | Action::SaveReply(id, ..)
+            | Action::RecoverReply(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
@@ -2119,6 +2122,7 @@ impl TerminalApp {
                 | Action::CopyCode(..)
                 | Action::PartialReply(..)
                 | Action::SaveReply(..)
+                | Action::RecoverReply(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
                 | Action::Branch(..)
@@ -2156,6 +2160,7 @@ impl TerminalApp {
                 page.read_new_text(&ticket, previous_len);
             }
             Action::PartialReply(_, ticket, command) => page.partial_reply(&ticket, command),
+            Action::RecoverReply(_, ticket, action) => page.recover_reply(&ticket, action),
             Action::SaveReply(_, target) => {
                 if let Some((subject, text)) = target.snapshot(page) {
                     self.begin_text_export(
@@ -2254,6 +2259,7 @@ impl TerminalApp {
             Action::Opinion(_, action)
                 if !page.needs_provider
                     && page.pending.is_none()
+                    && page.paused_reply.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
@@ -2422,6 +2428,7 @@ impl PageState {
 
     fn dismiss_analysis_panels(&mut self) {
         self.paused_reply = None;
+        self.interrupted_reply = None;
         self.anchors.matched = None;
         self.cancel_earlier_jump();
         self.scratchpad.dismiss();
@@ -2845,6 +2852,7 @@ impl PageState {
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                self.interrupted_reply = None;
                 // Commit the actual reply immediately. Only the reader stays
                 // on the paused preview, without a worker or timer attached.
                 self.paused_reply = pending
@@ -2885,12 +2893,15 @@ impl PageState {
                 });
             }
             Err(error) => {
-                // Keep only the local reader. Retire callbacks from the live
-                // stream so a queued Resume cannot discard this preview.
-                self.paused_reply = pending
+                // Retire the live callbacks. A failed retry with no new text
+                // must not destroy an interrupted answer from this draft.
+                if let Some(preview) = pending
                     .preview
-                    .and_then(streaming::Preview::interrupt)
-                    .map(|preview| (Arc::new(()), preview));
+                    .and_then(|preview| preview.interrupt(&error))
+                {
+                    self.interrupted_reply = None;
+                    self.paused_reply = Some((Arc::new(()), preview));
+                }
                 self.status = Some(error);
             }
         }
@@ -3065,7 +3076,7 @@ impl PageState {
             }
             Action::MaskDraft(_, ticket) => self.mask_reviewed_draft(&ticket),
             Action::MaskConversation(_, ticket) => self.mask_conversation(&ticket),
-            Action::Send(_, ticket) => {
+            Action::Send(_, ticket) if self.paused_reply.is_none() => {
                 let Some(review) = self.take_review(&ticket) else {
                     return;
                 };
@@ -4232,6 +4243,7 @@ impl PageState {
                     )),
             ),
         ];
+        self.recovery_controls(id, ctx, &mut fields);
         let task = self.task.unwrap_or(Task::Draft);
         if self.conversation_visible()
             && let Some(chat) = &self.created_chat

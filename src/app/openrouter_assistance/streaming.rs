@@ -40,8 +40,23 @@ pub enum PartialAction {
     Copy,
 }
 
+pub enum Recovery {
+    Reopen,
+    Discard,
+}
+
+// Keep one interrupted answer with its draft. Release the rendered view,
+// search state and all callbacks while the draft is open.
+pub(super) struct InterruptedReply {
+    ticket: Arc<()>,
+    text: String,
+    reason: String,
+    source: bool,
+}
+
 #[derive(Default)]
 struct PartialReader {
+    reason: String,
     source: bool,
     formatted: std::cell::OnceCell<View>,
     feedback: Option<String>,
@@ -121,9 +136,91 @@ impl PageState {
             && let Some(preview) = &mut pending.preview
         {
             preview.follow(follow);
-        } else if follow {
-            self.paused_reply.take_if(|(id, _)| Arc::ptr_eq(id, ticket));
+        } else if follow
+            && let Some((_, preview)) = self.paused_reply.take_if(|(id, _)| Arc::ptr_eq(id, ticket))
+            && let Some(partial) = preview.partial
+        {
+            self.interrupted_reply = Some(InterruptedReply {
+                ticket: Arc::new(()),
+                text: preview.text,
+                reason: partial.reason,
+                source: partial.source,
+            });
         }
+    }
+
+    fn may_recover(&self) -> bool {
+        self.conversation_visible()
+            || (self.opinion.is_some() && self.pending.is_none() && self.paused_reply.is_none())
+    }
+
+    pub(super) fn recover_reply(&mut self, ticket: &Arc<()>, action: Recovery) {
+        if !self.may_recover() {
+            return;
+        }
+        let Some(saved) = self
+            .interrupted_reply
+            .take_if(|s| Arc::ptr_eq(&s.ticket, ticket))
+        else {
+            return;
+        };
+        if matches!(action, Recovery::Reopen) {
+            let preview = Preview {
+                paused_at: Some(saved.text.len()),
+                text: saved.text,
+                partial: Some(Box::new(PartialReader {
+                    reason: saved.reason,
+                    source: saved.source,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            self.paused_reply = Some((Arc::new(()), preview));
+        }
+    }
+
+    pub(super) fn recovery_controls(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let Some(saved) = &self.interrupted_reply else {
+            return;
+        };
+        if !self.may_recover() {
+            return;
+        }
+        let reopen = saved.ticket.clone();
+        let discard = saved.ticket.clone();
+        fields.push(KeyedView::new(
+            "interrupted-reply",
+            Grid::new()
+                .column_spacing(8.0)
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .children((
+                    Button::new()
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::RecoverReply(id, reopen.clone(), Recovery::Reopen))
+                        }))
+                        .content("Reopen incomplete reply"),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text("Kept in this tab only"),
+                    title_tools::button("Discard incomplete reply")
+                        .grid_column(2)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::RecoverReply(id, discard.clone(), Recovery::Discard))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e74d}")
+                                .tooltip_with(title_tools::below("Discard incomplete reply")),
+                        ),
+                )),
+        ));
     }
 }
 
@@ -162,13 +259,16 @@ impl Preview {
         self.partial.is_some()
     }
 
-    pub(super) fn interrupt(mut self) -> Option<Self> {
+    pub(super) fn interrupt(mut self, reason: &str) -> Option<Self> {
         self.flush();
         if self.text.trim().is_empty() {
             return None;
         }
         self.include_buffered_text();
-        self.partial = Some(Box::default());
+        self.partial = Some(Box::new(PartialReader {
+            reason: reason.to_owned(),
+            ..Default::default()
+        }));
         Some(self)
     }
 
@@ -237,10 +337,7 @@ impl Preview {
         let toggle = ticket.clone();
         let copy = ticket.clone();
         let source = partial.source;
-        let reason = page
-            .status
-            .as_deref()
-            .unwrap_or("The connection ended early.");
+        let reason = partial.reason.as_str();
         let notice = match &partial.feedback {
             Some(feedback) => format!("{reason} · {feedback}"),
             None => reason.to_owned(),
@@ -270,36 +367,74 @@ impl Preview {
         Grid::new()
             .margin(12.0)
             .row_spacing(8.0)
-            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .rows([
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::STAR,
+            ])
             .children((
-                TextBlock::new().text(format!("{} · Incomplete reply", page.assistance_title()))
-                    .font_size(22.0).text_wrapping(TextWrapping::Wrap),
-                TextBlock::new().grid_row(1)
-                    .text(format!("{notice}\nLocal preview only. Copy or save anything you want to keep before returning to the draft."))
+                TextBlock::new()
+                    .text(format!("{} · Incomplete reply", page.assistance_title()))
+                    .font_size(22.0)
                     .text_wrapping(TextWrapping::Wrap),
-                Grid::new().grid_row(2).column_spacing(6.0)
-                    .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                TextBlock::new()
+                    .grid_row(1)
+                    .text(format!(
+                        "{notice}\nLocal preview only. Back to draft keeps this reply in the tab."
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+                Grid::new()
+                    .grid_row(2)
+                    .column_spacing(6.0)
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .children((
-                        Button::new().on_click(ctx.callback(move |_| {
-                            message(Action::ScrollPreview(id, back.clone(), true))
-                        })).content("Back to draft"),
-                        Button::new().grid_column(1)
+                        Button::new()
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::ScrollPreview(id, back.clone(), true))
+                            }))
+                            .content("Back to draft"),
+                        Button::new()
+                            .grid_column(1)
                             .is_enabled(self.find.is_none())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::PartialReply(id, toggle.clone(), PartialAction::Source(!source)))
+                                message(Action::PartialReply(
+                                    id,
+                                    toggle.clone(),
+                                    PartialAction::Source(!source),
+                                ))
                             }))
-                            .content(if source { "Formatted" } else { "Markdown source" }),
-                        StackPanel::new().grid_column(2).orientation(Orientation::Horizontal)
+                            .content(if source {
+                                "Formatted"
+                            } else {
+                                "Markdown source"
+                            }),
+                        StackPanel::new()
+                            .grid_column(2)
+                            .orientation(Orientation::Horizontal)
                             .children((
                                 title_tools::button("Copy partial reply")
                                     .horizontal_alignment(HorizontalAlignment::Left)
                                     .on_click(ctx.callback(move |_| {
-                                        message(Action::PartialReply(id, copy.clone(), PartialAction::Copy))
+                                        message(Action::PartialReply(
+                                            id,
+                                            copy.clone(),
+                                            PartialAction::Copy,
+                                        ))
                                     }))
-                                    .content(FontIcon::new().glyph("\u{e8c8}")
-                                        .tooltip_with(title_tools::below("Copy partial reply as Markdown"))),
-                                reply_export::Target::Partial(ticket.clone())
-                                    .button(id, app.export.pending.is_none(), ctx),
+                                    .content(FontIcon::new().glyph("\u{e8c8}").tooltip_with(
+                                        title_tools::below("Copy partial reply as Markdown"),
+                                    )),
+                                reply_export::Target::Partial(ticket.clone()).button(
+                                    id,
+                                    app.export.pending.is_none(),
+                                    ctx,
+                                ),
                             )),
                         find::stream_button(id, ticket, self.find.is_none(), ctx),
                     )),
@@ -539,6 +674,72 @@ mod tests {
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.question, "What next?");
         assert_eq!(page.status.as_deref(), Some("Disconnected"));
+    }
+
+    fn interrupt_and_go_back(page: &mut PageState) -> Arc<()> {
+        let live = pending_reply(page, true);
+        page.finish(live, Err("Timed out".into()));
+        let reader = page.stream_preview().unwrap().0.clone();
+        page.partial_reply(&reader, PartialAction::Source(true));
+        page.scroll_preview(&reader, true);
+        assert!(page.stream_preview().is_none());
+        page.interrupted_reply.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn reopening_restores_the_source_and_reason_separately_from_the_edited_draft() {
+        let mut page = PageState::default();
+        let saved = interrupt_and_go_back(&mut page);
+        page.question = "edited".into();
+        page.status = Some("New draft status".into());
+        page.recover_reply(&saved, Recovery::Reopen);
+        let (reader, preview) = page.stream_preview().unwrap();
+        let reader = reader.clone();
+        assert_eq!(preview.visible(), "first 雪 buffered");
+        let partial = preview.partial.as_ref().unwrap();
+        assert!(partial.source);
+        assert_eq!(partial.reason, "Timed out");
+        assert!(page.interrupted_reply.is_none());
+        page.scroll_preview(&reader, true);
+        page.recover_reply(&saved, Recovery::Discard);
+        let second = page.interrupted_reply.as_ref().unwrap().ticket.clone();
+        page.recover_reply(&second, Recovery::Reopen);
+        page.scroll_preview(&reader, true);
+        assert!(page.stream_preview().is_some());
+        let current = page.stream_preview().unwrap().0.clone();
+        page.scroll_preview(&current, true);
+        let last = page.interrupted_reply.as_ref().unwrap().ticket.clone();
+        page.recover_reply(&last, Recovery::Discard);
+        page.recover_reply(&last, Recovery::Reopen);
+        assert!(page.stream_preview().is_none() && page.interrupted_reply.is_none());
+        assert_eq!(page.question, "edited");
+        assert_eq!(page.status.as_deref(), Some("New draft status"));
+        assert!(page.turns.is_empty());
+    }
+
+    #[test]
+    fn a_retry_replaces_the_local_copy_only_when_it_receives_an_answer() {
+        let mut page = PageState::default();
+        let saved = interrupt_and_go_back(&mut page);
+        let (ticket, _) = page.begin("Waiting", true);
+        page.pending.as_mut().unwrap().preview = Some(Preview::default());
+        page.recover_reply(&saved, Recovery::Discard);
+        page.finish(ticket, Err("No connection".into()));
+        assert!(Arc::ptr_eq(
+            &page.interrupted_reply.as_ref().unwrap().ticket,
+            &saved
+        ));
+        let newer = interrupt_and_go_back(&mut page);
+        page.recover_reply(&saved, Recovery::Reopen);
+        assert!(page.stream_preview().is_none());
+        let live = pending_reply(&mut page, false);
+        page.finish(live, Ok(Outcome::Reply(reply(false))));
+        page.recover_reply(&newer, Recovery::Reopen);
+        assert!(page.interrupted_reply.is_none() && page.stream_preview().is_none());
+        assert_eq!(page.turns.len(), 1);
+        interrupt_and_go_back(&mut page);
+        page.dismiss_analysis_panels();
+        assert!(page.interrupted_reply.is_none());
     }
 
     #[test]
