@@ -1851,6 +1851,24 @@ impl Reply {
     }
 }
 
+// Omit the object until the first loss and the recovery time until a
+// successful replacement login. Consumers never have to reconstruct a
+// wall-clock timestamp from a duration or a potentially truncated journal.
+fn add_ssh_interruption(reply: &mut Value, gap: Option<crate::events::SshInterruption>) {
+    let Some(gap) = gap else { return };
+    let mut state = json!({
+        "count": gap.count,
+        "connection_generation": gap.connection_generation,
+        "started_unix_ms": gap.started_unix_ms,
+        "in_progress": gap.in_progress(),
+        "elapsed_ms": gap.elapsed_ms(),
+    });
+    if let Some(time) = gap.restored_unix_ms() {
+        state["restored_unix_ms"] = time.into();
+    }
+    reply["ssh_interruption"] = state;
+}
+
 #[derive(Clone)]
 pub struct Pane {
     pub read_only: bool,
@@ -2528,9 +2546,10 @@ impl Registry {
                     journal = wait => journal,
                     _ = target.input.closed() => anyhow::bail!("pane is closed"),
                 };
-                let connection = events.connection_snapshot();
+                let (connection, interruption) = events.connection_with_interruption();
                 let mut result =
                     json!({"pane":pane,"journal":journal,"restart_token":connection.restart_token});
+                add_ssh_interruption(&mut result, interruption);
                 if let Some(phase) = connection.phase {
                     result["ssh_connection"] = phase.as_json();
                 }
@@ -3803,6 +3822,7 @@ impl Registry {
                             activity,
                             watches,
                             connection,
+                            ssh_interruption,
                             ssh_transport_id,
                         }) => {
                             let mut session = json!({
@@ -3828,6 +3848,7 @@ impl Registry {
                             if let Some(retry) = connection.retry {
                                 session["ssh_retry_token"] = json!(retry);
                             }
+                            add_ssh_interruption(&mut session, ssh_interruption);
                             if let Some(id) = ssh_transport_id {
                                 session["ssh_transport_id"] = id.into();
                             }
@@ -4087,15 +4108,7 @@ impl Registry {
                 if let Some(setup) = inspection.ssh_setup {
                     report["ssh_setup"] = serde_json::to_value(setup)?;
                 }
-                if let Some(gap) = inspection.ssh_interruption {
-                    report["ssh_interruption"] = json!({
-                        "count":gap.count,
-                        "connection_generation":gap.connection_generation,
-                        "started_unix_ms":gap.started_unix_ms,
-                        "in_progress":gap.in_progress(),
-                        "elapsed_ms":gap.elapsed_ms(),
-                    });
-                }
+                add_ssh_interruption(&mut report, inspection.ssh_interruption);
                 if let Some(progress) = inspection.ssh_progress {
                     report["ssh_progress"] = serde_json::to_value(progress.as_ref())?;
                 }

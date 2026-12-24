@@ -42,7 +42,9 @@ try {
     $tabId = $ssh.tab_id
     $initialConnection = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
-    $generation = (Get-RemotePane).connection_generation
+    $initialPane = Get-RemotePane
+    if ($initialPane.PSObject.Properties['ssh_interruption']) { throw 'Initial login reported a disconnect' }
+    $generation = $initialPane.connection_generation
     if ($initialConnection.pane -ne $remote -or $initialConnection.connection_generation -ne $generation -or $generation -eq 0) {
         throw 'The initial wait did not report the established SSH generation'
     }
@@ -101,6 +103,12 @@ try {
     }
     $events = Control @('events','--pane',"$remote")
     if ($events.ssh_retry_token -ne $background.ssh_retry_token) { throw 'list and events disagree about the retry token' }
+    foreach ($gap in @($background.ssh_interruption, $outage, $events.ssh_interruption)) {
+        if (!$gap.in_progress -or $gap.PSObject.Properties['restored_unix_ms'] -or
+            $gap.started_unix_ms -ne $outage.started_unix_ms -or $gap.connection_generation -ne $generation) {
+            throw 'list, inspect and events must report the same unfinished interruption'
+        }
+    }
     $reply = Control @('retry-ssh-now','--pane',"$remote",'--retry-token',"$($background.ssh_retry_token)")
     if (!$reply.accepted -or $reply.pane -ne $remote -or $reply.retry_token -ne $background.ssh_retry_token) {
         throw 'Unexpected CLI retry reply'
@@ -180,6 +188,19 @@ try {
     })
     if (($notices.data.alert -join ',') -cne 'disconnected,restored') {
         throw 'The profile watch did not report a single disconnect and recovery'
+    }
+    $sessions = (Control @('list')).sessions
+    if (($sessions | Where-Object id -eq $local).PSObject.Properties['ssh_interruption']) {
+        throw 'A local shell inherited the interruption'
+    }
+    $filtered = Control @('events','--pane',"$remote",'--kind','bell','--timeout','0')
+    $listed = ($sessions | Where-Object id -eq $remote).ssh_interruption
+    foreach ($gap in @($listed, $recovered, $filtered.ssh_interruption)) {
+        if ($gap.in_progress -or $gap.count -ne 1 -or $gap.connection_generation -ne $generation -or
+            $gap.started_unix_ms -ne $notices[0].timestamp_ms -or $gap.restored_unix_ms -ne $notices[1].timestamp_ms -or
+            $gap.elapsed_ms -ne $recovered.elapsed_ms) {
+            throw 'Expected exact SSH event times and a frozen duration even in filtered replies'
+        }
     }
     Run-Palette 'Notify on SSH disconnect: On'
     if (!(Get-Content $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'.player.notify_on_disconnect) {
