@@ -3,6 +3,7 @@
 use super::{Comparison, probe_comparison_issue};
 
 pub struct ColumnComparison<'a> {
+    probe: &'a str,
     pub interval: Option<usize>,
     pub lines: [Option<usize>; 2],
     pub issue: Option<&'static str>,
@@ -13,6 +14,59 @@ pub struct ColumnChange<'a> {
     pub name: &'a str,
     pub values: [Option<&'a str>; 2],
     pub delta: Option<String>,
+}
+
+impl ColumnComparison<'_> {
+    pub fn caption(&self) -> String {
+        let source = self
+            .interval
+            .map_or_else(|| "Summary rows".into(), |n| format!("Interval {n}"));
+        let [a, b] = self
+            .lines
+            .map(|n| n.map_or_else(|| "missing".into(), |n| format!("line {n}")));
+        format!(
+            "{source} · {} · Before {a} · After {b}",
+            crate::diagnostic_text::approval_text(self.probe)
+        )
+    }
+
+    pub fn units(&self) -> Option<&'static str> {
+        self.fields
+            .iter()
+            .any(|f| f.delta.as_deref().is_some_and(|s| s.ends_with(" pp")))
+            .then_some("pp = percentage points")
+    }
+
+    /// Plain text for one displayed pair only. Keep every remote field
+    /// inside a cell, including process names containing tabs or pipes.
+    pub fn copy_text(&self) -> Option<String> {
+        use std::fmt::Write;
+        if self.fields.is_empty() {
+            return None;
+        }
+        let mut text = self.caption();
+        if let Some(issue) = self.issue {
+            write!(text, "\r\n{issue} · Changes unavailable").ok()?;
+        }
+        text.push_str("\r\n\r\n| Field | Before | After | Change |\r\n| --- | --- | --- | --- |");
+        let cell = |s: &str| {
+            crate::diagnostic_text::approval_text(&s.replace('\\', "\\\\")).replace('|', "\\|")
+        };
+        for field in &self.fields {
+            let [before, after] = field.values.map(|value| cell(value.unwrap_or("—")));
+            let delta = field.delta.as_deref().unwrap_or("—");
+            write!(
+                text,
+                "\r\n| {} | {before} | {after} | {delta} |",
+                cell(field.name)
+            )
+            .ok()?;
+        }
+        if let Some(units) = self.units() {
+            write!(text, "\r\n\r\n{units}").ok()?;
+        }
+        Some(text)
+    }
 }
 
 impl Comparison {
@@ -56,6 +110,7 @@ impl Comparison {
             None => self.observation_line(change, side).map(|(line, _)| line),
         });
         let mut table = ColumnComparison {
+            probe: id,
             interval: pair.map(|(n, _)| n),
             lines,
             issue: probe_comparison_issue(reports, probe, self.same_endpoint()),
@@ -204,6 +259,30 @@ fn difference(id: &str, name: &str, a: &str, b: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_preserves_gaps_and_keeps_untrusted_fields_inside_one_cell() {
+        let mut table = ColumnComparison {
+            probe: "pidstat",
+            interval: Some(3),
+            lines: [None, Some(9)],
+            issue: Some("No paired reading"),
+            fields: vec![],
+        };
+        assert!(table.copy_text().is_none());
+        table.fields.push(ColumnChange {
+            name: "Command",
+            values: [None, Some("a\\b|c\tz\r\n=3\u{202e}")],
+            delta: None,
+        });
+        let text = table.copy_text().unwrap();
+        assert!(text.starts_with("Interval 3 · pidstat · Before missing · After line 9\r\nNo paired reading · Changes unavailable"));
+        assert_eq!(text.lines().count(), 6);
+        assert!(
+            text.ends_with(r"| Command | — | a\\b\|c\tz\r\n=3\u{202e} | — |"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn subtracts_printed_decimals_without_converting_ids_or_rounding_counts() {

@@ -13,6 +13,7 @@ use w11term::triage_comparison::{
 };
 
 mod column_table;
+pub use column_table::CopyColumns;
 pub(super) mod interval_chart;
 mod list_page;
 mod review_intervals;
@@ -68,6 +69,7 @@ pub struct Comparison {
     swapped: bool,
     intervals_expanded: bool,
     columns_expanded: bool,
+    column_feedback: Option<(CopyColumns, &'static str)>,
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
 }
@@ -239,6 +241,7 @@ impl Comparison {
             swapped: false,
             intervals_expanded: saved.is_some_and(|p| p.expanded),
             columns_expanded: false,
+            column_feedback: None,
             selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
         }
@@ -907,7 +910,7 @@ impl Comparison {
                         ]),
                 ));
             }
-            if let Some(table) = self.column_expander(index, ctx) {
+            if let Some(table) = self.column_expander(index, idle, ctx) {
                 fields.push(table);
             }
         }

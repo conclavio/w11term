@@ -62,6 +62,7 @@ pub enum Action {
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
     ComparisonColumnsExpanded(Arc<()>, bool),
+    CopyComparisonColumns(compare::CopyColumns),
     ComparisonIntervalSelected(Arc<[usize]>, usize, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
@@ -1382,6 +1383,7 @@ impl TerminalApp {
                 | Action::ComparisonFilter(..)
                 | Action::ComparisonIntervalsExpanded(..)
                 | Action::ComparisonColumnsExpanded(..)
+                | Action::CopyComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
                 | Action::BackFromComparison
@@ -1759,6 +1761,11 @@ impl TerminalApp {
             Action::ComparisonColumnsExpanded(visit, expanded) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.expand_columns(&visit, expanded);
+                }
+            }
+            Action::CopyComparisonColumns(target) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.copy_columns(target);
                 }
             }
             Action::ComparisonIntervalSelected(page, change, interval)
