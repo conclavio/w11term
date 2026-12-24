@@ -11,6 +11,8 @@ mod compare;
 pub use compare::Pair;
 mod recovery;
 pub use recovery::Recovery;
+mod reconnect;
+pub use reconnect::BatchChange;
 mod here;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
@@ -778,6 +780,7 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
+    batch: reconnect::Batch,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     profile_login: Option<profile_query::Login>,
@@ -1125,6 +1128,7 @@ impl Picker {
             .get(self.selected)
             .and_then(|previous| matches.iter().position(|row| row.pane == previous.pane))
             .unwrap_or_else(|| self.selected.min(matches.len().saturating_sub(1)));
+        self.batch.refresh(self.mode, &matches);
         self.matches = matches;
     }
 
@@ -1248,7 +1252,8 @@ impl Picker {
         } else {
             0.0
         };
-        let available_height = app.window_height - help_height;
+        let batch_height = if self.batch.visible() { 40.0 } else { 0.0 };
+        let available_height = app.window_height - help_height - batch_height;
         let preview_height = if wide {
             (available_height - 160.0).clamp(0.0, 300.0)
         } else {
@@ -1420,9 +1425,9 @@ impl Picker {
             let content = hit.content(button);
             let content = match row.recovery_button(self.mode, &self.launch, ctx) {
                 Some(action) => Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(4.0)
-                    .children((content, action)),
+                    .children((content, action, self.batch.checkbox(row, self.mode, ctx))),
                 None => content,
             };
             children.push(KeyedView::new(format!("pane-{id}"), content));
@@ -1527,7 +1532,7 @@ impl Picker {
         Self::overlay(
             StackPanel::new()
                 .spacing(6.0)
-                .children((search, help, body)),
+                .children((search, help, self.batch.toolbar(ctx), body)),
             (app.width - 32.0).clamp(1.0, if wide { 1060.0 } else { 660.0 }),
         )
     }
@@ -3031,6 +3036,7 @@ impl TerminalApp {
             input: ElementRef::new(),
             default_side: ElementRef::new(),
             query: pane_query.to_owned(),
+            batch: reconnect::Batch::new(mode, &matches),
             matches,
             open_panes,
             open_tabs: None,
@@ -3232,6 +3238,7 @@ impl TerminalApp {
         if let Some(picker) = &mut self.picker {
             picker._scope_timer = timer;
             picker.query = query;
+            picker.batch = reconnect::Batch::new(picker.mode, &matches);
             picker.matches = matches;
             picker.selected = 0;
         }

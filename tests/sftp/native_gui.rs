@@ -7875,6 +7875,31 @@ async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reconnects only checked SSH panes across windows with a shared login queue"]
+async fn native_checked_ssh_panes_share_a_login_limit_and_leave_other_shells_alone() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 12, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("ssh-picker-batch-ui.ps1", &ssh, state.path());
+    // Six initial logins, followed by just the five selected shells.
+    assert_eq!(accepted.load(Ordering::Relaxed), 11);
+    assert_eq!(channels.load(Ordering::Relaxed), 11);
+    assert!(fs::read(trace).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "recovers a background SSH pane across windows from an open status search"]
 async fn native_ssh_picker_recovers_the_exact_sibling_without_activating_it() {
     let accepted = Arc::new(AtomicUsize::new(0));
