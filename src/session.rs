@@ -234,6 +234,7 @@ pub enum Command {
         screen: crate::copy_mode::ScreenId,
         cursor: crate::interaction::Point,
         motion: crate::copy_mode::WordMotion,
+        count: u16,
         delimiters: String,
         reply: tokio::sync::oneshot::Sender<Option<crate::interaction::Point>>,
     },
@@ -1980,9 +1981,9 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::CopyWord { screen, cursor, motion, delimiters, reply }) => {
+                    Some(Command::CopyWord { screen, cursor, motion, count, delimiters, reply }) => {
                         if !reply.is_closed() {
-                            let target = crate::copy_mode::word_target(&terminal, connection_generation, screen, cursor, motion, &delimiters);
+                            let target = crate::copy_mode::counted_word_target(&terminal, connection_generation, screen, cursor, motion, count, &delimiters);
                             let _ = reply.send(target);
                         }
                         Ok(())

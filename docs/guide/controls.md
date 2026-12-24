@@ -108,6 +108,8 @@ Press **x** to switch which end of the selection you move. If you selected one c
 
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
 
+Type a count before a movement to repeat it. **12j** moves down twelve rows and **3w** advances three words. Counts also work with the arrows, **h/j/k/l**, **b/e**, **Ctrl+Left/Right** and **Page Up/Down**. The overlay shows up to four digits. **Backspace** removes the last digit. **0** on its own still moves to the start of the row. To select ten rows, press **Shift+V** and then **9j** because the starting row is already selected.
+
 ## Keyboard hints and links
 
 In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
