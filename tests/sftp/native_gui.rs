@@ -2925,10 +2925,8 @@ async fn native_linux_triage_opens_journals_at_the_selected_reading() {
     };
     let root = remote.path();
     let state = tempfile::tempdir().unwrap();
-    let response = |reading: &str| {
-        let cpu = STANDARD.encode(format!(
-            "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n{reading}\n"
-        ));
+    let response = |headings: &str, reading: &str| {
+        let cpu = STANDARD.encode(format!("08:59:58 CPU {headings}\n{reading}\n"));
         TRIAGE_RESPONSE
             .replace("\t124\n", "\t0\n")
             .replace(
@@ -2941,12 +2939,18 @@ async fn native_linux_triage_opens_journals_at_the_selected_reading() {
     };
     fs::write(
         root.join("triage-response"),
-        response("08:59:59 2 20 0 20 3 0 0 2 0 0 55"),
+        response(
+            "%usr %nice %sys %iowait %irq %soft %steal %guest %idle",
+            "08:59:59 2 20 0 20 3 0 0 2 0 55",
+        ),
     )
     .unwrap();
     fs::write(
         state.path().join("repeat"),
-        response("09:00:01 2 40 0 30 4 0 0 5 0 0 21"),
+        response(
+            "%usr %nice %sys %iowait %irq %soft %guest %gnice %steal %idle",
+            "09:00:01 2 40 0 30 4 0 0 0 0 5 21",
+        ),
     )
     .unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();

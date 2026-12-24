@@ -77,6 +77,7 @@ const PANEL_INSET: f64 = 40.0;
 pub(super) struct Layout<'a> {
     limit: usize,
     widths: std::collections::BTreeMap<Vec<&'a str>, Vec<usize>>,
+    shared: Vec<(&'a str, usize)>,
 }
 
 impl<'a> Layout<'a> {
@@ -93,11 +94,12 @@ impl<'a> Layout<'a> {
         Self {
             limit: ((available / CELL) as usize).clamp(12, 160),
             widths: Default::default(),
+            shared: Vec::new(),
         }
     }
 
-    // A later sample can change headers. Only identical ordered schemas
-    // share padding, so a reordered or missing field never shifts its value.
+    // Measure each distinct ordered header first. This is also the fallback
+    // for ambiguous headers and timelines with several layout changes.
     pub(super) fn include(&mut self, fields: &[(&'a str, &str)]) {
         let names = fields.iter().map(|p| p.0).collect::<Vec<_>>();
         let widths = self
@@ -114,6 +116,38 @@ impl<'a> Layout<'a> {
             *width = (*width).max(cells.min(self.limit));
         }
     }
+
+    // Match the two captured layouts once per comparison. Use Before order
+    // and append the extra After fields, just like Compare columns.
+    pub(super) fn match_headings(&mut self, sides: [&[(&'a str, &str)]; 2]) {
+        if self.widths.len() != 2 {
+            return;
+        }
+        let [before, after] = sides.map(|fields| fields.iter().map(|p| p.0).collect::<Vec<_>>());
+        if before == after || !before.iter().any(|name| after.contains(name)) {
+            return;
+        }
+        let mut shared: Vec<(&str, usize)> = Vec::new();
+        for names in [&before, &after] {
+            let Some(widths) = self.widths.get(names) else {
+                return;
+            };
+            for (i, (&name, &width)) in names.iter().zip(widths).enumerate() {
+                if names[..i].contains(&name) {
+                    return;
+                }
+                if let Some((_, max)) = shared.iter_mut().find(|p| p.0 == name) {
+                    *max = (*max).max(width);
+                } else {
+                    shared.push((name, width));
+                }
+            }
+        }
+        // Do not amplify unusually wide source rows into an unbounded table.
+        if shared.len() <= 64 {
+            self.shared = shared;
+        }
+    }
 }
 
 /// Wrap between whole columns. Mark inputs by name before padding.
@@ -123,7 +157,7 @@ fn aligned(
     inputs: &[&str],
     layout: &Layout<'_>,
 ) -> Table {
-    let widths = if layout.widths.is_empty() {
+    let widths = if layout.widths.is_empty() || !layout.shared.is_empty() {
         None
     } else {
         let names = fields.iter().map(|p| p.0).collect::<Vec<_>>();
@@ -139,14 +173,22 @@ fn aligned(
     let mut names = Vec::new();
     let mut values = Vec::new();
     let mut used = 0;
-    for (i, &(name, value)) in fields.iter().enumerate() {
-        let selected = inputs.contains(&name);
+    let count = if layout.shared.is_empty() {
+        fields.len()
+    } else {
+        layout.shared.len()
+    };
+    for i in 0..count {
+        let (name, value, width) = if let Some(&(name, width)) = layout.shared.get(i) {
+            let value = fields.iter().find(|p| p.0 == name).map(|p| p.1);
+            (name, value, Some(width))
+        } else {
+            (fields[i].0, Some(fields[i].1), widths.map(|row| row[i]))
+        };
+        let selected = value.is_some() && inputs.contains(&name);
         let name = display_output(name);
-        let value = display_output(value);
-        let width = widths.map_or_else(
-            || name.chars().count().max(value.chars().count()),
-            |row| row[i],
-        );
+        let value = display_output(value.unwrap_or("—"));
+        let width = width.unwrap_or_else(|| name.chars().count().max(value.chars().count()));
         if used > 0 && used + 1 + width > layout.limit {
             result.line(names.drain(..));
             result.line(values.drain(..));
@@ -273,6 +315,36 @@ mod tests {
             aligned(&reordered, None, &[], &layout).text,
             "free r\n   9 2"
         );
+    }
+
+    #[test]
+    fn paired_rows_keep_each_value_under_its_name_and_leave_gaps() {
+        let before = [("r", "1"), ("us", "35"), ("sy", "5"), ("id", "60")];
+        let after = [("r", "12"), ("id", "99"), ("us", "0"), ("wa", "1")];
+        let mut layout = Layout::new(12.0 * CELL);
+        layout.include(&before);
+        layout.include(&after);
+        layout.match_headings([&before, &after]);
+        let render = |fields: &[(&str, &str)]| aligned(fields, None, &["us", "sy"], &layout).text;
+        assert_eq!(render(&before), " r us sy id\n 1 35  5 60\n\nwa\n —");
+        assert_eq!(render(&after), " r us sy id\n12  0  — 99\n\nwa\n 1");
+        // The source view still shows the captured row in its original order.
+        assert_eq!(
+            aligned(&after, None, &[], &standard()).text,
+            " r id us wa\n12 99  0  1"
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_unrelated_headings_keep_their_own_layouts() {
+        let before = [("r", "3"), ("us", "70")];
+        for after in [[("us", "7"), ("us", "8")], [("%usr", "7"), ("%sys", "8")]] {
+            let mut layout = standard();
+            layout.include(&before);
+            layout.include(&after);
+            layout.match_headings([&before, &after]);
+            assert!(layout.shared.is_empty());
+        }
     }
 
     #[test]
