@@ -66,6 +66,21 @@ try {
     Click "Go to source pane $pane"
     Wait-Focus $pane
     Wait-FindQuery 'WARN'
+    Set-Field $find 'second'
+    $null = Wait-Until 'found the private line' { Find-Element '1 / 1' }
+    Invoke-NativeMenuAction 'Find copy options' 'Select match in copy mode'
+    $null = Wait-Until 'activated selected match' { Copy-ModeOpen }
+    Press-Key 0x46 # f without a conversation must leave the selection alone.
+    $null = Wait-Until 'no existing reply' { (Get-NativeTextLabels) -like 'Copy mode*No available follow-up*' }
+    # Word end and analysis queue together. The attachment must include the
+    # final word and mask the concealed string between the two words.
+    Press-Key 0x45
+    Press-Key 0x41
+    $null = Wait-Until 'only the adjusted selection in a new editable draft' {
+        (Read-AnalysisField $preview) -ceq ('second ' + (' ' * 6) + ' end') -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Selection review copied text' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

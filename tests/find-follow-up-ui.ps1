@@ -97,6 +97,21 @@ try {
     Click 'Review follow-up'
     Approve-Request 2
     $null = Wait-Until 'approved context reached the provider' { Find-Element 'Nearby lines reviewed' }
+    Set-Field $follow 'Which word changed?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'fresh approval before selecting terminal text' { Find-Element $send $button }
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Set-Field $find 'second'
+    $null = Wait-Until 'one specific word' { Find-Element '1 / 1' }
+    Invoke-NativeMenuAction 'Find copy options' 'Select match in copy mode'
+    $null = Wait-Until 'selected terminal word' { Copy-ModeOpen }
+    Press-Key 0x46 # f stages the selection and revokes the earlier approval.
+    $null = Wait-Until 'selection only, pending question preserved and approval cleared' {
+        (Find-Element 'Remove attached output' $button) -and
+            (Read-AnalysisField $follow) -ceq 'Which word changed?' -and
+            (Read-AnalysisField $preview) -ceq 'second' -and !(Find-Element $send $button)
+    }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review wrote to clipboard' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

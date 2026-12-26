@@ -1,5 +1,5 @@
 use super::ScreenId;
-use crate::interaction::{Point, WordClass, word_class};
+use crate::interaction::{Point, WordClass, cell_word_class};
 use wezterm_term::{Line, TerminalState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,7 +124,7 @@ pub(crate) fn counted_word_target(
                     row,
                     col: cell.cell_index(),
                 };
-                if let Some(target) = scan.visit(point, word_class(cell.str(), delimiters)) {
+                if let Some(target) = scan.visit(point, cell_word_class(&cell, delimiters)) {
                     return Some(target);
                 }
             }
@@ -135,11 +135,11 @@ pub(crate) fn counted_word_target(
             if physical == start && col <= cursor.col {
                 if cursor.col < col + cell.width() {
                     origin.col = col;
-                    scan.previous = word_class(cell.str(), delimiters);
+                    scan.previous = cell_word_class(&cell, delimiters);
                 }
                 continue;
             }
-            if let Some(target) = scan.visit(Point { row, col }, word_class(cell.str(), delimiters))
+            if let Some(target) = scan.visit(Point { row, col }, cell_word_class(&cell, delimiters))
             {
                 return Some(target);
             }

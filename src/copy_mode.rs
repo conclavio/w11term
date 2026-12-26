@@ -74,6 +74,8 @@ pub enum CopyKey {
     Block,
     SwapEnds,
     SelectOutput,
+    Analyze,
+    FollowUp,
     Copy,
     CopyOneLine,
     PinText,
@@ -132,6 +134,8 @@ impl CopyKey {
             0x52 if !shift => Block,
             0x58 if !shift => SwapEnds,
             0x43 if !shift => SelectOutput,
+            0x41 if !shift => Analyze,
+            0x46 if !shift => FollowUp,
             0x50 if !shift => PinText,
             0x44 if !shift => CompareText,
             0x53 if !shift => SaveText,
@@ -150,6 +154,8 @@ impl CopyKey {
                 | Self::Block
                 | Self::SwapEnds
                 | Self::SelectOutput
+                | Self::Analyze
+                | Self::FollowUp
                 | Self::Copy
                 | Self::CopyOneLine
                 | Self::PinText
@@ -331,7 +337,7 @@ impl CopyMode {
                 concat!(
                     "Copy mode · ",
                     $kind,
-                    " · x swap ends · y/Enter copy · o one line · s save · p pin · d compare · Esc cancel"
+                    " · x swap ends · y copy · o one line · a analyze · f follow-up · s save · p pin · d compare · Esc cancel"
                 )
             };
         }
@@ -417,8 +423,8 @@ impl CopyMode {
                 }
                 return;
             }
-            Digit(_) | Backspace | Word(_) | SelectOutput | Copy | CopyOneLine | PinText
-            | CompareText | SaveText | Cancel => return,
+            Digit(_) | Backspace | Word(_) | SelectOutput | Analyze | FollowUp | Copy
+            | CopyOneLine | PinText | CompareText | SaveText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -1125,6 +1131,23 @@ mod tests {
     }
 
     #[test]
+    fn mouse_and_keyboard_use_only_visible_words_for_selection() {
+        use WordMotion::*;
+        let term = terminal("aa\x1b[8mx/y\x1b[28mbb");
+        let frame = view(&term, 0);
+        let point = |col| Point { row: 0, col };
+        let target = |col, motion| word_target(&term, 0, (&frame).into(), point(col), motion, "/");
+        assert_eq!(target(0, NextEnd), Some(point(1)));
+        assert_eq!(target(1, NextEnd), Some(point(6)));
+        assert_eq!(target(0, NextStart), Some(point(5)));
+        assert_eq!(target(5, PreviousStart), Some(point(0)));
+        let range = |col| crate::interaction::word_range(&frame, point(col), "/");
+        assert_eq!(range(1), 0..2);
+        assert_eq!(range(3), 2..5);
+        assert_eq!(range(5), 5..7);
+    }
+
+    #[test]
     fn word_stops_use_delimiter_runs_and_leading_grapheme_columns() {
         use WordMotion::*;
         let t = terminal("a//界e\u{301} z");
@@ -1252,6 +1275,8 @@ mod tests {
         assert_eq!(CopyKey::from_vk(0x43, Mods::CTRL), Some(Copy));
         assert!(!SelectOutput.repeats());
         for (key, action) in [
+            (0x41, Analyze),
+            (0x46, FollowUp),
             (0x58, SwapEnds),
             (0x4f, CopyOneLine),
             (0x50, PinText),

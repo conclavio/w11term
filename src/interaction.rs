@@ -554,6 +554,10 @@ pub fn word_class(grapheme: &str, delimiters: &str) -> WordClass {
     }
 }
 
+pub(crate) fn cell_word_class(cell: &wezterm_term::CellRef<'_>, delimiters: &str) -> WordClass {
+    word_class(crate::terminal::visible_cell_text(cell), delimiters)
+}
+
 pub fn word_range(frame: &Snapshot, point: Point, delimiters: &str) -> Range<usize> {
     let Some(line) = usize::try_from(point.row - frame.first_stable_row)
         .ok()
@@ -568,14 +572,14 @@ pub fn word_range(frame: &Snapshot, point: Point, delimiters: &str) -> Range<usi
     else {
         return point.col..point.col + 1;
     };
-    let category = |s: &str| word_class(s, delimiters);
-    let class = category(cells[index].str());
+    let category = |i: usize| cell_word_class(&cells[i], delimiters);
+    let class = category(index);
     let mut first = index;
     let mut last = index;
-    while first > 0 && category(cells[first - 1].str()) == class {
+    while first > 0 && category(first - 1) == class {
         first -= 1;
     }
-    while last + 1 < cells.len() && category(cells[last + 1].str()) == class {
+    while last + 1 < cells.len() && category(last + 1) == class {
         last += 1;
     }
     cells[first].cell_index()..cells[last].cell_index() + cells[last].width()

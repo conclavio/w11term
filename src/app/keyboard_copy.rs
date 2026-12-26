@@ -485,6 +485,41 @@ impl TerminalApp {
                         );
                     }
                 }
+                CopyKey::Analyze | CopyKey::FollowUp => {
+                    if mode.state.selection().is_none() {
+                        mode.error = Some("Copy mode · Select text before opening Analysis".into());
+                        continue;
+                    }
+                    if self.tabs.active_id() != Some(pane)
+                        || self
+                            .paste_origin()
+                            .is_none_or(|o| o.connection != frame.connection_generation)
+                    {
+                        return;
+                    }
+                    if !self.can_start_analysis() {
+                        mode.error =
+                            Some("Copy mode · Finish the current review or dialog first".into());
+                        continue;
+                    }
+                    let action = if key == CopyKey::FollowUp {
+                        let Some(target) = self.terminal_text_follow_up() else {
+                            mode.error = Some(
+                                "Copy mode · No available follow-up for this pane · a new analysis"
+                                    .into(),
+                            );
+                            continue;
+                        };
+                        openrouter_assistance::Action::AttachSelected(target)
+                    } else {
+                        openrouter_assistance::Action::Show(w11term::openrouter::Task::Explain)
+                    };
+                    // Dispatch synchronously: capture from the original pane
+                    // before activating the analysis tab clears copy mode.
+                    drop(active);
+                    self.update(Message::OpenRouter(action), ctx);
+                    return;
+                }
                 CopyKey::PinText | CopyKey::CompareText | CopyKey::SaveText => {
                     if mode.state.selection().is_none() {
                         mode.error = Some("Select text with v, Shift+V or r first.".into());
