@@ -281,6 +281,18 @@ impl LiveTab {
         }
     }
 
+    fn close_find(&mut self) {
+        if self.find.open {
+            self.find
+                .remember(self.session.frames.load().search.as_ref());
+        }
+        self.find.open = false;
+        self.find.history.reset(false);
+        self.find.focused = false;
+        self.find.epoch += 1;
+        let _ = self.session.input.send(Command::SearchClose);
+    }
+
     fn find_available(&self) -> bool {
         !self.device_busy
             && !self.browsing_sessions()
@@ -2223,6 +2235,7 @@ pub enum Message {
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
+    SelectFindMatch(find_copy::Offer),
     CopyFindLines(find_copy::Action),
     BookmarkFind(
         Option<clipboard_paste::Origin>,
@@ -2781,19 +2794,16 @@ impl TerminalApp {
                 .search
                 .as_ref()
                 .is_none_or(|s| !tab.find.matches(s));
-        if tab.find.open && (close || direction.is_some()) {
-            tab.find.remember(tab.session.frames.load().search.as_ref());
-        }
-        tab.find.open = !close;
         if close {
-            tab.find.history.reset(false);
-            tab.find.focused = false;
-        }
-        tab.find.epoch += 1;
-        self.keyboard.set_search(!close);
-        if close {
-            let _ = tab.session.input.send(Command::SearchClose);
+            tab.close_find();
+            self.keyboard.set_search(false);
         } else {
+            if tab.find.open && direction.is_some() {
+                tab.find.remember(tab.session.frames.load().search.as_ref());
+            }
+            tab.find.open = true;
+            tab.find.epoch += 1;
+            self.keyboard.set_search(true);
             if let Some(selection) = selection {
                 let epoch = tab.find.epoch;
                 let view = self.watch_epoch;
@@ -6594,6 +6604,7 @@ impl Component for TerminalApp {
                 Shortcut::Find
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
+                | Shortcut::FindSelect
                 | Shortcut::FindList { .. }
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
@@ -9294,6 +9305,7 @@ impl Component for TerminalApp {
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
+                Shortcut::FindSelect => self.select_find_match(None),
                 Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
@@ -9616,6 +9628,7 @@ impl Component for TerminalApp {
                     self.copy_find_match(Some((epoch, text)), context);
                 }
             }
+            Message::SelectFindMatch(offer) => self.select_find_match(Some(offer)),
             Message::CopyFindLines(action) => self.copy_find_lines(action, context),
             Message::BookmarkFind(origin, epoch, target) => {
                 if Find::same_origin(origin, self.paste_origin()) {

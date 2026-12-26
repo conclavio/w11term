@@ -176,11 +176,19 @@ impl TerminalApp {
         if self.copy_mode.borrow().is_some() {
             return true;
         }
+        self.start_copy_mode(id, tab, CopyMode::new(&frame));
+        true
+    }
+
+    pub(super) fn start_copy_mode(&self, id: TabId, tab: &LiveTab, state: CopyMode) {
+        if state.top != tab.session.frames.load().first_stable_row {
+            let _ = tab.session.input.send(Command::ScrollTo(state.top));
+        }
         tab.selection.borrow_mut().take();
         self.keyboard.set_selection(false);
         *self.copy_mode.borrow_mut() = Some(ActiveCopy {
             pane: id,
-            state: CopyMode::new(&frame),
+            state,
             pending: None,
             queued: VecDeque::new(),
             count: MotionCount::default(),
@@ -189,7 +197,6 @@ impl TerminalApp {
         });
         self.keyboard.set_copy_mode(true);
         tab.surface.invalidator.invalidate();
-        true
     }
 
     pub(super) fn select_all(

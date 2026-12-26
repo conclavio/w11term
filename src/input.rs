@@ -399,6 +399,7 @@ pub enum Shortcut {
     FindNext,
     FindMark,
     FindCopy,
+    FindSelect,
     FindList { preview: bool },
     FindPrevious,
     FindEdge { newest: bool },
@@ -1853,9 +1854,10 @@ impl State {
         self.keymap
             .resolve_in_find(vk, mods, right_alt)
             .map(Shortcut::from)
-            .or_else(|| {
-                (self.keymap.resolve(vk, mods, true, right_alt) == Some(Action::ToggleBookmark))
-                    .then_some(Shortcut::FindMark)
+            .or_else(|| match self.keymap.resolve(vk, mods, true, right_alt)? {
+                Action::ToggleBookmark => Some(Shortcut::FindMark),
+                Action::CopyMode => Some(Shortcut::FindSelect),
+                _ => None,
             })
     }
 
@@ -2903,6 +2905,7 @@ impl State {
                     Shortcut::Find
                         | Shortcut::FindMark
                         | Shortcut::FindCopy
+                        | Shortcut::FindSelect
                         | Shortcut::FindList { .. }
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
@@ -3948,6 +3951,45 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
         assert_eq!(*actions.borrow(), [Shortcut::FindCopy]);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn find_select_uses_the_copy_binding_once_and_leaves_other_editors_alone() {
+        let _scope = WindowScope::default().enter();
+        let _keys = unmodified_keyboard();
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::CopyMode, Some("F9".parse().unwrap()))
+            .unwrap();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            keymap: bindings.keymap().unwrap(),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        assert_eq!(
+            state
+                .keymap
+                .resolve_in_find(0x78, KeyModifiers::NONE, false),
+            None
+        );
+        for repeated in [false, true] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x78, 0x43, repeated)));
+        }
+        state.local_mode = Some(LocalMode::Copy);
+        state.set_search(false);
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x78, 0x43, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::FindSelect]);
         assert!(input.try_recv().is_err());
     }
 

@@ -52,6 +52,7 @@ impl Component for LineMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         const LINE: &str = "Copy current line";
+        const SELECT: &str = "Select match in copy mode";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
         const LINE_CONTEXT: &str = "Copy current line with context";
@@ -72,6 +73,7 @@ impl Component for LineMenu {
         let [pin_context, compare_context] =
             pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
         let mut items = vec![
+            MenuItem::item("select", SELECT),
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
             MenuItem::item("save", SAVE),
@@ -116,7 +118,7 @@ impl Component for LineMenu {
             .height(32.0)
             .is_enabled(offer.is_some())
             .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
-                "Copy, save, compare or analyze matching lines",
+                "Select, copy, save, compare or analyze matches",
             )))
             .menu(Menu::new(
                 items,
@@ -125,6 +127,7 @@ impl Component for LineMenu {
                         return Message::ControlIdle;
                     };
                     let (request, with_context) = match label.as_str() {
+                        SELECT => return Message::SelectFindMatch(offer),
                         LINE => (LineRequest::CopyCurrent, false),
                         ALL => (LineRequest::CopyAll, false),
                         SAVE => (LineRequest::SaveAll, false),
@@ -158,6 +161,62 @@ impl Component for LineMenu {
 }
 
 impl TerminalApp {
+    pub(super) fn select_find_match(&mut self, clicked: Option<Offer>) {
+        let (Some(origin), Some(id)) = (self.paste_origin(), self.tabs.active_id()) else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.active()
+        else {
+            return;
+        };
+        if !tab.find.open
+            || tab.find.pending
+            || !tab.find_available()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || tab.files.entry_dialog_open()
+            || tab.files.filter_editing()
+            || self.title_editor.is_some()
+            || self.clipboard.is_open()
+        {
+            return;
+        }
+        let frame = tab.session.frames.load();
+        let Some(result) = frame.search.as_ref().filter(|s| tab.find.matches(s)) else {
+            return;
+        };
+        // A flyout can outlive its scan. Never select another occurrence,
+        // even if the new match has the same text.
+        if frame.connection_generation != origin.connection
+            || clicked.is_some_and(|offer| {
+                offer.origin != origin
+                    || offer.epoch != tab.find.epoch
+                    || result.line_target != Some(offer.target)
+            })
+        {
+            return;
+        }
+        let Some(state) = w11term::copy_mode::CopyMode::from_find_match(&frame) else {
+            return;
+        };
+        // Capture keyboard input before releasing Find, so focus-reporting
+        // applications don't see a spurious return to the terminal.
+        self.start_copy_mode(id, tab, state);
+        drop(frame);
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        {
+            tab.close_find();
+        }
+        self.keyboard.set_search(false);
+        self.invalidator.invalidate();
+    }
+
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
             Action::Request(offer, ..) | Action::Ready(offer, ..) => *offer,

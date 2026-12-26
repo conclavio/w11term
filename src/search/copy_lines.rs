@@ -20,7 +20,8 @@ pub struct LineTarget {
     row_epoch: u64,
     alternate: bool,
     index: usize,
-    start: Point,
+    pub(crate) start: Point,
+    pub(crate) end: Point,
 }
 
 const STALE: &str = "Results changed. Try again.";
@@ -37,12 +38,20 @@ impl Search {
             return None;
         }
         let index = self.selected?;
+        let hit = self.matches.get(index)?;
+        // The highlight stores exclusive right edges. Copy mode uses an
+        // inclusive endpoint, even when the match ends on a different row.
+        let &(last, right) = hit.spans.last()?;
         Some(LineTarget {
             seqno: self.match_seqno,
             row_epoch: self.match_row_epoch,
             alternate: self.alternate,
             index,
-            start: self.matches.get(index)?.start(),
+            start: hit.start(),
+            end: Point {
+                row: last.row,
+                col: right.checked_sub(1)?,
+            },
         })
     }
 
