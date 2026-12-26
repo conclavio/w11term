@@ -291,7 +291,10 @@ try {
         [IO.File]::Delete($gate)
     }
     $null = Wait-Until 'the install finishes in the background without re-opening the review' {
-        [IO.File]::ReadAllText($selector).Trim() -cne $previous -and
+        # SFTP can still be replacing bash-current during this poll. Allow
+        # the rename and wait for a readable, nonempty replacement.
+        $current = Read-AtomicFixtureText $selector
+        ![string]::IsNullOrWhiteSpace($current) -and $current.Trim() -cne $previous -and
             (Test-ProfileSelected) -and (Find-Element 'Diagnostics overview panel' -Visible) -and
             (Find-Element 'Resume SSH review' $button -Visible) -and !(Find-Element 'Back to profile' $button)
     }

@@ -93,6 +93,11 @@ try {
     Press-Key 0xdd
     $null = Wait-Until 'last output boundary' { (Get-NativeTextLabels) -like 'Copy mode*No later command output*' }
     Wait-Selection 'marker150' 'boundary leaves selection untouched'
+    foreach ($key in 0x32,0xdb,0x43) { Press-Key $key } # 2[ c
+    Wait-Selection "start of output`r`nend of output" 'command output without the adjacent prompts'
+    Press-Key 0x58
+    Press-Key 0x4c
+    Wait-Selection "tart of output`r`nend of output" 'trim the beginning of the output'
     Press-Key 0x1b
     $null = Wait-Until 'command jump mode closed' { !(Copy-ModeOpen) }
 

@@ -35,7 +35,7 @@ pub(super) fn command_context(
 }
 
 pub(super) struct CommandRows {
-    pub spans: Arc<[(u64, isize, isize)]>,
+    pub spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed: Arc<[isize]>,
 }
 
@@ -49,7 +49,7 @@ pub(super) fn command_rows(
     if let Some(old) = previous
         && Arc::ptr_eq(history, &old.command_history)
         && screen
-            .command_output_spans()
+            .retained_command_outputs()
             .eq(old.command_output_spans.iter().copied())
     {
         return CommandRows {
@@ -57,10 +57,11 @@ pub(super) fn command_rows(
             failed: old.failed_command_rows.clone(),
         };
     }
-    let spans: Arc<[_]> = screen.command_output_spans().collect();
+    let spans: Arc<[_]> = screen.retained_command_outputs().collect();
     let failed = spans
         .iter()
-        .filter_map(|&(id, row, _)| {
+        .filter_map(|span| {
+            let (id, row, _) = span.row_span();
             let entry = &history[history.binary_search_by_key(&id, |entry| entry.id).ok()?];
             entry.exit_code.is_some_and(|code| code != 0).then_some(row)
         })
@@ -290,7 +291,47 @@ pub struct ScrollbackView {
 
 impl Snapshot {
     pub(crate) fn command_output_rows(&self) -> impl Iterator<Item = isize> + '_ {
-        self.command_output_spans.iter().map(|&(_, start, _)| start)
+        self.command_output_spans.iter().map(|span| span.start.0)
+    }
+
+    pub(crate) fn command_output_at(
+        &self,
+        cursor: crate::interaction::Point,
+    ) -> Option<(crate::interaction::Point, crate::interaction::Point)> {
+        use crate::interaction::Point;
+        if self.alternate || self.prompt.is_some() {
+            return None;
+        }
+        let position = (cursor.row, cursor.col);
+        // Prefer the exact output under the cursor. A jump to column zero
+        // can also land before a start marker on the same row.
+        let span = self
+            .command_output_spans
+            .iter()
+            .rev()
+            .find(|span| span.start <= position && span.end.is_some_and(|end| position < end))
+            .or_else(|| {
+                self.command_output_spans
+                    .iter()
+                    .rev()
+                    .find(|span| span.start.0 == cursor.row && cursor.col == 0)
+            })?;
+        let (row, col) = span.end.filter(|&end| span.start < end)?;
+        let start = Point {
+            row: span.start.0,
+            col: span.start.1,
+        };
+        // OSC 133 D commonly arrives just after CRLF. Select the preceding
+        // row through its right edge, leaving the new prompt untouched.
+        let end = if col == 0 {
+            Point {
+                row: row.checked_sub(1)?,
+                col: self.cols.checked_sub(1)?,
+            }
+        } else {
+            Point { row, col: col - 1 }
+        };
+        (start <= end && start.col < self.cols && end.col < self.cols).then_some((start, end))
     }
 
     pub fn bookmark_screen(&self) -> Option<BookmarkScreen> {
@@ -352,7 +393,7 @@ impl Snapshot {
         let visible = self
             .command_output_spans
             .iter()
-            .copied()
+            .map(|span| span.row_span())
             .filter(|&(_, start, limit)| start < bottom && top < limit);
         let (id, _, _) = if self.scroll_offset == 0 {
             visible.max_by_key(|&(id, _, _)| id)?
@@ -372,11 +413,12 @@ impl Snapshot {
         {
             return None;
         }
-        let &(id, _, _) = self
+        let (id, _, _) = self
             .command_output_spans
             .iter()
             .rev()
-            .find(|&&(_, start, limit)| start <= row && row < limit)?;
+            .map(|span| span.row_span())
+            .find(|&(_, start, limit)| start <= row && row < limit)?;
         self.retained_command_link(id)
     }
 
@@ -395,7 +437,7 @@ impl Snapshot {
         let rows = self
             .command_output_spans
             .iter()
-            .map(|&(id, row, _)| (id, row));
+            .map(|span| (span.id, span.start.0));
         let (id, row) = if older {
             rows.filter(|&(_, row)| row < view.top)
                 .max_by_key(|&(_, row)| row)?
