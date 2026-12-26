@@ -239,6 +239,20 @@ impl CopyMode {
         }
     }
 
+    /// Use the exact occurrence from the displayed scan, even if the user has
+    /// scrolled it offscreen. A pending rescan has no current line target.
+    pub fn from_find_match(frame: &Snapshot) -> Option<Self> {
+        let hit = frame.search.as_ref()?.line_target?;
+        let mut mode = Self::new(frame);
+        mode.anchor = Some((hit.start, Shape::Character));
+        mode.cursor = hit.end;
+        if frame.prompt.is_some() || !mode.valid(frame) {
+            return None;
+        }
+        mode.reveal_cursor(frame);
+        Some(mode)
+    }
+
     /// Retain only stable endpoints. A large history costs no memory until Copy,
     /// when the same bounded plain-text formatter as any keyboard selection runs.
     pub(crate) fn select_all(
@@ -559,6 +573,45 @@ mod tests {
     }
     fn view(t: &TerminalState, offset: usize) -> Snapshot {
         Snapshot::capture(t, None, 1, offset, String::new(), 0)
+    }
+
+    #[test]
+    fn find_match_selects_the_requested_wrapped_occurrence_and_can_extend_either_end() {
+        let term = terminal("aID-雪\r\n12345ID-雪!\r\nb\r\nc\r\nd");
+        let mut search = crate::search::Search::default();
+        search.configure_with_mode("id-.".into(), false, true, &term, 3);
+        search.navigate(1, &term, 0);
+        let mut frame = view(&term, 0);
+        frame.search = search.snapshot_for_frame(&frame, &term);
+        let mut mode = CopyMode::from_find_match(&frame).unwrap();
+        let read = |mode: &CopyMode| {
+            selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true).unwrap()
+        };
+        assert_eq!(mode.cursor.row, 2);
+        assert_eq!(mode.top, 2);
+        assert_eq!(read(&mode), "ID-雪");
+        mode.navigate(SwapEnds, &frame);
+        mode.navigate(Left, &frame);
+        assert_eq!(read(&mode), "5ID-雪");
+        mode.navigate(SwapEnds, &frame);
+        mode.navigate(Right, &frame);
+        assert_eq!(read(&mode), "5ID-雪!");
+    }
+
+    #[test]
+    fn find_match_masks_concealed_cells_and_rejects_stale_coordinates() {
+        let mut term = terminal("a\x1b[8mhidden\x1b[28mz");
+        let mut search = crate::search::Search::default();
+        search.configure_with_mode("a +z".into(), true, true, &term, 0);
+        let mut frame = view(&term, 0);
+        frame.search = search.snapshot_for_frame(&frame, &term);
+        let mode = CopyMode::from_find_match(&frame).unwrap();
+        let selected = selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true);
+        assert_eq!(selected.unwrap(), "a      z");
+        term.advance_bytes("\rX");
+        let mut changed = view(&term, 0);
+        changed.search = search.snapshot_for_frame(&changed, &term);
+        assert!(CopyMode::from_find_match(&changed).is_none());
     }
 
     #[test]

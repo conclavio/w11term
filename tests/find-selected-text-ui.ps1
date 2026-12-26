@@ -144,13 +144,33 @@ try {
     $next = if ((Find-Status) -ceq '1 / 2') { '2 / 2' } else { '1 / 2' }
     Press-Key 0x72
     $null = Wait-Until "F3 navigated the prior regex to $next" { (Find-Status) -ceq $next }
-    Hide-Find
+    $spelling = if ($next -ceq '1 / 2') { 'previous token' } else { 'previews token' }
+    Invoke-NativeMenuAction 'Find copy options' 'Select match in copy mode'
+    $null = Wait-Until 'flyout selects the navigated regex occurrence' {
+        !(Field) -and (Copy-ModeOpen) -and (Selection-Text) -ceq $spelling
+    }
+    Assert-ClipboardUntouched
+    Press-Key 27
+    $null = Wait-Until 'exit regex selection' { !(Copy-ModeOpen) }
+    Wait-Focus $remote
     $null = Wait-Until 'SSH text provider restored after navigation' { Provider }
     # A viewport change can dismiss a visual selection. Recreate exactly the
     # same UIA range if needed before exercising an explicit Open Find action.
     if ((Selection-Text) -cne $needle) { Select-Span $needle -Wrapped }
     Show-Find
     Check-Find $needle $false 2 # Two exact hits; one case variant and one regex-only decoy.
+    Press-Key 0x78 # F9 takes the wrapped hit back to keyboard copy mode.
+    $null = Wait-Until 'copy mode selects the whole wrapped match' {
+        !(Field) -and (Copy-ModeOpen) -and (Selection-Text) -ceq $needle
+    }
+    Press-Key 0x58 # Swap ends and trim one character from the start.
+    Press-Key 0x27
+    $null = Wait-Until 'adjusted match' { (Selection-Text) -ceq $needle.Substring(1) }
+    Assert-ClipboardUntouched
+    Press-Key 27
+    $null = Wait-Until 'exit adjusted selection' { !(Copy-ModeOpen) }
+    Show-Find
+    Check-Find $needle $false 2
     (Field).GetCurrentPattern($valuePattern).SetValue('hard-line-first')
     Check-Find 'hard-line-first' $false 1
     $caseBox = Find-Element 'Match case' $check
