@@ -665,7 +665,7 @@ pub struct Snapshot {
     application_title: Option<Arc<ApplicationTitle>>,
     pub command_history: Arc<std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>>,
     pub latest_command_id: u64,
-    command_output_spans: Arc<[(u64, isize, isize)]>,
+    command_output_spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
     pub command_context: Option<CommandContext>,

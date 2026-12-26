@@ -3366,6 +3366,11 @@ impl TerminalState {
                     let graphics =
                         self.prepare_kitty_text_edit(&(y..y + 1), &(x..right_margin), false);
                     let screen = self.screen_mut();
+                    // DCH shifts the suffix, including any output boundaries
+                    // beyond the deleted cells. Invalidate once per edit.
+                    if x < limit {
+                        screen.discard_erased_output(screen.phys_row(y), &(x..right_margin));
+                    }
                     for _ in x..limit as usize {
                         screen.erase_cell(x, y, right_margin, seqno, blank_attr.clone());
                     }
@@ -3411,6 +3416,7 @@ impl TerminalState {
                 {
                     let blank = Cell::blank_with_attrs(self.pen.clone_sgr_only());
                     let screen = self.screen_mut();
+                    screen.discard_erased_output(screen.phys_row(y), &(x..limit));
                     for x in x..limit as usize {
                         screen.set_cell(x, y, &blank, seqno);
                     }
@@ -3447,6 +3453,9 @@ impl TerminalState {
                     let graphics = self.prepare_kitty_text_edit(&(y..y + 1), &(x..margin), false);
                     let screen = self.screen_mut();
                     let count = (n as usize).min(margin.saturating_sub(x));
+                    if count != 0 {
+                        screen.discard_erased_output(screen.phys_row(y), &(x..margin));
+                    }
                     for _ in 0..count {
                         screen.insert_cell(x, y, margin, seqno);
                     }

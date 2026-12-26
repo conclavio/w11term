@@ -5095,7 +5095,7 @@ async fn native_find_from_selected_text_uses_a_literal_and_keeps_input_on_the_or
     let tail = "n".repeat(100);
     let needle = format!("Issue.[雪]+/{tail}/end!");
     let history = format!(
-        "\x1b[H\x1b[2J\x1b[3JKEY[42]\r\nprevious token\r\npreviews token\r\nhard-line-first\r\nhard-line-second\r\n\
+        "\x1b[H\x1b[2J\x1b[3JKEY[42]\r\n\x1b]133;C\x07previous token\r\npreviews token\r\n\x1b]133;D;1\x07hard-line-first\r\nhard-line-second\r\n\
         {needle}\r\n{needle}\r\nissue.[雪]+/{tail}/end!\r\nIssueX雪雪/{tail}/end!\r\nselect-find-ready\r\n"
     );
     run_palette_fixture(
@@ -10394,7 +10394,10 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
     );
     history.push_str("01  731  running\r\n02  42   ready\r\n03  8    stopped\r\n");
     for row in 0..180 {
-        if matches!(row, 32 | 85 | 150) {
+        if row == 32 {
+            history
+                .push_str("$ \x1b]133;C\x07start of output\r\nend of output\x1b]133;D;0\x07$ \r\n");
+        } else if matches!(row, 85 | 150) {
             history.push_str(&format!("\x1b]133;C\x07marker{row}\x1b]133;D;0\x07\r\n"));
         } else {
             history.push_str(&format!("fixture line {row}\r\n"));

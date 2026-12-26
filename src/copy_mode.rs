@@ -73,6 +73,7 @@ pub enum CopyKey {
     Line,
     Block,
     SwapEnds,
+    SelectOutput,
     Copy,
     CopyOneLine,
     PinText,
@@ -130,6 +131,7 @@ impl CopyKey {
             0x56 => Character,
             0x52 if !shift => Block,
             0x58 if !shift => SwapEnds,
+            0x43 if !shift => SelectOutput,
             0x50 if !shift => PinText,
             0x44 if !shift => CompareText,
             0x53 if !shift => SaveText,
@@ -147,6 +149,7 @@ impl CopyKey {
                 | Self::Line
                 | Self::Block
                 | Self::SwapEnds
+                | Self::SelectOutput
                 | Self::Copy
                 | Self::CopyOneLine
                 | Self::PinText
@@ -253,6 +256,21 @@ impl CopyMode {
         Some(mode)
     }
 
+    pub fn select_output(&mut self, frame: &Snapshot) -> bool {
+        let Some((start, end)) = frame.command_output_at(self.cursor) else {
+            return false;
+        };
+        let live_bottom =
+            frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize;
+        if !self.valid(frame) || start.row < frame.oldest_stable_row || end.row >= live_bottom {
+            return false;
+        }
+        self.anchor = Some((start, Shape::Character));
+        self.cursor = end;
+        self.reveal_cursor(frame);
+        true
+    }
+
     /// Retain only stable endpoints. A large history costs no memory until Copy,
     /// when the same bounded plain-text formatter as any keyboard selection runs.
     pub(crate) fn select_all(
@@ -326,7 +344,7 @@ impl CopyMode {
             Some((_, Shape::Line)) => selection!("Line selection"),
             Some((_, Shape::Block)) => selection!("Rectangular selection"),
             None => {
-                "Copy mode · Arrows/hjkl move · w/b/e words · 3j down 3 · [ ] outputs · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
+                "Copy mode · Arrows/hjkl · w/b/e words · 3j down 3 · [ ] outputs · c select output · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
             }
         }
     }
@@ -399,8 +417,8 @@ impl CopyMode {
                 }
                 return;
             }
-            Digit(_) | Backspace | Word(_) | Copy | CopyOneLine | PinText | CompareText
-            | SaveText | Cancel => return,
+            Digit(_) | Backspace | Word(_) | SelectOutput | Copy | CopyOneLine | PinText
+            | CompareText | SaveText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -615,6 +633,79 @@ mod tests {
     }
 
     #[test]
+    fn select_output_uses_cell_boundaries_across_wraps_and_excludes_both_prompts() {
+        let term = terminal(concat!(
+            "$ \x1b]133;C\x07abcdefghijk\r\n",
+            "second\r\nthird\r\n\x1b]133;D;3\x07$ "
+        ));
+        let frame = view(&term, 0);
+        let mut mode = CopyMode::new(&frame);
+        assert!(!mode.select_output(&frame));
+        mode.navigate(CopyKey::from_vk(0xdb, Mods::NONE).unwrap(), &frame);
+        assert!(mode.select_output(&frame));
+        let read = |mode: &CopyMode| {
+            selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true).unwrap()
+        };
+        assert_eq!(read(&mode), "abcdefghijk\r\nsecond\r\nthird");
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, Point { row: 0, col: 2 });
+        mode.navigate(Right, &frame);
+        assert_eq!(read(&mode), "bcdefghijk\r\nsecond\r\nthird");
+        mode.navigate(Down, &frame);
+        assert!(mode.select_output(&frame));
+        assert_eq!(read(&mode), "abcdefghijk\r\nsecond\r\nthird");
+    }
+
+    #[test]
+    fn output_selection_follows_the_cell_on_shared_rows_and_rejects_erased_or_empty_output() {
+        let mut term = terminal(concat!(
+            "\x1b]133;C\x07old\x1b]133;D;0\x07 ",
+            "\x1b]133;C\x07new\x1b]133;D;0\x07!\r\n",
+            "\x1b]133;C\x07\x1b]133;D;0\x07$"
+        ));
+        let frame = view(&term, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.navigate(Home, &frame);
+        assert!(!mode.select_output(&frame));
+        for (col, text) in [(2, "old"), (4, "new")] {
+            mode.move_to(Point { row: 0, col }, &frame);
+            assert!(mode.select_output(&frame));
+            let s = mode.selection().unwrap();
+            assert_eq!(selected_text(&term, 0, mode.screen, s, true).unwrap(), text);
+        }
+        let before = mode.cursor;
+        term.advance_bytes("\x1b[1;6H\x1b[X");
+        assert!(!mode.select_output(&view(&term, 0)));
+        assert_eq!(mode.cursor, before);
+        mode.navigate(Home, &frame);
+        assert!(mode.select_output(&view(&term, 0)));
+        term.advance_bytes("\x1b[?1049h");
+        assert!(!mode.select_output(&view(&term, 0)));
+    }
+
+    #[test]
+    fn character_edits_invalidate_only_the_affected_output() {
+        for edit in ["\x1b[X", "\x1b[P", "\x1b[@"] {
+            let mut term = terminal(concat!(
+                "\x1b]133;C\x07old\x1b]133;D;0\x07 ",
+                "\x1b]133;C\x07new\x1b]133;D;0\x07",
+            ));
+            term.advance_bytes("\x1b[1;6H");
+            term.advance_bytes(edit);
+            let frame = view(&term, 0);
+            let mut mode = CopyMode::new(&frame);
+            assert!(!mode.select_output(&frame), "{edit:?}");
+            mode.navigate(Home, &frame);
+            assert!(mode.select_output(&frame));
+            let s = mode.selection().unwrap();
+            assert_eq!(
+                selected_text(&term, 0, mode.screen, s, true).unwrap(),
+                "old"
+            );
+        }
+    }
+
+    #[test]
     fn marked_jumps_follow_screen_order_and_retain_the_selection() {
         let mut term = terminal(concat!(
             "head\r\n",
@@ -782,7 +873,7 @@ mod tests {
         }
         assert!(!Copy.repeats());
         for (vk, mods) in [
-            (0x43, Mods::NONE),
+            (0x43, Mods::SHIFT),
             (0x2d, Mods::NONE),
             (0x2d, Mods::CTRL | Mods::SHIFT),
             (0x43, Mods::CTRL | Mods::ALT),
@@ -1157,6 +1248,9 @@ mod tests {
 
     #[test]
     fn selection_capture_keys_are_explicit_single_presses() {
+        assert_eq!(CopyKey::from_vk(0x43, Mods::NONE), Some(SelectOutput));
+        assert_eq!(CopyKey::from_vk(0x43, Mods::CTRL), Some(Copy));
+        assert!(!SelectOutput.repeats());
         for (key, action) in [
             (0x58, SwapEnds),
             (0x4f, CopyOneLine),

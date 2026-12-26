@@ -108,13 +108,24 @@ pub struct Screen {
 
 type CommandPosition = (StableRowIndex, usize);
 
-#[derive(Debug, Clone)]
-struct CommandOutput {
-    id: u64,
-    start: CommandPosition,
-    // The end is exclusive. Edits can invalidate the range while leaving its
-    // start available to the command history's existing jump action.
-    end: Option<CommandPosition>,
+/// A completed output region in stable screen coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub id: u64,
+    pub start: CommandPosition,
+    /// Exclusive. Edits can invalidate the range while leaving its start
+    /// available to the command history's existing jump action.
+    pub end: Option<CommandPosition>,
+}
+
+impl CommandOutput {
+    pub fn row_span(self) -> (u64, StableRowIndex, StableRowIndex) {
+        let start = self.start.0;
+        let limit = self.end.map_or(start, |(row, col)| {
+            row.saturating_add(isize::from(col != 0))
+        });
+        (self.id, start, limit.max(start.saturating_add(1)))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -279,16 +290,15 @@ impl Screen {
     pub fn command_output_spans(
         &self,
     ) -> impl Iterator<Item = (u64, StableRowIndex, StableRowIndex)> + '_ {
+        self.retained_command_outputs().map(CommandOutput::row_span)
+    }
+
+    /// Include cell boundaries so a selection can exclude a prompt sharing a row.
+    pub fn retained_command_outputs(&self) -> impl Iterator<Item = CommandOutput> + '_ {
         self.command_outputs
             .iter()
             .filter(move |command| self.stable_row_to_phys(command.start.0).is_some())
-            .map(|command| {
-                let start = command.start.0;
-                let limit = command.end.map_or(start, |(row, col)| {
-                    row.saturating_add(isize::from(col != 0))
-                });
-                (command.id, start, limit.max(start.saturating_add(1)))
-            })
+            .copied()
     }
 
     pub(crate) fn command_output_covering(

@@ -149,6 +149,10 @@ try {
     $null = Wait-Until 'flyout selects the navigated regex occurrence' {
         !(Field) -and (Copy-ModeOpen) -and (Selection-Text) -ceq $spelling
     }
+    Press-Key 0x43 # c expands either match to just the two marked rows.
+    $null = Wait-Until 'expand match to command output' {
+        (Selection-Text) -ceq "previous token`r`npreviews token"
+    }
     Assert-ClipboardUntouched
     Press-Key 27
     $null = Wait-Until 'exit regex selection' { !(Copy-ModeOpen) }

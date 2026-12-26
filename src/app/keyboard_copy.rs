@@ -478,6 +478,13 @@ impl TerminalApp {
                     );
                     break;
                 }
+                CopyKey::SelectOutput => {
+                    if !mode.state.select_output(&frame) {
+                        mode.error = Some(
+                            "Copy mode · No intact command output here · Requires OSC 133".into(),
+                        );
+                    }
+                }
                 CopyKey::PinText | CopyKey::CompareText | CopyKey::SaveText => {
                     if mode.state.selection().is_none() {
                         mode.error = Some("Select text with v, Shift+V or r first.".into());
