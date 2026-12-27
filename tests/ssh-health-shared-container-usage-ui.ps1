@@ -74,6 +74,17 @@ try {
             $draft -match 'nginx|/web|palette-ssh' -or (Find-Element 'Attach latest command output' $button)) {
         throw 'The review omitted paused measurements or included container identifiers or a terminal'
     }
+    Set-Field 'OpenRouter request preview' 'Edited Docker snapshot'
+    $null = Wait-Until 'the Docker reading is editable' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'Edited Docker snapshot'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
+    Click-Docker 'Return to snapshot review'
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Edited Docker snapshot') {
+        throw 'Returning to the paused container lost the edited draft'
+    }
     Click 'Go back in active view'
     Wait-Focus $first
     Wait-ContainerUsage 'Resume live usage'

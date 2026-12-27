@@ -19,6 +19,8 @@ Use the inspect icon beside a service or **Inspect service** from its journal to
 
 Choose **Review service snapshot with OpenRouter…** beside **Recent service runs** to explain the readings already on screen. The editable draft includes recognized states, exit information, timestamps, restarts and available resource measurements. Unit and account names, process IDs, paths, service messages and journal entries stay local. Opening the draft runs no commands and sends nothing. Review the text before sending, or use **Back** to return to the inspection. For fresh data, use **Review service checks in SSH scratchpad**.
 
+After **Back**, the review button changes to **Return to snapshot review**. Use it to reopen your edits or conversation for that reading. Refreshing the inspection gives you a new draft on the next review, even if the service reports identical values.
+
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
 
 If **Configuration** says **Unit files changed on disk**, check the unit file and its drop-ins against the loaded settings. The warning reflects systemd’s `NeedDaemonReload` flag. [Reloading the system manager](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#daemon-reload) affects the host. Viewing details never triggers a reload.

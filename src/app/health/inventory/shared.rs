@@ -278,6 +278,38 @@ mod tests {
     }
 
     #[test]
+    fn review_keeps_one_reading_until_a_new_poll_or_inspection_even_for_equal_values() {
+        let (mut browser, id) = docker_inspector();
+        let inspector = browser.inspection.as_mut().unwrap();
+        let live = inspector.analysis_snapshot().unwrap().1;
+        assert!(!live.contains("218.75%"));
+        inspector.monitor_usage(false);
+        let paused = inspector.analysis_snapshot().unwrap().1;
+        assert!(paused.contains("218.75%"));
+        assert!(Arc::ptr_eq(
+            &paused,
+            &inspector.analysis_snapshot().unwrap().1
+        ));
+        inspector.refresh();
+        assert!(inspector.analysis_snapshot().is_none());
+        let request = inspector.next_request().unwrap();
+        let details = serde_json::from_value(serde_json::json!({
+            "id": id.full(), "name": "/web", "status": "running", "mounts": [], "networks": [],
+            "restart_policy": "no", "restart_max_retries": 0, "auto_remove": false
+        }))
+        .unwrap();
+        inspector.finish(
+            &request,
+            Ok(Data::Details(inspection::Details::Container(details))),
+        );
+        let refreshed = inspector.analysis_snapshot().unwrap().1;
+        assert_eq!(paused, refreshed);
+        assert!(!Arc::ptr_eq(&paused, &refreshed));
+        inspector.finish(&Request::ContainerUsage(id), Err("lost sample".into()));
+        assert!(!inspector.analysis_snapshot().unwrap().1.contains("218.75%"));
+    }
+
+    #[test]
     fn sibling_retires_the_usage_read_and_old_actions_but_keeps_the_peak() {
         let (mut browser, id) = docker_inspector();
         let inspector = browser.inspection.as_ref().unwrap();
