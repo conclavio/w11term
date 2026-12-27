@@ -141,6 +141,12 @@ impl Inspection {
         matches!(self.view, Section::Details)
     }
 
+    pub(super) fn toggle_baseline(&mut self, ticket: &Arc<()>) {
+        if self.showing_details() && !self.requested && self.error.is_none() {
+            self.changes.toggle_pin(ticket);
+        }
+    }
+
     // Only completed read-only views can move. The panel checks a process
     // tool against both the previous owner and the new visit.
     pub(super) fn prepare_service_for_sibling(&mut self) -> bool {
@@ -781,7 +787,7 @@ impl Inspection {
         }
         match (request, result) {
             (Request::Inspect(_), Ok(Data::Details(details))) => {
-                self.changes.record(self.details.as_ref(), &details);
+                self.changes.record(&details);
                 self.details = Some(details);
                 self.error = None;
             }
@@ -892,7 +898,16 @@ impl Inspection {
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let mut fields = vec![KeyedView::new("identity", self.identity())];
+        let mut identity = self.identity();
+        if self.showing_details()
+            && self.details.is_some()
+            && self.error.is_none()
+            && !self.requested
+            && !matches!(pending, Some(Request::Inspect(_)))
+        {
+            identity = self.changes.heading(identity, ctx);
+        }
+        let mut fields = vec![KeyedView::new("identity", identity)];
         let section = match &self.view {
             Section::Details => None,
             Section::ContainerRestart(draft) => self

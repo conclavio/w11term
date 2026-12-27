@@ -52,23 +52,40 @@ try {
     $null = Wait-Until 'unchanged service still has the original review' {
         (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
     }
+    Click 'Use inspection as baseline'
+    $null = Wait-Until 'first measurement pinned' { Find-Element 'Clear inspection baseline' $button }
     # A failed refresh must not become the comparison baseline.
     $mode = Join-Path $fixture 'service-details-mode'
     [IO.File]::WriteAllText($mode, 'different')
     Click 'Refresh service details'
     $null = Wait-Until 'refused unit retains a labeled prior result' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('Previous result') }) -and
-            !(Get-NativeExpander 'Changes since last inspection')
+            !(Get-NativeExpander 'Changes since last inspection') -and
+            !(Get-NativeExpander 'Changes since pinned inspection') -and
+            !(Find-Element 'Use inspection as baseline' $button)
     }
     [IO.File]::WriteAllText($mode, 'ok')
-    Update-ServiceReading 'worker@canonical.service' 4
-    Set-NativeExpansion 'Changes since last inspection' $true
+    Update-ServiceReading 'worker@canonical.service' 2
     $arrow = ' ' + [char]0x2192 + ' '
-    $null = Wait-Until 'the previous successful states and restart counts are compared' {
+    Set-NativeExpansion 'Changes since pinned inspection' $true
+    $null = Wait-Until 'first successful refresh keeps the pin' {
+        ((Get-NativeTextLabels) -join ' ').Contains("Restarts$($dot)1$($arrow)2 (+1)")
+    }
+    Set-NativeExpansion 'Changes since pinned inspection' $false
+    Update-ServiceReading 'worker@canonical.service' 4
+    Set-NativeExpansion 'Changes since pinned inspection' $true
+    $null = Wait-Until 'the baseline survives multiple successful refreshes' {
         $rows = (Get-NativeTextLabels) -join ' '
         $rows.Contains("State$($dot)active$($arrow)failed") -and
             $rows.Contains("Restarts$($dot)1$($arrow)4 (+3)") -and
             $rows.Contains("Memory$($dot)Unavailable$($arrow)1.0 MiB")
+    }
+    Click 'Clear inspection baseline'
+    Set-NativeExpansion 'Changes since last inspection' $true
+    $null = Wait-Until 'clearing the pin immediately restores the previous successful reading' {
+        $rows = (Get-NativeTextLabels) -join ' '
+        $rows.Contains("Restarts$($dot)2$($arrow)4 (+2)") -and
+            !$rows.Contains("State$($dot)active$($arrow)failed")
     }
     Set-NativeExpansion 'Changes since last inspection' $false
     Invoke-NativeMenuAction 'Review updated snapshot' 'Attach snapshot to follow-up'
@@ -92,10 +109,14 @@ try {
     $null = Wait-Until 'Back returns to the updated reading' {
         (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
     }
+    Click 'Use inspection as baseline'
+    $null = Wait-Until 'pin before changing alias' { Find-Element 'Clear inspection baseline' $button }
     Update-ServiceReading 'worker@replacement.service' 7
     $null = Wait-Until 'the same alias resolving to a different unit requires a new review' {
         (Find-Element "Canonical unit$($dot)worker@replacement.service") -and
             (Find-Element "Canonical service changed$($dot)Comparison reset") -and
+            (Find-Element 'Use inspection as baseline' $button) -and
+            !(Find-Element 'Clear inspection baseline' $button) -and
             !(Get-NativeExpander 'Changes since last inspection') -and
             (Find-Element $review $button) -and !(Find-Element 'Review updated snapshot' $button)
     }

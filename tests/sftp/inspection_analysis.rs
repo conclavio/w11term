@@ -98,7 +98,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        4,
+        5,
         "{trace}"
     );
     server.abort();
