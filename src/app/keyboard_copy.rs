@@ -53,6 +53,7 @@ pub(super) struct ActiveCopy {
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
     count: MotionCount,
+    help_open: bool,
     find_origin: Option<(clipboard_paste::Origin, FindTarget)>,
     error: Option<String>,
 }
@@ -93,11 +94,79 @@ impl ActiveCopy {
         }
         if self.count.0 != 0 {
             return format!(
-                "Copy mode · Count {} · Arrows, hjkl, w/b/e or Page Up/Down · Backspace edit",
+                "Copy mode · Count {} · Backspace edit · F1 help",
                 self.count.0
             );
         }
-        self.state.instructions().to_owned()
+        self.state.instructions()
+    }
+
+    pub fn overlay(&self) -> View {
+        let status = TextBlock::new()
+            .font_size(13.0)
+            .text_wrapping(TextWrapping::Wrap)
+            .text(self.instructions());
+        let body = if self.help_open {
+            let shortcuts = [
+                (
+                    "Move",
+                    "Arrows or h j k l · w b e words · 3j down three rows",
+                ),
+                (
+                    "Scroll",
+                    "Page Up/Down · g G first/last row · Home/End row edges",
+                ),
+                ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                (
+                    "Select",
+                    "v characters · Shift+V rows · r rectangle · c command output",
+                ),
+                ("Adjust", "x swap ends · Repeat a selection key to clear"),
+                ("Copy", "y or Enter copy · o one line · s save text"),
+                ("Review", "a analyze · f follow-up · p pin · d compare"),
+                ("Close", "F1 or ? hide help · Esc exit copy mode"),
+            ];
+            let rows = shortcuts.into_iter().map(|(label, keys)| {
+                KeyedView::new(
+                    label,
+                    Grid::new()
+                        .columns([GridLength::Pixel(58.0), GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            TextBlock::new()
+                                .font_size(13.0)
+                                .foreground(Color::rgb(124, 204, 255))
+                                .text(label),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .font_size(13.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text(keys),
+                        )),
+                )
+            });
+            ScrollViewer::new().max_height(300.0).content(
+                StackPanel::new()
+                    .spacing(8.0)
+                    .children((status, StackPanel::new().spacing(5.0).keyed_children(rows))),
+            )
+        } else {
+            status.into()
+        };
+        Border::new()
+            .background(Color::rgb(28, 34, 41))
+            .border_brush(Color::rgb(66, 82, 96))
+            .border_thickness(1.0)
+            .corner_radius(6.0)
+            .margin(4.0)
+            .padding(Thickness::new(10.0, 5.0, 10.0, 5.0))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .vertical_alignment(if self.state.cursor_in_lower_half() {
+                VerticalAlignment::Top
+            } else {
+                VerticalAlignment::Bottom
+            })
+            .content(body)
     }
 
     fn enqueue(&mut self, key: CopyKey) -> bool {
@@ -107,6 +176,13 @@ impl ActiveCopy {
         if matches!(self.pending, Some(Pending::Clipboard(_) | Pending::Stopped)) {
             return false;
         }
+        // Help is local to the overlay. It must never consume a pending
+        // count, fill the motion queue or interrupt a word lookup.
+        if key == CopyKey::Help {
+            self.help_open = !self.help_open;
+            return false;
+        }
+        self.help_open = false;
         if self.queued.len() == MAX_QUEUED_KEYS {
             // An incomplete selection must never be copied after dropping a key.
             self.queued.clear();
@@ -192,6 +268,7 @@ impl TerminalApp {
             pending: None,
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         });
@@ -505,7 +582,7 @@ impl TerminalApp {
                     let action = if key == CopyKey::FollowUp {
                         let Some(target) = self.terminal_text_follow_up() else {
                             mode.error = Some(
-                                "Copy mode · No available follow-up for this pane · a new analysis"
+                                "Copy mode · No available follow-up for this pane · Press a to analyze"
                                     .into(),
                             );
                             continue;
@@ -733,11 +810,16 @@ mod tests {
             pending: Some(Pending::Word(7)),
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         };
         assert!(!mode.enqueue(CopyKey::Right));
+        assert!(!mode.enqueue(CopyKey::Help));
+        assert!(mode.help_open);
+        assert_eq!(mode.queued.len(), 1);
         assert!(!mode.enqueue(CopyKey::Copy));
+        assert!(!mode.help_open);
         let origin = clipboard_paste::Origin {
             pane: 2,
             group: 4,
@@ -763,6 +845,7 @@ mod tests {
             pending: Some(Pending::Word(17)),
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         };

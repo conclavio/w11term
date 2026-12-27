@@ -10,6 +10,19 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $dot = ' ' + [char]0xb7 + ' '
+function Wait-CopySummary([string]$Pattern, [switch]$Top) {
+    $null = Wait-Until "copy summary '$Pattern' on the edge opposite the cursor" {
+        $name = Get-NativeTextLabels | Where-Object { $_ -like "Copy mode${dot}*$Pattern*" } | Select-Object -First 1
+        if (!$name) { return }
+        $label = Find-Element $name
+        if (!$label) { return }
+        $box = $label.Current.BoundingRectangle
+        $appBox = [System.Windows.Automation.AutomationElement]::FromHandle($window).Current.BoundingRectangle
+        if ($box.IsEmpty -or $appBox.IsEmpty) { return }
+        $middle = $appBox.Top + $appBox.Height / 2
+        if ($Top) { $box.Bottom -lt $middle } else { $box.Top -gt $middle }
+    }
+}
 function Read-SelectionRows {
     $document = Find-Element ("Terminal${dot}copy-fixture")
     if (!$document) { return }
@@ -43,6 +56,7 @@ try {
     }
     Press-Key 0x77 # F8, remapped in this profile's settings
     $null = Wait-Until 'copy mode' { Copy-ModeOpen }
+    Wait-CopySummary 'F1 help' -Top
     Press-Key 0x21 # PageUp
     Press-Key 0x47 # g, oldest retained row
     Press-Key 0x24 # Home
@@ -51,6 +65,7 @@ try {
     Press-Key 0x27 # Right
     Post-Key 0x102 0x71 # unrelated WM_CHAR stays local
     Wait-Selection 'his'
+    Wait-CopySummary "Character selection${dot}1 row"
     Press-Key 0x58 # x, move the active end to the first h
     Press-Key 0x4c # l, leave the final s in place
     Wait-Selection 'is' 'trim from the start'
@@ -70,6 +85,13 @@ try {
     $null = Wait-Until 'copy mode for a count' { Copy-ModeOpen }
     foreach ($key in 0x47,0x30,0x31,0x32) { Press-Key $key } # g 0 12
     $null = Wait-Until 'show the pending count' { (Get-NativeTextLabels) -like "Copy mode*Count 12 *" }
+    Press-Key 0x70 # F1
+    $null = Wait-Until 'show grouped shortcuts without consuming the count' {
+        ((Get-NativeTextLabels) -like 'F1 or ? hide help*') -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Count 12 *')
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 hides shortcuts' { !((Get-NativeTextLabels) -like 'F1 or ? hide help*') }
     Press-Key 0x08 # 12 becomes 1
     Press-Key 0x30 # 10
     Press-Key 0x4a # j
@@ -130,9 +152,15 @@ try {
     Wait-Selection '7' 'r anchor'
     foreach ($key in 0x4a,0x4a,0x4c,0x4c) { Press-Key $key } # j j l l
     Wait-Selection $column 'forward r selection'
+    Wait-CopySummary ('Rectangular selection' + $dot + '3 ' + [char]0xd7 + ' 3')
+    Press-Key 0x70
+    $null = Wait-Until 'review keys in shortcut help' { (Get-NativeTextLabels) -like 'a analyze*f follow-up*' }
+    Wait-Selection $column 'opening help preserves the rectangle'
     Press-Key 0x58
     Press-Key 0x4a
     Wait-Selection @('42 ','8  ') 'trim the top of a padded rectangle'
+    $null = Wait-Until 'moving the active end dismisses help' { !((Get-NativeTextLabels) -like 'a analyze*f follow-up*') }
+    Wait-CopySummary ('Rectangular selection' + $dot + '3 ' + [char]0xd7 + ' 2')
     Press-Key 0x4b
     Press-Key 0x58
     Wait-Selection $column 'restore the rectangle before copying'

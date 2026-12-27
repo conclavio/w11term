@@ -81,6 +81,7 @@ pub enum CopyKey {
     PinText,
     CompareText,
     SaveText,
+    Help,
     Cancel,
 }
 
@@ -141,6 +142,8 @@ impl CopyKey {
             0x53 if !shift => SaveText,
             0x4f if !shift => CopyOneLine,
             0x0d | 0x59 => Copy,
+            0x70 if !shift => Help,
+            0xbf if shift => Help,
             0x1b => Cancel,
             _ => return None,
         })
@@ -161,6 +164,7 @@ impl CopyKey {
                 | Self::PinText
                 | Self::CompareText
                 | Self::SaveText
+                | Self::Help
                 | Self::Cancel
         )
     }
@@ -331,28 +335,32 @@ impl CopyMode {
             && self.anchor.is_none_or(|(p, _)| retained.contains(&p.row))
     }
 
-    pub fn instructions(&self) -> &'static str {
-        macro_rules! selection {
-            ($kind:literal) => {
-                concat!(
-                    "Copy mode · ",
-                    $kind,
-                    " · x swap ends · y copy · o one line · a analyze · f follow-up · s save · p pin · d compare · Esc cancel"
-                )
-            };
-        }
-        match self.anchor {
-            Some((_, Shape::All { .. })) if self.screen.alternate => {
-                selection!("Alternate screen text selected")
-            }
-            Some((_, Shape::All { .. })) => selection!("All retained text selected"),
-            Some((_, Shape::Character)) => selection!("Character selection"),
-            Some((_, Shape::Line)) => selection!("Line selection"),
-            Some((_, Shape::Block)) => selection!("Rectangular selection"),
-            None => {
-                "Copy mode · Arrows/hjkl · w/b/e words · 3j down 3 · [ ] outputs · c select output · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
-            }
-        }
+    /// Use the pinned viewport, even when a scroll request is still in flight.
+    pub fn cursor_in_lower_half(&self) -> bool {
+        self.cursor.row.saturating_sub(self.top) >= self.screen.height.div_ceil(2) as isize
+    }
+
+    pub fn instructions(&self) -> String {
+        let Some((anchor, shape)) = self.anchor else {
+            return "Copy mode · v select · c output · F1 help · Esc exit".into();
+        };
+        let rows = anchor.row.abs_diff(self.cursor.row).saturating_add(1);
+        let kind = match shape {
+            Shape::All { .. } if self.screen.alternate => "Alternate screen text selected",
+            Shape::All { .. } => "All retained text selected",
+            Shape::Character => "Character selection",
+            Shape::Line => "Line selection",
+            Shape::Block => "Rectangular selection",
+        };
+        let size = if shape == Shape::Block {
+            let cols = anchor.col.abs_diff(self.cursor.col).saturating_add(1);
+            format!("{cols} × {rows}")
+        } else if rows == 1 {
+            "1 row".into()
+        } else {
+            format!("{rows} rows")
+        };
+        format!("Copy mode · {kind} · {size} · y copy · F1 help")
     }
 
     fn toggle_shape(&mut self, shape: Shape) {
@@ -424,7 +432,7 @@ impl CopyMode {
                 return;
             }
             Digit(_) | Backspace | Word(_) | SelectOutput | Analyze | FollowUp | Copy
-            | CopyOneLine | PinText | CompareText | SaveText | Cancel => return,
+            | CopyOneLine | PinText | CompareText | SaveText | Help | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -984,6 +992,39 @@ mod tests {
     }
 
     #[test]
+    fn copy_summary_tracks_the_active_end_and_inclusive_cell_bounds() {
+        let t = terminal("first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        assert!(mode.cursor_in_lower_half());
+        mode.navigate(First, &frame);
+        assert!(!mode.cursor_in_lower_half());
+        assert!(mode.instructions().contains("F1 help"));
+        mode.navigate(Character, &frame);
+        assert!(mode.instructions().contains("1 row ·"));
+        mode.navigate(Last, &frame);
+        assert!(mode.cursor_in_lower_half());
+        assert!(mode.instructions().contains("5 rows"));
+        mode.navigate(SwapEnds, &frame);
+        assert!(!mode.cursor_in_lower_half());
+        mode.navigate(Line, &frame);
+        assert!(mode.instructions().contains("Line selection · 5 rows"));
+        mode.navigate(Block, &frame);
+        mode.move_to(
+            Point {
+                row: mode.top,
+                col: 2,
+            },
+            &frame,
+        );
+        let size = mode.instructions();
+        assert!(size.contains("× 5"));
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.instructions(), size);
+        assert!(mode.cursor_in_lower_half());
+    }
+
+    #[test]
     fn changing_shape_keeps_the_original_anchor_and_toggling_it_off_releases_it() {
         let t = terminal("123456\r\nABCDEF");
         let frame = view(&t, 0);
@@ -994,7 +1035,10 @@ mod tests {
         mode.navigate(Character, &frame);
         mode.move_to(end, &frame);
         mode.navigate(Block, &frame);
-        assert!(mode.instructions().contains("Rectangular selection"));
+        assert!(
+            mode.instructions()
+                .contains("Rectangular selection · 3 × 2")
+        );
         assert_eq!(mode.selection().unwrap().anchor, anchor);
         mode.navigate(Line, &frame);
         let lines = mode.selection().unwrap();
@@ -1271,10 +1315,14 @@ mod tests {
 
     #[test]
     fn selection_capture_keys_are_explicit_single_presses() {
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::SHIFT), Some(Help));
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::NONE), None);
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::CTRL | Mods::SHIFT), None);
         assert_eq!(CopyKey::from_vk(0x43, Mods::NONE), Some(SelectOutput));
         assert_eq!(CopyKey::from_vk(0x43, Mods::CTRL), Some(Copy));
         assert!(!SelectOutput.repeats());
         for (key, action) in [
+            (0x70, Help),
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),
