@@ -40,6 +40,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
+      - &windows-runtime
+        name: Verify the Windows App Runtime and WebView2 downloads
+        shell: bash
+        run: sh tests/support/prepare-windows-runtime.sh
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Check all targets with Clippy
@@ -91,6 +95,7 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - *cargo-cache
+      - *windows-runtime
       - name: Build the GUI, CLI and loopback SSH peer
         run: cargo build --locked --features ui-smoke --bins --example echo_server
       - name: Set the desktop size for native resize and accessibility assertions
@@ -183,6 +188,7 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - *cargo-cache
+      - *windows-runtime
       - name: Set the desktop size for native resize and accessibility assertions
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Run native SFTP tests, shard 2 of 2
