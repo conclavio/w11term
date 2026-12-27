@@ -495,7 +495,7 @@ fn reported(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
 }
 
-fn local_time(value: &str) -> Option<String> {
+pub(super) fn local_time(value: &str) -> Option<String> {
     let instant = DateTime::parse_from_rfc3339(value).ok()?;
     (instant.timestamp() >= 0).then(|| inspection::local_time(instant.to_utc()))
 }

@@ -23,6 +23,10 @@ After **Back**, use **Return to snapshot review** to reopen the same draft or co
 
 The follow-up option requires the same open inspection, SSH pane and connection, and canonical service. If a service alias now resolves to another unit, start a fresh review. Finish or remove any existing attachment first.
 
+For a quick local comparison, choose **Refresh service details** and expand **Changes since last inspection**. Read each change from left to right. The list covers state, main PID, process exit, restart count and policy, start and exit times, memory, swap, tasks and their limits. Times use the Windows time zone. Missing values appear as **Unavailable**. If the restart counter drops, the comparison flags the decrease without calculating a restart rate.
+
+Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
+
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
 
 If **Configuration** says **Unit files changed on disk**, check the unit file and its drop-ins against the loaded settings. The warning reflects systemd’s `NeedDaemonReload` flag. [Reloading the system manager](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#daemon-reload) affects the host. Viewing details never triggers a reload.

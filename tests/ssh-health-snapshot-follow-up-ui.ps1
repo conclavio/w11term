@@ -52,7 +52,25 @@ try {
     $null = Wait-Until 'unchanged service still has the original review' {
         (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
     }
+    # A failed refresh must not become the comparison baseline.
+    $mode = Join-Path $fixture 'service-details-mode'
+    [IO.File]::WriteAllText($mode, 'different')
+    Click 'Refresh service details'
+    $null = Wait-Until 'refused unit retains a labeled prior result' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('Previous result') }) -and
+            !(Get-NativeExpander 'Changes since last inspection')
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
     Update-ServiceReading 'worker@canonical.service' 4
+    Set-NativeExpansion 'Changes since last inspection' $true
+    $arrow = ' ' + [char]0x2192 + ' '
+    $null = Wait-Until 'the previous successful states and restart counts are compared' {
+        $rows = (Get-NativeTextLabels) -join ' '
+        $rows.Contains("State$($dot)active$($arrow)failed") -and
+            $rows.Contains("Restarts$($dot)1$($arrow)4 (+3)") -and
+            $rows.Contains("Memory$($dot)Unavailable$($arrow)1.0 MiB")
+    }
+    Set-NativeExpansion 'Changes since last inspection' $false
     Invoke-NativeMenuAction 'Review updated snapshot' 'Attach snapshot to follow-up'
     $null = Wait-Until 'the new reading preserves the question and clears the old approval' {
         $text = Read-AnalysisField $preview
@@ -77,6 +95,8 @@ try {
     Update-ServiceReading 'worker@replacement.service' 7
     $null = Wait-Until 'the same alias resolving to a different unit requires a new review' {
         (Find-Element "Canonical unit$($dot)worker@replacement.service") -and
+            (Find-Element "Canonical service changed$($dot)Comparison reset") -and
+            !(Get-NativeExpander 'Changes since last inspection') -and
             (Find-Element $review $button) -and !(Find-Element 'Review updated snapshot' $button)
     }
 } finally {

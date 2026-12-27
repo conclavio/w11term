@@ -84,11 +84,11 @@ async fn native_ssh_health_container_usage_survives_shared_shells() {
     let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(ptys.lines().count(), 3);
     let trace = fs::read_to_string(root.join("docker-trace")).unwrap();
-    // List on entry, Back and the new login. Only explicit inspections read details.
+    // List on entry, Back and the new login. Inspect twice and refresh once.
     assert_eq!(trace.matches("docker container ls ").count(), 3, "{trace}");
     assert_eq!(
         trace.matches("docker container inspect ").count(),
-        2,
+        3,
         "{trace}"
     );
     for row in trace

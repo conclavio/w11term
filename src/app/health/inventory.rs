@@ -23,6 +23,7 @@ use w11term::ssh::health::{
 use w11term::ssh::health::{ContainerFilesystemChange, ContainerFilterState, FilesystemChangeKind};
 
 mod boots;
+mod changes;
 mod compose_configuration;
 mod compose_dependencies;
 mod compose_projects;

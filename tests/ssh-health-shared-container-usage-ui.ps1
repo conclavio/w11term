@@ -160,6 +160,20 @@ try {
     Wait-ContainerUsage 'Resume live usage'
     if (@(Get-UsageRequests).Count -ne $count) { throw 'Running checks restarted the paused monitor' }
 
+    $fresh = @{ id=$container; name='/web'; status='restarting'; image='nginx:latest';
+        restarts=4; memory=33554432; mounts=@(); networks=@() } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-inspect'), $fresh)
+    Click-Docker 'Refresh container details'
+    Set-NativeExpansion 'Changes since last inspection' $true
+    $arrow = ' ' + [char]0x2192 + ' '
+    $null = Wait-Until 'updated state and newly available memory limit exclude live usage' {
+        $rows = (Get-NativeTextLabels) -join ' '
+        $rows.Contains("State$($dot)running$($arrow)restarting") -and
+            $rows.Contains("Memory limit$($dot)Unavailable$($arrow)32.0 MiB") -and
+            $rows.Contains("Restarts$($dot)Unavailable$($arrow)4")
+    }
+    if (@(Get-UsageRequests).Count -ne $count) { throw 'Comparing details restarted a paused monitor' }
+
     Click-Docker 'Back to containers'
     $null = Wait-Until 'a fresh list with the original filter' {
         $field = Find-Element 'Filter Docker containers'
@@ -168,6 +182,7 @@ try {
     }
     Click-Docker 'Inspect container web'
     $null = Wait-Until 'a new inspection with no monitor' { Find-Element 'Start live usage' $button }
+    if (Get-NativeExpander 'Changes since last inspection') { throw 'A new visit inherited the previous comparison' }
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')
     Wait-Focus $separate
