@@ -1,0 +1,84 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$dot = ' ' + [char]0xb7 + ' '
+$preview = 'OpenRouter request preview'
+$review = 'Review service snapshot with OpenRouter' + [char]0x2026
+$unit = "Canonical unit$($dot)worker@canonical.service"
+$question = 'What changed in this reading?'
+
+function Update-ServiceReading([string]$Name, [int]$Restarts) {
+    $lines = @(
+        "Id=$Name", "Names=$Name worker@demo.service", 'LoadState=loaded', 'ActiveState=failed',
+        'Result=exit-code', 'StatusText=secret-marker', "NRestarts=$Restarts", 'MemoryCurrent=1048576'
+    )
+    [IO.File]::WriteAllLines((Join-Path $fixture 'service-details-output'), [string[]]$lines)
+    Click 'Refresh service details'
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click 'Systemd services'
+    Click 'Inspect service worker@demo.service'
+    Click $review
+    if (!(Read-AnalysisField $preview).Contains('NRestarts=1')) { throw 'Missing first service measurement' }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'fixture key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field 'Question or context (optional)' 'Is this service healthy?'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review of first snapshot' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'first snapshot reply' { Find-Element 'Initial service received' }
+    Set-Field 'Ask a follow-up' $question
+    Click 'Review follow-up'
+    $null = Wait-Until 'a plain follow-up has a review' { Find-Element 'Send reviewed request' $button }
+    Click 'Go back in active view'
+    Wait-Focus $pane
+    $null = Wait-Until 'unchanged service still has the original review' {
+        (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
+    }
+    Update-ServiceReading 'worker@canonical.service' 4
+    Invoke-NativeMenuAction 'Review updated snapshot' 'Attach snapshot to follow-up'
+    $null = Wait-Until 'the new reading preserves the question and clears the old approval' {
+        $text = Read-AnalysisField $preview
+        $text.Contains('NRestarts=4') -and $text.Contains('MemoryCurrent=1048576') -and
+            $text -notmatch 'worker@|secret-marker|NRestarts=1' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq $question -and
+            !(Find-Element 'Send reviewed request' $button) -and
+            !(Find-Element 'Attach latest command output' $button) -and
+            (Find-Element 'Remove Health snapshot' $button)
+    }
+    Set-Field $preview 'ActiveState=failed NRestarts=4'
+    Click 'Review follow-up'
+    $null = Wait-Until 'edited snapshot ready to send' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the provider got both readings' { Find-Element 'Service comparison received' }
+    Click 'Go back in active view'
+    Wait-Focus $pane
+    $null = Wait-Until 'Back returns to the updated reading' {
+        (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
+    }
+    Update-ServiceReading 'worker@replacement.service' 7
+    $null = Wait-Until 'the same alias resolving to a different unit requires a new review' {
+        (Find-Element "Canonical unit$($dot)worker@replacement.service") -and
+            (Find-Element $review $button) -and !(Find-Element 'Review updated snapshot' $button)
+    }
+} finally {
+    Close-FixtureApp $app
+}

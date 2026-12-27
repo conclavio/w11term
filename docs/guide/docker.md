@@ -59,7 +59,9 @@ Choose a container to view up to 200 recent timestamped log entries from stdout 
 
 Choose **Review container snapshot with OpenRouter…** to draft a question about the current inspection. The draft includes recognized state, health, exit and restart information, timestamps and configured limits. Choose **Pause live usage** first to include a separate CPU, memory and task reading. A failed refresh leaves the old sample out. Container and image names, IDs, addresses, mounts and logs stay local. Opening the draft runs no commands and sends nothing. Review the text before sending or use **Back** to return to the inspection.
 
-Choose **Return to snapshot review** to reopen your edits or conversation for the same reading. Refreshing the details, pausing or resuming usage, or receiving a new sample makes the next review a fresh draft.
+Choose **Return to snapshot review** to reopen your edits or conversation for the same reading. After a reply, refresh the inspection or pause a newer usage sample. Open **Review updated snapshot** and choose **Attach snapshot to follow-up** to compare the readings, or **Start a new snapshot review**. Check the editable attachment and review the request again before sending.
+
+The follow-up option requires the same open inspection, SSH pane and connection, and full Docker container ID. A replacement container with the same name starts a new review. Finish or remove any existing attachment first.
 
 Use the inspect icon beside a container or **Inspect container** in its log view to see runtime state, health, restarts, resource limits, network addresses, published ports, and mounts. Docker timestamps use the client’s Windows time zone. **Refresh container details** checks the same full container ID. Leaving the details view restores the container filter or the displayed logs and search position. [Docker inspect fields and templates](https://docs.docker.com/reference/cli/docker/inspect/)
 

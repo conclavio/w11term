@@ -100,6 +100,10 @@ impl PageState {
                 "Compare memory samples",
                 "What changed between the two readings? Compare process memory with the pressure and limits of each cgroup. Which conclusions depend on missing data?",
             ),
+            Attachment::Inspection { .. } => (
+                "Compare snapshots",
+                "What changed since the previous reading? Check for a restart, changes in resource limits and signs of pressure. Which conclusions need another measurement?",
+            ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
                 "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
@@ -731,6 +735,12 @@ mod tests {
                     memory_sample: "untrusted".into(),
                 },
                 "Compare memory samples",
+            ),
+            (
+                Attachment::Inspection {
+                    inspection: "untrusted".into(),
+                },
+                "Compare snapshots",
             ),
             (
                 Attachment::HealthInterval {
