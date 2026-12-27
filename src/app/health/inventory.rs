@@ -4095,12 +4095,12 @@ impl TerminalApp {
                 && current == *target
                 && text == expected.as_ref()
             {
-                self.review_health_snapshot(
-                    *origin,
-                    w11term::openrouter::Task::ServiceSnapshot,
-                    text,
-                    ctx,
-                );
+                use w11term::openrouter::Task;
+                let task = match target {
+                    InventoryTarget::Service(_) => Task::ServiceSnapshot,
+                    InventoryTarget::Container(_) => Task::ContainerSnapshot,
+                };
+                self.review_health_snapshot(*origin, task, text, ctx);
             }
             return;
         }

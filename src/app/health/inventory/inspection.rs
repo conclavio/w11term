@@ -316,6 +316,16 @@ impl Inspection {
     }
 
     pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, String)> {
+        if self.showing_details()
+            && let Some((id, details)) = self.current_container()
+        {
+            let mut text = details.analysis_excerpt()?;
+            if let Some(sample) = self.usage.paused_excerpt() {
+                text.push_str("\n\n");
+                text.push_str(&sample);
+            }
+            return Some((InventoryTarget::Container(id.clone()), text));
+        }
         let service = self.current_service()?;
         Some((
             InventoryTarget::Service(service.unit.clone()),
@@ -336,7 +346,17 @@ impl Inspection {
         };
         let visit = self.visit.clone();
         let expected: Arc<str> = text.into();
-        title_tools::button("Review service snapshot with OpenRouter…")
+        let (name, hint) = match &target {
+            InventoryTarget::Service(_) => (
+                "Review service snapshot with OpenRouter…",
+                "Review this snapshot · Unit name, paths and status text stay local",
+            ),
+            InventoryTarget::Container(_) => (
+                "Review container snapshot with OpenRouter…",
+                "Review Docker state and limits · Pause live usage to include the last reading",
+            ),
+        };
+        title_tools::button(name)
             .is_enabled(enabled && app.can_start_analysis())
             .on_click(ctx.callback(move |_| {
                 message(Action::ReviewSnapshot(
@@ -347,9 +367,7 @@ impl Inspection {
                 ))
             }))
             .content(FontIcon::new().glyph("\u{e8f2}"))
-            .tooltip_with(title_tools::below(
-                "Review this snapshot · Unit name, paths and status text stay local",
-            ))
+            .tooltip_with(title_tools::below(hint))
     }
 
     pub fn service_unit(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
@@ -978,7 +996,11 @@ impl Inspection {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(4.0)
-                            .children((shell, checks)),
+                            .children((
+                                shell,
+                                checks,
+                                self.snapshot_button(app, pending.is_none(), ctx),
+                            )),
                     ));
                 }
                 if self.can_open_container_health_checks() {
