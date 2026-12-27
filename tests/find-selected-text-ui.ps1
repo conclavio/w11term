@@ -149,6 +149,18 @@ try {
     $null = Wait-Until 'flyout selects the navigated regex occurrence' {
         !(Field) -and (Copy-ModeOpen) -and (Selection-Text) -ceq $spelling
     }
+    $other = if ($spelling -ceq 'previous token') { 'previews token' } else { 'previous token' }
+    Press-Key 0x4e # n keeps the original regex even though Find is closed.
+    $null = Wait-Until 'another occurrence without opening Find' {
+        !(Field) -and (Selection-Text) -ceq $other -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Match * / 2 *')
+    }
+    Press-Key 0x72 # F3 wraps back to the other hit.
+    $null = Wait-Until 'Find next shortcut in copy mode' { !(Field) -and (Selection-Text) -ceq $spelling }
+    foreach ($key in 0x33,0x4e,0x58,0x27) { Press-Key $key } # 3n x Right
+    $null = Wait-Until 'queued adjustment applies to the counted destination' {
+        (Selection-Text) -ceq $other.Substring(1)
+    }
     Press-Key 0x43 # c expands either match to just the two marked rows.
     $null = Wait-Until 'expand match to command output' {
         (Selection-Text) -ceq "previous token`r`npreviews token"
@@ -167,6 +179,7 @@ try {
     $null = Wait-Until 'copy mode selects the whole wrapped match' {
         !(Field) -and (Copy-ModeOpen) -and (Selection-Text) -ceq $needle
     }
+    Press-Key 0x4e # Same literal on the following pair of wrapped rows.
     Press-Key 0x58 # Swap ends and trim one character from the start.
     Press-Key 0x27
     $null = Wait-Until 'adjusted match' { (Selection-Text) -ceq $needle.Substring(1) }

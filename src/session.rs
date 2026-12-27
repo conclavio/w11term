@@ -230,6 +230,12 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
+    StepCopyMatch {
+        screen: crate::copy_mode::ScreenId,
+        from: crate::search::LineTarget,
+        direction: isize,
+        reply: tokio::sync::oneshot::Sender<Option<crate::search::LineTarget>>,
+    },
     CopyWord {
         screen: crate::copy_mode::ScreenId,
         cursor: crate::interaction::Point,
@@ -1980,6 +1986,18 @@ async fn run(
                             presentation.scrollback_cleared(terminal.screen().visible_row_to_stable_row(0));
                         }
                         Ok(())
+                    }
+                    Some(Command::StepCopyMatch { screen, from, direction, reply }) => {
+                        if !reply.is_closed() {
+                            let hit = if screen.matches(&terminal, connection_generation)
+                                && !playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                search.step_copy_match(&terminal, from, direction)
+                            } else {
+                                None
+                            };
+                            let _ = reply.send(hit);
+                        }
+                        continue;
                     }
                     Some(Command::CopyWord { screen, cursor, motion, count, delimiters, reply }) => {
                         if !reply.is_closed() {

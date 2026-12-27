@@ -2,6 +2,7 @@
 //! even when the renderer reorders a row for bidirectional display.
 use crate::{
     interaction::{Point, Selection},
+    search::LineTarget,
     terminal::Snapshot,
 };
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
@@ -68,6 +69,7 @@ pub enum CopyKey {
     First,
     Last,
     Word(WordMotion),
+    FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
     Line,
@@ -122,6 +124,7 @@ impl CopyKey {
             0x57 if !shift => Word(WordMotion::NextStart),
             0x42 if !shift => Word(WordMotion::PreviousStart),
             0x45 if !shift => Word(WordMotion::NextEnd),
+            0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
                 previous: vk == 0xdb,
@@ -225,6 +228,7 @@ pub struct CopyMode {
     pub top: isize,
     pub original_top: Option<isize>,
     anchor: Option<(Point, Shape)>,
+    find_hit: Option<LineTarget>,
 }
 
 impl CopyMode {
@@ -249,6 +253,7 @@ impl CopyMode {
             top,
             original_top: (frame.scroll_offset != 0).then_some(top),
             anchor: None,
+            find_hit: None,
         }
     }
 
@@ -257,13 +262,28 @@ impl CopyMode {
     pub fn from_find_match(frame: &Snapshot) -> Option<Self> {
         let hit = frame.search.as_ref()?.line_target?;
         let mut mode = Self::new(frame);
-        mode.anchor = Some((hit.start, Shape::Character));
-        mode.cursor = hit.end;
-        if frame.prompt.is_some() || !mode.valid(frame) {
-            return None;
+        mode.select_match(hit, frame).then_some(mode)
+    }
+
+    pub fn find_hit(&self) -> Option<LineTarget> {
+        self.find_hit
+    }
+
+    pub fn select_match(&mut self, hit: LineTarget, frame: &Snapshot) -> bool {
+        let bottom =
+            frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize;
+        if frame.prompt.is_some()
+            || !self.valid(frame)
+            || hit.start.row < frame.oldest_stable_row
+            || hit.end.row >= bottom
+        {
+            return false;
         }
-        mode.reveal_cursor(frame);
-        Some(mode)
+        self.find_hit = Some(hit);
+        self.anchor = Some((hit.start, Shape::Character));
+        self.cursor = hit.end;
+        self.reveal_cursor(frame);
+        true
     }
 
     pub fn select_output(&mut self, frame: &Snapshot) -> bool {
@@ -341,6 +361,17 @@ impl CopyMode {
     }
 
     pub fn instructions(&self) -> String {
+        if let Some(hit) = self.find_hit
+            && self.anchor == Some((hit.start, Shape::Character))
+            && self.cursor == hit.end
+        {
+            let scope = if hit.truncated { " in window" } else { "" };
+            return format!(
+                "Copy mode · Match {} / {}{scope} · n next · N previous · y copy · F1 help",
+                hit.index + 1,
+                hit.total
+            );
+        }
         let Some((anchor, shape)) = self.anchor else {
             return "Copy mode · v select · c output · F1 help · Esc exit".into();
         };
@@ -431,8 +462,20 @@ impl CopyMode {
                 }
                 return;
             }
-            Digit(_) | Backspace | Word(_) | SelectOutput | Analyze | FollowUp | Copy
-            | CopyOneLine | PinText | CompareText | SaveText | Help | Cancel => return,
+            Digit(_)
+            | Backspace
+            | Word(_)
+            | FindMatch { .. }
+            | SelectOutput
+            | Analyze
+            | FollowUp
+            | Copy
+            | CopyOneLine
+            | PinText
+            | CompareText
+            | SaveText
+            | Help
+            | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -628,6 +671,29 @@ mod tests {
         mode.navigate(SwapEnds, &frame);
         mode.navigate(Right, &frame);
         assert_eq!(read(&mode), "5ID-雪!");
+        search.open = false;
+        let next = search
+            .step_copy_match(&term, mode.find_hit().unwrap(), 1)
+            .unwrap();
+        assert!(mode.select_match(next, &frame));
+        assert_eq!(mode.top, 0);
+        assert_eq!(read(&mode), "ID-雪");
+        assert!(mode.instructions().contains("Match 1 / 2"));
+        let wrapped = search.step_copy_match(&term, next, -1).unwrap();
+        assert!(mode.select_match(wrapped, &frame));
+        assert_eq!(mode.cursor.row, 2);
+        assert_eq!(read(&mode), "ID-雪");
+        assert_eq!(mode.original_top, None);
+    }
+
+    #[test]
+    fn next_match_keys_are_local_motions() {
+        for (mods, previous) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = FindMatch { previous };
+            assert_eq!(CopyKey::from_vk(0x4e, mods), Some(key));
+            assert!(key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x4e, Mods::CTRL), None);
     }
 
     #[test]

@@ -2324,6 +2324,14 @@ impl State {
                             if !repeat {
                                 (self.shortcut)(Shortcut::from(action));
                             }
+                        } else if let Some(step @ (Action::FindNext | Action::FindPrevious)) =
+                            action
+                        {
+                            (self.shortcut)(Shortcut::CopyKey(
+                                w11term::copy_mode::CopyKey::FindMatch {
+                                    previous: step == Action::FindPrevious,
+                                },
+                            ));
                         } else if action == Some(Action::SelectAll) {
                             if !repeat {
                                 (self.shortcut)(Shortcut::SelectAll);
@@ -3703,6 +3711,37 @@ mod tests {
         state.modal = false;
         assert!(!state.app_command(button));
         assert_eq!(*actions.borrow(), [action]);
+    }
+
+    #[test]
+    fn copy_mode_honors_remapped_find_steps_without_reopening_find() {
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F2".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::FindPrevious, Some("F10".parse().unwrap()))
+            .unwrap();
+        let mut state = State {
+            local_mode: Some(LocalMode::Copy),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |action| seen.borrow_mut().push(action))
+        };
+        for (vk, scan) in [(0x71, 0x3c), (0x79, 0x44)] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, vk, scan, false)));
+            assert!(state.handle(&find_key(WM_KEYUP, vk, scan, false)));
+        }
+        assert!(!state.search);
+        assert_eq!(
+            *actions.borrow(),
+            [false, true].map(|previous| {
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::FindMatch { previous })
+            })
+        );
     }
 
     #[test]
