@@ -1224,8 +1224,15 @@ impl TerminalApp {
                 let Some(page) = self.openrouter_page(id) else {
                     return;
                 };
-                page.stage_excerpt(Attachment::Inspection {
-                    inspection: text.to_owned(),
+                page.stage_excerpt(match source.task() {
+                    Task::ServiceComparison | Task::ContainerComparison => {
+                        Attachment::InspectionComparison {
+                            inspection_comparison: text.to_owned(),
+                        }
+                    }
+                    _ => Attachment::Inspection {
+                        inspection: text.to_owned(),
+                    },
                 });
                 self.show_follow_up(id, ctx);
                 id
@@ -3429,6 +3436,7 @@ impl PageState {
                 | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
                 | Attachment::Inspection { .. }
+                | Attachment::InspectionComparison { .. }
                 | Attachment::MemorySample { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
@@ -3452,6 +3460,8 @@ impl PageState {
             Task::ProcessPage => "Review process page",
             Task::ServiceSnapshot => "Review systemd service snapshot",
             Task::ContainerSnapshot => "Review Docker container snapshot",
+            Task::ServiceComparison => "Compare systemd service inspections",
+            Task::ContainerComparison => "Compare Docker container inspections",
             Task::ProcessStorage => "Review process storage I/O",
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
@@ -3495,6 +3505,7 @@ impl PageState {
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
                 Attachment::Inspection { .. } => "Remove Health snapshot",
+                Attachment::InspectionComparison { .. } => "Remove Health comparison",
                 Attachment::MemorySample { .. } => "Remove memory sample",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",

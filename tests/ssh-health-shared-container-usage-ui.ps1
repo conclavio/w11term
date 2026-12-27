@@ -222,6 +222,29 @@ try {
     Test-InspectionLog container $container
     Wait-ContainerUsage 'Resume live usage'
     if (!(Find-Element 'Clear inspection baseline' $button)) { throw 'Opening logs lost the pinned inspection' }
+    Set-NativeExpansion 'Changes since pinned inspection' $true
+    Click-Docker ('Review comparison' + [char]0x2026)
+    $pair = Read-AnalysisField 'OpenRouter request preview'
+    if (!$pair.Contains("Before$($dot)Pinned inspection") -or !$pair.Contains('Status=running') -or
+            !$pair.Contains('Status=restarting') -or !$pair.Contains('RestartCount=4') -or
+            $pair.Contains($container) -or $pair -match 'nginx|/web|CPU=|23.75%|218.75%') {
+        throw 'The pinned Docker pair must exclude the identity, image and separate usage samples'
+    }
+    Set-Field 'OpenRouter request preview' 'Edited Docker comparison'
+    $null = Wait-Until 'Docker comparison edits recorded' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'Edited Docker comparison'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
+    Set-NativeExpansion 'Changes since pinned inspection' $true
+    Click-Docker 'Return to comparison review'
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Edited Docker comparison') {
+        throw 'The comparison draft did not survive Back'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
     if (@(Get-UsageRequests).Count -ne $count) { throw 'Comparing details restarted a paused monitor' }
 
     Click-Docker 'Back to containers'
