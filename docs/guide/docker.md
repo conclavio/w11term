@@ -69,6 +69,8 @@ To compare several refreshes with one starting point, choose **Use inspection as
 
 Use **Container logs between inspections** beside the pin to read the selected container’s logs from the pinned or previous reading through the current one. The viewer includes both Windows receipt times to whole seconds, so you can adjust the range if the host clock differs. **Back to container details** keeps the pin and any paused usage samples.
 
+Use **Find nearest log entry…** to jump to **Before** or **After** without another SSH request. Each timestamped entry shows its distance from both Windows receipt times when selected. To correlate a restart with host activity, open **Other journals for this time window** and use the same jumps in the system or kernel journal.
+
 Expand the changes and choose **Review comparison…** to review the earlier and current inspections together. The draft includes recognized state, health, exit and restart information and limits. Names, IDs, image references, logs, events and separately sampled live usage stay out of this comparison. Check and edit the preview before sending.
 
 **Return to comparison review** reopens edits for the same pair. After a reply, refresh and expand the new changes. **Review updated comparison** can attach the new pair to a follow-up or start a new comparison. Each send requires a separate review. Single-snapshot conversations stay separate.

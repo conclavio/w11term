@@ -13,7 +13,7 @@ pub(super) struct Inspection {
     pub visit: Arc<()>,
     requested: bool,
     details: Option<Details>,
-    changes: changes::History,
+    pub(super) changes: changes::History,
     // The allocation identifies this exact reading, even when a later refresh
     // returns the same values. It never holds edits made in the analysis tab.
     snapshot: std::sync::OnceLock<Option<Arc<str>>>,
@@ -176,6 +176,7 @@ impl Inspection {
         let mut log = Browser {
             return_label: label,
             start_range: Some(range),
+            comparison_ticket: Some(ticket.clone()),
             direct: true,
             ..Browser::new(target.kind())
         };

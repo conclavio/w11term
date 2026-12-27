@@ -94,6 +94,10 @@ impl History {
     }
 
     pub(super) fn log_range(&self, ticket: &Arc<()>) -> Option<LogRange> {
+        self.log_window(ticket).map(|(range, _)| range)
+    }
+
+    pub(super) fn log_window(&self, ticket: &Arc<()>) -> Option<(LogRange, log::Anchors)> {
         if !Arc::ptr_eq(ticket, &self.ticket) {
             return None;
         }
@@ -104,11 +108,18 @@ impl History {
         }
         // Match the displayed seconds, including both endpoints, even for
         // rapid refreshes. LogRange itself has an exclusive upper bound.
-        LogRange::new(
+        let range = LogRange::new(
             DateTime::from_timestamp(first.timestamp(), 0)?,
             DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
         )
-        .ok()
+        .ok()?;
+        Some((
+            range,
+            log::Anchors::Inspections {
+                before: first.to_utc(),
+                after: last.to_utc(),
+            },
+        ))
     }
 
     pub(super) fn heading(
@@ -458,6 +469,14 @@ mod tests {
         assert_eq!(bounds(&h), None);
         read(&mut h, 1_900);
         assert_eq!(bounds(&h), Some((1_000, 2_000)));
+        let (_, log::Anchors::Inspections { before, after }) = h.log_window(&h.ticket).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (before.timestamp_millis(), after.timestamp_millis()),
+            (1010, 1900)
+        );
         read(&mut h, 3_400);
         let stale = h.ticket.clone();
         read(&mut h, 6_000);
@@ -502,6 +521,38 @@ mod tests {
         assert!(
             matches!(history.comparison, Some(Comparison::SameTarget { rows, .. }) if rows.is_empty())
         );
+    }
+
+    #[test]
+    fn only_the_original_range_and_related_host_journal_share_inspection_times() {
+        let target = InventoryTarget::Container(ContainerId::parse("a".repeat(64)).unwrap());
+        let mut inspection = inspection::Inspection::new(target, "web".into());
+        inspection.changes.record(&container(None, 1));
+        inspection.changes.record(&container(None, 2));
+        let ticket = inspection.changes.ticket().clone();
+        let (range, anchors) = inspection.changes.log_window(&ticket).unwrap();
+        let mut parent = Browser::new(Kind::Docker);
+        parent.inspection = Some(inspection);
+        let mut logs = Browser::new(Kind::Docker);
+        logs.comparison_ticket = Some(ticket);
+        logs.return_browser = Some(Box::new(parent));
+        assert!(logs.inspection_log().is_none());
+        logs.history.loaded = Some(range);
+        assert!(logs.inspection_log().unwrap().1 == anchors);
+        let mut journal = Browser::historical_host_journal(
+            HostJournal::Kernel,
+            range,
+            "Back to original log",
+            JournalFilter::default(),
+        );
+        journal.return_browser = Some(Box::new(logs));
+        journal.history.loaded = Some(range);
+        assert!(journal.inspection_log().unwrap().1 == anchors);
+        journal.history.loaded = LogRange::around_sample(chrono::DateTime::UNIX_EPOCH);
+        assert!(journal.inspection_log().is_none());
+        let mut logs = journal.return_browser.take().unwrap();
+        logs.comparison_ticket = Some(Arc::new(()));
+        assert!(logs.inspection_log().is_none());
     }
 
     #[test]
