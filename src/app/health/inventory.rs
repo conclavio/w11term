@@ -1030,6 +1030,7 @@ pub enum Action {
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
     ToggleInspectionBaseline(Arc<()>),
+    OpenInspectionLogs(Arc<()>, Arc<()>),
     OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
@@ -2419,6 +2420,16 @@ impl Browser {
 
     fn offers_recent_journal(&self) -> bool {
         self.kind == Kind::Systemd && self.selected.is_none() && self.return_browser.is_none()
+    }
+
+    fn can_open_inspection_logs(&self) -> bool {
+        self.action_review.is_none()
+            && self.return_browser.is_none()
+            && !self.invocation_journal()
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|p| matches!(p.request, Request::ContainerUsage(_)))
     }
 
     fn showing_historical_events(&self) -> bool {
@@ -4028,6 +4039,16 @@ impl TerminalApp {
         if let Action::OpenContainerUsageLogs(visit, metric) = &action {
             return self.open_container_usage_logs(visit, *metric);
         }
+        if let Action::OpenInspectionLogs(visit, ticket) = &action {
+            if let Some(browser) = self.health.inventory.as_ref()
+                && browser.can_open_inspection_logs()
+                && let Some(inspection) = &browser.inspection
+                && let Some(log) = inspection.comparison_log(visit, ticket)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
         if let Action::SaveContainerFile(visit, path) = &action {
             return self.save_container_file(visit, path, ctx);
         }
@@ -5003,26 +5024,12 @@ impl TerminalApp {
                 (source, name, Some(event))
             }
         };
-        let mut parent = self
-            .health
-            .inventory
-            .take()
-            .expect("service inspection is open");
-        let return_label = if parent
-            .inspection
-            .as_ref()
-            .is_some_and(inspection::Inspection::showing_service_runs)
-        {
+        let return_label = if inspection.showing_service_runs() {
             "Back to service runs"
         } else {
             "Back to service details"
         };
-        if let Some(log) = &mut parent.log {
-            log.pause_follow();
-        }
-        let mut browser = Browser::direct_journal(source, name, return_label, event);
-        browser.return_browser = Some(Box::new(parent));
-        self.health.inventory = Some(browser);
+        self.open_log_from_inspection(Browser::direct_journal(source, name, return_label, event));
     }
 
     fn open_container_usage_logs(
@@ -5030,37 +5037,36 @@ impl TerminalApp {
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
     ) {
-        let Some((id, name, event)) =
-            self.health
-                .inventory
-                .as_ref()
-                .filter(|browser| {
-                    browser.action_review.is_none()
-                        && browser.return_browser.is_none()
-                        && browser.pending.as_ref().is_none_or(|pending| {
-                            matches!(pending.request, Request::ContainerUsage(_))
-                        })
-                })
-                .and_then(|browser| {
-                    browser
-                        .inspection
-                        .as_ref()?
-                        .container_usage_log_target(visit, metric)
-                })
+        let Some((id, name, event)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| browser.can_open_inspection_logs())
+            .and_then(|browser| {
+                browser
+                    .inspection
+                    .as_ref()?
+                    .container_usage_log_target(visit, metric)
+            })
         else {
             return;
         };
-        let mut parent = self
-            .health
-            .inventory
-            .take()
-            .expect("container inspection is open");
+        self.open_log_from_inspection(Browser::historical_container_log(
+            id,
+            name,
+            event,
+            "Back to container details",
+        ));
+    }
+
+    fn open_log_from_inspection(&mut self, mut browser: Browser) {
+        let Some(mut parent) = self.health.inventory.take() else {
+            return;
+        };
         parent.pending = None;
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
-        let mut browser =
-            Browser::historical_container_log(id, name, event, "Back to container details");
         browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }

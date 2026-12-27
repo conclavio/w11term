@@ -66,7 +66,56 @@ impl History {
         }
     }
 
-    pub(super) fn heading(&self, identity: View, ctx: &ViewContext<TerminalApp>) -> View {
+    fn comparison(&self) -> Option<(DateTime<Local>, &[String])> {
+        if let Some(pin) = &self.baseline {
+            return Some((pin.reading.at, pin.rows.as_deref()?));
+        }
+        match self.comparison.as_ref()? {
+            Comparison::SameTarget { before, rows } => Some((*before, rows)),
+            Comparison::ChangedUnit => None,
+        }
+    }
+
+    pub(super) fn log_range(&self, ticket: &Arc<()>) -> Option<LogRange> {
+        if !Arc::ptr_eq(ticket, &self.ticket) {
+            return None;
+        }
+        let (first, _) = self.comparison()?;
+        let last = self.current.as_ref()?.at;
+        if last < first {
+            return None;
+        }
+        // Match the displayed seconds, including both endpoints, even for
+        // rapid refreshes. LogRange itself has an exclusive upper bound.
+        LogRange::new(
+            DateTime::from_timestamp(first.timestamp(), 0)?,
+            DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
+        )
+        .ok()
+    }
+
+    pub(super) fn heading(
+        &self,
+        identity: View,
+        logs: Option<(&Arc<()>, &'static str)>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let open_logs = if let Some((visit, label)) = logs
+            && self.log_range(&self.ticket).is_some()
+        {
+            let visit = visit.clone();
+            let ticket = self.ticket.clone();
+            saved::comparison_button(
+                label,
+                "\u{e8a5}",
+                true,
+                ctx.callback(move |_| {
+                    message(Action::OpenInspectionLogs(visit.clone(), ticket.clone()))
+                }),
+            )
+        } else {
+            View::empty()
+        };
         let (label, glyph) = if self.baseline.is_some() {
             ("Clear inspection baseline", "\u{e77a}")
         } else {
@@ -74,10 +123,11 @@ impl History {
         };
         let ticket = self.ticket.clone();
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(4.0)
             .children((
                 identity,
+                open_logs,
                 saved::comparison_button(
                     label,
                     glyph,
@@ -90,25 +140,27 @@ impl History {
     }
 
     pub(super) fn view(&self) -> Option<KeyedView> {
-        let (name, before, rows) = if let Some(pin) = &self.baseline {
-            let before = pin.reading.at;
-            let Some(rows) = &pin.rows else {
+        let Some((before, rows)) = self.comparison() else {
+            if let Some(pin) = &self.baseline {
                 return Some(KeyedView::new(
                     "baseline",
-                    caption(&format!("Pinned inspection · {}", before.format(STAMP))),
+                    caption(&format!(
+                        "Pinned inspection · {}",
+                        pin.reading.at.format(STAMP)
+                    )),
                 ));
-            };
-            (PINNED, before, rows)
-        } else {
-            match self.comparison.as_ref()? {
-                Comparison::ChangedUnit => {
-                    return Some(KeyedView::new(
-                        "changed-unit",
-                        caption("Canonical service changed · Comparison reset"),
-                    ));
-                }
-                Comparison::SameTarget { before, rows } => (LAST, *before, rows),
             }
+            return matches!(self.comparison, Some(Comparison::ChangedUnit)).then(|| {
+                KeyedView::new(
+                    "changed-unit",
+                    caption("Canonical service changed · Comparison reset"),
+                )
+            });
+        };
+        let name = if self.baseline.is_some() {
+            PINNED
+        } else {
+            LAST
         };
         if rows.is_empty() {
             let label = if self.baseline.is_some() {
@@ -335,6 +387,41 @@ mod tests {
             }))
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn inspection_log_bounds_follow_the_visible_pin_and_include_the_final_second() {
+        let mut h = History::default();
+        let read = |h: &mut History, millis| {
+            h.record(&container(None, 0));
+            Arc::get_mut(h.current.as_mut().unwrap()).unwrap().at =
+                DateTime::from_timestamp_millis(millis)
+                    .unwrap()
+                    .with_timezone(&Local);
+        };
+        let bounds = |h: &History| {
+            h.log_range(&h.ticket).map(|range| {
+                let (a, b) = range.bounds();
+                (a.timestamp_millis(), b.timestamp_millis())
+            })
+        };
+        read(&mut h, 1_010);
+        assert_eq!(bounds(&h), None);
+        h.toggle_pin(&h.ticket.clone());
+        assert_eq!(bounds(&h), None);
+        read(&mut h, 1_900);
+        assert_eq!(bounds(&h), Some((1_000, 2_000)));
+        read(&mut h, 3_400);
+        let stale = h.ticket.clone();
+        read(&mut h, 6_000);
+        assert_eq!(h.log_range(&stale), None);
+        assert_eq!(bounds(&h), Some((1_000, 7_000)));
+        let pin = h.ticket.clone();
+        h.toggle_pin(&pin);
+        assert_eq!(h.log_range(&pin), None);
+        assert_eq!(bounds(&h), Some((3_000, 7_000)));
+        read(&mut h, 5_999);
+        assert_eq!(bounds(&h), None);
     }
 
     #[test]

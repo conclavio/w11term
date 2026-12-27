@@ -1,0 +1,46 @@
+# Derive the only command the loopback SSH peer will accept from the two
+# timestamps actually displayed by the native comparison.
+function Test-InspectionLog([string]$Kind, [string]$Target) {
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $stamp = Get-NativeTextLabels | Where-Object { $_.StartsWith("Before$dot") } | Select-Object -First 1
+    $lines = $stamp -split '\r?\n'
+    if (!$stamp -or !$lines[1].StartsWith("After$dot")) { throw 'Missing inspection times' }
+    $from = [DateTimeOffset]::ParseExact($lines[0].Substring("Before$dot".Length), $format, $culture)
+    $last = [DateTimeOffset]::ParseExact($lines[1].Substring("After$dot".Length), $format, $culture)
+    $before = $last.AddSeconds(1).ToLocalTime().ToString($format, $culture)
+    $start = $from.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', $culture)
+    $end = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss', $culture)
+    $marker = 'inspection interval entry'
+    $traceFile = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllText($traceFile, '')
+    $modeFile = Join-Path $fixture 'log-history-mode'
+    if ($Kind -eq 'service') {
+        $label = 'Service journal between inspections'
+        $windowFlags = "--since=@$($from.ToUnixTimeSeconds()) --until=@$($last.ToUnixTimeSeconds()).999999 --unit='$Target'"
+        [IO.File]::WriteAllText($modeFile, 'journal-windows')
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $windowFlags)
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "$start worker: $marker")
+    } else {
+        $label = 'Container logs between inspections'
+        $command = "LC_ALL=C docker container logs --timestamps --since=$start --until=$end.999999999Z -- $Target"
+        [IO.File]::WriteAllText($modeFile, 'docker-windows')
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'), $command)
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'), "$start $marker")
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stderr'), '')
+    }
+    Click $label
+    $back = "Back to $Kind details"
+    $expectedRange = "From $($from.ToString($format, $culture))$($dot)Before $before"
+    $null = Wait-Until "exact $Kind inspection interval for $Target" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $id = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+        $log = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+        $log -and ([string](Read-NativeDocumentText $log)).Contains($marker) -and
+            (Find-Element $expectedRange) -and (Find-Element $back $button)
+    }
+    if ([IO.File]::ReadAllLines($traceFile).Length -ne 1) { throw 'Expected one bounded log request' }
+    Click $back
+    $null = Wait-Until "return to $Kind comparison" { Find-Element $label $button }
+}
