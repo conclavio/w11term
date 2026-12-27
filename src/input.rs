@@ -2344,7 +2344,7 @@ impl State {
                                     w11term::copy_mode::CopyKey::CopyOneLine,
                                 ));
                             }
-                        } else if let Some(key) = w11term::copy_mode::CopyKey::from_vk(vk, mods)
+                        } else if let Some(key) = copy_mode_key(action, vk, mods)
                             && (!repeat || key.repeats())
                         {
                             if key == w11term::copy_mode::CopyKey::Cancel {
@@ -3344,6 +3344,25 @@ impl State {
         true
     }
 }
+fn copy_mode_key(
+    action: Option<Action>,
+    vk: u32,
+    mods: KeyModifiers,
+) -> Option<w11term::copy_mode::CopyKey> {
+    use w11term::copy_mode::{CopyKey, Mark};
+    let (mark, previous) = match action {
+        Some(Action::ToggleBookmark) => return Some(CopyKey::ToggleBookmark),
+        Some(Action::PreviousBookmark) => (Mark::Bookmark, true),
+        Some(Action::NextBookmark) => (Mark::Bookmark, false),
+        Some(Action::PreviousCommandOutput) => (Mark::Output, true),
+        Some(Action::NextCommandOutput) => (Mark::Output, false),
+        Some(Action::PreviousFailedCommand) => (Mark::Failure, true),
+        Some(Action::NextFailedCommand) => (Mark::Failure, false),
+        _ => return CopyKey::from_vk(vk, mods),
+    };
+    Some(CopyKey::Jump { mark, previous })
+}
+
 impl From<Action> for Shortcut {
     fn from(action: Action) -> Self {
         match action {
@@ -3711,6 +3730,28 @@ mod tests {
         state.modal = false;
         assert!(!state.app_command(button));
         assert_eq!(*actions.borrow(), [action]);
+    }
+
+    #[test]
+    fn copy_mode_resolves_mark_bindings_at_the_copy_cursor() {
+        use w11term::copy_mode::{CopyKey, Mark};
+        assert_eq!(
+            copy_mode_key(Some(Action::ToggleBookmark), 0x71, KeyModifiers::NONE),
+            Some(CopyKey::ToggleBookmark)
+        );
+        for (action, mark, previous) in [
+            (Action::PreviousBookmark, Mark::Bookmark, true),
+            (Action::NextBookmark, Mark::Bookmark, false),
+            (Action::PreviousCommandOutput, Mark::Output, true),
+            (Action::NextCommandOutput, Mark::Output, false),
+            (Action::PreviousFailedCommand, Mark::Failure, true),
+            (Action::NextFailedCommand, Mark::Failure, false),
+        ] {
+            assert_eq!(
+                copy_mode_key(Some(action), 0x71, KeyModifiers::NONE),
+                Some(CopyKey::Jump { mark, previous })
+            );
+        }
     }
 
     #[test]

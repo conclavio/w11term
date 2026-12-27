@@ -72,12 +72,17 @@ pub(super) fn command_rows(
 pub(super) fn bookmark_rows(
     screen: &wezterm_term::Screen,
     previous: Option<&Snapshot>,
-) -> Arc<[isize]> {
-    let rows = || screen.scrollback_bookmark_rows();
-    if let Some(old) = previous.filter(|old| rows().eq(old.scrollback_bookmarks.iter().copied())) {
-        old.scrollback_bookmarks.clone()
+) -> (Arc<[isize]>, Arc<[BookmarkKey]>) {
+    let keys = || {
+        screen
+            .scrollback_bookmarks()
+            .map(|(row, id, _)| BookmarkKey { row, id })
+    };
+    if let Some(old) = previous.filter(|old| keys().eq(old.bookmark_keys.iter().copied())) {
+        (old.scrollback_bookmarks.clone(), old.bookmark_keys.clone())
     } else {
-        rows().collect()
+        let keys: Arc<[BookmarkKey]> = keys().collect();
+        (keys.iter().map(|key| key.row).collect(), keys)
     }
 }
 
@@ -86,6 +91,13 @@ pub struct BookmarkTarget {
     row: isize,
     col: usize,
     screen: BookmarkScreen,
+    observed: Option<ObservedBookmark>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ObservedBookmark {
+    line_revision: usize,
+    existing: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -269,10 +281,43 @@ fn bookmark_excerpt(line: &wezterm_term::Line) -> String {
 
 impl BookmarkTarget {
     pub(crate) fn toggle(self, term: &mut Terminal, connection: u64) -> bool {
-        self.screen.matches(term, connection)
-            && term
-                .screen_mut()
-                .toggle_scrollback_bookmark(self.row, self.col)
+        if !self.screen.matches(term, connection) {
+            return false;
+        }
+        if let Some(seen) = self.observed {
+            let screen = term.screen();
+            let Some(row) = screen.stable_row_to_phys(self.row) else {
+                return false;
+            };
+            if screen
+                .physical_lines()
+                .nth(row)
+                .is_none_or(|line| line.current_seqno() != seen.line_revision)
+            {
+                return false;
+            }
+            let mut marks = screen
+                .scrollback_bookmarks()
+                .filter(|(row, _, _)| *row == self.row);
+            if marks.next().map(|(_, id, _)| id) != seen.existing || marks.next().is_some() {
+                return false;
+            }
+        }
+        if !term
+            .screen_mut()
+            .toggle_scrollback_bookmark(self.row, self.col)
+        {
+            return false;
+        }
+        // At capacity a new mark before the oldest retained mark is evicted
+        // immediately. Don't acknowledge a bookmark that did not stick.
+        self.observed.is_none_or(|seen| {
+            seen.existing.is_some()
+                || term
+                    .screen()
+                    .scrollback_bookmark_rows()
+                    .any(|row| row == self.row)
+        })
     }
 }
 
@@ -352,7 +397,42 @@ impl Snapshot {
         } else {
             (self.first_stable_row, 0)
         };
-        Some(BookmarkTarget { row, col, screen })
+        Some(BookmarkTarget {
+            row,
+            col,
+            screen,
+            observed: None,
+        })
+    }
+
+    pub fn copy_bookmark_target(
+        &self,
+        cursor: crate::interaction::Point,
+    ) -> Option<BookmarkTarget> {
+        let screen = self.bookmark_screen()?;
+        let index = usize::try_from(cursor.row.checked_sub(self.first_stable_row)?).ok()?;
+        let line = self.rows.get(index)?;
+        if self.prompt.is_some() || cursor.col >= self.cols {
+            return None;
+        }
+        let mut marks = self
+            .bookmark_keys
+            .iter()
+            .filter(|key| key.row == cursor.row);
+        let existing = marks.next().map(|key| key.id);
+        // Reflow can put two named marks on one row. Never remove them together.
+        if marks.next().is_some() {
+            return None;
+        }
+        Some(BookmarkTarget {
+            row: cursor.row,
+            col: cursor.col,
+            screen,
+            observed: Some(ObservedBookmark {
+                existing,
+                line_revision: line.current_seqno(),
+            }),
+        })
     }
 
     pub fn adjacent_bookmark(&self, older: bool) -> Option<ScrollbackTarget> {

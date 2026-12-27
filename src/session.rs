@@ -203,6 +203,10 @@ pub enum Command {
     },
     ScrollViewport(crate::terminal::ScrollbackTarget),
     ToggleScrollbackBookmark(crate::terminal::BookmarkTarget),
+    ToggleCopyBookmark(
+        crate::terminal::BookmarkTarget,
+        tokio::sync::oneshot::Sender<bool>,
+    ),
     ToggleMatchBookmark {
         target: crate::search::MatchBookmark,
         query: String,
@@ -1199,6 +1203,7 @@ async fn run(
         }
     };
     let mut presentation = Presentation::new(frames.clone(), live_frames.clone());
+    let mut copy_mark_reply: Option<tokio::sync::oneshot::Sender<bool>> = None;
     let mut search = crate::search::Search::default();
     let mut search_origin = Arc::new(());
     let mut search_dirty = false;
@@ -1296,6 +1301,11 @@ async fn run(
                     connection: connection_generation,
                 },
             );
+            // A queued bookmark jump must see the result of the preceding
+            // toggle. Only acknowledge it once the new snapshot is readable.
+            if let Some(reply) = copy_mark_reply.take() {
+                let _ = reply.send(true);
+            }
             if live_commands && !terminal.synchronized_output() {
                 events.publish_review_change();
             }
@@ -2083,6 +2093,17 @@ async fn run(
                     }
                     Some(Command::ToggleScrollbackBookmark(target)) => {
                         presentation.dirty |= target.toggle(&mut terminal, connection_generation);
+                        Ok(())
+                    }
+                    Some(Command::ToggleCopyBookmark(target, reply)) => {
+                        if playback.as_ref().is_none_or(|reader| !reader.in_group)
+                            && target.toggle(&mut terminal, connection_generation)
+                        {
+                            presentation.dirty = true;
+                            copy_mark_reply = Some(reply);
+                        } else {
+                            let _ = reply.send(false);
+                        }
                         Ok(())
                     }
                     Some(Command::ReadScrollbackBookmarks { screen, reply }) => {

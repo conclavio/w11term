@@ -36,6 +36,7 @@ const MAX_QUEUED_KEYS: usize = 256;
 enum Pending {
     SelectAll(u64),
     Match(u64),
+    Bookmark(u64),
     Word(u64),
     AwaitingFrame(u64, Point),
     Clipboard(u64),
@@ -102,11 +103,19 @@ impl ActiveCopy {
         self.state.instructions()
     }
 
-    pub fn overlay(&self) -> View {
+    pub fn overlay(&self, frame: &w11term::terminal::Snapshot) -> View {
+        let mut text = self.instructions();
+        if frame
+            .scrollback_bookmarks
+            .binary_search(&self.state.cursor.row)
+            .is_ok()
+        {
+            text.push_str(" · Bookmarked");
+        }
         let status = TextBlock::new()
             .font_size(13.0)
             .text_wrapping(TextWrapping::Wrap)
-            .text(self.instructions());
+            .text(text);
         let body = if self.help_open {
             let shortcuts = [
                 (
@@ -118,6 +127,7 @@ impl ActiveCopy {
                     "Page Up/Down · g G first/last row · Home/End row edges",
                 ),
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                ("Mark", "m add or remove a bookmark at the copy cursor"),
                 (
                     "Find",
                     "n next match · Shift+N previous · Start from a Find result",
@@ -518,12 +528,17 @@ impl TerminalApp {
         let previous = mode.state.top;
         let pane = mode.pane;
         while let Some(key) = mode.queued.pop_front() {
-            // Wait for the actual row to skip wide graphemes. Leave the
-            // prefix untouched until we can process the key that uses it.
-            if matches!(key, CopyKey::Left | CopyKey::Right)
-                && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
-                    .contains(&mode.state.cursor.row)
+            // Wait for the actual row to skip wide graphemes or check the
+            // bookmark revision. Keep the count until the key is consumed.
+            if matches!(
+                key,
+                CopyKey::Left | CopyKey::Right | CopyKey::ToggleBookmark
+            ) && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
+                .contains(&mode.state.cursor.row)
             {
+                // Select All preserves the viewport, so its active end
+                // may still be offscreen even with no scroll in flight.
+                mode.state.reveal_cursor(&frame);
                 mode.queued.push_front(key);
                 break;
             }
@@ -531,6 +546,37 @@ impl TerminalApp {
                 continue;
             };
             match key {
+                CopyKey::ToggleBookmark => {
+                    let Some(target) = frame.copy_bookmark_target(mode.state.cursor) else {
+                        mode.error = Some(
+                            if frame.alternate {
+                                "Copy mode · Bookmarks require the primary screen"
+                            } else {
+                                "Copy mode · Multiple bookmarks on this row · Use bookmark search"
+                            }
+                            .into(),
+                        );
+                        continue;
+                    };
+                    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+                    mode.pending = Some(Pending::Bookmark(request));
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    let _ = tab
+                        .session
+                        .input
+                        .send(Command::ToggleCopyBookmark(target, reply));
+                    ctx.spawn_background_with_rejection(
+                        move |_| {
+                            Message::CopyMarkResult(
+                                pane,
+                                request,
+                                result.blocking_recv().unwrap_or(false),
+                            )
+                        },
+                        Message::CopyMarkResult(pane, request, false),
+                    );
+                    break;
+                }
                 CopyKey::FindMatch { previous } => {
                     let Some(from) = mode.state.find_hit() else {
                         mode.error = Some("Copy mode · Select a match from Find first".into());
@@ -723,6 +769,34 @@ impl TerminalApp {
             let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
         }
         tab.surface.invalidator.invalidate();
+    }
+
+    pub(super) fn finish_copy_mark(
+        &mut self,
+        pane: TabId,
+        request: u64,
+        changed: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let mut active = self.copy_mode.borrow_mut();
+        let Some(mode) = active
+            .as_mut()
+            .filter(|m| m.pane == pane && m.pending == Some(Pending::Bookmark(request)))
+        else {
+            return;
+        };
+        mode.pending = None;
+        if !changed {
+            mode.queued.clear();
+            mode.error = Some(
+                "Copy mode · Could not change the bookmark · Check the row and bookmark limit"
+                    .into(),
+            );
+        }
+        if mode.find_origin.is_some() || !mode.queued.is_empty() {
+            drop(active);
+            self.drain_copy_keys(ctx);
+        }
     }
 
     pub(super) fn finish_copy_match(

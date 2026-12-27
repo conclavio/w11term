@@ -818,7 +818,10 @@ impl TerminalApp {
         };
         let mut layers = vec![KeyedView::new("pane-content", content)];
         if let Some(mode) = self.copy_mode.borrow().as_ref().filter(|m| m.pane == id) {
-            layers.push(KeyedView::new("copy-mode", mode.overlay()));
+            layers.push(KeyedView::new(
+                "copy-mode",
+                mode.overlay(&tab.session.frames.load()),
+            ));
         } else if let Some(hints) = self.hints.borrow().as_ref().filter(|h| h.pane == id) {
             layers.push(KeyedView::new(
                 "hints",
