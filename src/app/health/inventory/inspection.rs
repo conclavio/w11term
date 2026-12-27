@@ -70,8 +70,7 @@ impl Inspection {
     }
 
     pub fn showing_historical_events(&self) -> bool {
-        matches!(&self.view, Section::ContainerEvents(history)
-            if matches!(history.query, container_events::Query::Historical(_)))
+        matches!(&self.view, Section::ContainerEvents(history) if history.is_recording())
     }
 
     pub fn title(&self) -> &'static str {
@@ -437,19 +436,22 @@ impl Inspection {
         }
     }
 
-    pub fn open_container_events(&mut self, visit: &Arc<()>) {
+    pub fn open_container_events(&mut self, visit: &Arc<()>, ticket: &Arc<()>) {
         if Arc::ptr_eq(&self.visit, visit)
+            && Arc::ptr_eq(ticket, self.changes.ticket())
             && self.showing_details()
             && self.current_container().is_some()
         {
-            self.view = Section::ContainerEvents(container_events::History::new());
+            self.view = Section::ContainerEvents(container_events::History::for_inspection(
+                self.changes.event_window(),
+            ));
         }
     }
 
     pub fn select_container_events_window(
         &mut self,
         visit: &Arc<()>,
-        window: ContainerEventsWindow,
+        window: container_events::Query,
     ) {
         if let Section::ContainerEvents(history) = &mut self.view {
             history.select(visit, window);
@@ -1069,6 +1071,7 @@ impl Inspection {
                 }
                 if self.showing_details() && self.current_container().is_some() {
                     let events = self.visit.clone();
+                    let ticket = self.changes.ticket().clone();
                     let processes = self.visit.clone();
                     let filesystem = self.visit.clone();
                     fields.push(KeyedView::new(
@@ -1082,7 +1085,10 @@ impl Inspection {
                                     .automation_name("Container events")
                                     .is_enabled(pending.is_none())
                                     .on_click(ctx.callback(move |_| {
-                                        message(Action::OpenContainerEvents(events.clone()))
+                                        message(Action::OpenContainerEvents(
+                                            events.clone(),
+                                            ticket.clone(),
+                                        ))
                                     }))
                                     .content("Events"),
                                 Button::new()

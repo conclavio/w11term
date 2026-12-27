@@ -76,6 +76,14 @@ impl History {
         }
     }
 
+    pub(super) fn ticket(&self) -> &Arc<()> {
+        &self.ticket
+    }
+
+    pub(super) fn event_window(&self) -> Option<(LogRange, bool)> {
+        Some((self.log_range(&self.ticket)?, self.baseline.is_some()))
+    }
+
     pub(super) fn log_range(&self, ticket: &Arc<()>) -> Option<LogRange> {
         if !Arc::ptr_eq(ticket, &self.ticket) {
             return None;

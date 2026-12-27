@@ -52,13 +52,6 @@ function Get-DockerHealthOutput {
     Read-NativeDocumentText $element
 }
 
-function Get-DockerEventHistory {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-container-events')
-    Read-NativeDocumentText ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id))
-}
-
 function Get-SelectedHealthRun {
     $selector = Find-Element 'Health check run' ([System.Windows.Automation.ControlType]::ComboBox)
     if ($selector) {

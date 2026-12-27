@@ -313,6 +313,7 @@ impl History {
             container_events::window_field(
                 "Docker activity window",
                 self.window,
+                ContainerEventsWindow::OPTIONS.map(|w| (w, w.label())),
                 loading,
                 move |window| Action::DockerActivity(window_visit.clone(), Edit::Window(window)),
                 ctx,

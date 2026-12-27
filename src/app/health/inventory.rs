@@ -1034,9 +1034,9 @@ pub enum Action {
     OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
-    OpenContainerEvents(Arc<()>),
+    OpenContainerEvents(Arc<()>, Arc<()>),
     OpenContainerShell(Arc<()>),
-    ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
+    ContainerEventsWindow(Arc<()>, container_events::Query),
     OpenContainerFilesystemChanges(Arc<()>),
     SaveContainerFile(Arc<()>, String),
     ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
@@ -4197,11 +4197,11 @@ impl TerminalApp {
                     inspection.select_container_health_check(&visit, index);
                 }
             }
-            Action::OpenContainerEvents(visit)
+            Action::OpenContainerEvents(visit, ticket)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
                 if let Some(inspection) = &mut browser.inspection {
-                    inspection.open_container_events(&visit);
+                    inspection.open_container_events(&visit, &ticket);
                 }
             }
             Action::ContainerEventsWindow(visit, window) if !browser.pending() => {
