@@ -689,6 +689,7 @@ pub(super) struct PageState {
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
+    inspection_origin: Option<(u64, u64)>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
     default_provider: Arc<Option<openrouter::webui::Startup>>,
@@ -1179,6 +1180,29 @@ impl TerminalApp {
             });
             self.command_reference.close();
         }
+    }
+
+    pub(super) fn review_health_snapshot(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        task: Task,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.review_detached_text(task, text, ctx)
+            && let Some(id) = self.tabs.active_id()
+            && let Some(page) = self.openrouter_page(id)
+        {
+            // A local Back destination only. Keep the analysis detached from the shell.
+            page.inspection_origin = Some((origin.pane, origin.connection));
+            self.preserve_health_for_capture(health::Capture::Inspection(id));
+        }
+    }
+
+    pub(super) fn live_inspection_return(&self, id: TabId, pane: u64, generation: u64) -> bool {
+        matches!(self.tabs.get(id).map(|t| &t.page),
+            Some(Page::OpenRouter(page)) if page.inspection_origin == Some((pane, generation)))
+            && self.history_log_session(pane, generation).is_some()
     }
 
     pub(super) fn review_detached_text(
@@ -3365,6 +3389,7 @@ impl PageState {
             Task::ProcessMemoryComparison => "Compare process memory",
             Task::ProcessMemoryHistory => "Review process memory recording",
             Task::ProcessPage => "Review process page",
+            Task::ServiceSnapshot => "Review systemd service snapshot",
             Task::ProcessStorage => "Review process storage I/O",
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",

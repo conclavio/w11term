@@ -1053,6 +1053,7 @@ pub enum Action {
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
     ReviewChecks(Arc<()>, clipboard_paste::Origin, CheckSubject),
+    ReviewSnapshot(Arc<()>, clipboard_paste::Origin, InventoryTarget, Arc<str>),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -4079,6 +4080,29 @@ impl TerminalApp {
         } = action
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
+        }
+        if let Action::ReviewSnapshot(visit, origin, target, expected) = &action {
+            // A refresh can replace the inspected measurements within the same visit.
+            if self.inspection_checks_origin() == Some(*origin)
+                && let Some((current, text)) = self
+                    .health
+                    .inventory
+                    .as_ref()
+                    .filter(|b| !b.pending() && b.action_review.is_none() && b.selected.is_none())
+                    .and_then(|b| b.inspection.as_ref())
+                    .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+                    .and_then(inspection::Inspection::analysis_snapshot)
+                && current == *target
+                && text == expected.as_ref()
+            {
+                self.review_health_snapshot(
+                    *origin,
+                    w11term::openrouter::Task::ServiceSnapshot,
+                    text,
+                    ctx,
+                );
+            }
+            return;
         }
         if let Action::ReviewChecks(visit, origin, subject) = &action {
             let current = self
