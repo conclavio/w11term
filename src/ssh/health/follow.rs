@@ -60,7 +60,7 @@ pub struct LogFollow {
 enum FollowMode {
     Text { combined: bool },
     NewEntries { docker: bool },
-    JsonLines,
+    DockerEvents,
 }
 
 impl LogFollow {
@@ -101,8 +101,12 @@ impl Target {
         self.follow_stream(operation, command, FollowMode::Text { combined }, None)
     }
 
-    pub(super) fn follow_json_lines(self, operation: &'static str, command: String) -> LogFollow {
-        self.follow_stream(operation, command, FollowMode::JsonLines, None)
+    pub(super) fn follow_docker_events(
+        self,
+        operation: &'static str,
+        command: String,
+    ) -> LogFollow {
+        self.follow_stream(operation, command, FollowMode::DockerEvents, None)
     }
 
     fn follow_stream(
@@ -191,7 +195,7 @@ async fn stream(
     let mut eof = false;
     let mut rate = Rate::new();
     let mut stdout = LineBuffer {
-        json_lines: matches!(mode, FollowMode::JsonLines),
+        json_lines: matches!(mode, FollowMode::DockerEvents),
         ..LineBuffer::default()
     };
     // Project streams show timestamped Docker stderr as log data. Untimestamped
@@ -250,15 +254,26 @@ async fn stream(
     stderr.complete(&mut output.tail);
     let status = exit_status
         .with_context(|| format!("{operation} follow channel closed without a status"))?;
-    if status != 0 {
-        let message = String::from_utf8_lossy(&diagnostic);
-        let message = message.trim();
-        if message.is_empty() {
-            bail!("{operation} follow failed (exit {status})");
-        }
-        bail!("{operation} follow failed (exit {status}). {message}");
+    check_exit(mode, operation, status, &diagnostic)
+}
+
+fn check_exit(mode: FollowMode, operation: &str, status: u32, diagnostic: &[u8]) -> Result<()> {
+    if status == 0 {
+        return Ok(());
     }
-    Ok(())
+    let message = String::from_utf8_lossy(diagnostic);
+    // Only the events feed has a dedicated Docker diagnostic stream.
+    // Container logs can include application output on stderr.
+    if matches!(mode, FollowMode::DockerEvents)
+        && let Some(hint) = super::docker::availability_hint(Some(status), &message)
+    {
+        bail!("{hint} ({operation}, exit {status})");
+    }
+    let message = message.trim();
+    if message.is_empty() {
+        bail!("{operation} follow failed (exit {status})");
+    }
+    bail!("{operation} follow failed (exit {status}). {message}")
 }
 
 struct Rate {
@@ -455,6 +470,44 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_event_failures_explain_known_exits_without_misreading_logs() {
+        let mode = FollowMode::DockerEvents;
+        let operation = "Docker event wait";
+        let diagnostic = b"env: 'docker': No such file or directory\nenv: use -[v]S ...";
+        let missing = check_exit(mode, operation, 127, diagnostic)
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("Docker CLI unavailable"));
+        assert!(missing.contains("PATH"));
+        assert!(missing.contains("exit 127"));
+        assert!(!missing.contains("env:"));
+        let denied = b"permission denied";
+        assert!(
+            check_exit(mode, operation, 1, denied)
+                .unwrap_err()
+                .to_string()
+                .contains("Docker access denied")
+        );
+        assert!(check_exit(mode, operation, 0, denied).is_ok());
+        assert!(
+            check_exit(mode, operation, 1, b"unknown flag")
+                .unwrap_err()
+                .to_string()
+                .contains("unknown flag")
+        );
+        for other in [
+            FollowMode::Text { combined: true },
+            FollowMode::NewEntries { docker: false },
+            FollowMode::NewEntries { docker: true },
+        ] {
+            let failure = check_exit(other, "SSH log", 1, denied)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(failure, "SSH log follow failed (exit 1). permission denied");
+        }
+    }
 
     #[test]
     fn preserves_split_utf8_and_keeps_partial_output_streams_separate() {

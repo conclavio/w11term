@@ -93,6 +93,8 @@ if ($reply.ok) {
 
 The pipe verb is `wait-for-docker-event`. Supply `pane` and optionally `connection_generation`, `filter` (up to 4096 UTF-8 bytes) and `timeout_seconds` (1–3600, default 30). The result contains the pane, connection generation and an `event` object with `kind`, `action`, `id`, `name`, `scope`, `compose_project`, `compose_service`, `time` (UTC RFC 3339), `exit_code`, `signal` and `container_id`. Unavailable fields are null. Only container events with a full ID and an action other than destroy supply a log target in `container_id`. The container may have been removed since the event.
 
+If Docker cannot start, the wait reports the remote exit status and guidance for a missing CLI, denied access or an unreachable daemon. Check that the SSH account can run `docker` from a non-interactive session. The interactive shell stays open, so you can retry on the same connection.
+
 ## Search a saved SSH log
 
 `w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
