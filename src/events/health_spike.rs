@@ -1,16 +1,40 @@
 //! A threshold alert carries only the triggering value and the limit.
 //! Keep the host, process list, device names and history out of the event.
 use super::Events;
+use crate::ssh::health::PressureSeries;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "metric", rename_all = "snake_case")]
 pub enum HealthSpike {
-    Cpu { percent: u8, limit: u8 },
-    Core { core: u32, percent: u8, limit: u8 },
-    Ram { percent: u8, limit: u8 },
-    Swap { percent: u8, limit: u8 },
-    Root { percent: u8, limit: u8 },
-    Oom { count: u64 },
+    Cpu {
+        percent: u8,
+        limit: u8,
+    },
+    Core {
+        core: u32,
+        percent: u8,
+        limit: u8,
+    },
+    Ram {
+        percent: u8,
+        limit: u8,
+    },
+    Swap {
+        percent: u8,
+        limit: u8,
+    },
+    Root {
+        percent: u8,
+        limit: u8,
+    },
+    Oom {
+        count: u64,
+    },
+    Pressure {
+        series: PressureSeries,
+        basis_points: u16,
+        limit_basis_points: u16,
+    },
 }
 
 impl HealthSpike {
@@ -27,6 +51,18 @@ impl HealthSpike {
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
+            Self::Pressure {
+                series,
+                basis_points,
+                limit_basis_points,
+            } => {
+                return format!(
+                    "{} · 10 s {:.2}% · Limit {:.2}%",
+                    series.label(),
+                    f64::from(basis_points) / 100.,
+                    f64::from(limit_basis_points) / 100.
+                );
+            }
         };
         format!("{name} {percent}% · Limit {limit}%")
     }
@@ -81,6 +117,22 @@ mod tests {
         assert_eq!(
             hits,
             [json!({"connection":2,"metric":"core","core":12,"percent":97,"limit":95})]
+        );
+    }
+
+    #[test]
+    fn pressure_alerts_keep_two_decimal_places_in_the_inbox_and_exact_values_in_json() {
+        let hit = HealthSpike::Pressure {
+            series: PressureSeries::IoFull,
+            basis_points: 51,
+            limit_basis_points: 50,
+        };
+        assert_eq!(hit.description(), "I/O full · 10 s 0.51% · Limit 0.50%");
+        assert_eq!(
+            json!(hit),
+            json!({
+                "metric":"pressure", "series":"io_full", "basis_points":51, "limit_basis_points":50
+            })
         );
     }
 

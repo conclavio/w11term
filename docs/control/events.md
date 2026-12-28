@@ -279,6 +279,8 @@ when a completed line matches. The event omits the query and terminal text.
 
 [**Pause on health spike…**](../guide/health.md#pause-on-a-spike) emits one `ssh-health-spike` per hit. For example, `{"connection":1,"metric":"core","core":12,"percent":97,"limit":95}` reports CPU 12. The other percentage metrics are `cpu` (whole host), `ram`, `swap` and `root` (root filesystem). Only `core` includes the logical CPU number. An OOM event reports the increase as `{"connection":1,"metric":"oom","count":2}`. No process names, host addresses or sampled history are included.
 
+For [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), the same event reports the 10-second average in hundredths of a percent. For example, `{"connection":1,"metric":"pressure","series":"io_full","basis_points":51,"limit_basis_points":50}` means 0.51% reached a 0.50% limit. Valid series are `cpu_some`, `memory_some`, `memory_full`, `io_some` and `io_full`.
+
 **Pause on next matching Docker event** in [Docker or Compose activity](../guide/docker.md#container-details-and-activity) emits one `ssh-docker-activity-match` when the live list stops at a match. Its data contains only the current SSH generation, for example `{"connection":1}`. Event contents and the filter stay out of the journal.
 
 **Pause on next match** in a live SSH Health log or SFTP file emits one `ssh-log-match` event when the reader pauses. For example, `{"connection":1,"source":"health","line":5}` identifies the fifth line since this follow began. The `sftp` source counts from the beginning of the current file and restarts at line 1 after rotation. This event omits the query, line text, unit and path. A manual pause, ordinary search or cancelled watch emits no match event.
