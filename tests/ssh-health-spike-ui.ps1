@@ -64,6 +64,19 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-during-spike')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','5','shell-during-spike')
     Write-SpikeReading 115 1024 9
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Wait-Until 'the spike is not visible on PowerShell' {
+        (Find-Element 'Select a connected Linux SSH pane') -and !(Find-Element $held)
+    }
+    Click-Spike 'Attention inbox, 1 unread'
+    $notice = @('Unread','palette-ssh',"Pane $remote",'SSH Health paused','RAM used 75%','Limit 75%') -join $dot
+    Click-Spike $notice
+    Wait-Focus $remote
+    $null = Wait-Until 'Attention restores the held sample without refreshing' {
+        (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
+    }
     Click-Spike 'Resume SSH Health sampling'
     $null = Wait-Until 'a higher reading after resume does not rearm the watch' {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
@@ -91,6 +104,14 @@ try {
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'cancel keeps sampling' {
         !(Find-Element 'Cancel health watch') -and (Find-Element 'Pause SSH Health sampling' $button)
+    }
+    $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
+    $hits = @($alerts.journal.events)
+    if ($hits.Count -ne 2 -or $hits[0].data.connection -ne $login.connection_generation -or
+        $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
+        $hits[1].data.metric -cne 'oom' -or $hits[1].data.count -ne 2 -or
+        (($hits[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
+        throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
