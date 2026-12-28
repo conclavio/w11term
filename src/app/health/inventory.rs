@@ -1008,6 +1008,7 @@ pub enum Action {
     OpenComposeActivity(Arc<()>),
     DockerActivity(Arc<()>, docker_activity::Edit),
     FollowDockerActivity(Arc<()>),
+    OpenActivityLog(docker_activity::Row, Option<HostJournal>),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -4036,6 +4037,18 @@ impl TerminalApp {
         }
         if let Action::FollowDockerActivity(visit) = &action {
             return self.follow_docker_activity(visit, ctx);
+        }
+        if let Action::OpenActivityLog(row, scope) = &action {
+            if let Some(browser) = self.health.inventory.as_mut()
+                && browser.can_open_inspection_logs()
+                && browser.inspection.is_none()
+                && browser.docker_catalog.is_none()
+                && let Some(activity) = &mut browser.docker_activity
+                && let Some(log) = activity.open_log(row, *scope)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
         }
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);

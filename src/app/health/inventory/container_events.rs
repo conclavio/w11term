@@ -256,38 +256,52 @@ impl Component for EventTools {
                     }))
                 })
             }));
-        const LOGS: &str = "Container logs";
-        const LABEL: &str = "Logs around selected event";
-        let menu = Menu::new(
-            [
-                MenuItem::item("container", LOGS),
-                MenuItem::item("system", SYSTEM_JOURNAL),
-                MenuItem::item("kernel", KERNEL_JOURNAL),
-            ],
-            input.sender.callback(move |label: String| {
-                let scope = match label.as_str() {
-                    LOGS => None,
-                    SYSTEM_JOURNAL => Some(HostJournal::System),
-                    KERNEL_JOURNAL => Some(HostJournal::Kernel),
-                    _ => return Message::ControlIdle,
-                };
-                message(Action::OpenContainerEventLog(choice.clone(), scope))
-            }),
-        );
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(4.0)
             .children((
                 picker,
-                title_tools::button(LABEL)
-                    .grid_column(1)
-                    .content(FontIcon::new().glyph("\u{e823}"))
-                    .tooltip_with(title_tools::below(
-                        "Open five minutes of logs around the selected Docker event",
-                    ))
-                    .menu(menu),
+                log_button(
+                    title_tools::button("Logs around selected event").grid_column(1),
+                    true,
+                    &input.sender,
+                    move |scope| Action::OpenContainerEventLog(choice.clone(), scope),
+                ),
             ))
     }
+}
+
+pub(super) fn log_button(
+    button: Button,
+    container: bool,
+    sender: &LocalSender<Message>,
+    open: impl Fn(Option<HostJournal>) -> Action + 'static,
+) -> View {
+    const LOGS: &str = "Container logs";
+    let items = container
+        .then(|| MenuItem::item("container", LOGS))
+        .into_iter()
+        .chain([
+            MenuItem::item("system", SYSTEM_JOURNAL),
+            MenuItem::item("kernel", KERNEL_JOURNAL),
+        ]);
+    button
+        .content(FontIcon::new().glyph("\u{e823}"))
+        .tooltip_with(title_tools::below(
+            "Open five minutes of logs around this Docker event",
+        ))
+        .menu(Menu::new(
+            items,
+            sender.callback(move |label: String| {
+                let scope = match label.as_str() {
+                    LOGS if container => None,
+                    SYSTEM_JOURNAL => Some(HostJournal::System),
+                    KERNEL_JOURNAL => Some(HostJournal::Kernel),
+                    _ => return Message::ControlIdle,
+                };
+                message(open(scope))
+            }),
+        ))
 }
 
 pub(super) fn window_field<T: Copy + PartialEq + 'static>(
