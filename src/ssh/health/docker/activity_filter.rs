@@ -55,6 +55,24 @@ pub struct DockerActivityFilter {
 }
 
 impl DockerActivityFilter {
+    /// Interactive edits can temporarily have incomplete terms. A script
+    /// should get an error immediately instead of waiting on an impossible term.
+    pub fn checked(query: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            query.len() <= 4096,
+            "Docker event filter exceeds 4096 bytes"
+        );
+        let filter = Self::new(query);
+        anyhow::ensure!(
+            !filter
+                .fields
+                .iter()
+                .any(|field| matches!(field, Field::Invalid)),
+            "Provide a value for every Docker event field and use an integer or nonzero for exit"
+        );
+        Ok(filter)
+    }
+
     pub fn new(query: &str) -> Self {
         let mut filter = Self::default();
         for word in query.split_whitespace() {

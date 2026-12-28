@@ -41,6 +41,7 @@ pub use compose_logs::{
 pub use compose_resources::{ComposeResourceUse, ComposeResources};
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
+pub(super) use events::new_events_command;
 pub use events::{
     ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
 };

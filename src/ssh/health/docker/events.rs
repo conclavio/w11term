@@ -303,6 +303,15 @@ fn quoted_projection() -> String {
     triage::quote(&format)
 }
 
+// Unlike the sidebar's follow, a script waiting for the next event must
+// never replay a retained time window. Filter the projection locally.
+pub(crate) fn new_events_command() -> String {
+    format!(
+        "exec env LC_ALL=C docker events --format {}",
+        quoted_projection()
+    )
+}
+
 fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> String {
     let filters = match filter {
         Filter::Daemon => String::new(),

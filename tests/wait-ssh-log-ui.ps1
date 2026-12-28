@@ -61,6 +61,27 @@ try {
     Expect-WaitFailure ($wait + @('--timeout','1','--output-file',$missing,'never')) 'timed out'
     Wait-LiveLogClose $trace (Wait-LiveLogChannel $trace 3)
     if ([IO.File]::Exists($missing)) { throw 'A timed-out wait created a snapshot' }
+    $activity = @('wait-for-docker-event','--pane',"$remote")
+    Expect-WaitFailure ($activity + @('--connection-generation',"$($generation + 1)")) 'no longer has that authenticated SSH connection'
+    $activity += @('--connection-generation',"$generation")
+    $raw = & $Cli --pid $app.Id @activity --timeout 5 --filter 'project:demo service:api exit:137'
+    if ($LASTEXITCODE -ne 0 -or ($raw -join '') -notmatch '"time"\s*:\s*"2026-07-01T00:05:10\.375Z"') {
+        throw "Expected the first event with its precise UTC time. Received $raw"
+    }
+    $hit = ($raw | ConvertFrom-Json).result
+    if ($hit.pane -ne $remote -or $hit.connection_generation -ne $generation -or
+        $hit.event.name -cne 'first' -or $hit.event.action -cne 'die' -or $hit.event.exit_code -ne 137 -or
+        $hit.event.container_id -cne ('a' * 64) -or $hit.event.compose_service -cne 'api') {
+        throw "Unexpected Docker event $raw"
+    }
+    Wait-LiveLogClose $trace (Wait-LiveLogChannel $trace 4)
+    $gone = Control ($activity + @('--filter','action:destroy','--timeout','5'))
+    if ($gone.event.name -cne 'gone' -or $gone.event.id -cne ('a' * 64) -or $null -ne $gone.event.container_id) {
+        throw 'A destroy event has a historical ID but cannot supply a container logs target'
+    }
+    Wait-LiveLogClose $trace (Wait-LiveLogChannel $trace 5)
+    Expect-WaitFailure ($activity + @('--timeout','1','--filter','action:oom')) 'timed out'
+    Wait-LiveLogClose $trace (Wait-LiveLogChannel $trace 6)
     $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-still-running')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','shell-still-running')
     Wait-Focus $local

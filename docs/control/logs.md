@@ -4,6 +4,7 @@
 
 - [Capture SSH log snapshots](#capture-ssh-log-snapshots)
 - [Wait for a new SSH log line](#wait-for-a-new-ssh-log-line)
+- [Wait for a new Docker event](#wait-for-a-new-docker-event)
 - [Search a saved SSH log](#search-a-saved-ssh-log)
 - [Find gaps between matching entries](#find-gaps-between-matching-entries)
 - [Exchange saved SSH log bookmarks](#exchange-saved-ssh-log-bookmarks)
@@ -68,6 +69,29 @@ With `--output-file`, the snapshot ends at the first matching entry, even when m
 The default source is the system journal. Journal sources accept the severity levels used by `ssh-health-log`. Only a service accepts an invocation ID. Boot IDs, completed commands and historical time ranges are excluded. For a container use its full ID. Timestamped Docker standard error counts as log output. The pattern stays on Windows. Search uses Windows local timestamps and case-insensitive literal matching by default. It skips entries shortened at the 16 KiB live line limit.
 
 The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
+
+## Wait for a new Docker event
+
+`w11term-cli wait-for-docker-event --pane ID [--connection-generation N] [--filter QUERY] [--timeout SECONDS]`
+
+Wait on a separate SSH channel for the first new Docker event. This leaves the pane and any open activity view alone. Docker starts a fresh stream without replaying retained entries. The [Docker and Compose activity filters](../guide/docker.md#container-details-and-activity) run locally. Omit the filter to accept the first event. A timeout or a closed connection ends the wait with an error.
+
+```powershell
+$reply = w11term-cli wait-for-docker-event --pane 4 --filter 'service:web action:die exit:nonzero' --timeout 120 | ConvertFrom-Json
+if ($reply.ok) {
+    $hit = $reply.result
+    $hit.event
+    if ($hit.event.time -and $hit.event.container_id) {
+        $time = $hit.event.time
+        if ($time -is [datetime]) { $time = $time.ToUniversalTime().ToString('o') }
+        $path = Join-Path $PWD ("web-" + [guid]::NewGuid().ToString('N') + ".txt")
+        w11term-cli ssh-health-log --pane $hit.pane --connection-generation $hit.connection_generation `
+            --container $hit.event.container_id --around $time --output-file $path
+    }
+}
+```
+
+The pipe verb is `wait-for-docker-event`. Supply `pane` and optionally `connection_generation`, `filter` (up to 4096 UTF-8 bytes) and `timeout_seconds` (1–3600, default 30). The result contains the pane, connection generation and an `event` object with `kind`, `action`, `id`, `name`, `scope`, `compose_project`, `compose_service`, `time` (UTC RFC 3339), `exit_code`, `signal` and `container_id`. Unavailable fields are null. Only container events with a full ID and an action other than destroy supply a log target in `container_id`. The container may have been removed since the event.
 
 ## Search a saved SSH log
 

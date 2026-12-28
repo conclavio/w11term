@@ -716,13 +716,47 @@ impl server::Handler for Peer {
         if self.root.join("live-log-trace").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("exec env LC_ALL=C ")
-            && !command.starts_with("exec env LC_ALL=C docker events ")
+            && (!command.starts_with("exec env LC_ALL=C docker events ")
+                || self.root.join("wait-for-log").is_file())
         {
             let docker = command.contains("docker container logs ");
             if self.root.join("wait-for-log").is_file() {
                 trace_live_log(&self.root, &format!("follow {c} {command}"))?;
                 let journal = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=0 --follow --system";
-                if command == format!("{journal} --priority=warning") {
+                if command.starts_with("exec env LC_ALL=C docker events ") {
+                    let projection: String = include_str!("../src/ssh/health/docker/events.gotmpl")
+                        .lines()
+                        .map(str::trim)
+                        .collect();
+                    if command != format!("exec env LC_ALL=C docker events --format '{projection}'")
+                    {
+                        s.channel_failure(c)?;
+                        return Ok(());
+                    }
+                    s.channel_success(c)?;
+                    let event = |name: &str, service: &str, action: &str| {
+                        format!(
+                            "{}\n",
+                            serde_json::json!({
+                                "kind":"container", "action":action, "id":"a".repeat(64), "scope":"local",
+                                "name":name,"compose_project":"demo","compose_service":service,
+                                "time":1782864310, "time_nano":1782864310375000000i64, "exit_code":"137"
+                            })
+                        )
+                    };
+                    s.extended_data(c, 1, event("diagnostic", "api", "die").into_bytes())?;
+                    s.data(
+                        c,
+                        [
+                            event("other", "db", "die"),
+                            event("first", "api", "die"),
+                            event("second", "api", "die"),
+                            event("gone", "api", "destroy"),
+                        ]
+                        .concat()
+                        .into_bytes(),
+                    )?;
+                } else if command == format!("{journal} --priority=warning") {
                     s.channel_success(c)?;
                     s.data(
                         c,
