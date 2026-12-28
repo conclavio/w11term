@@ -12,7 +12,7 @@ function Get-InspectionWindow {
     @{ From = $from; Last = $last; Caption = "From $($from.ToString($format, $culture))$($dot)Before $before" }
 }
 
-function Test-InspectionLog([string]$Kind, [string]$Target) {
+function Test-InspectionLog([string]$Kind, [string]$Target, [scriptblock]$Review) {
     $span = Get-InspectionWindow
     $from = $span.From
     $last = $span.Last
@@ -60,6 +60,12 @@ function Test-InspectionLog([string]$Kind, [string]$Target) {
         }
     }
     if ([IO.File]::ReadAllLines($traceFile).Length -ne 1) { throw 'Expected one bounded log request' }
+    if ($Review) {
+        & $Review
+        if ([IO.File]::ReadAllLines($traceFile).Length -ne 1) { throw 'Review must not run another SSH query' }
+    } elseif (Find-Element 'Attach log line 1 to comparison review' $button) {
+        throw 'A different or unanswered comparison cannot receive this log'
+    }
     Click $back
     $null = Wait-Until "return to $Kind comparison" { Find-Element $label $button }
 }

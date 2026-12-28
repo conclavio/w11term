@@ -133,7 +133,7 @@ pub enum Action {
     AttachMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
-    AttachFromIntervalLog(logs::Target),
+    AttachFromHealthLog(logs::Target),
     RelativeLogTime(logs::RelativeTime),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
@@ -690,6 +690,10 @@ pub(super) struct PageState {
     task: Option<Task>,
     source_tab: Option<TabId>,
     inspection_review: Option<health::snapshot::Source>,
+    // The locally displayed pair can be newer than the one the provider
+    // actually answered. Staging, cancelling or removing a draft cannot
+    // authorize a log attachment to an earlier comparison.
+    reviewed_comparison: Option<health::snapshot::Source>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
     default_provider: Arc<Option<openrouter::webui::Startup>>,
@@ -1819,8 +1823,8 @@ impl TerminalApp {
                 self.attach_log_entry(*target);
                 return;
             }
-            Action::AttachFromIntervalLog(target) => {
-                self.attach_from_interval_log(*target, ctx);
+            Action::AttachFromHealthLog(target) => {
+                self.attach_from_health_log(*target, ctx);
                 return;
             }
             Action::RelativeLogTime(target) => {
@@ -2994,6 +2998,17 @@ impl PageState {
                 self.set_settings_visible(false);
                 self.expanded.remove(&Section::SyscallAliases);
                 let output = self.commit_output();
+                if matches!(
+                    self.task,
+                    Some(Task::ServiceComparison | Task::ContainerComparison)
+                ) && (self.turns.is_empty()
+                    || matches!(
+                        self.attachment,
+                        Some(Attachment::InspectionComparison { .. })
+                    ))
+                {
+                    self.reviewed_comparison = self.inspection_review.clone();
+                }
                 self.turns.push(Turn {
                     output,
                     attachment: self.attachment.take().map(Attachment::normalized),

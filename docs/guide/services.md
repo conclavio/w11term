@@ -35,6 +35,10 @@ Expand the changes and choose **Review comparison…** to draft a question about
 
 **Return to comparison review** reopens edits for the same pair. After a reply, refresh and expand the new changes. **Review updated comparison** can attach the new pair to a follow-up or start a new comparison. Each send requires a separate review. Single-snapshot conversations stay separate.
 
+After the model answers a comparison, go back and open **Service journal between inspections**. Select a line and choose **Attach log line … to comparison review**. This also works in the related system and kernel journals for the same window. The shortcut requires one matching conversation for that exact pair on the original SSH connection, with room for an attachment.
+
+Review the numbered excerpt before sending. Log text can contain secrets or identifiers omitted from the comparison. Use **Trim context** or redact text, then review the follow-up. The local log stays beside the answer so you can inspect cited lines from that capture. **Back to inspection log** returns to the SSH log viewer with your selection intact.
+
 Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
 
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.

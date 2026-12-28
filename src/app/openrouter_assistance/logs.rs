@@ -146,7 +146,7 @@ impl PageState {
         };
         // Only completed, reviewed log evidence qualifies. A pending excerpt,
         // question, pasted chat or model answer cannot add a source link.
-        let numbers = if self.linked_interval_log(app) {
+        let numbers = if self.linked_interval_log(app) || self.linked_comparison_log(app) {
             self.cited_health_rows(&last.reply.text, view, retained)
         } else if self.linked_log(view) {
             cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
@@ -204,6 +204,15 @@ impl HealthLog {
 }
 
 impl PageState {
+    pub(super) fn linked_comparison_log(&self, app: &TerminalApp) -> bool {
+        self.reviewed_comparison.as_ref().is_some_and(|source| {
+            self.task == Some(source.task())
+                && !self.turns.is_empty()
+                && self.inspection_review.as_ref() == Some(source)
+                && source.owns_log(app)
+        })
+    }
+
     pub(super) fn linked_interval_log(&self, app: &TerminalApp) -> bool {
         self.task == Some(Task::HealthInterval)
             && !self.turns.is_empty()
@@ -274,6 +283,11 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn reviewing_comparison_log(&self) -> bool {
+        matches!(self.tabs.active().map(|tab| &tab.page),
+            Some(Page::OpenRouter(page)) if page.linked_comparison_log(self))
+    }
+
     pub(in crate::app) fn reviewing_interval_log(&self) -> bool {
         matches!(self.tabs.active().map(|tab| &tab.page),
             Some(Page::OpenRouter(page)) if page.linked_interval_log(self))
@@ -306,8 +320,8 @@ impl TerminalApp {
         )
     }
 
-    fn interval_log_destination(&self) -> Option<Target> {
-        let entry = self.active_interval_log_entry()?;
+    fn health_log_destination(&self) -> Option<(Target, bool)> {
+        let entry = self.active_health_log_entry()?;
         if !self.can_open_window_dialog()
             || self.picker.is_some()
             || self.switcher.is_some()
@@ -316,36 +330,46 @@ impl TerminalApp {
         {
             return None;
         }
-        // Never guess between two analyses of the same open history, even
+        // Never guess between two analyses of the same open source, even
         // when one is busy or already holds a draft attachment.
         let mut owners = self.tabs.entries().iter().filter_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
                 return None;
             };
-            page.linked_interval_log(self).then_some((tab.id, page))
+            let comparison = page.linked_comparison_log(self)
+                && page.reviewed_comparison.as_ref()?.at_origin(self);
+            (comparison || page.linked_interval_log(self)).then_some((tab.id, page, comparison))
         });
-        let (tab, page) = owners.next()?;
+        let (tab, page, comparison) = owners.next()?;
         if owners.next().is_some() || !page.conversation_visible() || !page.can_attach() {
             return None;
         }
-        Some(Target {
-            tab,
-            sequence: page.sequence,
-            turns: page.turns.len(),
-            entry,
-        })
+        Some((
+            Target {
+                tab,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                entry,
+            },
+            comparison,
+        ))
     }
 
-    pub(in crate::app) fn interval_log_attachment_button(
+    pub(in crate::app) fn health_log_attachment_button(
         &self,
         ctx: &ViewContext<Self>,
     ) -> Option<KeyedView> {
-        let target = self.interval_log_destination()?;
-        let label = format!("Attach log line {} to Health analysis", target.entry.number);
+        let (target, comparison) = self.health_log_destination()?;
+        let destination = if comparison {
+            "comparison review"
+        } else {
+            "Health analysis"
+        };
+        let label = format!("Attach log line {} to {destination}", target.entry.number);
         Some(KeyedView::new(
             "attach-to-analysis",
             title_tools::button(&label)
-                .on_click(ctx.callback(move |_| message(Action::AttachFromIntervalLog(target))))
+                .on_click(ctx.callback(move |_| message(Action::AttachFromHealthLog(target))))
                 .content(
                     FontIcon::new()
                         .glyph("\u{e723}")
@@ -354,12 +378,10 @@ impl TerminalApp {
         ))
     }
 
-    pub(super) fn attach_from_interval_log(
-        &mut self,
-        target: Target,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if self.interval_log_destination() == Some(target)
+    pub(super) fn attach_from_health_log(&mut self, target: Target, ctx: &ComponentContext<Self>) {
+        if self
+            .health_log_destination()
+            .is_some_and(|(current, _)| current == target)
             && let Some(text) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
@@ -376,7 +398,10 @@ impl TerminalApp {
             return None;
         }
         let entry = self.health_log_selection()?;
-        (page.linked_log(entry.view) || page.linked_interval_log(self)).then_some(Target {
+        (page.linked_log(entry.view)
+            || page.linked_interval_log(self)
+            || page.linked_comparison_log(self))
+        .then_some(Target {
             tab: self.tabs.active_id()?,
             sequence: page.sequence,
             turns: page.turns.len(),
@@ -389,7 +414,10 @@ impl TerminalApp {
             && let Some(log_entry) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
-            if page.task == Some(Task::HealthInterval) {
+            if matches!(
+                page.task,
+                Some(Task::HealthInterval | Task::ServiceComparison | Task::ContainerComparison)
+            ) {
                 page.stage_health_log(target.entry.view, &log_entry);
             } else {
                 let log_entry = protect_overlap(&log_entry, page.reviewed_log_excerpts());

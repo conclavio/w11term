@@ -157,8 +157,49 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-3'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'comparison thread received the approved attachment' { Find-Element 'Updated pair received' }
+    Set-Field 'Ask a follow-up' 'Could this log explain the restart?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review without the log' { Find-Element 'Send reviewed request' $button }
     Click 'Go back in active view'
     Wait-Focus $pane
+    Set-NativeExpansion 'Changes since last inspection' $true
+    Test-InspectionLog service 'worker@canonical.service' {
+        Click 'Attach log line 1 to comparison review'
+        $null = Wait-Until 'only the exact pair receives a numbered draft with the existing question' {
+            $draft = Read-AnalysisField $preview
+            $draft.Contains("Health log 1$($dot)Systemd unit journal") -and
+                $draft.Contains('inspection interval entry') -and $draft.Contains('latest entry') -and
+                $draft -notmatch 'secret-marker|worker@|palette-ssh' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Could this log explain the restart?' -and
+                (Find-Element 'Back to inspection log' $button) -and
+                !(Find-Element 'Attach latest command output' $button) -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+        Invoke-Button (Get-ScrollableMenuAction 'Trim log context' 'Keep line 1 only' -VisibleItem)
+        $null = Wait-Until 'only the selected row remains' {
+            $draft = Read-AnalysisField $preview
+            $draft.Contains('Page excerpt, line 1.') -and !$draft.Contains('latest entry')
+        }
+        Click 'Review follow-up'
+        $null = Wait-Until 'trimmed log reviewed' { Find-Element 'Send reviewed request' $button }
+        [IO.File]::WriteAllText((Join-Path $State 'approved-4'), 'yes')
+        Click 'Send reviewed request'
+        $null = Wait-Until 'received cited log answer' { Find-Element 'Attach log line 1 to follow-up' $button }
+        Set-NativeExpansion 'Cited evidence' $true
+        $null = Wait-Until 'a citation to the omitted line cannot become a link' {
+            (Find-Element 'Inspect log line 1' $button) -and !(Find-Element 'Inspect log line 2' $button)
+        }
+        Set-Field 'Log line number' '2'
+        Click 'Go to line'
+        $null = Wait-Until 'local log navigation beside the comparison' { Find-Element 'Showing line 2' }
+        Click 'Inspect log line 1'
+        $null = Wait-Until 'jump to the precise reviewed entry' { Find-Element 'Showing line 1' }
+        Click 'Go back in active view'
+        Wait-Focus $pane
+        $null = Wait-Until 'Back restores the inspection log selection' {
+            (Find-Element 'Showing line 1') -and (Find-Element 'Back to service details' $button)
+        }
+    }
     Click 'Use inspection as baseline'
     $null = Wait-Until 'pin before changing alias' { Find-Element 'Clear inspection baseline' $button }
     Update-ServiceReading 'worker@replacement.service' 7
