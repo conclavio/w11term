@@ -132,6 +132,7 @@ pub enum Action {
     Refresh(flame_graph::Connection),
     PauseSampling(flame_graph::Connection, bool),
     Spike(flame_graph::Connection, spike::Edit),
+    FocusBackgroundWatch(TabId, Arc<()>),
     CancelBackgroundWatch(Arc<()>),
     InspectSpike(spike::Request),
     Expanded(usize, bool),
@@ -1504,6 +1505,12 @@ impl TerminalApp {
                 if self.health.section() == Some(Section::Overview) {
                     self.poll_background_watches(ctx);
                 }
+            }
+            Action::FocusBackgroundWatch(from, visit)
+                if self.tabs.active_id() == Some(from)
+                    && self.health.section() == Some(Section::Overview) =>
+            {
+                self.focus_background_watch(&visit, ctx);
             }
             Action::CancelBackgroundWatch(id) => self.health.recent.cancel_watch(&id),
             Action::Refresh(source)

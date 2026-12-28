@@ -76,11 +76,24 @@ try {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
         $recent.buckets[-1].peaks.memory.ram_used_percent -eq 50 -and (Find-Element $watching)
     }
+    $peer = (Control @('ssh-health-history','--pane',"$remote")).history.endpoint
+    $target = "$($peer.user)@$($peer.host):$($peer.port)"
+    $go = "Go to $target${dot}Pane $remote${dot}Watching${dot}"
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $cancel = "Cancel health watch for pane $remote"
     $null = Wait-Until 'PowerShell shows the active watch and its cancel button' {
-        (Find-Element "Pane $remote${dot}Watching${dot}RAM used $atLeast 75%") -and (Find-Element $cancel $button)
+        (Find-Element "${go}RAM used $atLeast 75%" $button) -and (Find-Element $cancel $button)
+    }
+    Click-Spike "${go}RAM used $atLeast 75%"
+    Wait-Focus $remote
+    $null = Wait-Until 'the row opens the same armed watch on SSH' {
+        (Find-Element $watching) -and !(Find-Element $cancel $button)
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'monitoring continues when focus leaves again' {
+        Find-Element "${go}RAM used $atLeast 75%" $button
     }
     Write-SpikeReading 110 2048 9
     $held = "Paused${dot}RAM used 75%${dot}Limit 75%"
