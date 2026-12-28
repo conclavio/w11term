@@ -119,6 +119,7 @@ pub(super) enum Purpose {
     SaveSearchResults,
     Scrollback,
     MatchingLines(String),
+    FindValues(String),
     ScrollbackBookmarks,
     PaneText,
     PaneSelection,
@@ -1958,6 +1959,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
             | Purpose::MatchingLines(_)
+            | Purpose::FindValues(_)
             | Purpose::ScrollbackBookmarks
             | Purpose::PaneText
             | Purpose::PaneSelection
@@ -2058,6 +2060,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::PaneText => (w!("Save visible pane text"), "pane.txt", w!("txt")),
                     Purpose::MatchingLines(suggestion) => {
                         (w!("Save matching lines"), suggestion.as_str(), w!("txt"))
+                    }
+                    Purpose::FindValues(suggestion) => {
+                        (w!("Save matching text"), suggestion.as_str(), w!("txt"))
                     }
                     Purpose::ScrollbackBookmarks => (
                         w!("Save scrollback bookmarks"),

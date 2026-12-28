@@ -1,5 +1,5 @@
 use super::*;
-use w11term::search::{LineRequest, LineTarget, MatchText};
+use w11term::search::{LineRequest, LineTarget, MatchText, ValueSet};
 use w11term::terminal::Snapshot;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +55,10 @@ impl Component for LineMenu {
         const SELECT: &str = "Select match in copy mode";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
+        const EACH: &str = "Copy each match";
+        const UNIQUE: &str = "Copy unique matches";
+        const SAVE_EACH: &str = "Save each match…";
+        const SAVE_UNIQUE: &str = "Save unique matches…";
         const LINE_CONTEXT: &str = "Copy current line with context";
         const ALL_CONTEXT: &str = "Copy all matches with context";
         const SAVE_CONTEXT: &str = "Save all matches with context…";
@@ -77,6 +81,16 @@ impl Component for LineMenu {
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
             MenuItem::item("save", SAVE),
+            MenuItem::submenu(
+                "values",
+                "Only matching text",
+                [
+                    MenuItem::item("copy-each", EACH),
+                    MenuItem::item("copy-unique", UNIQUE),
+                    MenuItem::item("save-each", SAVE_EACH),
+                    MenuItem::item("save-unique", SAVE_UNIQUE),
+                ],
+            ),
             MenuItem::submenu(
                 "comparison",
                 "Compare matching lines",
@@ -131,6 +145,10 @@ impl Component for LineMenu {
                         LINE => (LineRequest::CopyCurrent, false),
                         ALL => (LineRequest::CopyAll, false),
                         SAVE => (LineRequest::SaveAll, false),
+                        EACH => (LineRequest::CopyValues(ValueSet::All), false),
+                        UNIQUE => (LineRequest::CopyValues(ValueSet::Unique), false),
+                        SAVE_EACH => (LineRequest::SaveValues(ValueSet::All), false),
+                        SAVE_UNIQUE => (LineRequest::SaveValues(ValueSet::Unique), false),
                         LINE_CONTEXT => (LineRequest::CopyCurrent, true),
                         ALL_CONTEXT => (LineRequest::CopyAll, true),
                         SAVE_CONTEXT => (LineRequest::SaveAll, true),
@@ -272,7 +290,9 @@ impl TerminalApp {
             _ if review_blocked || comparison_blocked => {
                 "Finish the active review or dialog first."
             }
-            Action::Request(_, LineRequest::SaveAll, _) if self.export.pending.is_some() => {
+            Action::Request(_, LineRequest::SaveAll | LineRequest::SaveValues(_), _)
+                if self.export.pending.is_some() =>
+            {
                 "Another export is in progress"
             }
             Action::Request(_, request, with_context) => {
@@ -299,6 +319,12 @@ impl TerminalApp {
                         }
                         LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
                         LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
+                        LineRequest::CopyValues(ValueSet::All) => {
+                            Delivery::Clipboard("Matches copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Unique) => {
+                            Delivery::Clipboard("Unique matches copied")
+                        }
                         LineRequest::PinAll => Delivery::Excerpt {
                             operation: pane_text::ExcerptAction::Pin,
                             with_context,
@@ -310,10 +336,15 @@ impl TerminalApp {
                         LineRequest::ReviewCurrent | LineRequest::ReviewAll => {
                             Delivery::Review { with_context }
                         }
-                        LineRequest::SaveAll => {
+                        LineRequest::SaveAll | LineRequest::SaveValues(_) => {
                             drop(frame);
+                            let subject = if let LineRequest::SaveValues(set) = request {
+                                text_export::Subject::FindValues(offer.origin, offer.epoch, set)
+                            } else {
+                                text_export::Subject::MatchingLines(offer.origin, offer.epoch)
+                            };
                             self.capture_text_export(
-                                text_export::Subject::MatchingLines(offer.origin, offer.epoch),
+                                subject,
                                 move || {
                                     rx.blocking_recv()
                                         .unwrap_or(Err("Pane closed"))

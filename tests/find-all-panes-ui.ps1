@@ -421,6 +421,30 @@ try {
     }
     $contextMenu = 'With context (2 lines each side)'
     $crlf = [string][char]13 + [char]10
+    $valuesMenu = 'Only matching text'
+    $values = 'Fleet.Target north' + $crlf + 'FLEET.TARGET south'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy each match' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $values) {
+        throw 'Expected just the two highlighted values in their original order and spelling'
+    }
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy unique matches' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Unique matches copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $values) { throw 'Wrong unique matches' }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'save values sentinel')
+    Invoke-NativeFlyoutAction 'Find copy options' ('Save unique matches' + [char]0x2026) -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    $dialog = Wait-OwnedDialog 'Save matching text'
+    $valuesName = "pane-$remote-unique-values.txt"
+    Set-ExportFixtureName $dialog $valuesName
+    $null = Wait-Until 'save the unique matches' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $valuesPath = Join-Path $State $valuesName
+    $null = Wait-Until 'unique values file' { [IO.File]::Exists($valuesPath) }
+    if ([IO.File]::ReadAllText($valuesPath) -cne $values -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'save values sentinel') {
+        throw 'Saving unique matches changed the clipboard or wrote different text'
+    }
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     $north = 'SSH history row 10','SSH history row 11','ssh-first Fleet.Target north','SSH history row 13','SSH history row 14' -join $crlf
     $south = 'SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south','SSH history row 106','SSH history row 107' -join $crlf
     $both = $north + $crlf + '--' + $crlf + $south
