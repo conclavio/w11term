@@ -194,6 +194,43 @@ try {
         }
     }
 
+    # A burst is one alert. The watch stays attached to this SSH connection.
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-PickerEditor 'Find in scrollback' 'set repeating line alert'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fresh-alert-')
+    $null = Wait-Until 'new query with no hits' { Find-Element 'No matches' }
+    Invoke-NativeMenuAction 'Repeat matching line notifications' 'At most once every 10 seconds'
+    $null = Wait-Until 'repeat watch armed' { Find-Element 'Cancel matching line notification' $button }
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed repeating Find' { !(Find-Element 'Find in scrollback' $edit) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("notification-fixture:" + ("fresh-alert-hit`r`n" * 30)))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Wait-Until 'one alert from the burst' { Find-Element 'Attention inbox, 1 unread' $button }
+    Open-PickerQuery 'notify:match'
+    $null = Wait-Until 'repeat stays visible without disclosing the pattern' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
+            $rows[0].Contains('Matching line') -and $rows[0].Contains('10s') -and $rows[0] -notmatch 'fresh-alert'
+    }
+    Press-Key 27
+    $null = Wait-Until 'repeat picker dismissed' { !(Find-Element 'Find pane' $edit) }
+    Visit-Alert 'Matching terminal line'
+    $report = Control @('inspect','--pane',"$remote")
+    if ($report.notifications.automatic.matching_line_seconds -ne 10 -or $report.notifications.one_shot -or
+        ($report.notifications | ConvertTo-Json -Depth 5 -Compress) -match 'fresh-alert') {
+        throw 'Expected an automatic, query-free 10 second match rule'
+    }
+    Run-Palette 'Cancel matching line notification'
+    $null = Wait-Until 'recurring rule removed' {
+        !(Control @('inspect','--pane',"$remote")).notifications.automatic.matching_line_seconds
+    }
+    $entries = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($entries.Count -ne 2 -or ($entries[-1].data.PSObject.Properties.Name -join ',') -cne 'connection') {
+        throw 'Expected the earlier one-shot and exactly one query-free alert for the burst'
+    }
+
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     Run-Palette $arm

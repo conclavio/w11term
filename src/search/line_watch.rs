@@ -1,10 +1,12 @@
 //! An armed watch sees completed terminal lines, not the raw SSH byte stream.
 //! No query or captured output travels through the notification journal.
 use super::{MAX_REGEX_LINE_BYTES, Search};
-use crate::events::{Events, MatchWatch};
+use crate::events::{Events, MatchInterval, MatchWatch};
 use regex::Regex;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::time::Duration;
+use tokio::time::Instant;
 use wezterm_term::{PrintedRun, Screen, Terminal};
 
 enum Pattern {
@@ -22,9 +24,10 @@ impl Search {
         terminal: &mut Terminal,
         events: &Events,
         expected: MatchWatch,
+        repeat: Option<MatchInterval>,
     ) {
         if expected.armed() {
-            if events.toggle_match_watch(expected).is_some() {
+            if events.toggle_match_watch(expected, None).is_some() {
                 terminal.set_line_observer(None);
             }
             return;
@@ -40,17 +43,26 @@ impl Search {
                 whole_word: self.whole_word,
             },
         };
-        let Some(armed) = events.toggle_match_watch(expected) else {
+        let Some(armed) = events.toggle_match_watch(expected, repeat) else {
             return;
         };
         let events = events.clone();
         let mut scratch = Scratch::default();
+        let mut next = None;
         terminal.set_line_observer(Some(Box::new(move |screen, run| {
+            // Skip even the pattern scan while cooling down. Suppressed lines
+            // neither extend the interval nor trigger a delayed notification.
+            if next.is_some_and(|at| Instant::now() < at) {
+                return false;
+            }
             let Some(location) = pattern.locate(screen, run, &mut scratch) else {
                 return false;
             };
-            events.matched_line(armed, location);
-            true
+            if !events.matched_line(armed, location) {
+                return true;
+            }
+            next = repeat.map(|interval| Instant::now() + Duration::from_secs(interval.seconds()));
+            false
         })));
     }
 }
@@ -253,11 +265,85 @@ mod tests {
     }
 
     #[test]
+    fn repeating_line_watch_cancels_without_touching_a_later_watch() {
+        let (mut term, events, mut search) = fixture();
+        search.configure("job".into(), false, &term, 0);
+        let idle = events.match_watch().unwrap();
+        search.toggle_watch(&mut term, &events, idle, Some(MatchInterval::Minute));
+        let armed = events.match_watch().unwrap();
+        term.advance_bytes(b"job\r\n");
+        search.toggle_watch(&mut term, &events, armed, None);
+        assert_eq!(events.pane_watches(), Default::default());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
+        search.toggle_watch(&mut term, &events, armed, None);
+        assert!(events.pane_watches().matching_line);
+        term.advance_bytes(b"job\r\njob\r\n");
+        assert_eq!(events.since(0).events.len(), 2);
+        assert_eq!(events.pane_watches(), Default::default());
+        events.command_stream(Some(8));
+        search.toggle_watch(&mut term, &events, idle, Some(MatchInterval::Minute));
+        assert_eq!(events.pane_watches(), Default::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeating_line_alerts_limit_bursts_without_replaying_or_extending_the_interval() {
+        for interval in [
+            MatchInterval::TenSeconds,
+            MatchInterval::Minute,
+            MatchInterval::FiveMinutes,
+        ] {
+            let (mut term, events, mut search) = fixture();
+            let inbox = crate::events::Inbox::new(|| {});
+            events.connect_inbox(42, "test", &inbox);
+            search.configure_with_mode("^error-[0-9]+$".into(), false, true, &term, 0);
+            search.toggle_watch(
+                &mut term,
+                &events,
+                events.match_watch().unwrap(),
+                Some(interval),
+            );
+            let armed = events.match_watch().unwrap();
+            search.configure("other".into(), false, &term, 0);
+            assert_eq!(
+                events.pane_watches().automatic.matching_line,
+                Some(interval)
+            );
+            assert!(!events.pane_watches().has_one_shot());
+            term.advance_bytes(b"other\r\nerror-123456789\r\nERROR-2\r\n");
+            tokio::time::advance(
+                Duration::from_secs(interval.seconds()) - Duration::from_millis(1),
+            )
+            .await;
+            term.advance_bytes(b"error-3\r\n");
+            tokio::time::advance(Duration::from_millis(1)).await;
+            term.advance_bytes(b"other\r\n\x1b[8merror-4\x1b[28m\r\n");
+            assert_eq!(events.since(0).events.len(), 1);
+            term.advance_bytes(b"error-5\r\nerror-6\r\n");
+            let entries = events.since(0).events;
+            assert_eq!(entries.len(), 2);
+            let mut locations = Vec::new();
+            for event in entries {
+                assert_eq!(event.kind, "pane-match");
+                assert_eq!(event.data, serde_json::json!({"connection":7}));
+                let notice = inbox.read_pane_notice(42, event.sequence).unwrap();
+                locations.push(notice.matched_line.unwrap().1.first);
+            }
+            assert!(locations[1] > locations[0]);
+            assert_eq!(events.match_watch(), Some(armed));
+            events.command_stream(Some(9));
+            tokio::time::advance(Duration::from_secs(301)).await;
+            term.advance_bytes(b"error-7\r\n");
+            assert_eq!(events.since(0).events.len(), 2);
+            assert_eq!(events.pane_watches(), Default::default());
+        }
+    }
+
+    #[test]
     fn watches_ignore_concealed_output_and_still_match_visible_text() {
         for regex in [false, true] {
             let (mut term, events, mut search) = fixture();
             search.configure_with_mode("hidden".into(), false, regex, &term, 0);
-            search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+            search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
             term.advance_bytes(b"\x1b[8mhidden\x1b[28m\r\nhid\x1b[8mx\x1b[28mden\r\n");
             assert!(events.match_watch().unwrap().armed());
             term.advance_bytes(b"hidden\r\n");
@@ -279,7 +365,7 @@ mod tests {
                 &term,
                 0,
             );
-            search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+            search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
             term.advance_bytes(b"errors error_count\r\n");
             assert!(events.match_watch().unwrap().armed());
             term.advance_bytes(b"errors ERROR!\r\n");
@@ -294,7 +380,7 @@ mod tests {
         let inbox = crate::events::Inbox::new(|| {});
         events.connect_inbox(42, "test", &inbox);
         search.configure("target".into(), false, &term, 0);
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         term.advance_bytes(b"abcdefghijklTARGET is a long match\r\n");
         let event = events.since(0).events.remove(0);
         let public = serde_json::to_value(&event).unwrap();
@@ -321,7 +407,7 @@ mod tests {
         let inbox = crate::events::Inbox::new(|| {});
         events.connect_inbox(42, "test", &inbox);
         search.configure("abc".into(), true, &term, 0);
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         term.advance_bytes(b"abc\r\n\x1b[Hxyz");
         let (_, location) = inbox.rows()[0].matched_line.unwrap();
         assert_eq!(location.offset(&term, 0), None);
@@ -331,7 +417,7 @@ mod tests {
     fn matches_completed_rendered_text_across_styles_packets_and_wraps_only_once() {
         let (mut term, events, mut search) = fixture();
         search.configure_with_mode("^build [0-9]+ 雪 ready$".into(), false, true, &term, 0);
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         search.open = false;
         term.advance_bytes(b"\x1b]0;build 12 ready\x07BUILD \x1b[31m1");
         term.advance_bytes("2 雪\x1b[0m ready\r".as_bytes());
@@ -350,7 +436,7 @@ mod tests {
         let (mut term, events, mut search) = fixture();
         term.advance_bytes(b"OK");
         search.configure("OK".into(), true, &term, 0);
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         term.advance_bytes(b"!\r\n\x1b]0;OK\x07\r\nok\r\nOK\rNO\r\n");
         assert!(events.match_watch().unwrap().armed());
         term.advance_bytes(b"O");
@@ -363,19 +449,19 @@ mod tests {
         let (mut term, events, mut search) = fixture();
         let idle = events.match_watch().unwrap();
         search.configure_with_mode("[".into(), false, true, &term, 0);
-        search.toggle_watch(&mut term, &events, idle);
+        search.toggle_watch(&mut term, &events, idle, None);
         assert_eq!(events.match_watch(), Some(idle));
         search.configure("[warn]".into(), false, &term, 0);
-        search.toggle_watch(&mut term, &events, idle);
+        search.toggle_watch(&mut term, &events, idle, None);
         let armed = events.match_watch().unwrap();
-        search.toggle_watch(&mut term, &events, armed);
-        search.toggle_watch(&mut term, &events, idle);
+        search.toggle_watch(&mut term, &events, armed, None);
+        search.toggle_watch(&mut term, &events, idle, None);
         term.advance_bytes(b"[WARN]\r\n");
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         events.command_stream(Some(8));
         term.advance_bytes(b"[WARN]\r\n");
         assert!(events.since(0).events.is_empty());
-        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap(), None);
         term.advance_bytes(b"[WARN]\r\n");
         assert_eq!(events.since(0).events.len(), 1);
     }

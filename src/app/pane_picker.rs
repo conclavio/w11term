@@ -604,6 +604,7 @@ impl StatusFilter {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NotificationFilter {
     Any,
+    Match,
     Failed,
     Long,
     Disconnect,
@@ -613,6 +614,7 @@ impl NotificationFilter {
     fn parse(word: &str) -> Option<Self> {
         [
             ("notify:any", Self::Any),
+            ("notify:match", Self::Match),
             ("notify:failed", Self::Failed),
             ("notify:long", Self::Long),
             ("notify:disconnect", Self::Disconnect),
@@ -625,6 +627,7 @@ impl NotificationFilter {
     fn matches(self, rules: AutomaticAlerts) -> bool {
         match self {
             Self::Any => rules != AutomaticAlerts::default(),
+            Self::Match => rules.matching_line.is_some(),
             Self::Failed => rules.failed_commands,
             Self::Long => rules.long_commands.is_some(),
             Self::Disconnect => rules.ssh_disconnects,
@@ -633,6 +636,12 @@ impl NotificationFilter {
 
     fn detail(rules: AutomaticAlerts) -> String {
         let mut labels = Vec::new();
+        if let Some(interval) = rules.matching_line {
+            labels.push(format!(
+                "Matching line · {} minimum",
+                find_alert::short(interval)
+            ));
+        }
         if rules.failed_commands {
             labels.push("Failed commands".to_owned());
         }
@@ -1342,13 +1351,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, is:unread, is:watched, notify:any, notify:match, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, notify:any, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, notify:any, notify:match, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -4131,6 +4140,7 @@ mod tests {
         let mut ssh = row(2, "Build", "prod", "root@ops");
         ssh.unread = 2;
         ssh.watches.automatic = AutomaticAlerts {
+            matching_line: Some(w11term::events::MatchInterval::Minute),
             failed_commands: true,
             long_commands: Some(75.try_into().unwrap()),
             ssh_disconnects: true,
@@ -4155,6 +4165,13 @@ mod tests {
             };
             assert_eq!(ids("notify:any"), [2, 3]);
             assert_eq!(ids("notify:disconnect"), [2]);
+            assert_eq!(ids("notify:match"), [2]);
+            assert!(ids("is:watched notify:match").is_empty());
+            assert!(
+                search("notify:match")[0]
+                    .caption()
+                    .contains("Matching line · 1m minimum")
+            );
             assert_eq!(ids("NOTIFY:LONG notify:failed"), [2]);
             assert_eq!(ids("is:watched"), [3, 4]);
             assert_eq!(ids("is:watched notify:long"), [3]);

@@ -65,6 +65,7 @@ mod config_import;
 mod control_resize;
 mod file_drawer;
 mod file_picker;
+mod find_alert;
 mod find_bookmark;
 mod find_copy;
 mod find_highlights;
@@ -2249,10 +2250,7 @@ pub enum Message {
         u64,
         w11term::search::MatchBookmark,
     ),
-    WatchFind(
-        Option<clipboard_paste::Origin>,
-        Option<w11term::events::MatchWatch>,
-    ),
+    WatchFind(find_alert::Offer, Option<w11term::events::MatchInterval>),
     CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     SelectAllResult(
         TabId,
@@ -2856,9 +2854,9 @@ impl TerminalApp {
             .as_ref()
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
-        let width = (self.width - 16.0).clamp(300.0, 612.0);
-        let wrap_flags = width < 502.0 * scale;
-        let wrap_status = width < 602.0 * scale;
+        let width = (self.width - 16.0).clamp(300.0, 640.0);
+        let wrap_flags = width < 530.0 * scale;
+        let wrap_status = width < 630.0 * scale;
         let origin = self.paste_origin();
         let epoch = tab.find.epoch;
         let status = tab.find.status(frame.search.as_ref());
@@ -2867,18 +2865,6 @@ impl TerminalApp {
             .as_ref()
             .filter(|result| tab.find.matches(result) && result.selected.is_some());
         let preview = matches.is_some_and(|result| result.total == 1);
-        let watch = tab.session.events.match_watch();
-        let armed = watch.is_some_and(|watch| watch.armed());
-        let watch_name = if armed {
-            attention::output::CANCEL_MATCH_LABEL
-        } else {
-            "Notify on next matching line"
-        };
-        let can_watch = armed
-            || (watch.is_some()
-                && frame.search.as_ref().is_some_and(|result| {
-                    tab.find.matches(result) && !result.query.is_empty() && result.error.is_none()
-                }));
         let expand_hint = self
             .appearance
             .read()
@@ -3056,18 +3042,7 @@ impl TerminalApp {
                                     .children((
                                         self.find_copy_button(tab, &frame, context),
                                         self.find_bookmark_button(tab, &frame, context),
-                                        title_tools::button(watch_name)
-                                            .height(32.0)
-                                            .is_enabled(can_watch)
-                                            .on_click(context.callback(move |_| {
-                                                Message::WatchFind(origin, watch)
-                                            }))
-                                            .content(FontIcon::new().glyph(if armed {
-                                                "\u{e7ed}"
-                                            } else {
-                                                "\u{e7e7}"
-                                            }))
-                                            .tooltip_with(title_tools::below(watch_name)),
+                                        self.find_bell(tab, &frame, context),
                                     )),
                             )),
                     )),
@@ -9671,19 +9646,7 @@ impl Component for TerminalApp {
                     self.bookmark_find(Some((epoch, target)), context);
                 }
             }
-            Message::WatchFind(origin, watch) => {
-                if let Some(watch) = watch
-                    && Find::same_origin(origin, self.paste_origin())
-                    && let Some(AppTab {
-                        page: Page::Terminal(tab),
-                        ..
-                    }) = self.tabs.active()
-                    && tab.find.open
-                    && tab.find_available()
-                {
-                    let _ = tab.session.input.send(Command::WatchFind(watch));
-                }
-            }
+            Message::WatchFind(offer, repeat) => self.watch_find(offer, repeat),
             Message::PaneFind(origin, shortcut) => {
                 if Find::same_origin(origin, self.paste_origin()) {
                     self.update(Message::Shortcut(shortcut), context);
