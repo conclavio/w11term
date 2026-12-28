@@ -293,6 +293,12 @@ pub enum Command {
         with_context: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
+    WatchPaneSearch {
+        expected: crate::events::MatchWatch,
+        query: std::sync::Arc<crate::search::PaneSearchQuery>,
+        repeat: Option<crate::events::MatchInterval>,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
     SearchPreview {
         query: crate::search::PaneSearchQuery,
         reply: tokio::sync::oneshot::Sender<crate::search::PaneSearchPreview>,
@@ -2213,6 +2219,12 @@ async fn run(
                         if !reply.is_closed() {
                             let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());
                             let _ = reply.send(result);
+                        }
+                        Ok(())
+                    }
+                    Some(Command::WatchPaneSearch { expected, query, repeat, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(query.watch_lines(&mut terminal, &events, expected, repeat));
                         }
                         Ok(())
                     }

@@ -241,6 +241,40 @@ try {
     if (@($localEvents | Where-Object kind -ceq 'pane-output').Count -ne 1 -or @(Read-Alerts).Count -ne 2) {
         throw 'PowerShell output did not stay with its own watch'
     }
+
+    # Scope alerts include panes that do not have a match yet.
+    Run-Palette ('Find in all panes' + [char]0x2026)
+    $all = Wait-PickerEditor 'Find in all panes' 'watch all terminal panes'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $all.GetCurrentPattern($value).SetValue('ticket-438')
+    $null = Wait-Until 'no existing ticket hits' { Find-Element 'No matching panes' }
+    Invoke-NativeMenuAction 'Watch matching lines in search scope' 'Notify once in each of 2 panes'
+    $null = Wait-Until 'two confirmations even without search hits' {
+        Find-Element ('Line alerts set in 2 panes' + $dot + 'No matching panes')
+    }
+    Wait-Focus $local
+    $all = Wait-PickerEditor 'Find in all panes' 'keep scoped Find open'
+    if ($all.GetCurrentPattern($value).Current.Value -cne 'ticket-438') { throw 'Changed the query after arming' }
+    $all.GetCurrentPattern($value).SetValue('new-pattern')
+    $null = Wait-Until 'another search cannot replace an armed pattern' {
+        (Find-Element 'No matching panes') -and !(Find-Element 'Watch matching lines in search scope' $button).Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'back to PowerShell' { !(Find-Element 'Find in all panes' $edit) }
+    Write-RemoteLine 'ticket-438-on-ssh'
+    $null = Wait-Until 'one-shot consumed on SSH only' {
+        $rows = (Control @('list')).sessions
+        !($rows | Where-Object id -eq $remote).notifications.one_shot.matching_line -and
+            ($rows | Where-Object id -eq $local).notifications.one_shot.matching_line
+    }
+    Wait-Focus $local
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("Write-Output ('ticket-' + '438-local')`r"))
+    $null = Control @('send-text','--pane',"$local",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','ticket-438-local')
+    $hits = @((Control @('events','--pane',"$local",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($hits.Count -ne 1 -or (Control @('inspect','--pane',"$local")).notifications.one_shot.matching_line) {
+        throw 'Expected independent one-shot watches on both shells'
+    }
 } finally {
     Close-FixtureApp $app
 }

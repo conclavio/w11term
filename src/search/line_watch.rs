@@ -1,6 +1,6 @@
 //! An armed watch sees completed terminal lines, not the raw SSH byte stream.
 //! No query or captured output travels through the notification journal.
-use super::{MAX_REGEX_LINE_BYTES, Search};
+use super::{MAX_QUERY_BYTES, MAX_REGEX_LINE_BYTES, PaneSearchQuery, Search};
 use crate::events::{Events, MatchInterval, MatchWatch};
 use regex::Regex;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -35,16 +35,59 @@ impl Search {
         if !self.open || self.query.is_empty() || self.error.is_some() {
             return;
         }
-        let pattern = match &self.compiled {
+        Pattern::new(
+            &self.query,
+            self.sensitive,
+            self.whole_word,
+            self.compiled.as_ref(),
+        )
+        .install(terminal, events, expected, repeat);
+    }
+}
+
+impl PaneSearchQuery {
+    /// Watch the already compiled picker query without changing the pane's Find
+    /// bar, search history, selection or viewport. Never replace an existing watch.
+    pub(crate) fn watch_lines(
+        &self,
+        terminal: &mut Terminal,
+        events: &Events,
+        expected: MatchWatch,
+        repeat: Option<MatchInterval>,
+    ) -> bool {
+        if self.text().is_empty() || self.text().len() > MAX_QUERY_BYTES {
+            return false;
+        }
+        let (options, compiled) = self.watch_pattern();
+        Pattern::new(self.text(), options.sensitive, options.whole_word, compiled)
+            .install(terminal, events, expected, repeat)
+    }
+}
+
+impl Pattern {
+    fn new(text: &str, sensitive: bool, whole_word: bool, compiled: Option<&Regex>) -> Self {
+        match compiled {
             Some(pattern) => Pattern::Regex(pattern.clone()),
             None => Pattern::Literal {
-                query: fold(&self.query, self.sensitive),
-                sensitive: self.sensitive,
-                whole_word: self.whole_word,
+                query: fold(text, sensitive),
+                sensitive,
+                whole_word,
             },
-        };
+        }
+    }
+
+    fn install(
+        self,
+        terminal: &mut Terminal,
+        events: &Events,
+        expected: MatchWatch,
+        repeat: Option<MatchInterval>,
+    ) -> bool {
+        if expected.armed() {
+            return false;
+        }
         let Some(armed) = events.toggle_match_watch(expected, repeat) else {
-            return;
+            return false;
         };
         let events = events.clone();
         let mut scratch = Scratch::default();
@@ -55,7 +98,7 @@ impl Search {
             if next.is_some_and(|at| Instant::now() < at) {
                 return false;
             }
-            let Some(location) = pattern.locate(screen, run, &mut scratch) else {
+            let Some(location) = self.locate(screen, run, &mut scratch) else {
                 return false;
             };
             if !events.matched_line(armed, location) {
@@ -64,6 +107,7 @@ impl Search {
             next = repeat.map(|interval| Instant::now() + Duration::from_secs(interval.seconds()));
             false
         })));
+        true
     }
 }
 
@@ -262,6 +306,36 @@ mod tests {
         let events = Events::default();
         events.command_stream(Some(7));
         (terminal, events, Search::default())
+    }
+
+    #[test]
+    fn pane_search_watch_preserves_find_options_and_checks_watch_ownership() {
+        let (mut term, events, mut search) = fixture();
+        search.configure("different".into(), false, &term, 0);
+        let idle = events.match_watch().unwrap();
+        let query = PaneSearchQuery::with_options(
+            "Job[0-9]+".into(),
+            crate::search::SearchOptions {
+                sensitive: true,
+                regex: true,
+                whole_word: true,
+            },
+        )
+        .unwrap();
+        assert!(!PaneSearchQuery::from("").watch_lines(&mut term, &events, idle, None));
+        assert!(query.watch_lines(&mut term, &events, idle, None));
+        let replacement = PaneSearchQuery::from("other");
+        assert!(!replacement.watch_lines(&mut term, &events, idle, None));
+        assert!(!replacement.watch_lines(&mut term, &events, events.match_watch().unwrap(), None));
+        term.advance_bytes(b"job5\r\nJob3x\r\nother\r\n");
+        assert!(events.since(0).events.is_empty());
+        term.advance_bytes(b"Job42!\r\nJob44\r\n");
+        assert_eq!(events.since(0).events.len(), 1);
+        assert_eq!(search.query, "different");
+        assert!(!replacement.watch_lines(&mut term, &events, idle, None));
+        let current = events.match_watch().unwrap();
+        events.command_stream(Some(8));
+        assert!(!replacement.watch_lines(&mut term, &events, current, None));
     }
 
     #[test]

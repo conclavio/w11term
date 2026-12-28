@@ -13,6 +13,7 @@ use w11term::ssh::SshTransport;
 mod address;
 mod match_list;
 mod surrounding;
+mod watches;
 use match_list::MatchList;
 
 // Limit the number of terminal workers scanning history at the same time.
@@ -156,6 +157,8 @@ pub struct ContextAction {
 
 pub enum Action {
     Close(u64),
+    Watch(u64, Option<w11term::events::MatchInterval>),
+    WatchResult(u64, String),
     Saved(u64),
     Edit(u64, String),
     Selection(
@@ -184,6 +187,7 @@ pub enum Action {
 
 struct Target {
     pane: u64,
+    watch: Option<watches::Candidate>,
     window: u64,
     order: usize,
     caption: String,
@@ -286,6 +290,7 @@ fn adjacent_hit(index: usize, total: usize, previous: bool) -> Option<usize> {
 #[derive(Default)]
 pub struct Report {
     rows: Vec<Row>,
+    watch: Option<watches::Plan>,
     updating: usize,
     incomplete: usize,
     closed: usize,
@@ -293,6 +298,9 @@ pub struct Report {
 
 impl Report {
     fn add(&mut self, target: Target, preview: PaneSearchPreview) {
+        if let (Some(plan), Some(candidate)) = (&mut self.watch, target.watch) {
+            plan.panes.push(candidate);
+        }
         self.updating += usize::from(preview.updating);
         self.incomplete += usize::from(preview.incomplete);
         if let Some((excerpt, anchor)) = preview.first {
@@ -311,7 +319,10 @@ impl Report {
 }
 
 async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) -> Report {
-    let mut report = Report::default();
+    let mut report = Report {
+        watch: Some(watches::Plan::new(query.clone())),
+        ..Default::default()
+    };
     let mut remaining = targets.into_iter();
     let mut pending = tokio::task::JoinSet::new();
     loop {
@@ -426,6 +437,8 @@ enum ContextOrigin {
 }
 
 pub(super) struct Results {
+    watch: Option<watches::Plan>,
+    watch_notice: Option<String>,
     instance: u64,
     epoch: u64,
     scope: Scope,
@@ -456,6 +469,8 @@ impl Default for Results {
         Self {
             instance,
             epoch: instance,
+            watch: None,
+            watch_notice: None,
             scope: Scope::default(),
             pane_origin: None,
             address_origin: None,
@@ -495,6 +510,8 @@ impl Results {
     }
 
     fn cancel(&mut self) {
+        self.watch = None;
+        self.watch_notice = None;
         self.list = None;
         self.copy_notice = None;
         self.stop.take();
@@ -506,6 +523,7 @@ impl Results {
     }
 
     fn set_report(&mut self, report: Report) -> usize {
+        self.watch = report.watch;
         self.rows = report.rows;
         self.status = match self.rows.len() {
             0 => "No matching panes".into(),
@@ -552,6 +570,9 @@ impl Results {
             }
             status.push_str("Newest first");
         }
+        if let Some(notice) = &self.watch_notice {
+            status = format!("{notice} · {status}");
+        }
         match self.copy_notice {
             Some(notice) => format!("{notice} · {status}"),
             None => status,
@@ -586,7 +607,7 @@ impl Picker {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         let width = app.width.min(812.0);
-        (width < 221.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
+        (width < 257.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
     }
 
     pub(super) fn text_page_size(app: &TerminalApp) -> usize {
@@ -732,7 +753,7 @@ impl Picker {
             "Show newest matches first"
         };
         let scope = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(4.0)
             .children((
                 scope,
@@ -746,6 +767,9 @@ impl Picker {
                     )
                     .content(FontIcon::new().glyph(if newest { "\u{e74a}" } else { "\u{e74b}" }))
                     .tooltip_with(title_tools::below(format!("{change_order} · F8"))),
+                Grid::new()
+                    .grid_column(2)
+                    .children((self.text.watch_menu(ctx),)),
             ));
         let (stacked, wrap_flags) = Self::text_option_rows(app);
         let flags = Grid::new()
@@ -874,6 +898,7 @@ impl Picker {
         }
         let status = TextBlock::new()
             .automation_id("pane-search-status")
+            .text_wrapping(TextWrapping::Wrap)
             .text(&message)
             .automation_name(&message);
         Self::overlay(
@@ -1170,6 +1195,8 @@ impl TerminalApp {
             | Action::Order(instance, _)
             | Action::Scope(instance, _) => *instance == picker.text.instance,
             Action::Selection(e, ..)
+            | Action::Watch(e, _)
+            | Action::WatchResult(e, _)
             | Action::Saved(e)
             | Action::Start(e)
             | Action::Invalid(e, _)
@@ -1216,6 +1243,11 @@ impl TerminalApp {
         }
         match action {
             Action::Close(_) => self.close_picker(ctx),
+            Action::Watch(_, interval) => self.watch_pane_search(interval, ctx),
+            Action::WatchResult(_, notice) => {
+                picker.text.watch_notice = Some(notice);
+                self.announce_text_selection();
+            }
             Action::Saved(_) => {
                 if picker.text.revealing || picker.text.task.is_some() {
                     return;
@@ -1409,6 +1441,7 @@ impl TerminalApp {
                         let window = choice.window.unwrap_or(current_window);
                         Some(Target {
                             pane: choice.pane,
+                            watch: watches::Candidate::capture(&choice, window),
                             window,
                             order,
                             caption: choice.caption(),
@@ -1441,6 +1474,9 @@ impl TerminalApp {
                 picker.text.stop.take();
                 if let Some(range) = &picker.text.range {
                     let count = report.rows.len();
+                    if let Some(plan) = &mut report.watch {
+                        plan.panes.retain(|p| range.still_in_scope(p.pane));
+                    }
                     report.rows.retain(|row| range.still_in_scope(row.pane));
                     report.closed += count - report.rows.len();
                 }
@@ -2005,6 +2041,7 @@ mod tests {
         let targets = (0..=PARALLEL_PANES)
             .map(|order| Target {
                 pane: order as u64,
+                watch: None,
                 window: 1,
                 order,
                 caption: String::new(),

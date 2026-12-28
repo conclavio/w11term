@@ -225,6 +225,7 @@ fn preview_summary(frame: &Snapshot) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct Choice {
     read_only: bool,
+    line_watch: Option<w11term::events::MatchWatch>,
     unread: usize,
     watches: PaneWatches,
     notification_detail: Option<String>,
@@ -440,6 +441,13 @@ impl SearchPane {
     ) -> Choice {
         let mut row = self.choice.clone();
         let frame = self.source.frames.load();
+        if query.line_actions
+            && !self.source.blocked
+            && frame.prompt.is_none()
+            && self.source.prompts.current().is_none()
+        {
+            row.line_watch = self.events.match_watch();
+        }
         match query.status {
             Some(StatusFilter::Ssh(filter)) => {
                 if row.ssh {
@@ -705,6 +713,7 @@ impl PaneFilters {
 }
 
 struct PaneQuery {
+    line_actions: bool,
     filters: PaneFilters,
     status: Option<StatusFilter>,
     positions: command_palette::query::Positions,
@@ -761,6 +770,7 @@ impl PaneQuery {
             _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
+            line_actions: mode == Mode::Text,
             filters,
             status: status.map(|(filter, _)| filter),
             positions,
@@ -1642,6 +1652,7 @@ impl TerminalApp {
                             direct_ssh: live.session.is_direct_ssh_shell(),
                             events: live.session.events.clone(),
                             choice: Choice {
+                                line_watch: None,
                                 unread: 0,
                                 notification_detail: None,
                                 activity: None,
@@ -3760,6 +3771,7 @@ mod tests {
     pub(super) fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
         Choice {
             read_only: false,
+            line_watch: None,
             unread: 0,
             watches: PaneWatches::default(),
             notification_detail: None,
