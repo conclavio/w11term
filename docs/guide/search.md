@@ -148,6 +148,10 @@ For a quick look, choose **Only matching text → Browse match counts…** or **
 
 Press **Esc** to go back to your original search. **Enter** or a click starts a case-sensitive literal search for the chosen value anywhere in the same pane. Press **Up** in Find to recall the previous pattern and its options. You can copy a value longer than Find’s 4,096-byte query limit if it fits on the clipboard.
 
+Choose **Pin counts as reference** to keep the complete snapshot in this window, even if you have filtered the list. Run another command, or open Find in a different pane, and browse its counts. **Compare with pinned counts** shows only changed values, ordered by the size of the change. Exact spellings are compared, and missing values count as zero. The filter applies to the comparison without changing either snapshot.
+
+**Show current counts** returns to the latest list. **Clear pinned counts** releases the reference. The pin stays in memory until cleared or the window closes, separately from a pane text reference.
+
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.

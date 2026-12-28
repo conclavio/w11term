@@ -450,6 +450,8 @@ try {
     $null = Wait-Until 'copy one capture without its count' {
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'south'
     }
+    Invoke-FindButton 'Pin counts as reference'
+    $null = Wait-Until 'counts pinned' { Find-Element 'Clear pinned counts' $buttonType -Visible }
     $null = Find-Edit 'Filter counted values'
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
@@ -597,6 +599,36 @@ try {
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-Focus $remote
+
+    # Compare against a different pane. The pin includes north even though
+    # the list was filtered down to south when the user pinned it.
+    Close-LocalFind
+    Press-Key 0x78
+    Wait-Focus $local
+    $field = Open-LocalFind
+    (Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
+    # The checkbox owns focus after Toggle. The query editor stays mounted.
+    $field.GetCurrentPattern($valuePattern).SetValue($regex)
+    Wait-LocalStatus '1 / 1'
+    Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    $null = Find-Edit 'Filter counted values'
+    Invoke-FindButton 'Compare with pinned counts'
+    $deltaUp = ' ' + [char]0xb7 + ' 0 ' + [char]0x2192 + ' 1 ' + [char]0xb7 + ' +1'
+    $deltaDown = ' ' + [char]0xb7 + ' 1 ' + [char]0x2192 + ' 0 ' + [char]0xb7 + ' -1'
+    $null = Wait-Until 'new and removed directions in the PowerShell and SSH count comparison' {
+        (Find-Element ('east' + $deltaUp) $buttonType -Visible) -and
+        (Find-Element ('north' + $deltaDown) $buttonType -Visible) -and
+        (Find-Element ('south' + $deltaDown) $buttonType -Visible)
+    }
+    Invoke-FindButton 'Show current counts'
+    $null = Wait-Until 'return to current counts' { Find-Element ('1 ' + [char]0xb7 + ' east') $buttonType -Visible }
+    Invoke-FindButton 'Clear pinned counts'
+    $null = Wait-Until 'release reference' { Find-Element 'Pin counts as reference' $buttonType -Visible }
+    $null = Find-Edit 'Filter counted values'
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-Focus $local
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

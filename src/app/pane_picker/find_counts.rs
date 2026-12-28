@@ -2,7 +2,14 @@
 use super::*;
 use w11term::search::{MAX_QUERY_BYTES, ValueCount};
 
+mod comparison;
+pub use comparison::CountSnapshot;
+use comparison::{Comparison, Table};
+
 pub enum Action {
+    Pin(Arc<()>, Option<Arc<CountSnapshot>>),
+    Compare(Arc<()>, Arc<CountSnapshot>),
+    Compared(Arc<()>, Option<Arc<Comparison>>),
     Filter(Arc<()>, String),
     Filtered(Arc<()>, Vec<usize>),
     Use(Arc<()>, usize, bool),
@@ -12,25 +19,25 @@ pub(super) struct Counts {
     origin: clipboard_paste::Origin,
     epoch: u64,
     group: usize,
-    rows: Arc<[ValueCount]>,
-    total: usize,
+    rows: Table,
+    version: Arc<()>,
+    pending: Option<Arc<()>>,
     pub(super) visible: Vec<usize>,
     filtering: Option<Arc<()>>,
     pub(super) notice: Option<&'static str>,
 }
 
 pub(super) fn page_size(app: &TerminalApp) -> usize {
-    ((app.window_height - 260.0) / 38.0)
+    ((app.window_height - 306.0) / 38.0)
         .floor()
         .clamp(1.0, 16.0) as usize
 }
 
-fn filter_values(rows: &[ValueCount], query: &str, cancelled: impl Fn() -> bool) -> Vec<usize> {
+fn filter_values(rows: &Table, query: &str, cancelled: impl Fn() -> bool) -> Vec<usize> {
     let needle = query.to_lowercase();
-    rows.iter()
-        .enumerate()
+    (0..rows.len())
         .take_while(|_| !cancelled())
-        .filter_map(|(index, row)| row.value.to_lowercase().contains(&needle).then_some(index))
+        .filter(|&i| rows.row(i).value.to_lowercase().contains(&needle))
         .collect()
 }
 
@@ -52,18 +59,120 @@ impl Counts {
         origin: clipboard_paste::Origin,
         epoch: u64,
         group: usize,
+        query: String,
         rows: Vec<ValueCount>,
     ) -> Self {
+        let label = if group == 0 {
+            format!("Pane {} · {query}", origin.pane)
+        } else {
+            format!("Pane {} · Group {group} · {query}", origin.pane)
+        };
+        let current = Arc::new(CountSnapshot {
+            label,
+            total: rows.iter().map(|r| r.count).sum(),
+            rows: rows.into(),
+        });
         Self {
+            version: Arc::new(()),
+            pending: None,
             origin,
             epoch,
             group,
-            total: rows.iter().map(|row| row.count).sum(),
-            visible: (0..rows.len()).collect(),
-            rows: rows.into(),
+            visible: (0..current.rows.len()).collect(),
+            rows: Table {
+                current,
+                comparison: None,
+            },
             filtering: None,
             notice: None,
         }
+    }
+
+    fn toolbar(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let pinned = app.count_reference.clone();
+        let is_pinned = pinned.is_some();
+        let can_compare = pinned
+            .as_ref()
+            .is_some_and(|p| !Arc::ptr_eq(p, &self.rows.current));
+        let comparing = self.rows.comparison.is_some();
+        let compare_label = if comparing {
+            "Show current counts"
+        } else {
+            "Compare with pinned counts"
+        };
+        let pin_label = if is_pinned {
+            "Clear pinned counts"
+        } else {
+            "Pin counts as reference"
+        };
+        let caption = match &pinned {
+            Some(snapshot) if comparing => format!(
+                "Before · {}   →   Now · {}",
+                snapshot.label, self.rows.current.label
+            ),
+            Some(snapshot) => format!("Pinned · {}", snapshot.label),
+            None => self.rows.current.label.clone(),
+        };
+        let pin = self.version.clone();
+        let compare = self.version.clone();
+        let reference = pinned.clone();
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .children((
+                TextBlock::new()
+                    .font_size(12.5)
+                    .text(&caption)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .tooltip_with(title_tools::below(caption)),
+                title_tools::button(pin_label)
+                    .grid_column(1)
+                    .on_click(ctx.callback(move |_| {
+                        Message::FindCounts(Action::Pin(pin.clone(), pinned.clone()))
+                    }))
+                    .content(FontIcon::new().glyph(if is_pinned { "\u{e77a}" } else { "\u{e718}" }))
+                    .tooltip_with(title_tools::below(pin_label)),
+                title_tools::button(compare_label)
+                    .grid_column(2)
+                    .is_enabled(can_compare && self.pending.is_none())
+                    .on_click(ctx.callback(move |_| {
+                        reference.clone().map_or(Message::ControlIdle, |source| {
+                            Message::FindCounts(Action::Compare(compare.clone(), source))
+                        })
+                    }))
+                    .content(FontIcon::new().glyph(if comparing { "\u{e72b}" } else { "\u{e8ab}" }))
+                    .tooltip_with(title_tools::below(compare_label)),
+            ))
+    }
+
+    fn filter(&mut self, query: &str, ctx: &ComponentContext<TerminalApp>) {
+        self.notice = None;
+        self.filtering = None;
+        if query.is_empty() {
+            self.visible = (0..self.rows.len()).collect();
+            return;
+        }
+        self.visible.clear();
+        let ticket = Arc::new(());
+        self.filtering = Some(ticket.clone());
+        let rows = self.rows.clone();
+        let query = query.to_string();
+        ctx.spawn_background(move |_| {
+            let results = filter_values(&rows, &query, || Arc::strong_count(&ticket) == 1);
+            Message::FindCounts(Action::Filtered(ticket, results))
+        });
+    }
+
+    fn set_comparison(
+        &mut self,
+        comparison: Option<Arc<Comparison>>,
+        query: &str,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.version = Arc::new(());
+        self.pending = None;
+        self.rows.comparison = comparison;
+        self.filter(query, ctx);
     }
 
     pub(super) fn view(
@@ -72,8 +181,10 @@ impl Counts {
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let title = if self.group == 0 {
-            "Match counts".to_string()
+        let title = if self.rows.comparison.is_some() {
+            "Count changes".to_owned()
+        } else if self.group == 0 {
+            "Match counts".to_owned()
         } else {
             format!("Capture counts · Group {}", self.group)
         };
@@ -92,67 +203,49 @@ impl Counts {
                     .tooltip_with(title_tools::below("Back to Find · Esc")),
             ));
         let launch = picker.launch.clone();
-        let copy = picker.launch.clone();
-        let filter =
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(6.0)
-                .children((
-                    TextBox::new()
-                        .element_ref(&picker.input)
-                        .text(&picker.query)
-                        .placeholder_text("Filter values")
-                        .automation_name("Filter counted values")
-                        .on_text_changed(ctx.callback(move |query| {
-                            Message::FindCounts(Action::Filter(launch.clone(), query))
-                        })),
-                    title_tools::button("Copy counted value")
-                        .grid_column(1)
-                        .is_enabled(current.is_some_and(|i| {
-                            self.rows[i].value.len() <= w11term::clipboard::MAX_TEXT
-                        }))
-                        .on_click(ctx.callback(move |_| {
-                            current.map_or(Message::ControlIdle, |index| {
-                                Message::FindCounts(Action::Use(copy.clone(), index, true))
-                            })
-                        }))
-                        .content(FontIcon::new().glyph("\u{e8c8}"))
-                        .tooltip_with(title_tools::below("Copy selected value · Ctrl+Shift+C")),
-                ));
+        let copy = self.version.clone();
+        let filter = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(6.0)
+            .children((
+                TextBox::new()
+                    .element_ref(&picker.input)
+                    .text(&picker.query)
+                    .placeholder_text("Filter values")
+                    .automation_name("Filter counted values")
+                    .on_text_changed(ctx.callback(move |query| {
+                        Message::FindCounts(Action::Filter(launch.clone(), query))
+                    })),
+                title_tools::button("Copy counted value")
+                    .grid_column(1)
+                    .is_enabled(current.is_some_and(|i| {
+                        self.rows.row(i).value.len() <= w11term::clipboard::MAX_TEXT
+                    }))
+                    .on_click(ctx.callback(move |_| {
+                        current.map_or(Message::ControlIdle, |index| {
+                            Message::FindCounts(Action::Use(copy.clone(), index, true))
+                        })
+                    }))
+                    .content(FontIcon::new().glyph("\u{e8c8}"))
+                    .tooltip_with(title_tools::below("Copy selected value · Ctrl+Shift+C")),
+            ));
         let mut lines = Vec::new();
         for pos in first..last {
             let i = self.visible[pos];
-            let row = &self.rows[i];
+            let row = self.rows.row(i);
             let selected = picker.selected == pos;
-            let value = preview(&row.value);
-            let percent = 100.0 * row.count as f64 / self.total as f64;
-            let label = format!("{} · {value}", row.count);
-            let launch = picker.launch.clone();
-            let share = if percent < 0.1 {
-                "<0.1%".to_string()
+            let value = preview(row.value);
+            let label = if let Some(before) = row.before {
+                format!(
+                    "{value} · {before} → {} · {:+}",
+                    row.count,
+                    row.count as i64 - before as i64
+                )
             } else {
-                format!("{percent:.1}%")
+                format!("{} · {value}", row.count)
             };
-            let row_view = Grid::new()
-                .columns([
-                    GridLength::Pixel(76.0),
-                    GridLength::STAR,
-                    GridLength::Pixel(64.0),
-                ])
-                .column_spacing(12.0)
-                .children((
-                    TextBlock::new()
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .text(row.count.to_string()),
-                    TextBlock::new()
-                        .grid_column(1)
-                        .text(&value)
-                        .text_trimming(TextTrimming::CharacterEllipsis),
-                    TextBlock::new()
-                        .grid_column(2)
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .text(share),
-                ));
+            let launch = self.version.clone();
+            let row_view = self.rows.columns(Some(&row));
             let button =
                 Button::new()
                     .automation_name(&label)
@@ -173,24 +266,28 @@ impl Counts {
         }
         let hint = if let Some(notice) = self.notice {
             notice
+        } else if self.pending.is_some() {
+            "Comparing…"
         } else if self.filtering.is_some() {
             "Filtering…"
+        } else if self.rows.comparison.is_some() && self.rows.len() == 0 {
+            "No counts changed"
         } else if current.is_none() {
             "No matching values"
-        } else if current.is_some_and(|i| self.rows[i].value.len() > MAX_QUERY_BYTES) {
+        } else if current.is_some_and(|i| self.rows.row(i).value.len() > MAX_QUERY_BYTES) {
             "Value too long for Find"
         } else {
             "Enter to find the literal value · Esc to go back"
         };
-        let status = if last == 0 {
-            format!("{} distinct · {} occurrences", self.rows.len(), self.total)
+        let summary = if self.rows.comparison.is_some() {
+            format!("{} changed values", self.rows.len())
         } else {
-            format!(
-                "{}–{last} of {} · {} total occurrences",
-                first + 1,
-                self.visible.len(),
-                self.total
-            )
+            format!("{} total occurrences", self.rows.current.total)
+        };
+        let status = if last == 0 {
+            summary
+        } else {
+            format!("{}–{last} of {} · {summary}", first + 1, self.visible.len())
         };
         let footer = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
@@ -210,26 +307,10 @@ impl Counts {
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
                     .content(FontIcon::new().glyph("\u{e76c}")),
             ));
-        let columns = Grid::new()
-            .columns([
-                GridLength::Pixel(76.0),
-                GridLength::STAR,
-                GridLength::Pixel(64.0),
-            ])
-            .column_spacing(12.0)
-            .margin(Thickness::new(12.0, 0.0, 12.0, 0.0))
-            .children((
-                TextBlock::new()
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .text("Count"),
-                TextBlock::new().grid_column(1).text("Value"),
-                TextBlock::new()
-                    .grid_column(2)
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .text("Share"),
-            ));
+        let columns = self.rows.columns(None);
         let body = StackPanel::new().spacing(6.0).children((
             header,
+            self.toolbar(app, ctx),
             filter,
             columns,
             StackPanel::new().spacing(2.0).keyed_children(lines),
@@ -254,12 +335,13 @@ impl TerminalApp {
         origin: clipboard_paste::Origin,
         epoch: u64,
         group: usize,
+        query: String,
         rows: Vec<ValueCount>,
         ctx: &ComponentContext<Self>,
     ) {
         self.start_picker(Mode::Counts, ctx);
         if let Some(picker) = &mut self.picker {
-            picker.counts = Some(Counts::new(origin, epoch, group, rows));
+            picker.counts = Some(Counts::new(origin, epoch, group, query, rows));
             self.restore_picker_focus_after_menu(ctx);
         }
     }
@@ -276,28 +358,70 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Pin(version, expected) => {
+                if !Arc::ptr_eq(&version, &counts.version) {
+                    return;
+                }
+                match (&self.count_reference, &expected) {
+                    (None, None) => {
+                        self.count_reference = Some(counts.rows.current.clone());
+                        counts.notice = Some("All counts pinned for this window");
+                    }
+                    (Some(actual), Some(offered)) if Arc::ptr_eq(actual, offered) => {
+                        self.count_reference = None;
+                        picker.selected = 0;
+                        counts.set_comparison(None, &picker.query, ctx);
+                        counts.notice = Some("Pinned counts cleared");
+                    }
+                    _ => return,
+                }
+                self.focus_picker_input(0, ctx);
+            }
+            Action::Compare(version, reference) => {
+                if !Arc::ptr_eq(&version, &counts.version)
+                    || counts.pending.is_some()
+                    || !self
+                        .count_reference
+                        .as_ref()
+                        .is_some_and(|p| Arc::ptr_eq(p, &reference))
+                    || Arc::ptr_eq(&counts.rows.current, &reference)
+                {
+                    return;
+                }
+                if counts.rows.comparison.is_some() {
+                    picker.selected = 0;
+                    counts.set_comparison(None, &picker.query, ctx);
+                } else {
+                    let current = counts.rows.current.clone();
+                    let ticket = Arc::new(());
+                    counts.pending = Some(ticket.clone());
+                    counts.notice = None;
+                    ctx.spawn_background(move |_| {
+                        let result = Comparison::build(reference, &current, || {
+                            Arc::strong_count(&ticket) == 1
+                        });
+                        Message::FindCounts(Action::Compared(ticket, result.map(Arc::new)))
+                    });
+                }
+                self.focus_picker_input(0, ctx);
+            }
+            Action::Compared(ticket, comparison) => {
+                if counts
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &ticket))
+                {
+                    picker.selected = 0;
+                    counts.set_comparison(comparison, &picker.query, ctx);
+                }
+            }
             Action::Filter(launch, query) => {
                 if !Arc::ptr_eq(&picker.launch, &launch) || picker.query == query {
                     return;
                 }
                 picker.selected = 0;
-                picker.query.clone_from(&query);
-                counts.notice = None;
-                counts.filtering = None;
-                if query.is_empty() {
-                    counts.visible = (0..counts.rows.len()).collect();
-                    return;
-                }
-                // A saved-size snapshot may hold 32 MiB. Let the window keep
-                // handling input and discard old keystrokes before publishing.
-                counts.visible.clear();
-                let ticket = Arc::new(());
-                counts.filtering = Some(ticket.clone());
-                let rows = counts.rows.clone();
-                ctx.spawn_background(move |_| {
-                    let results = filter_values(&rows, &query, || Arc::strong_count(&ticket) == 1);
-                    Message::FindCounts(Action::Filtered(ticket, results))
-                });
+                picker.query = query;
+                counts.filter(&picker.query, ctx);
             }
             Action::Filtered(ticket, visible) => {
                 if counts
@@ -330,7 +454,7 @@ impl TerminalApp {
             return;
         }
         let index = if let Some((launch, i)) = clicked {
-            if !Arc::ptr_eq(&picker.launch, &launch) || !counts.visible.contains(&i) {
+            if !Arc::ptr_eq(&counts.version, &launch) || !counts.visible.contains(&i) {
                 return;
             }
             i
@@ -339,7 +463,7 @@ impl TerminalApp {
         } else {
             return;
         };
-        let value = &counts.rows[index].value;
+        let value = counts.rows.row(index).value;
         if copy {
             counts.notice = Some(if value.len() > w11term::clipboard::MAX_TEXT {
                 "Value exceeds 1 MiB"
@@ -388,6 +512,14 @@ mod tests {
             value: s.into(),
             count: 1,
         });
+        let rows = Table {
+            current: Arc::new(CountSnapshot {
+                label: String::new(),
+                total: 4,
+                rows: rows.into(),
+            }),
+            comparison: None,
+        };
         assert_eq!(filter_values(&rows, "a.+", || false), [0, 2]);
         assert_eq!(filter_values(&rows, "á", || false), [3]);
         assert!(filter_values(&rows, "", || true).is_empty());

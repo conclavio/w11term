@@ -398,8 +398,9 @@ impl TerminalApp {
             Action::Counts(_, _, _, Err(reason)) => reason,
             Action::Counts(_, group, _, Ok(rows)) => {
                 tab.find.copy_notice = None;
+                let query = tab.find.query.clone();
                 drop(frame);
-                self.open_value_counts(offer.origin, offer.epoch, group, rows, ctx);
+                self.open_value_counts(offer.origin, offer.epoch, group, query, rows, ctx);
                 return;
             }
             Action::Request(_, LineRequest::SaveAll | LineRequest::SaveValues(_), _)
