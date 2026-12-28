@@ -63,7 +63,11 @@ You can also watch total CPU, RAM, swap or root filesystem usage. The limits use
 
 To catch resource contention, select a **PSI** metric. The watch checks the same 10-second average as [Pressure stalls](#inspect-linux-pressure-stalls). **Some** means at least one task stalled. **Full** means all non-idle tasks stalled. For example, **PSI · I/O full** at **≥ 0.5%** ignores a reading of 0.49% even if the I/O **some** value is much higher. **No reading** means the last sample lacked that series. The watch keeps waiting.
 
-Keep the overview open. **Cancel health watch**, pausing manually, leaving the overview or changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
+Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
+
+Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. The overview shows the source pane and a cancel button for each background watch. Up to three inactive connections can be watched. Background samples use the lightweight host probe without process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
+
+Closing Health or leaving **Overview** cancels pending watches. Canceling or pausing one host stops its own watch. A watch can follow a surviving shell on the same authenticated connection in this window. It never follows a reconnect, even to the same host.
 
 After a hit, you can switch to PowerShell or another host. Leave **Overview** selected and choose the alert to return to the frozen reading on the original connection. Health keeps up to three inactive connections. Closing Health, disconnecting, resuming or refreshing releases the captured result. The alert remains in the inbox.
 

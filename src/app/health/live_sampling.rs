@@ -24,6 +24,10 @@ impl Schedule {
         self.mode != Mode::Live
     }
 
+    pub(super) fn pause(&mut self) {
+        self.mode = Mode::Paused;
+    }
+
     pub(super) fn resume(&mut self) {
         if self.paused() {
             self.mode = Mode::Live;
@@ -113,7 +117,7 @@ impl super::Panel {
             // Dropping the probe also retires its ticket. A late reply must
             // never replace the sample the user stopped to inspect.
             self.pending = None;
-            self.sampling.mode = Mode::Paused;
+            self.sampling.pause();
         } else {
             self.sampling.resume();
         }

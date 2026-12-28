@@ -53,8 +53,10 @@ try {
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
     Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
     Click-Spike 'Start health watch'
-    $watching = "Watching${dot}RAM used $atLeast 75%"
+    $watching = "Watching${dot}RAM used $atLeast 75%${dot}Across tabs"
     $null = Wait-Until 'watching the selected threshold' { Find-Element $watching }
     Write-SpikeReading 105 4096 8
     Click-Spike 'Refresh SSH Health'
@@ -62,16 +64,21 @@ try {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
         $recent.buckets[-1].peaks.memory.ram_used_percent -eq 50 -and (Find-Element $watching)
     }
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $cancel = "Cancel health watch for pane $remote"
+    $null = Wait-Until 'PowerShell shows the active watch and its cancel button' {
+        (Find-Element "Pane $remote${dot}Watching${dot}RAM used $atLeast 75%") -and (Find-Element $cancel $button)
+    }
     Write-SpikeReading 110 2048 9
     $held = "Paused${dot}RAM used 75%${dot}Limit 75%"
-    $null = Wait-Until 'a normal poll holds the first matching reading, including equality' {
-        (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button)
+    $null = Wait-Until 'a background poll holds the first matching reading, including equality' {
+        (Find-Element 'Attention inbox, 1 unread' $button) -and !(Find-Element $cancel $button)
     } 20
+    Wait-Focus $local
     $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-during-spike')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','5','shell-during-spike')
     Write-SpikeReading 115 1024 9
-    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
-    Wait-Focus $local
     $null = Wait-Until 'the spike is not visible on PowerShell' {
         (Find-Element 'Select a connected Linux SSH pane') -and !(Find-Element $held)
     }
@@ -152,6 +159,20 @@ try {
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'cancel keeps sampling' {
         !(Find-Element 'Cancel health watch') -and (Find-Element 'Pause SSH Health sampling' $button)
+    }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'New OOM kill' -Close
+    (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
+    Click-Spike 'Start health watch'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Click-Spike $cancel
+    $null = Wait-Until 'the background watch is gone' { !(Find-Element $cancel $button) }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'the watch stays canceled after returning to SSH' {
+        (Find-Element 'Pause SSH Health sampling' $button) -and !(Find-Element 'Cancel health watch' $button)
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)

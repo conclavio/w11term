@@ -132,6 +132,7 @@ pub enum Action {
     Refresh(flame_graph::Connection),
     PauseSampling(flame_graph::Connection, bool),
     Spike(flame_graph::Connection, spike::Edit),
+    CancelBackgroundWatch(Arc<()>),
     SpikeLogs(spike::Request),
     Expanded(usize, bool),
     CorePage(usize),
@@ -628,6 +629,12 @@ impl Panel {
     // A new split receives focus before SSH has acknowledged its shell. Hide
     // the old sample until we know whether the new pane reused its transport.
     fn suspend_live(&mut self) {
+        // Login can take a long time. Keep an opted-in watch sampling on
+        // the known transport while the new tab is still authenticating.
+        if self.spike.across_tabs() {
+            self.change_transport(None, None, None);
+            return;
+        }
         self.suspended_reading = self.reading.take().map(Box::new);
         self.suspended_view = self.take_shared_view();
         self.pending = None;
@@ -1491,7 +1498,13 @@ impl TerminalApp {
                     ),
                 }
             }
-            Action::Poll => self.health.recent.prune(),
+            Action::Poll => {
+                self.health.recent.prune();
+                if self.health.section() == Some(Section::Overview) {
+                    self.poll_background_watches(ctx);
+                }
+            }
+            Action::CancelBackgroundWatch(id) => self.health.recent.cancel_watch(&id),
             Action::Refresh(source)
                 if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
             {
@@ -1511,7 +1524,11 @@ impl TerminalApp {
                 self.health.set_sampling_paused(paused);
             }
             Action::Spike(source, edit) if self.health.spike_source() == Some(source) => {
-                self.health.spike.edit(edit);
+                if !matches!(edit, spike::Edit::AcrossTabs(true))
+                    || self.health.recent.has_watch_slot()
+                {
+                    self.health.spike.edit(edit);
+                }
             }
             Action::SpikeLogs(request) => self.open_spike_logs(request),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
@@ -1811,6 +1828,7 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::Sample(ticket, result) => self.finish_background_watch(&ticket, result, ctx),
             _ => {}
         }
     }
@@ -1863,6 +1881,7 @@ impl TerminalApp {
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
         if self.health.section() != Some(Section::Overview) {
             self.health.spike.cancel_wait();
+            self.health.recent.cancel_watches();
         }
         self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
@@ -2055,18 +2074,34 @@ impl TerminalApp {
                 return;
             }
         };
+        let processes = self.health.process_scope();
+        self.health.pending = Some(Self::start_health_probe(
+            connection,
+            target,
+            processes,
+            &mut self.health.sampling,
+            ctx,
+        ));
+    }
+
+    fn start_health_probe(
+        connection: Connection,
+        target: w11term::ssh::health::Target,
+        processes: ProcessScope,
+        sampling: &mut live_sampling::Schedule,
+        ctx: &ComponentContext<Self>,
+    ) -> Pending {
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
-        let processes = self.health.process_scope();
-        let slot_at = self.health.sampling.begin(processes, Instant::now());
-        self.health.pending = Some(Pending {
+        let slot_at = sampling.begin(processes, Instant::now());
+        let pending = Pending {
             source: connection,
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,
             slot_at,
             started_at: chrono::Local::now().fixed_offset(),
-        });
+        };
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
             Err("SSH Health worker is unavailable".into()),
@@ -2081,6 +2116,7 @@ impl TerminalApp {
             },
             rejected,
         );
+        pending
     }
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
@@ -2163,6 +2199,7 @@ impl TerminalApp {
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
             body.extend(health.spike_view(ctx));
+            body.extend(self.background_watch_rows(ctx));
             body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
