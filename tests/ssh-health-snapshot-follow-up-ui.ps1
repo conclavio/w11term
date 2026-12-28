@@ -175,6 +175,31 @@ try {
                 !(Find-Element 'Attach latest command output' $button) -and
                 !(Find-Element 'Send reviewed request' $button)
         }
+        Click ('Redact text' + [char]0x2026)
+        Set-Field 'Text to redact' 'worker'
+        Click 'Replace all'
+        $null = Wait-Until 'the original message is masked before calculating offsets' {
+            (Read-AnalysisField $preview).Contains('[redacted]: inspection interval entry')
+        }
+        $masked = Read-AnalysisField $preview
+        Click 'Use time offsets'
+        $null = Wait-Until 'offsets for both readings preserve the redaction' {
+            $draft = Read-AnalysisField $preview
+            $draft.Contains('1: [Before ') -and $draft.Contains(', After ') -and
+                $draft.Contains('[redacted]: inspection interval entry') -and
+                $draft -notmatch '\d{4}-\d{2}-\d{2}|worker' -and !(Find-Element 'Use time offsets' $button)
+        }
+        Click 'Undo redaction'
+        $null = Wait-Until 'undo restores only the previously edited excerpt' {
+            (Read-AnalysisField $preview) -ceq $masked
+        }
+        Click 'Review follow-up'
+        $null = Wait-Until 'ready for approval with timestamps' { Find-Element 'Send reviewed request' $button }
+        Click ('Redact text' + [char]0x2026)
+        Click 'Use time offsets'
+        $null = Wait-Until 'converting timestamps revokes previous approval' {
+            (Read-AnalysisField $preview).Contains('1: [Before ') -and !(Find-Element 'Send reviewed request' $button)
+        }
         Invoke-Button (Get-ScrollableMenuAction 'Trim log context' 'Keep line 1 only' -VisibleItem)
         $null = Wait-Until 'only the selected row remains' {
             $draft = Read-AnalysisField $preview

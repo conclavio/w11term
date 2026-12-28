@@ -39,6 +39,8 @@ After the model answers a comparison, go back and open **Service journal between
 
 Review the numbered excerpt before sending. Log text can contain secrets or identifiers omitted from the comparison. Use **Trim context** or redact text, then review the follow-up. The local log stays beside the answer so you can inspect cited lines from that capture. **Back to inspection log** returns to the SSH log viewer with your selection intact.
 
+In **Redact text…**, **Use time offsets** replaces recognized leading timestamps in the draft with signed seconds from both Windows readings. For example, `[Before +0.5s, After -0.25s]` places an entry half a second after the first reading and a quarter second before the second, assuming the host clock agrees with Windows. Review unrecognized dates, dates inside messages and earlier turns separately. **Undo redaction** restores the prior draft.
+
 Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
 
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
