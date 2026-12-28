@@ -65,6 +65,8 @@ Keep the overview open. **Cancel health watch**, pausing manually, leaving the o
 
 After a hit, you can switch to PowerShell or another host. Leave **Overview** selected and choose the alert to return to the frozen reading on the original connection. Health keeps up to three inactive connections. Closing Health, disconnecting, resuming or refreshing releases the captured result. The alert remains in the inbox.
 
+Select the **Paused** spike reading to open logs around the observation. Choose the system journal, kernel journal, a service journal or Docker logs. The viewer opens the five-minute window centered on the time Windows received that sample and selects the nearest timestamped entry. Journal requests use the recorded Linux boot when available. A host clock difference can shift the results. **Back** returns to the frozen graphs.
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health options** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

@@ -132,6 +132,7 @@ pub enum Action {
     Refresh(flame_graph::Connection),
     PauseSampling(flame_graph::Connection, bool),
     Spike(flame_graph::Connection, spike::Edit),
+    SpikeLogs(spike::Request),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -1512,6 +1513,7 @@ impl TerminalApp {
             Action::Spike(source, edit) if self.health.spike_source() == Some(source) => {
                 self.health.spike.edit(edit);
             }
+            Action::SpikeLogs(request) => self.open_spike_logs(request),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
