@@ -2,6 +2,8 @@ use super::*;
 use std::collections::VecDeque;
 use w11term::ssh::health::LogFollowSnapshot;
 
+mod filter;
+
 pub enum Edit {
     Window(ContainerEventsWindow),
     Filter(String),
@@ -321,26 +323,11 @@ impl History {
     }
 
     fn matching(&self) -> impl Iterator<Item = (usize, &DockerEvent)> {
-        let filter = self.filter.to_lowercase();
+        let filter = filter::Filter::new(&self.filter);
         self.snapshot
             .iter()
             .flat_map(|snapshot| snapshot.events.iter().map(|(index, row)| (*index, row)))
-            .filter(move |(_, row)| {
-                let haystack = format!(
-                    "{} {} {} {} {} {} {}",
-                    row.kind,
-                    row.event.action,
-                    row.name.as_deref().unwrap_or_default(),
-                    row.id,
-                    row.scope.as_deref().unwrap_or_default(),
-                    row.compose_project.as_deref().unwrap_or_default(),
-                    row.compose_service.as_deref().unwrap_or_default(),
-                )
-                .to_lowercase();
-                filter
-                    .split_whitespace()
-                    .all(|term| haystack.contains(term))
-            })
+            .filter(move |(_, row)| filter.matches(row))
     }
 
     fn set_page(&mut self, page: usize) {
@@ -372,14 +359,17 @@ impl History {
                 TextBox::new()
                     .automation_name("Filter Docker activity")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Filter by type, action, object, ID, or scope")
+                    .placeholder_text("Filter activity, e.g. exit:137 or action:oom")
                     .text(&self.filter)
                     .on_text_changed(ctx.callback(move |query| {
                         message(Action::DockerActivity(
                             filter_visit.clone(),
                             Edit::Filter(query),
                         ))
-                    })),
+                    }))
+                    .tooltip_with(title_tools::below(
+                        "Combine words and filters, e.g. service:web exit:nonzero\nMore filters include type:container, action:oom, health:unhealthy,\nsignal:9, project:edge, name:api, id:ab12 and scope:local",
+                    )),
             ),
             KeyedView::new(
                 "activity-follow",
