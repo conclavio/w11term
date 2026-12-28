@@ -3,10 +3,12 @@ use super::*;
 use w11term::search::{MAX_QUERY_BYTES, ValueCount};
 
 mod comparison;
+mod export;
 pub use comparison::CountSnapshot;
 use comparison::{Comparison, Table};
 
 pub enum Action {
+    Export(export::Export),
     Pin(Arc<()>, Option<Arc<CountSnapshot>>),
     Compare(Arc<()>, Arc<CountSnapshot>),
     Compared(Arc<()>, Option<Arc<Comparison>>),
@@ -22,6 +24,8 @@ pub(super) struct Counts {
     rows: Table,
     version: Arc<()>,
     pending: Option<Arc<()>>,
+    preparing: Option<Arc<()>>,
+    saving: Option<text_export::Subject>,
     pub(super) visible: Vec<usize>,
     filtering: Option<Arc<()>>,
     pub(super) notice: Option<&'static str>,
@@ -75,6 +79,8 @@ impl Counts {
         Self {
             version: Arc::new(()),
             pending: None,
+            preparing: None,
+            saving: None,
             origin,
             epoch,
             group,
@@ -146,6 +152,8 @@ impl Counts {
     }
 
     fn filter(&mut self, query: &str, ctx: &ComponentContext<TerminalApp>) {
+        self.version = Arc::new(());
+        self.preparing = None;
         self.notice = None;
         self.filtering = None;
         if query.is_empty() {
@@ -169,7 +177,6 @@ impl Counts {
         query: &str,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        self.version = Arc::new(());
         self.pending = None;
         self.rows.comparison = comparison;
         self.filter(query, ctx);
@@ -205,7 +212,7 @@ impl Counts {
         let launch = picker.launch.clone();
         let copy = self.version.clone();
         let filter = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(6.0)
             .children((
                 TextBox::new()
@@ -228,6 +235,7 @@ impl Counts {
                     }))
                     .content(FontIcon::new().glyph("\u{e8c8}"))
                     .tooltip_with(title_tools::below("Copy selected value · Ctrl+Shift+C")),
+                self.export_button(app, ctx),
             ));
         let mut lines = Vec::new();
         for pos in first..last {
@@ -358,6 +366,7 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Export(action) => self.count_export(action, ctx),
             Action::Pin(version, expected) => {
                 if !Arc::ptr_eq(&version, &counts.version) {
                     return;
