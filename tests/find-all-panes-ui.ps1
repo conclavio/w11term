@@ -616,6 +616,40 @@ try {
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
 
+    # Reuse the same library from a narrower pane search without changing the local Find bar.
+    Press-Key 0x75
+    $null = Find-Edit 'Find in all panes'
+    $null = Wait-Results 1
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    $null = Wait-Until 'SSH tab only' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *Fleet.Target north*"
+    }
+    Invoke-FindButton 'Show newest matches first'
+    (Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    $all = Find-Edit 'Find in all panes'
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-query')
+    $null = Wait-Until 'unmatched pane search' { Find-Element ('No matching panes ' + [char]0xb7 + ' Newest first') }
+    Invoke-FindButton 'Saved searches for pane search'
+    Invoke-FindButton ('Save current' + [char]0x2026)
+    $name = Find-Edit 'Saved search name'
+    $name.GetCurrentPattern($valuePattern).SetValue('Future event')
+    Invoke-FindButton 'Save search'
+    $null = Wait-Until 'saved despite no matches' { Find-Element 'Use saved search Future event' $buttonType }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in all panes') 'no-such-query'
+    Invoke-FindButton 'Saved searches for pane search'
+    Invoke-FindButton 'Use saved search Fleet errors'
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'restored regex stays newest first and scoped to the SSH tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *Fleet.Target north*" -and
+            (Find-Element 'Show oldest matches first' $buttonType -Visible)
+    }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+
     # Compare against a different pane. The pin includes north even though
     # the list was filtered down to south when the user pinned it.
     Close-LocalFind
@@ -641,7 +675,9 @@ try {
     Press-Key 27
     Invoke-FindButton 'Remove saved search Fleet errors'
     Invoke-FindButton 'Confirm removal'
-    $null = Wait-Until 'search removed' { Find-Element 'Search removed.' }
+    $null = Wait-Until 'only the chosen search was removed' {
+        (Find-Element 'Use saved search Future event' $buttonType) -and !(Find-Element 'Use saved search Fleet errors' $buttonType)
+    }
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem

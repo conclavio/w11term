@@ -156,6 +156,7 @@ pub struct ContextAction {
 
 pub enum Action {
     Close(u64),
+    Saved(u64),
     Edit(u64, String),
     Selection(
         u64,
@@ -626,6 +627,7 @@ impl Picker {
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
+                GridLength::Auto,
             ])
             .children((
                 TextBox::new()
@@ -692,8 +694,16 @@ impl Picker {
                     .on_click(ctx.callback(move |_| Message::PaneText(Action::Refresh(epoch))))
                     .content(FontIcon::new().glyph("\u{e72c}"))
                     .tooltip_with(title_tools::below("Refresh pane search · F5")),
-                Button::new()
+                title_tools::button("Saved searches for pane search")
                     .grid_column(5)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(!self.text.revealing && self.text.task.is_none())
+                    .on_click(ctx.callback(move |_| Message::PaneText(Action::Saved(epoch))))
+                    .content(FontIcon::new().glyph("\u{e734}"))
+                    .tooltip_with(title_tools::below("Save or reuse a search in this scope")),
+                Button::new()
+                    .grid_column(6)
                     .style(ButtonStyle::Subtle)
                     .is_enabled(!self.text.revealing)
                     .automation_name("Close Find in all panes")
@@ -1160,6 +1170,7 @@ impl TerminalApp {
             | Action::Order(instance, _)
             | Action::Scope(instance, _) => *instance == picker.text.instance,
             Action::Selection(e, ..)
+            | Action::Saved(e)
             | Action::Start(e)
             | Action::Invalid(e, _)
             | Action::Refresh(e)
@@ -1205,6 +1216,24 @@ impl TerminalApp {
         }
         match action {
             Action::Close(_) => self.close_picker(ctx),
+            Action::Saved(_) => {
+                if picker.text.revealing || picker.text.task.is_some() {
+                    return;
+                }
+                let current = w11term::search::saved::Query {
+                    query: picker.query.clone(),
+                    options: picker.text.options,
+                };
+                let Some(picker) = self.picker.take() else {
+                    return;
+                };
+                let prior = TextReturn {
+                    active: self.tabs.active_id(),
+                    origin,
+                    picker,
+                };
+                self.open_saved_pane_search(prior, current, ctx);
+            }
             Action::ToggleList(_, pane, index) => self.toggle_match_list(Some((pane, index)), ctx),
             Action::Selection(_, origin, target, seed) => {
                 if picker.text.can_seed_selection()
@@ -1654,6 +1683,26 @@ impl TerminalApp {
                     self.focus_picker_input(0, ctx);
                 }
             }
+        }
+    }
+
+    pub(super) fn restore_saved_pane_search(
+        &mut self,
+        prior: TextReturn,
+        search: Option<w11term::search::saved::Query>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.keyboard.set_picker(None);
+        self.resume_text_picker(prior, ctx);
+        let Some(picker) = &mut self.picker else {
+            self.activate(ctx);
+            return;
+        };
+        if let Some(search) = search {
+            // A saved query never changes scope, the originating login or sort order.
+            picker.text.context_from = None;
+            picker.text.options = search.options;
+            self.edit_text_query(search.query, ctx);
         }
     }
 
