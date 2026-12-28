@@ -115,6 +115,8 @@ pub enum Action {
     FindNext,
     FindPrevious,
     FindAllPanes,
+    ToggleSelectionHighlight,
+    ClearPaneHighlights,
     KeyboardHints,
     CopyMode,
     SelectAll,
@@ -737,6 +739,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ToggleSelectionHighlight,
+        "toggle_selection_highlight",
+        "Toggle selected text highlight",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ClearPaneHighlights,
+        "clear_pane_highlights",
+        "Clear pane highlights",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         KeyboardHints,
         "keyboard_hints",
         "Keyboard hints",
@@ -895,6 +911,8 @@ impl Action {
                 | Find
                 | FindNext
                 | FindPrevious
+                | ToggleSelectionHighlight
+                | ClearPaneHighlights
                 | DuplicateTabLayout
                 | DuplicateTabLayoutInNewWindow
                 | KeyboardHints
@@ -1418,6 +1436,25 @@ mod tests {
                     Some(action)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn find_highlight_keys_are_opt_in_and_terminal_only() {
+        let json = r#"{"toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}"#;
+        let keys: Shortcuts = serde_json::from_str(json).unwrap();
+        let restored: Shortcuts =
+            serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
+        let map = restored.keymap().unwrap();
+        for (action, vk) in [
+            (ToggleSelectionHighlight, 0x7d),
+            (ClearPaneHighlights, 0x7e),
+        ] {
+            assert_eq!(Shortcuts::default().get(action.binding()), None);
+            assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
+            assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);
+            assert_eq!(map.resolve_in_find(vk, Mods::NONE, false), None);
+            assert_eq!(map.resolve_in_profile(vk, Mods::NONE, false), None);
         }
     }
 

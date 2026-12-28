@@ -1,6 +1,7 @@
 //! At most one viewport scan runs per pane. Only the latest waiting frame matters.
 use super::*;
 use w11term::search::{
+    MAX_QUERY_BYTES, SearchOptions,
     highlights::{Ink, Overlay, Rules},
     saved::Query,
 };
@@ -21,7 +22,33 @@ pub struct Ready {
     overlay: Option<Overlay>,
 }
 
+enum Change {
+    Toggle(Ink, Option<Query>),
+    Clear,
+}
+
 impl State {
+    fn toggle(&self, connection: u64, text: String) -> Option<Change> {
+        let query = Query {
+            query: text,
+            options: SearchOptions {
+                sensitive: true,
+                ..Default::default()
+            },
+        };
+        query.check_text().ok()?;
+        // Look for an exact match before using a vacant color. Never evict
+        // another search just because the user selected a new word.
+        if self.connection == connection {
+            if let Some(ink) = Ink::ALL.into_iter().find(|&i| self.get(i) == Some(&query)) {
+                return Some(Change::Toggle(ink, None));
+            }
+            let ink = Ink::ALL.into_iter().find(|&i| self.get(i).is_none())?;
+            return Some(Change::Toggle(ink, Some(query)));
+        }
+        Some(Change::Toggle(Ink::ALL[0], Some(query)))
+    }
+
     pub(super) fn get(&self, color: Ink) -> Option<&Query> {
         self.rules.query(color)
     }
@@ -40,11 +67,15 @@ impl State {
     pub(super) fn observe(&mut self, connection: u64) {
         if self.connection != connection {
             self.connection = connection;
-            if !self.rules.is_empty() {
-                self.rules = Rules::default();
-                self.revision = Arc::new(());
-                self.overlay.take();
-            }
+            self.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        if !self.rules.is_empty() {
+            self.rules = Rules::default();
+            self.revision = Arc::new(());
+            self.overlay.take();
         }
     }
 
@@ -90,6 +121,54 @@ impl State {
 }
 
 impl TerminalApp {
+    fn highlight_change(&self, shortcut: Shortcut) -> Option<(TabId, u64, Change)> {
+        let (id, tab) = self.copy_mode_target()?;
+        let frame = tab.session.frames.load();
+        let state = &tab.find.highlights;
+        let connection = frame.connection_generation;
+        let change = match shortcut {
+            Shortcut::ToggleSelectionHighlight => {
+                let selection = self.terminal_selection(tab, &frame)?;
+                let text = selection.visible_logical_line(&frame, MAX_QUERY_BYTES)?;
+                state.toggle(connection, text)?
+            }
+            Shortcut::ClearPaneHighlights
+                if state.connection == connection && !state.rules.is_empty() =>
+            {
+                Change::Clear
+            }
+            _ => return None,
+        };
+        Some((id, connection, change))
+    }
+
+    pub(super) fn can_change_pane_highlights(&self, shortcut: Shortcut) -> bool {
+        self.highlight_change(shortcut).is_some()
+    }
+
+    pub(super) fn change_pane_highlights(
+        &mut self,
+        shortcut: Shortcut,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((id, connection, change)) = self.highlight_change(shortcut) else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        match change {
+            Change::Clear => tab.find.highlights.clear(),
+            Change::Toggle(ink, query) => tab.find.highlights.change(connection, ink, query),
+        }
+        tab.surface.invalidator.invalidate();
+        tab.find.highlights.schedule(id, tab, ctx);
+    }
+
     pub(super) fn finish_highlights(&mut self, ready: Ready, ctx: &ComponentContext<Self>) {
         let visible = self.tabs.visible(ready.id);
         let Some(AppTab {
@@ -119,5 +198,61 @@ impl TerminalApp {
         if visible {
             state.schedule(ready.id, tab, ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_highlight_toggle_matches_options_and_never_overwrites_a_full_pane() {
+        let mut state = State::default();
+        state.change(
+            4,
+            Ink::Coral,
+            Some(Query {
+                query: "id[4]".into(),
+                options: SearchOptions {
+                    regex: true,
+                    ..Default::default()
+                },
+            }),
+        );
+        for (text, color) in [
+            ("id[4]", Ink::Mint),
+            ("ID[4]", Ink::Sky),
+            ("other", Ink::Violet),
+        ] {
+            let Some(Change::Toggle(ink, Some(q))) = state.toggle(4, text.into()) else {
+                panic!()
+            };
+            assert_eq!(ink, color);
+            assert!(q.options.sensitive && !q.options.regex && !q.options.whole_word);
+            state.change(4, ink, Some(q));
+        }
+        assert!(state.toggle(4, "fifth".into()).is_none());
+        assert!(matches!(
+            state.toggle(4, "id[4]".into()),
+            Some(Change::Toggle(Ink::Mint, None))
+        ));
+        state.change(4, Ink::Mint, None);
+        assert!(matches!(
+            state.toggle(4, "ID[4]".into()),
+            Some(Change::Toggle(Ink::Sky, None))
+        ));
+        assert!(matches!(
+            state.toggle(4, "next".into()),
+            Some(Change::Toggle(Ink::Mint, Some(_)))
+        ));
+        assert!(matches!(
+            state.toggle(5, "other".into()),
+            Some(Change::Toggle(Ink::Coral, Some(_)))
+        ));
+        let pending = state.revision.clone();
+        state.clear();
+        assert!(!Arc::ptr_eq(&pending, &state.revision));
+        assert!(state.rules.is_empty());
+        assert!(state.toggle(4, "first\nsecond".into()).is_none());
     }
 }

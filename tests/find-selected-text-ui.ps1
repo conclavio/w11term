@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10","toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}}')
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
@@ -137,6 +137,10 @@ try {
     Check-Find $prior $true 2
     Hide-Find
     Select-Span $needle -Wrapped
+    Press-Key 0x7d # F14 keeps the soft-wrapped selection highlighted.
+    Run-Palette 'Clear pane highlights    F15'
+    Wait-Focus $remote
+    if ((Selection-Text) -cne $needle -or (Field)) { throw 'Marking and clearing changed the selection or opened Find' }
     Check-WideFind $needle 3 # Literal dots and brackets, including the case variant.
     if ((Selection-Text) -cne $needle) { Select-Span $needle -Wrapped }
     Press-Key 0x72 # F3 opens the prior search even with an eligible selection.
@@ -204,8 +208,17 @@ try {
     foreach ($key in 0x47,0x24,0x56) { Press-Key $key } # First retained row, Home, start selection.
     foreach ($i in 1..6) { Press-Key 0x27 }
     $null = Wait-Until 'KEY[42] selected in keyboard copy mode' { (Selection-Text) -ceq 'KEY[42]' }
+    Press-Key 0x7d
+    if (!(Copy-ModeOpen) -or (Selection-Text) -cne 'KEY[42]') { throw 'Highlighting ended copy mode or changed its selection' }
     Show-Find
     Check-Find 'KEY[42]' $false 1
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'open saved searches' { Find-Element 'Saved terminal searches' $button -Visible })
+    $null = Wait-PickerEditor 'Filter saved searches' 'inspect copy mode highlights'
+    $null = Wait-Until 'first color assigned in copy mode' { Find-Element 'Clear coral highlights' $button }
+    $null = Wait-Until 'previous highlights cleared from the palette' { Find-Element 'Keep mint highlights' $button }
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'return to the selected query'
     if (Copy-ModeOpen) { throw 'Find and keyboard copy mode both remained open' }
     Assert-ClipboardUntouched
     Hide-Find
