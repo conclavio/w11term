@@ -55,6 +55,8 @@ try {
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
     Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    $countPicker = 'Health watch consecutive readings'
+    Select-NativeComboItem $countPicker '2 in a row' -Close
     $processData = @(
         "process-io-units`t100.00`t100`t4096",
         "process-io-linked`t42`t1`t7`t4`t2`t256`tbusy-worker`t1000`t0",
@@ -68,7 +70,7 @@ try {
     (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
     Click-Spike 'Start health watch'
-    $watching = "Watching${dot}RAM used $atLeast 75%${dot}Across tabs"
+    $watching = "Watching${dot}RAM used $atLeast 75%${dot}0/2 in a row${dot}Across tabs"
     $null = Wait-Until 'watching the selected threshold' { Find-Element $watching }
     Write-SpikeReading 105 4096 8
     Click-Spike 'Refresh SSH Health'
@@ -78,26 +80,34 @@ try {
     }
     $peer = (Control @('ssh-health-history','--pane',"$remote")).history.endpoint
     $target = "$($peer.user)@$($peer.host):$($peer.port)"
-    $go = "Go to $target${dot}Pane $remote${dot}Watching${dot}"
+    $go = "Go to $target${dot}Pane $remote${dot}Watching${dot}RAM used $atLeast 75%${dot}"
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $cancel = "Cancel health watch for pane $remote"
     $null = Wait-Until 'PowerShell shows the active watch and its cancel button' {
-        (Find-Element "${go}RAM used $atLeast 75%" $button) -and (Find-Element $cancel $button)
+        (Find-Element "${go}0/2 in a row" $button) -and (Find-Element $cancel $button)
     }
-    Click-Spike "${go}RAM used $atLeast 75%"
+    Write-SpikeReading 106 2048 8
+    $null = Wait-Until 'one match keeps watching in the background' {
+        (Find-Element "${go}1/2 in a row" $button) -and !(Find-Element 'Attention inbox, 1 unread' $button)
+    } 20
+    Write-SpikeReading 107 4096 8
+    $null = Wait-Until 'a lower sample breaks the run' { Find-Element "${go}0/2 in a row" $button } 20
+    Write-SpikeReading 108 2048 8
+    $null = Wait-Until 'the next hot reading starts a new run' { Find-Element "${go}1/2 in a row" $button } 20
+    Click-Spike "${go}1/2 in a row"
     Wait-Focus $remote
     $null = Wait-Until 'the row opens the same armed watch on SSH' {
-        (Find-Element $watching) -and !(Find-Element $cancel $button)
+        (Find-Element ($watching.Replace('0/2','1/2'))) -and !(Find-Element $cancel $button)
     }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Wait-Until 'monitoring continues when focus leaves again' {
-        Find-Element "${go}RAM used $atLeast 75%" $button
+        Find-Element "${go}1/2 in a row" $button
     }
     Write-SpikeReading 110 2048 9
     $held = "Paused${dot}RAM used 75%${dot}Limit 75%"
-    $null = Wait-Until 'a background poll holds the first matching reading, including equality' {
+    $null = Wait-Until 'a background poll holds the second consecutive match, including equality' {
         (Find-Element 'Attention inbox, 1 unread' $button) -and !(Find-Element $cancel $button)
     } 20
     Wait-Focus $local
@@ -182,6 +192,7 @@ try {
     }
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'New OOM kill' -Close
+    $null = Wait-Until 'OOM incidents always fire on the next increase' { !(Find-Element $countPicker) }
     $null = Wait-Until 'incident watches have no percent threshold' { !(Find-Element 'Health watch threshold') }
     $null = Wait-CheckBox $include ([System.Windows.Automation.ToggleState]::Off)
     Click-Spike 'Start health watch'

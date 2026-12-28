@@ -876,13 +876,17 @@ impl Panel {
             }
             // Closing the original shell can invalidate its sample lease while
             // a sibling is still connected. Retry on the current pane.
-            Err(_) if pending.source != connection => self.refresh_live_sample(),
+            Err(_) if pending.source != connection => {
+                self.spike.reset_progress();
+                self.refresh_live_sample();
+            }
             Err(error) => self.sample_failed(error, now),
         }
         matched
     }
 
     fn sample_failed(&mut self, error: String, now: Instant) {
+        self.spike.reset_progress();
         self.history.interrupt();
         self.error = Some(error);
         self.sampling.failed(now);
