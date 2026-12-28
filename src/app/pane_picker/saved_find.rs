@@ -14,6 +14,7 @@ pub enum Action {
 #[derive(Clone, Copy)]
 pub enum Choice {
     Highlight(Ink),
+    ToggleHighlight(u64),
     Name,
     Edit(u64),
     Replace(u64, bool),
@@ -176,13 +177,24 @@ impl State {
         ctx.callback(move |_| Message::SavedFind(Action::Select(version.clone(), choice)))
     }
 
-    fn row(&self, e: &Entry, selected: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    fn row(
+        &self,
+        e: &Entry,
+        selected: bool,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
         let details = caption(&e.search);
         let remove = format!("Remove saved search {}", e.name);
         let edit = format!("Edit saved search {}", e.name);
         let apply = format!("Use saved search {}", e.name);
         let row = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .children((
                 Button::new()
                     .automation_name(&apply)
@@ -206,13 +218,14 @@ impl State {
                         )),
                     )
                     .tooltip_with(title_tools::below(details)),
+                self.highlight_button(app, e, ctx),
                 title_tools::button(&edit)
-                    .grid_column(1)
+                    .grid_column(2)
                     .on_click(self.choice(ctx, Choice::Edit(e.id)))
                     .content(FontIcon::new().glyph("\u{e70f}"))
                     .tooltip_with(title_tools::below(edit)),
                 title_tools::button(&remove)
-                    .grid_column(2)
+                    .grid_column(3)
                     .on_click(self.choice(ctx, Choice::Review(e.id)))
                     .content(FontIcon::new().glyph("\u{e74d}"))
                     .tooltip_with(title_tools::below(remove)),
@@ -320,7 +333,12 @@ impl State {
             ));
         let mut rows = Vec::new();
         for pos in first..last {
-            rows.push(self.row(&self.items[self.visible[pos]], picker.selected == pos, ctx));
+            rows.push(self.row(
+                &self.items[self.visible[pos]],
+                picker.selected == pos,
+                app,
+                ctx,
+            ));
         }
         let status = if self.busy {
             if naming || reviewing {
@@ -338,6 +356,8 @@ impl State {
             "No saved searches yet."
         } else if self.visible.is_empty() {
             "No searches match this filter."
+        } else if matches!(self.source, Source::Find(..)) {
+            "Enter to use · Ctrl+Enter to toggle highlight · Esc to go back"
         } else {
             "Enter to use · ↑↓ to select · Esc to go back"
         };
@@ -489,7 +509,11 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn accept_saved_find(&mut self, ctx: &ComponentContext<Self>) {
+    pub(in crate::app) fn accept_saved_find(
+        &mut self,
+        highlight: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(picker) = &self.picker else { return };
         let Some(state) = &picker.saved_find else {
             return;
@@ -501,7 +525,11 @@ impl TerminalApp {
                 let Some(&i) = state.visible.get(picker.selected) else {
                     return;
                 };
-                Choice::Apply(state.items[i].id)
+                if highlight && matches!(state.source, Source::Find(..)) {
+                    Choice::ToggleHighlight(state.items[i].id)
+                } else {
+                    Choice::Apply(state.items[i].id)
+                }
             }
         };
         self.handle_saved_find(Action::Select(state.version.clone(), choice), ctx);
@@ -569,7 +597,7 @@ impl TerminalApp {
             }
             Action::Select(token, choice) if !state.busy && Arc::ptr_eq(&state.version, &token) => {
                 match choice {
-                    Choice::Highlight(ink) => {
+                    Choice::Highlight(_) | Choice::ToggleHighlight(_) => {
                         if let Source::Find(expected, _) = state.source
                             && origin == Some(expected)
                             && let Some(id) = self.tabs.active_id()
@@ -578,7 +606,7 @@ impl TerminalApp {
                                 ..
                             }) = self.tabs.get_mut(id)
                         {
-                            state.highlight(ink, tab, id, ctx);
+                            state.highlight(choice, tab, id, ctx);
                         }
                     }
                     Choice::Name

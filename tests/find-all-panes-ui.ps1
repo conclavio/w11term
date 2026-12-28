@@ -636,6 +636,7 @@ try {
     $name.GetCurrentPattern($valuePattern).SetValue('Future event')
     Invoke-FindButton 'Save search'
     $null = Wait-Until 'saved despite no matches' { Find-Element 'Use saved search Future event' $buttonType }
+    if (Find-Element 'Highlight saved search Future event' $buttonType) { throw 'Pane highlights appeared in a window-wide search' }
     Press-Key 27
     Assert-Query (Find-Edit 'Find in all panes') 'no-such-query'
     Invoke-FindButton 'Saved searches for pane search'
@@ -663,6 +664,24 @@ try {
     $null = Wait-Until 'empty library filter' { Find-Element 'No searches match this filter.' }
     $filter.GetCurrentPattern($valuePattern).SetValue('SOUTH')
     $null = Wait-Until 'found query by regex source' { Find-Element 'Use saved search Fleet errors' $buttonType }
+    Invoke-FindButton 'Highlight saved search Fleet errors'
+    $null = Wait-Until 'saved regex assigned without closing the search library' {
+        (Find-Element 'Stop highlighting saved search Fleet errors' $buttonType) -and
+            (Find-Element 'Clear coral highlights' $buttonType)
+    }
+    Assert-Query (Find-Edit 'Filter saved searches') 'SOUTH'
+    Press-Key 27
+    $null = Find-Edit 'Find in scrollback'
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)
+    Invoke-FindButton 'Saved terminal searches'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('SOUTH')
+    Invoke-FindButton 'Stop highlighting saved search Fleet errors'
+    $null = Wait-Until 'saved pattern unmarked' {
+        (Find-Element 'Highlight saved search Fleet errors' $buttonType) -and
+            (Find-Element 'Keep coral highlights' $buttonType)
+    }
+    Assert-Query (Find-Edit 'Filter saved searches') 'SOUTH'
     Press-Key 13
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)

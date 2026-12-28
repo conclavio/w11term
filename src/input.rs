@@ -38,6 +38,7 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     TextSearch,
+    SavedFind,
     MatchCounts,
     PaneSearch,
     PaneDestination,
@@ -442,6 +443,7 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerAcceptMatch,
+    PickerHighlightSearch,
     PickerFillSavedCommand,
     PickerReviewSavedCommand,
     PickerNameBookmark,
@@ -2484,6 +2486,9 @@ impl State {
                     (PickerStage::WindowsOrTabs, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerAcceptMatch
                     }
+                    (PickerStage::SavedFind, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerHighlightSearch
+                    }
                     (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerComparePane
                     }
@@ -2576,6 +2581,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2602,6 +2608,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2624,6 +2631,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2646,6 +2654,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -4707,6 +4716,11 @@ mod tests {
             VK_SHIFT.0,
             Shortcut::PickerResumeFile,
         );
+    }
+
+    #[test]
+    fn find_saved_ctrl_enter_toggles_highlights_once_and_enter_still_applies() {
+        assert_picker_ctrl_enter(PickerStage::SavedFind, Shortcut::PickerHighlightSearch);
     }
 
     #[test]

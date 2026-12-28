@@ -120,6 +120,8 @@ To distinguish several patterns in live output, enter one in Find, open the **st
 
 For a quick mark, select a word or trace ID and run **Toggle selected text highlight** in the command palette. It uses the first free color for an exact, case-sensitive literal. Repeat with the same text to remove that mark. When all four colors are busy, clear one in Find or use **Clear pane highlights**. Both commands have optional shortcuts (`toggle_selection_highlight` and `clear_pane_highlights`) that also work during keyboard copy mode. The selection must be visible and fit on one logical line, including soft wraps, within Find’s 4 KiB limit.
 
+In the pane’s saved searches, click the **circle** beside a search or press **Ctrl+Enter** to highlight it without changing your current Find query. A filled circle shows the active color. Toggle again to remove it. A highlight keeps the pattern and options you chose, even if you later edit or delete the saved entry.
+
 These four colors stay in memory. Clearing them, reconnecting or closing the pane removes them. They do not change copied text or control-pipe screenshots. A background scan uses complete logical lines in the visible area and up to 10,000 matches per color. Scroll to show the whole line if an end is outside the viewport. The usual 64 KiB per-line regex limit applies.
 
 Up to 64 named searches are shared across sessions in `find-searches.dpapi` in the w11term data folder. Windows protects the names, patterns and options for your account. Only explicit saves go into this file. It contains no match output, pane identifiers or connection details.

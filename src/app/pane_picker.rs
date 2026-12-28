@@ -3175,7 +3175,8 @@ impl TerminalApp {
                 PickerStage::FuzzyCommands
             }
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
-            Mode::Commands(_) | Mode::SavedFind => PickerStage::Commands,
+            Mode::Commands(_) => PickerStage::Commands,
+            Mode::SavedFind => PickerStage::SavedFind,
             Mode::Text => PickerStage::TextSearch,
             Mode::Counts => PickerStage::MatchCounts,
             Mode::Placement { .. } => PickerStage::Placement,
@@ -3402,7 +3403,7 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|p| p.mode == Mode::SavedFind)
         {
-            self.accept_saved_find(ctx);
+            self.accept_saved_find(false, ctx);
             return;
         }
         if let Some(picker) = &self.picker

@@ -9074,6 +9074,7 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::Run, context)
                 }
                 Shortcut::PickerAcceptMatch => self.accept_tab_match(context),
+                Shortcut::PickerHighlightSearch => self.accept_saved_find(true, context),
                 Shortcut::PickerFolderShell(axis) => {
                     use directory_split::Destination;
                     self.accept_picker(
