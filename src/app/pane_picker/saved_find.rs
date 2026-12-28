@@ -1,5 +1,7 @@
 //! Explicit local library, independent of the active pane's in-memory history.
 use super::*;
+use w11term::search::highlights::Ink;
+mod highlights;
 use w11term::search::saved::{self, Change, Entry, Query};
 
 pub enum Action {
@@ -11,6 +13,7 @@ pub enum Action {
 
 #[derive(Clone, Copy)]
 pub enum Choice {
+    Highlight(Ink),
     Name,
     Edit(u64),
     Replace(u64, bool),
@@ -45,7 +48,7 @@ pub(super) struct State {
 }
 
 pub(super) fn page_size(app: &TerminalApp) -> usize {
-    ((app.window_height - 286.0) / 62.0)
+    ((app.window_height - 340.0) / 62.0)
         .floor()
         .clamp(1.0, 10.0) as usize
 }
@@ -352,6 +355,7 @@ impl State {
                     .tooltip_with(title_tools::below(text))
             }),
             bar,
+            self.highlight_bar(app, ctx),
             self.replacement(ctx),
             error.map_or_else(View::empty, |e| {
                 TextBlock::new()
@@ -565,6 +569,18 @@ impl TerminalApp {
             }
             Action::Select(token, choice) if !state.busy && Arc::ptr_eq(&state.version, &token) => {
                 match choice {
+                    Choice::Highlight(ink) => {
+                        if let Source::Find(expected, _) = state.source
+                            && origin == Some(expected)
+                            && let Some(id) = self.tabs.active_id()
+                            && let Some(AppTab {
+                                page: Page::Terminal(tab),
+                                ..
+                            }) = self.tabs.get_mut(id)
+                        {
+                            state.highlight(ink, tab, id, ctx);
+                        }
+                    }
                     Choice::Name
                         if state.page == PageState::Browse
                             && state.current.check_text().is_ok() =>

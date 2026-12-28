@@ -652,6 +652,8 @@ pub struct Snapshot {
     pub rows: Vec<Arc<Line>>,
     /// Whether the last visible cell continues onto the following physical row.
     row_wraps: Vec<bool>,
+    /// The first row is a continuation of text above this viewport.
+    pub(crate) starts_inside_line: bool,
     pub palette: ColorPalette,
     pub selection_colors: SelectionColors,
     pub visual_bell_color: Option<SrgbaTuple>,
@@ -844,6 +846,10 @@ impl Snapshot {
         };
         let start = screen.phys_row(0).saturating_sub(offset);
         let first_stable_row = screen.phys_to_stable_row_index(start);
+        let starts_inside_line = start
+            .checked_sub(1)
+            .and_then(|prev| screen.physical_lines().nth(prev))
+            .is_some_and(Line::last_cell_was_wrapped);
         let alternate = terminal.is_alt_screen_active();
         let mut lines = screen.lines_in_phys_range(start..start + screen.physical_rows);
         terminal.project_kitty_placements(&mut lines, start);
@@ -940,6 +946,7 @@ impl Snapshot {
             generation,
             rows,
             row_wraps,
+            starts_inside_line,
             palette,
             selection_colors: terminal.selection_color_overrides(),
             visual_bell_color: terminal.visual_bell_color(),
@@ -1046,6 +1053,7 @@ impl Snapshot {
             && self.row_epoch == old.row_epoch
             && self.history_clear_count == old.history_clear_count
             && self.first_stable_row == old.first_stable_row
+            && self.starts_inside_line == old.starts_inside_line
             && self.oldest_stable_row == old.oldest_stable_row
             && self.scrollback_clear_generation == old.scrollback_clear_generation
             && self.scroll_offset == old.scroll_offset
