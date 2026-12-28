@@ -437,9 +437,9 @@ impl Inspection {
         }
     }
 
-    pub fn select_container_health_check(&mut self, visit: &Arc<()>, index: usize) {
+    pub fn select_container_health_check(&mut self, choice: &container_events::Choice) {
         if let Section::ContainerHealth(history) = &mut self.view {
-            history.select(visit, index);
+            history.select(choice);
         }
     }
 
@@ -814,19 +814,24 @@ impl Inspection {
         choice: &container_events::Choice,
         scope: Option<HostJournal>,
     ) -> Option<Browser> {
-        let (InventoryTarget::Container(id), Section::ContainerEvents(history)) =
-            (&self.target, &self.view)
-        else {
+        let InventoryTarget::Container(id) = &self.target else {
             return None;
         };
-        let event = history.selected_event(choice)?;
-        const BACK: &str = "Back to container events";
+        let (event, back) = match &self.view {
+            Section::ContainerEvents(history) => {
+                (history.selected_event(choice)?, "Back to container events")
+            }
+            Section::ContainerHealth(history) => {
+                (history.selected_event(choice)?, "Back to health checks")
+            }
+            _ => return None,
+        };
         Some(match scope {
             Some(scope) => {
-                Browser::historical_host_journal(scope, event.range, BACK, JournalFilter::default())
+                Browser::historical_host_journal(scope, event.range, back, JournalFilter::default())
                     .with_event(Some(event.at))
             }
-            None => Browser::historical_container_log(id.clone(), self.name.clone(), event, BACK),
+            None => Browser::historical_container_log(id.clone(), self.name.clone(), event, back),
         })
     }
 
@@ -994,22 +999,22 @@ impl Inspection {
             identity = self.changes.heading(identity, logs, ctx);
         }
         let mut fields = vec![KeyedView::new("identity", identity)];
+        let allow_logs = app
+            .health
+            .inventory
+            .as_ref()
+            .is_some_and(Browser::can_open_inspection_logs);
         let section = match &self.view {
             Section::Details => None,
             Section::ContainerRestart(draft) => self
                 .container_restart_policy()
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
-            Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
-            Section::ContainerEvents(history) => Some(
-                history.fields(
-                    pending.is_some(),
-                    app.health
-                        .inventory
-                        .as_ref()
-                        .is_some_and(Browser::can_open_inspection_logs),
-                    ctx,
-                ),
-            ),
+            Section::ContainerHealth(history) => {
+                Some(history.fields(pending.is_some(), allow_logs, ctx))
+            }
+            Section::ContainerEvents(history) => {
+                Some(history.fields(pending.is_some(), allow_logs, ctx))
+            }
             Section::ContainerFilesystemChanges(panel) => {
                 Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
             }

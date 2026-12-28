@@ -13,8 +13,7 @@ pub(super) struct History {
     pub requested: bool,
     pub query: Query,
     snapshot: Option<(Query, Vec<ContainerEvent>)>,
-    choices: Arc<[(String, LogEvent)]>,
-    selected: usize,
+    choice: Choice,
     error: Option<String>,
 }
 
@@ -30,8 +29,7 @@ impl History {
             requested: true,
             query,
             snapshot: None,
-            choices: Arc::default(),
-            selected: 0,
+            choice: Choice::default(),
             error: None,
         }
     }
@@ -63,7 +61,7 @@ impl History {
     pub fn finish(&mut self, query: Query, result: Result<Vec<ContainerEvent>, String>) {
         match result {
             Ok(events) => {
-                self.choices = events
+                let choices = events
                     .iter()
                     .enumerate()
                     .filter_map(|(i, event)| {
@@ -74,10 +72,10 @@ impl History {
                             event.description(),
                             at.at.with_timezone(&Local).format("%H:%M:%S")
                         );
-                        Some((label, at))
+                        Some((label, Some(at)))
                     })
                     .collect();
-                self.selected = 0;
+                self.choice = Choice { choices, index: 0 };
                 self.snapshot = Some((query, events));
                 self.error = None;
             }
@@ -95,22 +93,14 @@ impl History {
     }
 
     pub fn choose(&mut self, choice: &Choice) {
-        if self.current()
-            && Arc::ptr_eq(&choice.choices, &self.choices)
-            && choice.index < self.choices.len()
-        {
-            self.selected = choice.index;
+        if self.current() {
+            self.choice.select(choice);
         }
     }
 
     pub fn selected_event(&self, choice: &Choice) -> Option<LogEvent> {
-        if !self.current()
-            || !Arc::ptr_eq(&choice.choices, &self.choices)
-            || choice.index != self.selected
-        {
-            return None;
-        }
-        Some(self.choices.get(self.selected)?.1)
+        self.current().then_some(())?;
+        self.choice.event(choice)
     }
 
     pub fn fields(
@@ -180,16 +170,10 @@ impl History {
             Query::Historical(_) => {}
         }
         fields.push(KeyedView::new("events-summary", caption(&summary)));
-        if allow_logs && !pending && self.current() && !self.choices.is_empty() {
+        if allow_logs && !pending && self.current() && !self.choice.choices.is_empty() {
             fields.push(KeyedView::new(
                 "event-logs",
-                View::component::<EventTools>(Input {
-                    choice: Choice {
-                        choices: self.choices.clone(),
-                        index: self.selected,
-                    },
-                    sender: ctx.sender(),
-                }),
+                self.choice.picker(Picker::Event, ctx),
             ));
         }
         if !events.is_empty() {
@@ -211,15 +195,49 @@ impl History {
 
 // A refresh can put a different event at exactly the same row, even if
 // both have the same label. Keep the menu tied to the displayed snapshot.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Choice {
-    choices: Arc<[(String, LogEvent)]>,
-    index: usize,
+    pub(super) choices: Arc<[(String, Option<LogEvent>)]>,
+    pub(super) index: usize,
+}
+
+impl Choice {
+    pub(super) fn select(&mut self, choice: &Self) {
+        if Arc::ptr_eq(&choice.choices, &self.choices) && choice.index < self.choices.len() {
+            self.index = choice.index;
+        }
+    }
+
+    pub(super) fn event(&self, choice: &Self) -> Option<LogEvent> {
+        if self.index != choice.index || !Arc::ptr_eq(&choice.choices, &self.choices) {
+            return None;
+        }
+        self.selected_event()
+    }
+
+    fn selected_event(&self) -> Option<LogEvent> {
+        self.choices.get(self.index)?.1
+    }
+
+    pub(super) fn picker(&self, kind: Picker, ctx: &ViewContext<TerminalApp>) -> View {
+        View::component::<EventTools>(Input {
+            choice: self.clone(),
+            kind,
+            sender: ctx.sender(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Picker {
+    Event,
+    Health { loading: bool, allow_logs: bool },
 }
 
 #[derive(Clone)]
 struct Input {
     choice: Choice,
+    kind: Picker,
     sender: LocalSender<Message>,
 }
 
@@ -227,6 +245,7 @@ impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.choice.choices, &other.choice.choices)
             && self.choice.index == other.choice.index
+            && self.kind == other.kind
     }
 }
 
@@ -243,26 +262,52 @@ impl Component for EventTools {
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
         let choice = input.choice.clone();
         let choices = choice.choices.clone();
+        let kind = input.kind;
+        let (name, label, loading, allow_logs) = match kind {
+            Picker::Event => (
+                "Docker event for logs",
+                "Logs around selected event",
+                false,
+                true,
+            ),
+            Picker::Health {
+                loading,
+                allow_logs,
+            } => (
+                "Health check run",
+                "Logs around selected health check",
+                loading,
+                allow_logs,
+            ),
+        };
         let picker = ComboBox::new()
-            .automation_name("Docker event for logs")
+            .automation_name(name)
+            .is_enabled(!loading)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .items_source(choices.iter().map(|(name, _)| name.clone()))
             .selected_index(Some(choice.index))
             .on_selection_changed(input.sender.callback(move |index: Option<usize>| {
                 index.map_or(Message::ControlIdle, |index| {
-                    message(Action::ChooseContainerEvent(Choice {
+                    let choice = Choice {
                         choices: choices.clone(),
                         index,
-                    }))
+                    };
+                    message(match kind {
+                        Picker::Event => Action::ChooseContainerEvent(choice),
+                        Picker::Health { .. } => Action::SelectContainerHealthCheck(choice),
+                    })
                 })
             }));
+        if loading || !allow_logs || choice.selected_event().is_none() {
+            return picker.into();
+        }
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(4.0)
             .children((
                 picker,
                 log_button(
-                    title_tools::button("Logs around selected event").grid_column(1),
+                    title_tools::button(label).grid_column(1),
                     true,
                     &input.sender,
                     move |scope| Action::OpenContainerEventLog(choice.clone(), scope),
@@ -359,11 +404,8 @@ mod tests {
         let earlier = at - chrono::TimeDelta::nanoseconds(1);
         let events = || vec![event(None), event(Some(at)), event(Some(earlier))];
         history.finish(history.query, Ok(events()));
-        assert_eq!(history.choices.len(), 2);
-        let mut choice = Choice {
-            choices: history.choices.clone(),
-            index: 0,
-        };
+        assert_eq!(history.choice.choices.len(), 2);
+        let mut choice = history.choice.clone();
         let selected = history.selected_event(&choice).unwrap();
         assert_eq!(selected.at, at);
         assert_eq!(selected.range, LogRange::around_sample(at).unwrap());
@@ -378,11 +420,11 @@ mod tests {
         assert!(history.selected_event(&choice).is_none());
         history.finish(history.query, Ok(events()));
         history.choose(&choice);
-        assert_eq!(history.selected, 0);
+        assert_eq!(history.choice.index, 0);
         choice.index = 0;
         assert!(history.selected_event(&choice).is_none());
         history.finish(history.query, Ok(vec![event(None)]));
-        assert!(history.choices.is_empty());
+        assert!(history.choice.choices.is_empty());
     }
 
     #[test]
