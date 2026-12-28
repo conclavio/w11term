@@ -601,34 +601,32 @@ impl Document {
         }
     }
 
-    pub(super) fn poll_follow(&mut self, ctx: &ComponentContext<TerminalApp>) {
+    // A successful one-shot pause returns the same one-based line number
+    // displayed by the sidebar. A redraw or a manual pause returns nothing.
+    pub(super) fn poll_follow(&mut self, ctx: &ComponentContext<TerminalApp>) -> Option<usize> {
         if self.scroll_to_end && self.end.request_bring_into_view() {
             self.scroll_to_end = false;
         }
-        let Some(follow) = &mut self.follow else {
-            return;
-        };
+        let follow = self.follow.as_mut()?;
         let update = follow.poll();
         // Observe a final match even if the remote process exited before
         // the next tick. Dropping Follow retires only its tool channels.
         if let Some((capture, byte)) = follow.stream.take_pause() {
             let line = capture.lines.len() - 1;
-            self.follow_status = Some(format!(
-                "Paused on match · line {}",
-                capture.first + line + 1
-            ));
+            let number = capture.first + line + 1;
+            self.follow_status = Some(format!("Paused on match · line {number}"));
             self.install_tail(capture);
             self.follow = None;
             self.first = line.saturating_sub(log_text::LINE_CONTEXT);
             self.selected_line = Some(line);
             self.paused_hit = Some(Hit { line, byte });
             self.scroll_to_end = false;
-            return;
+            return Some(number);
         }
         let Some(update) = update else {
             // A sibling may need to finish a canceled scan even on a quiet log.
             self.scan_live_tail(ctx);
-            return;
+            return None;
         };
         self.follow_sources = update.sources;
         if let Some(snapshot) = update.snapshot
@@ -652,6 +650,7 @@ impl Document {
             }
         });
         self.scan_live_tail(ctx);
+        None
     }
 
     pub(super) fn follow_sources(&self) -> Option<(&[LogFollowState], bool)> {

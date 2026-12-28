@@ -5271,22 +5271,29 @@ impl TerminalApp {
         let Some(browser) = &mut self.health.inventory else {
             return;
         };
-        if let Some(log) = &mut browser.log {
-            log.poll_follow(ctx);
-        }
-        let matched = browser
+        let matched_line = browser.log.as_mut().and_then(|log| log.poll_follow(ctx));
+        let matched_activity = browser
             .docker_activity
             .as_mut()
             .is_some_and(docker_activity::History::poll_follow);
         let request = browser.next_request();
-        if matched
+        if (matched_line.is_some() || matched_activity)
             && let Some(session) = self.health_log_session()
             && session.pane_id == connection.pane
             && session.health_connection_generation() == Some(connection.generation)
         {
-            session
-                .events
-                .record_docker_activity_match(connection.generation);
+            if let Some(line) = matched_line {
+                session.events.record_log_match(
+                    connection.generation,
+                    w11term::events::LogMatchSource::Health,
+                    line,
+                );
+            }
+            if matched_activity {
+                session
+                    .events
+                    .record_docker_activity_match(connection.generation);
+            }
         }
         let Some(request) = request else {
             return;

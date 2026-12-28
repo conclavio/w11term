@@ -358,7 +358,7 @@ impl Document {
         );
     }
 
-    fn accept(&mut self, loaded: &Loaded, request: &Request<'_>) {
+    fn accept(&mut self, loaded: &Loaded, request: &Request<'_>, events: &w11term::events::Events) {
         let initial = self.snapshot.is_none();
         let replaced = matches!(loaded.change, LogChange::Replaced | LogChange::Truncated);
         if replaced && !self.following {
@@ -396,8 +396,14 @@ impl Document {
                 }
                 Err(error) => self.status = Some(error.clone()),
             }
-            if let Some(outcome) = &loaded.pause {
-                self.apply_pause(outcome);
+            if let Some(outcome) = &loaded.pause
+                && let Some(line) = self.apply_pause(outcome)
+            {
+                events.record_log_match(
+                    request.generation,
+                    w11term::events::LogMatchSource::Sftp,
+                    line,
+                );
             }
         }
         if initial {
@@ -428,7 +434,12 @@ impl Document {
             }
         }
     }
-    pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
+    pub(super) fn act(
+        &mut self,
+        action: Action,
+        events: &w11term::events::Events,
+        request: Request<'_>,
+    ) {
         use crate::input::LogNavigation;
         let action = match action {
             Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
@@ -551,7 +562,7 @@ impl Document {
             Action::Loaded(result) => {
                 self.working = false;
                 match result {
-                    Ok(loaded) => self.accept(&loaded, &request),
+                    Ok(loaded) => self.accept(&loaded, &request, events),
                     Err(error) => self.status = Some(error),
                 }
             }

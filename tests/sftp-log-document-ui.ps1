@@ -490,6 +490,17 @@ try {
         Find-Element "Paused on match${dot}line 2"
     }
     Wait-Log 'same size late marker'
+    $matchJournal = Control @('events','--pane',"$($pane.id)",'--kind','ssh-log-match','--timeout','0')
+    $matchesFound = @($matchJournal.journal.events)
+    if (($matchesFound.data.line -join ',') -cne '3,1,2') {
+        throw 'Expected one SFTP log alert for each completed match, including the first line after rotation'
+    }
+    foreach ($entry in $matchesFound) {
+        if ($entry.data.source -cne 'sftp' -or $entry.data.connection -ne $pane.connection_generation -or
+            (($entry.data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,line,source') {
+            throw 'Unexpected SFTP log alert metadata'
+        }
+    }
     $expectedEntry = @("SSH $endpoint", 'SFTP /shell directory/server.log', 'Line 2', $longLine) -join "`r`n"
     if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
     Click 'Copy log entry'

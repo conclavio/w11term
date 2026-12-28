@@ -1409,7 +1409,7 @@ impl FileDrawer {
 
     pub(super) fn log_action(
         &mut self,
-        pane: u64,
+        session: &Session,
         serial: u64,
         action: log_document::Action,
         context: &ComponentContext<TerminalApp>,
@@ -1423,8 +1423,9 @@ impl FileDrawer {
             let opening = log.opened_path().is_none();
             log.act(
                 action,
+                &session.events,
                 log_document::Request {
-                    pane,
+                    pane: session.pane_id,
                     generation: self.generation,
                     serial,
                     cancel: preview.cancel.clone(),
