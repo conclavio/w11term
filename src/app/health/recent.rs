@@ -102,7 +102,6 @@ impl Panel {
         // Remove the destination before evicting anything, so switching to
         // the oldest of four connected hosts still restores its history.
         let mut saved = self.recent.take(transport);
-        let mut previous_watch = mem::take(&mut self.spike);
         if let Some(watch) = self.recent.active.take()
             && connected(&watch)
             && Some(watch.borrow().id) == self.transport
@@ -111,6 +110,9 @@ impl Panel {
                 Some(SharedView::PausedList(list)) => Some(list),
                 _ => self.take_paused_list(),
             };
+            // The list and its parent spike can both refer to the same
+            // observation. Let the list see why it is paused before parking it.
+            let mut previous_watch = mem::take(&mut self.spike);
             let background =
                 if previous_watch.across_tabs() && !self.sampling.paused() && paused_list.is_none()
                 {
@@ -125,9 +127,7 @@ impl Panel {
             let previous = Measurements {
                 background,
                 spike: match previous_watch {
-                    spike::Watch::Held(hit) if self.sampling.paused() && paused_list.is_none() => {
-                        Some(hit)
-                    }
+                    spike::Watch::Held(hit) if self.sampling.paused() => Some(hit),
                     _ => None,
                 },
                 paused_list,
@@ -145,6 +145,8 @@ impl Panel {
             };
             self.recent.entries.push_front((watch, previous));
             self.recent.evict_excess();
+        } else {
+            self.spike = spike::Watch::Off;
         }
         self.transport = transport;
         self.suspended_reading = None;
@@ -154,7 +156,7 @@ impl Panel {
             self.processes.is_some() && self.inventory.is_none() && connection.is_some()
         });
         let spike = saved.spike.filter(|_| {
-            self.section() == Some(Section::Overview)
+            (self.section() == Some(Section::Overview) || paused_list.is_some())
                 && connection.is_some()
                 && saved.reading.is_some()
         });

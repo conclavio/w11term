@@ -71,6 +71,8 @@ Select **Include process CPU, memory and I/O** to collect process details on eve
 
 When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory, I/O pressure by storage activity when available, and other spikes by CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
 
+Leave the table open to keep its filter, sort order and page when you switch to PowerShell or another host and back. Health keeps these results with the original SSH connection. A second login to the same address has its own measurements.
+
 Closing Health or leaving **Overview** cancels pending watches. Canceling or pausing one host stops its own watch. A watch can follow a surviving shell on the same authenticated connection in this window. It never follows a reconnect, even to the same host.
 
 After a hit, you can switch to PowerShell or another host. Leave **Overview** selected and choose the alert to return to the frozen reading on the original connection. Health keeps up to three inactive connections. Closing Health, disconnecting, resuming or refreshing releases the captured result. The alert remains in the inbox.
