@@ -233,6 +233,10 @@ impl Inbox {
         let mut exit_code = None;
         let (category, message) = match event.kind.as_str() {
             "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-docker-activity-match" => (
+                NoticeCategory::Ssh,
+                "SSH Health paused · Matching Docker event".to_owned(),
+            ),
             "ssh-process-match" => {
                 let Some(count) = event.data["count"].as_u64().filter(|&n| n != 0) else {
                     return;
@@ -353,8 +357,13 @@ impl Inbox {
                 match (live, event.kind.as_str()) {
                     (
                         true,
-                        "command-finished" | "pane-output" | "pane-quiet" | "pane-match"
-                        | "pane-program" | "ssh-process-match",
+                        "command-finished"
+                        | "pane-output"
+                        | "pane-quiet"
+                        | "pane-match"
+                        | "pane-program"
+                        | "ssh-process-match"
+                        | "ssh-docker-activity-match",
                     ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {
                         Effect::FlashTaskbar

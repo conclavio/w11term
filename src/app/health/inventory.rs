@@ -5274,10 +5274,21 @@ impl TerminalApp {
         if let Some(log) = &mut browser.log {
             log.poll_follow(ctx);
         }
-        if let Some(activity) = &mut browser.docker_activity {
-            activity.poll_follow();
+        let matched = browser
+            .docker_activity
+            .as_mut()
+            .is_some_and(docker_activity::History::poll_follow);
+        let request = browser.next_request();
+        if matched
+            && let Some(session) = self.health_log_session()
+            && session.pane_id == connection.pane
+            && session.health_connection_generation() == Some(connection.generation)
+        {
+            session
+                .events
+                .record_docker_activity_match(connection.generation);
         }
-        let Some(request) = browser.next_request() else {
+        let Some(request) = request else {
             return;
         };
         let target = match &request {

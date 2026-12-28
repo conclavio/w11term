@@ -46,7 +46,7 @@ try {
     Wait-Activity '1 of 1' 'edge-first'
 
     $peer = (Control @('open-ssh-shell','--pane',"$first",'--connection-generation',"$generation",'--axis','columns','--activate')).pane
-    $null = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    $peerGeneration = (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')).connection_generation
     Wait-Focus $peer
     $event = '{"id":"edge-split","kind":"network","action":"connect","scope":"local","time":1782864310,"time_nano":1782864310000000000}'
     [IO.File]::AppendAllText($output, $event.Replace('edge-split','unrelated') + [Environment]::NewLine + $event + [Environment]::NewLine)
@@ -129,6 +129,42 @@ try {
     Remove-Item -LiteralPath $history
     $resumed = Start-ActivityFollow 3
     Wait-Activity '4 of 5' 'edge-after'
+    $arm = 'Pause on next matching Docker event'
+    $cancel = 'Cancel Docker activity watch'
+    $null = Wait-ProfileControl $arm $button -Invoke
+    $null = Wait-Until 'watch active on an already populated feed' { Find-Element $cancel $button }
+    (Find-Element 'Filter Docker activity').GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'editing the filter cancels the watch without pausing' {
+        (Find-Element $arm $button) -and (Find-Element 'Following Docker activity') -and (& $onlyExit)
+    }
+    $null = Wait-ProfileControl $arm $button -Invoke
+    $null = Wait-ProfileControl $cancel $button -Invoke
+    $null = Wait-ProfileControl $arm $button -Invoke
+    $null = Wait-Until 'waiting for a new matching event' { Find-Element $cancel $button }
+    $burst = @(
+        $die.Replace('edge-web','edge-ok').Replace('"137"','"0"')
+        $die.Replace('edge-web','edge-hit')
+        $die.Replace('edge-web','edge-later')
+    )
+    [IO.File]::AppendAllLines($output, [string[]]$burst)
+    Wait-LiveLogClose $trace $resumed
+    $null = Wait-Until 'the watch keeps the first new match and stops before the second' {
+        (Find-Element 'Paused on matching Docker event') -and (Find-Element '2 of 7 captured events') -and
+            (Find-Element "container${dot}edge-hit") -and !(Find-Element "container${dot}edge-later") -and
+            !(Find-Element 'Some Docker events were dropped or could not be read.') -and
+            (Find-Element 'Follow Docker activity' $button)
+    }
+    $journal = Control @('events','--pane',"$peer",'--kind','ssh-docker-activity-match','--timeout','0')
+    $entries = @($journal.journal.events)
+    if ($entries.Count -ne 1 -or $entries[0].data.connection -ne $peerGeneration -or
+        ($entries[0].data.PSObject.Properties.Name -join ',') -ne 'connection') {
+        throw 'Expected only one generation-only Docker activity match alert'
+    }
+    (Find-Element 'Filter Docker activity').GetCurrentPattern($value).SetValue('edge-')
+    $resumed = Start-ActivityFollow 4
+    Wait-Activity '7 of 8' 'edge-after'
+    $null = Wait-ProfileControl $arm $button -Invoke
+    $null = Wait-Until 'separate-login reset starts with an active watch' { Find-Element $cancel $button }
 
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')

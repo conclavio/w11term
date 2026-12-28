@@ -361,6 +361,10 @@ impl Follow {
         &self.stream
     }
 
+    pub(super) fn stream_mut(&mut self) -> &mut LogFollow {
+        &mut self.stream
+    }
+
     pub(super) fn new(stream: LogFollow, ctx: &ComponentContext<TerminalApp>) -> Self {
         let sender = ctx.sender();
         let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
