@@ -129,6 +129,10 @@ pub struct WaitForSshHealth {
     pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub processes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub process_io: bool,
     #[serde(default = "super::default_wait_timeout")]
     pub timeout_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +149,10 @@ impl WaitForSshHealth {
         ensure!(
             (1..=3600).contains(&self.timeout_seconds),
             "Health wait timeout must be 1..=3600 seconds"
+        );
+        ensure!(
+            !(self.processes || self.process_io) || self.output_file.is_some(),
+            "Include --output-file to save process details with a health match"
         );
         let metric = match self.metric.as_str() {
             "cpu" => Metric::Cpu,
@@ -869,8 +877,17 @@ impl Registry {
         let target = self
             .ssh_health_target(request.pane, request.connection_generation)
             .await?;
+        let processes = if request.process_io {
+            ProcessScope::Storage
+        } else {
+            request.processes.into()
+        };
         let matched = target
-            .wait_for_spike(rule, Duration::from_secs(request.timeout_seconds))
+            .wait_for_spike(
+                rule,
+                Duration::from_secs(request.timeout_seconds),
+                processes,
+            )
             .await?;
         let mut result = json!({
             "pane": request.pane,

@@ -5,7 +5,8 @@ use w11term::control::{Request, WaitForSshHealth};
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH]\n",
+    "--metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root require whole percentages (1-100).\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
     "  oom waits for a new kill and takes no percentage. Timeout defaults to 30 seconds."
@@ -35,6 +36,8 @@ pub(super) fn parse(
     let mut connection_generation = None;
     let mut metric = None;
     let mut limit_basis_points = None;
+    let mut processes = false;
+    let mut process_io = false;
     let mut timeout_seconds = 30;
     let mut output_file = None;
     while let Some(flag) = args.next() {
@@ -54,6 +57,8 @@ pub(super) fn parse(
                     Some(value()?.parse().context("Invalid connection generation")?);
             }
             "--metric" => metric = Some(value()?),
+            "--processes" => processes = true,
+            "--process-io" => process_io = true,
             "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
             "--timeout" => {
                 timeout_seconds = value()?.parse().context("--timeout requires seconds")?
@@ -67,6 +72,8 @@ pub(super) fn parse(
         connection_generation,
         metric: metric.context("Provide --metric")?,
         limit_basis_points,
+        processes,
+        process_io,
         timeout_seconds,
         output_file,
     };
@@ -114,6 +121,31 @@ mod tests {
         ] {
             assert!(basis_points(bad).is_err(), "{bad}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn process_details_require_an_explicit_snapshot_destination() -> Result<()> {
+        for flag in ["--processes", "--process-io"] {
+            let args = ["--metric", "oom", flag];
+            assert!(parse(args.map(String::from).into_iter(), Some(3)).is_err());
+            let Request::WaitForSshHealth(wait) = parse(
+                args.into_iter()
+                    .chain(["--output-file", "hit.json"])
+                    .map(String::from),
+                Some(3),
+            )?
+            else {
+                unreachable!()
+            };
+            assert_eq!(wait.processes, flag == "--processes");
+            assert_eq!(wait.process_io, flag == "--process-io");
+            assert_eq!(wait.output_file, Some(path::absolute("hit.json")?));
+        }
+        let request: WaitForSshHealth = serde_json::from_value(json!({
+            "pane":3,"metric":"oom","process_io":true
+        }))?;
+        assert!(request.validate().is_err());
         Ok(())
     }
 
