@@ -77,6 +77,8 @@ impl Match {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchSnapshot {
     pub query: String,
+    /// Named and unnamed groups in the Find export menu, starting at group 1.
+    pub capture_names: Arc<[Option<String>]>,
     pub sensitive: bool,
     pub regex: bool,
     pub whole_word: bool,
@@ -102,6 +104,7 @@ pub struct Search {
     regex: bool,
     whole_word: bool,
     compiled: Option<Regex>,
+    capture_names: Arc<[Option<String>]>,
     error: Option<String>,
     incomplete: bool,
     matches: Vec<Match>,
@@ -223,16 +226,31 @@ impl Search {
         self.regex = options.regex;
         self.whole_word = options.whole_word;
         if changed {
-            self.compiled = None;
             self.error = None;
             match options.compile(&self.query) {
-                Ok(pattern) => self.compiled = pattern,
-                Err(error) => self.error = Some(error),
+                Ok(pattern) => self.set_pattern(pattern),
+                Err(error) => {
+                    self.set_pattern(None);
+                    self.error = Some(error);
+                }
             }
         }
         self.refresh(terminal, offset);
         self.reveal(terminal, offset)
     }
+
+    // Direct Find and a result revealed from all panes must carry the same
+    // groups. Compute their names once per query, never on a rendering pass.
+    fn set_pattern(&mut self, pattern: Option<Regex>) {
+        self.capture_names = pattern
+            .iter()
+            .flat_map(|pattern| pattern.capture_names().skip(1))
+            .take(8)
+            .map(|name| name.map(str::to_owned))
+            .collect();
+        self.compiled = pattern;
+    }
+
     pub fn refresh(&mut self, terminal: &Terminal, offset: usize) {
         let previous = self
             .selected
@@ -415,6 +433,7 @@ impl Search {
             .take_while(|m| rows != 0 && m.start().row < end);
         Some(SearchSnapshot {
             query: self.query.clone(),
+            capture_names: self.capture_names.clone(),
             sensitive: self.sensitive,
             regex: self.regex,
             whole_word: self.whole_word,
@@ -468,6 +487,33 @@ fn scan_regex(
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(&[Cell]) -> bool,
 ) -> (bool, bool) {
+    scan_regex_lines(terminal, rows, &cancelled, |text, cells| {
+        for found in pattern.find_iter(text) {
+            if cancelled() {
+                break;
+            }
+            if !found.is_empty() && !emit(regex_cells(cells, found)) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+// Regex and capture boundaries can split a grapheme. Use the full terminal
+// cell on either side, including its wide columns.
+fn regex_cells<'a>(cells: &'a [Cell], found: regex::Match<'_>) -> &'a [Cell] {
+    let first = cells.partition_point(|c| c.end <= found.start());
+    let end = cells.partition_point(|c| c.start < found.end());
+    &cells[first..end]
+}
+
+fn scan_regex_lines(
+    terminal: &Terminal,
+    rows: std::ops::Range<usize>,
+    cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(&str, &[Cell]) -> bool,
+) -> (bool, bool) {
     let screen = terminal.screen();
     let mut text = String::new();
     let mut cells = Vec::new();
@@ -510,22 +556,8 @@ fn scan_regex(
         if line.last_cell_was_wrapped() && row + 1 < screen.scrollback_rows() {
             continue;
         }
-        if !skip_line {
-            for found in pattern.find_iter(&text) {
-                if cancelled() {
-                    return (false, incomplete);
-                }
-                if found.is_empty() {
-                    continue;
-                }
-                // The regexp can start or end inside a grapheme. Include the
-                // full terminal cell on either side, including its wide columns.
-                let first = cells.partition_point(|c| c.end <= found.start());
-                let end = cells.partition_point(|c| c.start < found.end());
-                if !emit(&cells[first..end]) {
-                    return (true, incomplete);
-                }
-            }
+        if !skip_line && !visit(&text, &cells) {
+            return (true, incomplete);
         }
         skip_line = false;
         text.clear();

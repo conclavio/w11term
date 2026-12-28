@@ -30,12 +30,13 @@ pub enum Action {
 #[derive(Clone)]
 struct MenuInput {
     offer: Option<Offer>,
+    capture_names: Arc<[Option<String>]>,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        self.offer == other.offer
+        self.offer == other.offer && self.capture_names == other.capture_names
     }
 }
 
@@ -76,21 +77,56 @@ impl Component for LineMenu {
         let reference = offer.and_then(|o| o.reference);
         let [pin_context, compare_context] =
             pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
+        let mut values = vec![
+            MenuItem::item("copy-each", EACH),
+            MenuItem::item("copy-unique", UNIQUE),
+            MenuItem::item("save-each", SAVE_EACH),
+            MenuItem::item("save-unique", SAVE_UNIQUE),
+        ];
+        let mut captures = Vec::new();
+        if !input.capture_names.is_empty() {
+            values.push(MenuItem::separator("groups"));
+        }
+        for (index, name) in input.capture_names.iter().enumerate() {
+            let group = index + 1;
+            let mut title = format!("Group {group}");
+            if let Some(name) = name {
+                title.push_str(" · ");
+                let mut chars = name.chars();
+                title.extend(chars.by_ref().take(32));
+                if chars.next().is_some() {
+                    title.push('…');
+                }
+            }
+            let all = ValueSet::All(group);
+            let unique = ValueSet::Unique(group);
+            let actions = [
+                (format!("Copy group {group}"), LineRequest::CopyValues(all)),
+                (
+                    format!("Copy unique values from group {group}"),
+                    LineRequest::CopyValues(unique),
+                ),
+                (format!("Save group {group}…"), LineRequest::SaveValues(all)),
+                (
+                    format!("Save unique values from group {group}…"),
+                    LineRequest::SaveValues(unique),
+                ),
+            ];
+            values.push(MenuItem::submenu(
+                format!("group-{group}"),
+                title,
+                actions.iter().enumerate().map(|(i, (label, _))| {
+                    MenuItem::item(format!("group-{group}-{i}"), label.clone())
+                }),
+            ));
+            captures.extend(actions);
+        }
         let mut items = vec![
             MenuItem::item("select", SELECT),
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
             MenuItem::item("save", SAVE),
-            MenuItem::submenu(
-                "values",
-                "Only matching text",
-                [
-                    MenuItem::item("copy-each", EACH),
-                    MenuItem::item("copy-unique", UNIQUE),
-                    MenuItem::item("save-each", SAVE_EACH),
-                    MenuItem::item("save-unique", SAVE_UNIQUE),
-                ],
-            ),
+            MenuItem::submenu("values", "Only matching text", values),
             MenuItem::submenu(
                 "comparison",
                 "Compare matching lines",
@@ -145,10 +181,10 @@ impl Component for LineMenu {
                         LINE => (LineRequest::CopyCurrent, false),
                         ALL => (LineRequest::CopyAll, false),
                         SAVE => (LineRequest::SaveAll, false),
-                        EACH => (LineRequest::CopyValues(ValueSet::All), false),
-                        UNIQUE => (LineRequest::CopyValues(ValueSet::Unique), false),
-                        SAVE_EACH => (LineRequest::SaveValues(ValueSet::All), false),
-                        SAVE_UNIQUE => (LineRequest::SaveValues(ValueSet::Unique), false),
+                        EACH => (LineRequest::CopyValues(ValueSet::All(0)), false),
+                        UNIQUE => (LineRequest::CopyValues(ValueSet::Unique(0)), false),
+                        SAVE_EACH => (LineRequest::SaveValues(ValueSet::All(0)), false),
+                        SAVE_UNIQUE => (LineRequest::SaveValues(ValueSet::Unique(0)), false),
                         LINE_CONTEXT => (LineRequest::CopyCurrent, true),
                         ALL_CONTEXT => (LineRequest::CopyAll, true),
                         SAVE_CONTEXT => (LineRequest::SaveAll, true),
@@ -160,7 +196,14 @@ impl Component for LineMenu {
                         REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
                         REVIEW_CONTEXT | ATTACH_CONTEXT => (LineRequest::ReviewCurrent, true),
                         REVIEW_ALL_CONTEXT | ATTACH_ALL_CONTEXT => (LineRequest::ReviewAll, true),
-                        _ => return Message::ControlIdle,
+                        _ => {
+                            let Some((_, request)) =
+                                captures.iter().find(|(name, _)| *name == label)
+                            else {
+                                return Message::ControlIdle;
+                            };
+                            (*request, false)
+                        }
                     };
                     if matches!(
                         label.as_str(),
@@ -319,11 +362,17 @@ impl TerminalApp {
                         }
                         LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
                         LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
-                        LineRequest::CopyValues(ValueSet::All) => {
+                        LineRequest::CopyValues(ValueSet::All(0)) => {
                             Delivery::Clipboard("Matches copied")
                         }
-                        LineRequest::CopyValues(ValueSet::Unique) => {
+                        LineRequest::CopyValues(ValueSet::Unique(0)) => {
                             Delivery::Clipboard("Unique matches copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::All(_)) => {
+                            Delivery::Clipboard("Captures copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Unique(_)) => {
+                            Delivery::Clipboard("Unique captures copied")
                         }
                         LineRequest::PinAll => Delivery::Excerpt {
                             operation: pane_text::ExcerptAction::Pin,
@@ -503,6 +552,7 @@ impl TerminalApp {
                 primary,
                 View::component::<LineMenu>(MenuInput {
                     offer,
+                    capture_names: result.map(|s| s.capture_names.clone()).unwrap_or_default(),
                     sender: ctx.sender(),
                 }),
             ))

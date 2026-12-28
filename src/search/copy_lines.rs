@@ -28,8 +28,8 @@ pub struct LineTarget {
     pub(crate) end: Point,
 }
 
-const STALE: &str = "Results changed. Try again.";
-const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
+pub(super) const STALE: &str = "Results changed. Try again.";
+pub(super) const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
 
 impl Search {
     pub(super) fn line_target(&self, term: &Terminal) -> Option<LineTarget> {

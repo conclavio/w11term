@@ -140,6 +140,8 @@ To extract a list of values, open **Find copy options → Only matching text**. 
 
 **Save each match…** and **Save unique matches…** write the same plain text to a timestamped UTF-8 file and leave your clipboard unchanged. Both copy and save include offscreen matches beyond the navigation limit. Unique lists support up to 100,000 distinct values. A skipped regex line or an exceeded size limit stops the entire export.
 
+To extract part of a match, put parentheses around the field in your regular expression. For example, search for `job-(?<id>[0-9]+)` and choose **Only matching text → Group 1 · id → Copy group 1** to get just the numbers. Each of the first eight capture groups has copy, save and unique options. Empty groups and groups that did not match are skipped. If no values remain, Find leaves the clipboard unchanged.
+
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.

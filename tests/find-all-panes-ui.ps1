@@ -423,6 +423,13 @@ try {
     $crlf = [string][char]13 + [char]10
     $valuesMenu = 'Only matching text'
     $values = 'Fleet.Target north' + $crlf + 'FLEET.TARGET south'
+    $groupMenu = @($valuesMenu, 'Group 1')
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy group 1' -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Captures copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne ('north' + $crlf + 'south')) {
+        throw 'Find should extract only the matching compass directions from both SSH lines'
+    }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeFlyoutAction 'Find copy options' 'Copy each match' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $values) {
