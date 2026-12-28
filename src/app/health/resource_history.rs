@@ -141,13 +141,13 @@ fn retain_peaks<'a, K: Clone + Ord + 'a, V: Copy>(
 }
 
 #[derive(Clone, Copy, Default)]
-struct MemoryUsage {
-    ram: Option<u8>,
-    swap: Option<u8>,
+pub(super) struct MemoryUsage {
+    pub(super) ram: Option<u8>,
+    pub(super) swap: Option<u8>,
 }
 
 impl MemoryUsage {
-    fn new(memory: &Memory) -> Self {
+    pub(super) fn new(memory: &Memory) -> Self {
         Self {
             ram: used_percentage(memory.used(), memory.total),
             swap: used_percentage(

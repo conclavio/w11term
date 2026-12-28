@@ -3,6 +3,7 @@
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
 - [Read SSH Health](#read-ssh-health)
+- [Pause on a spike](#pause-on-a-spike)
 - [Resize SSH Health](#resize-ssh-health)
 - [Check recent CPU usage](#check-recent-cpu-usage)
 - [Check memory and swap](#check-memory-and-swap)
@@ -53,6 +54,14 @@ Triage also shows the before and after lines for the busiest CPU and overall CPU
 If `tcpdump` is missing, you can copy the suggested install command. After installing it on the host, refresh the interface list to continue.
 
 Review the filter, duration and size limit before choosing **Capture and save…**. Opening the draft does not start recording. Use **Back** to return to the report and again to return to Health.
+
+## Pause on a spike
+
+On the live **Overview**, open **SSH Health options → Pause on health spike…**. Choose a metric and a threshold, then **Watch**. For example, set **Any CPU core** to **≥ 95%** to catch a busy worker even when the host average is low. The first new reading that meets the limit freezes the graphs and identifies the busiest core. Expand **CPU** or **Memory** before arming the watch if you also want process rankings.
+
+You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
+
+Keep the overview open. **Cancel health watch**, pausing manually, leaving the overview or changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once. Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
 
 ## Resize SSH Health
 
