@@ -803,6 +803,33 @@ impl Inspection {
         self.usage.monitor(enabled);
     }
 
+    pub fn choose_container_event(&mut self, choice: &container_events::Choice) {
+        if let Section::ContainerEvents(history) = &mut self.view {
+            history.choose(choice);
+        }
+    }
+
+    pub fn event_log(
+        &self,
+        choice: &container_events::Choice,
+        scope: Option<HostJournal>,
+    ) -> Option<Browser> {
+        let (InventoryTarget::Container(id), Section::ContainerEvents(history)) =
+            (&self.target, &self.view)
+        else {
+            return None;
+        };
+        let event = history.selected_event(choice)?;
+        const BACK: &str = "Back to container events";
+        Some(match scope {
+            Some(scope) => {
+                Browser::historical_host_journal(scope, event.range, BACK, JournalFilter::default())
+                    .with_event(Some(event.at))
+            }
+            None => Browser::historical_container_log(id.clone(), self.name.clone(), event, BACK),
+        })
+    }
+
     pub fn container_usage_log_target(
         &self,
         visit: &Arc<()>,
@@ -973,7 +1000,16 @@ impl Inspection {
                 .container_restart_policy()
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
-            Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerEvents(history) => Some(
+                history.fields(
+                    pending.is_some(),
+                    app.health
+                        .inventory
+                        .as_ref()
+                        .is_some_and(Browser::can_open_inspection_logs),
+                    ctx,
+                ),
+            ),
             Section::ContainerFilesystemChanges(panel) => {
                 Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
             }

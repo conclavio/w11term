@@ -188,7 +188,7 @@ try {
     )) {
         $row.id = $container
         $row.kind = 'container'
-        $row.time_nano = 0
+        $row.time_nano = if ($row.action -eq 'oom') { $since * [long]1000000000 + 375000000 } else { 0 }
         $row | ConvertTo-Json -Compress
     }
     [IO.File]::WriteAllLines((Join-Path $fixture 'docker-events-range'), [string[]]$eventRows)
@@ -206,9 +206,45 @@ try {
     }
     $null = Wait-Until 'the pinned comparison opens at its exact event range' $checkRange
     if (Read-LiveLogTrace $recentTrace) { throw 'Opening a pinned window read recent events too' }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $oom = "2$($dot)oom$($dot)" + $span.From.ToString('HH:mm:ss', $culture)
+    Select-NativeComboItem 'Docker event for logs' $oom -Close
+    $stamp = $span.From.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss', $culture)
+    $eventStart = $span.From.AddSeconds(-150).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', $culture)
+    $eventEnd = $span.From.AddSeconds(149).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss', $culture)
+    foreach ($scope in 'Container logs','Kernel journal','System journal') {
+        $logTrace = Join-Path $fixture 'log-history-trace'
+        [IO.File]::WriteAllText($logTrace, '')
+        $eventsText = "${stamp}.250Z early`n${stamp}.400Z nearest $scope"
+        if ($scope -eq 'Container logs') {
+            $expected = "LC_ALL=C docker container logs --timestamps --since=$eventStart --until=$eventEnd.999999999Z -- $container"
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'docker-windows')
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'), $expected)
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'), $eventsText)
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stderr'), '')
+        } else {
+            $expected = "--since=@$($since - 150) --until=@$($since + 149).999999 --system"
+            if ($scope -eq 'Kernel journal') { $expected += ' -- _TRANSPORT=kernel' }
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'journal-windows')
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $expected)
+            [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), $eventsText)
+        }
+        Invoke-Button (Get-ScrollableMenuAction 'Logs around selected event' $scope -VisibleItem)
+        $null = Wait-Until "$scope opens at the nearest event line in the five-minute window" {
+            (Find-Element 'Back to container events' $button) -and (Find-Element 'Showing line 2') -and
+                (Find-Element '25 ms after event') -and (Read-DisplayedHealthLog $window) -like "*nearest $scope*"
+        }
+        if ([IO.File]::ReadAllLines($logTrace).Length -ne 1) { throw "Unexpected $scope request count" }
+        Click 'Go back in active view'
+        $null = Wait-Until 'Back keeps the selection without rereading the event history' $checkRange
+    }
+    # The fixture's window handler owns all --since queries while enabled.
+    # Give docker events --since=1h back to the Docker events handler.
+    Remove-Item -LiteralPath (Join-Path $fixture 'log-history-mode')
     Select-NativeComboItem 'Container event window' 'Last hour' -Close
     $null = Wait-Until 'switching to recent events replaces the range' {
-        (Find-Element "No retained events${dot}Last hour") -and !(Find-Element $span.Caption)
+        (Find-Element "No retained events${dot}Last hour") -and !(Find-Element $span.Caption) -and
+            !(Find-Element 'Logs around selected event' $button)
     }
     Select-NativeComboItem 'Container event window' 'Between inspections' -Close
     $null = Wait-Until 'the same event range can be reselected' $checkRange
