@@ -279,6 +279,11 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchReadCounts {
+        target: crate::search::LineTarget,
+        group: usize,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<crate::search::ValueCount>, &'static str>>,
+    },
     SearchReadLines {
         target: crate::search::LineTarget,
         request: crate::search::LineRequest,
@@ -2194,6 +2199,13 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(Command::SearchReadCounts { target, group, reply }) => {
+                        if !reply.is_closed() {
+                            let result = search.inspect_values(&terminal, target, group, || reply.is_closed());
+                            let _ = reply.send(result);
+                        }
+                        Ok(())
+                    }
                     Some(Command::SearchReadLines { target, request, with_context, reply }) => {
                         if !reply.is_closed() {
                             let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());

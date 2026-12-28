@@ -435,6 +435,25 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $counts) {
         throw 'Direction counts should contain a header and maintain first-seen order for ties'
     }
+    Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    $filter = Find-Edit 'Filter counted values'
+    $southCount = '1 ' + [char]0xb7 + ' south'
+    $northCount = '1 ' + [char]0xb7 + ' north'
+    $null = Wait-Until 'ranked capture rows' {
+        (Find-Element $northCount $buttonType -Visible) -and (Find-Element $southCount $buttonType -Visible)
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('OU')
+    $null = Wait-Until 'filtered capture rows' {
+        (Find-Element $southCount $buttonType -Visible) -and !(Find-Element $northCount $buttonType -Visible)
+    }
+    Invoke-FindButton 'Copy counted value'
+    $null = Wait-Until 'copy one capture without its count' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'south'
+    }
+    $null = Find-Edit 'Filter counted values'
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeFlyoutAction 'Find copy options' 'Copy each match' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches copied')

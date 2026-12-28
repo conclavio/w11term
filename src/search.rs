@@ -15,7 +15,7 @@ pub use copy_match::MatchText;
 mod copy_lines;
 pub use copy_lines::{LineRequest, LineTarget};
 mod values;
-pub use values::ValueSet;
+pub use values::{ValueCount, ValueSet};
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;

@@ -12,6 +12,17 @@ pub enum ValueSet {
     Counts(usize),
 }
 
+const HEADER: &str = "Count\tValue";
+const DISTINCT_LIMIT: usize = 100_000;
+const TOO_MANY: &str = "More than 100,000 unique matches. Narrow the search.";
+
+/// One distinct spelling in a snapshot of complete Find results.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ValueCount {
+    pub value: Box<str>,
+    pub count: usize,
+}
+
 impl ValueSet {
     pub fn group(self) -> usize {
         match self {
@@ -27,32 +38,31 @@ impl ValueSet {
         limit: usize,
         overflow: &'static str,
     ) -> Result<String, &'static str> {
-        const HEADER: &str = "Count\tValue";
-        let count_values = matches!(self, Self::Counts(_));
-        let mut remaining = limit.saturating_sub(HEADER.len());
-        let mut seen = HashMap::<Box<str>, (usize, usize)>::new();
+        if let Self::Counts(group) = self {
+            let rows = search.rank_values(term, group, cancelled, limit, overflow)?;
+            let mut output = String::from(HEADER);
+            for row in rows {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                output.push_str("\r\n");
+                output.push_str(&row.count.to_string());
+                output.push('\t');
+                output.push_str(&row.value);
+            }
+            return Ok(output);
+        }
+        let mut seen = std::collections::HashSet::<Box<str>>::new();
         let mut output = String::new();
-        let mut add = |value: &str| {
-            if !matches!(self, Self::All(_)) {
-                if let Some((count, _)) = seen.get_mut(value) {
-                    *count += 1;
+        search.collect_values(term, self.group(), cancelled, limit, overflow, |value| {
+            if matches!(self, Self::Unique(_)) {
+                if seen.contains(value) {
                     return Ok(());
                 }
-                // The output byte limit alone does not bound hash table overhead
-                // tightly enough for millions of short distinct values.
-                if seen.len() >= 100_000 {
-                    return Err("More than 100,000 unique matches. Narrow the search.");
+                if seen.len() >= DISTINCT_LIMIT {
+                    return Err(TOO_MANY);
                 }
-                let order = seen.len();
-                if count_values {
-                    // Bound memory while counting. Every row needs CRLF, at
-                    // least one digit, a tab and its original value.
-                    remaining = remaining.checked_sub(value.len() + 4).ok_or(overflow)?;
-                }
-                seen.insert(value.into(), (1, order));
-                if count_values {
-                    return Ok(());
-                }
+                seen.insert(value.into());
             }
             let separator = if output.is_empty() { "" } else { "\r\n" };
             if value.len() + separator.len() > limit - output.len() {
@@ -61,45 +71,102 @@ impl ValueSet {
             output.push_str(separator);
             output.push_str(value);
             Ok(())
-        };
-        if self.group() == 0 {
-            search.visit_values(term, cancelled, limit, overflow, &mut add)?;
-        } else {
-            search.visit_group(term, self.group(), cancelled, &mut add)?;
-        }
-        if cancelled() {
-            return Err(STALE);
-        }
-        if count_values && !seen.is_empty() {
-            let mut rows: Vec<_> = seen.into_iter().collect();
-            rows.sort_unstable_by_key(|(_, (count, order))| (Reverse(*count), *order));
-            output.push_str(HEADER);
-            for (value, (count, _)) in rows {
-                if cancelled() {
-                    return Err(STALE);
-                }
-                let digits = count.to_string();
-                if value.len() + digits.len() + 3 > limit - output.len() {
-                    return Err(overflow);
-                }
-                output.push_str("\r\n");
-                output.push_str(&digits);
-                output.push('\t');
-                output.push_str(&value);
-            }
-        }
-        if output.is_empty() {
-            return Err(if self.group() == 0 {
-                "No visible matches"
-            } else {
-                "No non-empty captures in this group"
-            });
-        }
+        })?;
         Ok(output)
     }
 }
 
 impl Search {
+    pub(crate) fn inspect_values(
+        &self,
+        term: &Terminal,
+        target: super::LineTarget,
+        group: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<ValueCount>, &'static str> {
+        if self.line_target(term) != Some(target) || cancelled() {
+            return Err(STALE);
+        }
+        self.rank_values(
+            term,
+            group,
+            &cancelled,
+            crate::terminal::TEXT_EXPORT_LIMIT,
+            "Counts exceed 32 MiB. Narrow the search.",
+        )
+    }
+
+    // The picker and plain text export share the exact same budget and order.
+    fn rank_values(
+        &self,
+        term: &Terminal,
+        group: usize,
+        cancelled: &impl Fn() -> bool,
+        limit: usize,
+        overflow: &'static str,
+    ) -> Result<Vec<ValueCount>, &'static str> {
+        let mut remaining = limit.saturating_sub(HEADER.len());
+        let mut seen = HashMap::<Box<str>, (usize, usize)>::new();
+        self.collect_values(term, group, cancelled, limit, overflow, |value| {
+            if let Some((count, _)) = seen.get_mut(value) {
+                *count += 1;
+                return Ok(());
+            }
+            if seen.len() >= DISTINCT_LIMIT {
+                return Err(TOO_MANY);
+            }
+            // Charge CRLF, first digit and tab before storing a new key.
+            remaining = remaining.checked_sub(value.len() + 4).ok_or(overflow)?;
+            seen.insert(value.into(), (1, seen.len()));
+            Ok(())
+        })?;
+        let mut rows: Vec<_> = seen.into_iter().collect();
+        rows.sort_unstable_by_key(|(_, (count, order))| (Reverse(*count), *order));
+        rows.into_iter()
+            .map(|(value, (count, _))| {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                remaining = remaining
+                    .checked_sub(count.ilog10() as usize)
+                    .ok_or(overflow)?;
+                Ok(ValueCount { value, count })
+            })
+            .collect()
+    }
+
+    fn collect_values(
+        &self,
+        term: &Terminal,
+        group: usize,
+        cancelled: &impl Fn() -> bool,
+        limit: usize,
+        overflow: &'static str,
+        mut add: impl FnMut(&str) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut any = false;
+        let mut visit = |value: &str| {
+            any = true;
+            add(value)
+        };
+        if group == 0 {
+            self.visit_values(term, cancelled, limit, overflow, &mut visit)?;
+        } else {
+            self.visit_group(term, group, cancelled, &mut visit)?;
+        }
+        if cancelled() {
+            return Err(STALE);
+        }
+        if !any {
+            return Err(if group == 0 {
+                "No visible matches"
+            } else {
+                "No non-empty captures in this group"
+            });
+        }
+        Ok(())
+    }
+
     fn visit_group(
         &self,
         term: &Terminal,
@@ -208,6 +275,34 @@ impl Search {
 mod tests {
     use super::*;
     use crate::search::{LIMIT, LineRequest, MAX_REGEX_LINE_BYTES, SearchOptions, tests::screen};
+
+    #[test]
+    fn find_counts_snapshot_is_typed_ordered_and_rejects_stale_requests() {
+        let mut term = screen(8, 4, "id-3 id-4 id-4");
+        let mut search = Search::default();
+        search.configure_with_mode(r"id-(\d+)".into(), true, true, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        assert_eq!(
+            search.inspect_values(&term, target, 1, || false).unwrap(),
+            [
+                ValueCount {
+                    value: "4".into(),
+                    count: 2
+                },
+                ValueCount {
+                    value: "3".into(),
+                    count: 1
+                }
+            ]
+        );
+        assert_eq!(search.line_target(&term), Some(target));
+        assert_eq!(search.inspect_values(&term, target, 0, || true), Err(STALE));
+        term.advance_bytes(" id-5");
+        assert_eq!(
+            search.inspect_values(&term, target, 0, || false),
+            Err(STALE)
+        );
+    }
 
     #[test]
     fn counts_use_exact_spelling_and_ties_keep_the_first_seen_order() {

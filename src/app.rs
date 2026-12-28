@@ -2023,6 +2023,7 @@ pub enum Message {
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
+    FindCounts(pane_picker::CountAction),
     SavedCommandValues(Arc<()>, command_template::Action),
     ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
@@ -7149,6 +7150,7 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::FindCounts(..)
                 | Message::SavedCommandValues(..)
                 | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
@@ -7483,6 +7485,7 @@ impl Component for TerminalApp {
                 self.set_palette_available(Some(&launch), enabled, context);
             }
             Message::PickerQuery(query) => self.filter_picker(query, context),
+            Message::FindCounts(action) => self.handle_find_counts(action, context),
             Message::SavedCommandValues(ticket, action) => {
                 self.edit_saved_command_values(&ticket, action, context)
             }
@@ -9111,6 +9114,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerTextContextSize => self.resize_text_context(None, context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),
                 Shortcut::PickerCopyMatch => self.copy_text_match(None, context),
+                Shortcut::PickerCopyValue => self.use_count_value(None, true, context),
                 Shortcut::PickerCopyAlert => {
                     self.accept_picker(pane_picker::CommandAction::CopyAlert, context)
                 }

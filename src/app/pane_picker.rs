@@ -9,6 +9,8 @@ mod bookmarks;
 pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
+mod find_counts;
+pub use find_counts::Action as CountAction;
 mod recovery;
 pub use recovery::Recovery;
 mod reconnect;
@@ -480,6 +482,7 @@ enum Mode {
     Focus,
     HostRoster(TabId),
     Text,
+    Counts,
     Destination {
         source: TabId,
     },
@@ -800,6 +803,7 @@ pub(super) struct Picker {
     workspaces: workspace_search::State,
     saved_layouts: saved_layouts::State,
     text: text_search::Results,
+    counts: Option<find_counts::Counts>,
     window_history: window_history::Search,
     selected: usize,
     preview: Option<Preview>,
@@ -1134,6 +1138,9 @@ impl Picker {
             return;
         }
         self.text.copy_notice = None;
+        if let Some(counts) = &mut self.counts {
+            counts.notice = None;
+        }
         self.profile_action_status = None;
         self.selected = self
             .selected
@@ -1145,6 +1152,10 @@ impl Picker {
         match self.mode {
             Mode::Commands(_) => self.commands.rows.len(),
             Mode::Text => self.text.rows.len(),
+            Mode::Counts => self
+                .counts
+                .as_ref()
+                .map_or(0, |counts| counts.visible.len()),
             _ => self.matches.len(),
         }
     }
@@ -1159,6 +1170,7 @@ impl Picker {
                 command_palette::page_layout(&self.commands, search, app).page_size
             }
             Mode::Text => Self::text_page_size(app),
+            Mode::Counts => find_counts::page_size(app),
             _ => self.search_layout(app).page_size,
         };
         let current_page = self.selected / page_size;
@@ -1172,6 +1184,9 @@ impl Picker {
         }
         if let Some(editor) = self.bookmark_name_view(app.width, ctx) {
             return editor;
+        }
+        if let Some(counts) = &self.counts {
+            return counts.view(self, app, ctx);
         }
         if self.mode == Mode::Text {
             return self.text_view(app, ctx);
@@ -3017,7 +3032,7 @@ impl TerminalApp {
                 self.reload_palette_check_sets();
             }
             (vec![], self.picker_command_rows(mode, initial_query))
-        } else if mode == Mode::Text {
+        } else if matches!(mode, Mode::Text | Mode::Counts) {
             (vec![], CommandResults::default())
         } else {
             let matches = self.filtered_pane_choices(mode, initial_query, open_panes.as_ref());
@@ -3082,6 +3097,7 @@ impl TerminalApp {
             workspaces: workspace_search::State::default(),
             saved_layouts: saved_layouts::State::default(),
             text: text_search::Results::default(),
+            counts: None,
             window_history: window_history::Search::new(self, mode, previous.as_ref()),
             selected,
             preview: None,
@@ -3151,6 +3167,7 @@ impl TerminalApp {
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             Mode::Text => PickerStage::TextSearch,
+            Mode::Counts => PickerStage::MatchCounts,
             Mode::Placement { .. } => PickerStage::Placement,
         }));
     }
@@ -3229,6 +3246,7 @@ impl TerminalApp {
             || picker.placement().is_some()
             || picker.query == query
             || picker.mode == Mode::Text
+            || picker.mode == Mode::Counts
         {
             return;
         }
@@ -3366,6 +3384,12 @@ impl TerminalApp {
             .as_ref()
             .is_none_or(|p| !p.mode.supports_action(action))
         {
+            return;
+        }
+        if let Some(picker) = &self.picker
+            && picker.mode == Mode::Counts
+        {
+            self.use_count_value(None, false, ctx);
             return;
         }
         if let Some(picker) = &self.picker
