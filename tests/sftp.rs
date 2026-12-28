@@ -3533,7 +3533,21 @@ impl server::Handler for Peer {
                 };
                 vec![b'x'; kib * 1024 + 1]
             } else {
-                let mut response = fs::read(self.root.join("health-sample"))?;
+                let sample = if mode == "sequence" {
+                    // A Windows ReplaceFile can briefly hide the old path.
+                    // Only read completed samples, which never change in place.
+                    let entries = fs::read_dir(self.root.join("health-samples"))?
+                        .collect::<std::io::Result<Vec<_>>>()?;
+                    entries
+                        .into_iter()
+                        .map(|entry| entry.path())
+                        .filter(|path| path.extension().is_some_and(|ext| ext == "ready"))
+                        .max()
+                        .ok_or_else(|| anyhow::anyhow!("No completed Health sample"))?
+                } else {
+                    self.root.join("health-sample")
+                };
+                let mut response = fs::read(sample)?;
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());

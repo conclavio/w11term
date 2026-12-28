@@ -71,12 +71,18 @@ fn description(rule: Rule) -> String {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct WatchOptions {
+    across_tabs: bool,
+    processes: bool,
+}
+
 #[derive(Default)]
 pub(super) enum Watch {
     #[default]
     Off,
-    Editing(Rule, bool),
-    Waiting(Rule, bool),
+    Editing(Rule, WatchOptions),
+    Waiting(Rule, WatchOptions),
     Held(Hit),
 }
 
@@ -86,17 +92,32 @@ pub enum Edit {
     Choose(Metric),
     Limit(Metric, u16),
     AcrossTabs(bool),
+    Processes(bool),
     Arm,
     Cancel,
 }
 
 impl Watch {
     pub(super) fn across_tabs(&self) -> bool {
-        matches!(self, Self::Waiting(_, true))
+        matches!(self, Self::Waiting(_, options) if options.across_tabs)
+    }
+
+    pub(super) fn process_scope(&self) -> ProcessScope {
+        if matches!(self, Self::Waiting(_, options) if options.processes) {
+            ProcessScope::Storage
+        } else {
+            ProcessScope::None
+        }
     }
 
     pub(super) fn background_label(&self, reading: Option<&Reading>) -> Option<String> {
-        let Self::Waiting(rule, true) = *self else {
+        let Self::Waiting(
+            rule,
+            WatchOptions {
+                across_tabs: true, ..
+            },
+        ) = *self
+        else {
             return None;
         };
         Some(waiting_label(rule, reading))
@@ -110,11 +131,12 @@ impl Watch {
                         metric: Metric::Cpu,
                         limit_bp: 9000,
                     },
-                    false,
+                    WatchOptions::default(),
                 )
             }
-            (Self::Waiting(rule, keep), Edit::Open) => *self = Self::Editing(*rule, *keep),
-            (Self::Editing(_, keep), Edit::AcrossTabs(value)) => *keep = value,
+            (Self::Waiting(rule, options), Edit::Open) => *self = Self::Editing(*rule, *options),
+            (Self::Editing(_, options), Edit::AcrossTabs(value)) => options.across_tabs = value,
+            (Self::Editing(_, options), Edit::Processes(value)) => options.processes = value,
             (Self::Editing(rule, _), Edit::Choose(metric)) => {
                 let pressure = matches!(metric, Metric::Pressure(_));
                 if pressure != matches!(rule.metric, Metric::Pressure(_)) {
@@ -127,7 +149,7 @@ impl Watch {
             {
                 rule.limit_bp = value
             }
-            (Self::Editing(rule, keep), Edit::Arm) => *self = Self::Waiting(*rule, *keep),
+            (Self::Editing(rule, options), Edit::Arm) => *self = Self::Waiting(*rule, *options),
             (_, Edit::Cancel) => self.cancel_wait(),
             _ => {}
         }
@@ -161,6 +183,21 @@ impl Watch {
 }
 
 impl Panel {
+    pub(super) fn edit_spike(&mut self, edit: Edit) {
+        let previous = self.process_scope();
+        self.spike.edit(edit);
+        if self.spike.process_scope() == ProcessScope::Storage
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.processes != ProcessScope::Storage)
+        {
+            // A probe begun before opting in cannot satisfy the request.
+            self.pending = None;
+        }
+        self.adjust_process_sampling(previous);
+    }
+
     pub(super) fn spike_source(&self) -> Option<flame_graph::Connection> {
         let Connection { pane, generation } = self.connection?;
         (self.section() == Some(Section::Overview) && !self.sampling.paused())
@@ -172,7 +209,7 @@ impl Panel {
         if let Watch::Held(hit) = self.spike {
             return Some(KeyedView::new(
                 "held-spike",
-                View::component::<logs::Logs>(logs::Input {
+                View::component::<logs::Actions>(logs::Input {
                     source: connection,
                     sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
                     hit,
@@ -197,7 +234,7 @@ impl Panel {
                     .tooltip_with(title_tools::below("Cancel health watch")),
             );
         match self.spike {
-            Watch::Waiting(rule, keep) => Some(KeyedView::new(
+            Watch::Waiting(rule, options) => Some(KeyedView::new(
                 "waiting-spike",
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
@@ -205,13 +242,17 @@ impl Panel {
                         caption(&format!(
                             "{}{}",
                             waiting_label(rule, self.reading.as_ref()),
-                            if keep { " · Across tabs" } else { "" }
+                            if options.across_tabs {
+                                " · Across tabs"
+                            } else {
+                                ""
+                            }
                         ))
                         .vertical_alignment(VerticalAlignment::Center),
                         cancel,
                     )),
             )),
-            Watch::Editing(rule, keep) => {
+            Watch::Editing(rule, options) => {
                 let metric = ComboBox::new()
                     .automation_name("Health watch metric")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -254,9 +295,16 @@ impl Panel {
                             .column_spacing(6.)
                             .children((metric, threshold)),
                         CheckBox::new()
+                            .automation_name("Include process CPU, memory and I/O")
+                            .is_checked(options.processes)
+                            .on_is_checked_changed(
+                                ctx.callback(move |enabled| message(Edit::Processes(enabled))),
+                            )
+                            .content("Include process CPU, memory and I/O"),
+                        CheckBox::new()
                             .automation_name("Keep watching across tabs")
                             .is_enabled(self.recent.has_watch_slot())
-                            .is_checked(keep)
+                            .is_checked(options.across_tabs)
                             .on_is_checked_changed(
                                 ctx.callback(move |enabled| message(Edit::AcrossTabs(enabled))),
                             )
@@ -299,6 +347,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn requesting_process_evidence_retires_a_light_probe_only_when_armed() {
+        let mut panel = Panel::default();
+        let (cancel, mut receiver) = oneshot::channel();
+        panel.pending = Some(Pending {
+            source: Connection {
+                pane: 1,
+                generation: 2,
+            },
+            ticket: Arc::new(()),
+            _cancel: cancel,
+            processes: ProcessScope::None,
+            slot_at: Instant::now(),
+            started_at: chrono::Local::now().fixed_offset(),
+        });
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Processes(true));
+        assert!(panel.pending.is_some() && panel.process_scope() == ProcessScope::None);
+        panel.edit_spike(Edit::Arm);
+        assert!(panel.pending.is_none() && panel.process_scope() == ProcessScope::Storage);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        panel.edit_spike(Edit::Open);
+        assert!(panel.process_scope() == ProcessScope::None);
+        panel.edit_spike(Edit::Arm);
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        panel.edit_spike(Edit::Cancel);
+        assert!(panel.process_scope() == ProcessScope::None);
+    }
+
+    #[test]
     fn switching_scales_does_not_accept_callbacks_from_an_old_threshold_picker() {
         let mut watch = Watch::Off;
         let pressure = Metric::Pressure(PressureSeries::IoFull);
@@ -311,19 +391,19 @@ mod tests {
         }
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 500, .. }, false)
+            Watch::Editing(Rule { limit_bp: 500, .. }, _)
         ));
         watch.edit(Edit::Limit(pressure, 25));
         watch.edit(Edit::Choose(Metric::Pressure(PressureSeries::MemorySome)));
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 25, .. }, false)
+            Watch::Editing(Rule { limit_bp: 25, .. }, _)
         ));
         watch.edit(Edit::Choose(Metric::Ram));
         watch.edit(Edit::Limit(pressure, 25));
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 9000, .. }, false)
+            Watch::Editing(Rule { limit_bp: 9000, .. }, _)
         ));
     }
 
@@ -339,7 +419,16 @@ mod tests {
             watch.edit(edit);
         }
         watch.release();
-        assert!(matches!(watch, Watch::Waiting(_, false)));
+        assert!(matches!(
+            watch,
+            Watch::Waiting(
+                _,
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                }
+            )
+        ));
         watch.edit(Edit::Open);
         assert!(matches!(
             watch,
@@ -348,7 +437,10 @@ mod tests {
                     metric: Metric::Swap,
                     limit_bp: 5000
                 },
-                false
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                }
             )
         ));
         watch.edit(Edit::Cancel);
@@ -381,7 +473,16 @@ mod tests {
         panel.suspend_live();
         assert!(panel.spike_source().is_none());
         panel.select_live(second, "u@host".into(), 11);
-        assert!(matches!(panel.spike, Watch::Waiting(_, false)));
+        assert!(matches!(
+            panel.spike,
+            Watch::Waiting(
+                _,
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                }
+            )
+        ));
         assert_eq!(panel.spike_source().unwrap().pane, 2);
         panel.select_live(first, "u@host".into(), 12);
         assert!(matches!(panel.spike, Watch::Off));

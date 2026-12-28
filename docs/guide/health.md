@@ -65,7 +65,11 @@ To catch resource contention, select a **PSI** metric. The watch checks the same
 
 Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
 
-Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. The overview shows the source pane and a cancel button for each background watch. Up to three inactive connections can be watched. Background samples use the lightweight host probe without process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
+Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. The overview shows the source pane and a cancel button for each background watch. Up to three inactive connections can be watched. By default the background probe skips process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
+
+Select **Include process CPU, memory and I/O** to collect process details on every watch sample, even with charts collapsed or another tab active. This adds work on the host and includes process names and IDs in saved snapshots. The alert itself only describes the metric. With no comparable previous reading, resident memory is still useful but CPU and I/O rates are unavailable.
+
+When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory, I/O pressure by storage activity when available, and other spikes by CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
 
 Closing Health or leaving **Overview** cancels pending watches. Canceling or pausing one host stops its own watch. A watch can follow a surviving shell on the same authenticated connection in this window. It never follows a reconnect, even to the same host.
 

@@ -133,7 +133,7 @@ pub enum Action {
     PauseSampling(flame_graph::Connection, bool),
     Spike(flame_graph::Connection, spike::Edit),
     CancelBackgroundWatch(Arc<()>),
-    SpikeLogs(spike::Request),
+    InspectSpike(spike::Request),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -679,10 +679,11 @@ impl Panel {
     }
 
     fn process_scope(&self) -> ProcessScope {
-        if self
-            .processes
-            .as_ref()
-            .is_some_and(process_list::Browser::wants_storage)
+        if self.spike.process_scope() == ProcessScope::Storage
+            || self
+                .processes
+                .as_ref()
+                .is_some_and(process_list::Browser::wants_storage)
         {
             ProcessScope::Storage
         } else if self.processes.is_some()
@@ -1527,10 +1528,10 @@ impl TerminalApp {
                 if !matches!(edit, spike::Edit::AcrossTabs(true))
                     || self.health.recent.has_watch_slot()
                 {
-                    self.health.spike.edit(edit);
+                    self.health.edit_spike(edit);
                 }
             }
-            Action::SpikeLogs(request) => self.open_spike_logs(request),
+            Action::InspectSpike(request) => self.inspect_spike(request),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
