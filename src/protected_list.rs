@@ -1,10 +1,33 @@
 //! Bounded local lists. Never expose stored text through a JSON decoder error.
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{io::Write, path::Path};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
 use zeroize::Zeroizing;
 
-pub(super) struct Store<T> {
+pub(crate) fn read_small(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        file.metadata()?.is_file(),
+        "Expected a regular settings file"
+    );
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "Settings file exceeds its size limit"
+    );
+    Ok(Some(bytes))
+}
+
+pub(crate) struct Store<T> {
     pub label: &'static str,
     pub magic: &'static [u8],
     pub max_bytes: usize,
@@ -13,7 +36,7 @@ pub(super) struct Store<T> {
 
 impl<T: DeserializeOwned + Serialize> Store<T> {
     pub fn load(&self, path: &Path) -> Result<Vec<T>> {
-        let Some(encrypted) = super::read_small(path, (self.max_bytes + 64 * 1024) as u64)
+        let Some(encrypted) = read_small(path, (self.max_bytes + 64 * 1024) as u64)
             .with_context(|| format!("Could not read the {} file", self.label))?
         else {
             return Ok(vec![]);

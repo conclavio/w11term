@@ -22,6 +22,7 @@ mod literal;
 mod newest;
 mod panes;
 pub mod query;
+pub mod saved;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
 
 const LIMIT: usize = 10_000;
@@ -124,7 +125,8 @@ struct Cell {
     width: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchOptions {
     pub sensitive: bool,
     pub regex: bool,

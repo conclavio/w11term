@@ -27,6 +27,7 @@ pub mod palette_pins;
 pub mod pane_layout;
 pub mod profiles;
 pub mod prompts;
+mod protected_list;
 pub mod quick_connect_history;
 pub mod recorder;
 pub mod saved_check_sets;

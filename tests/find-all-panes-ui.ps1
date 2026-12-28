@@ -605,17 +605,45 @@ try {
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-Focus $remote
 
+    # A named query survives the picker and pane switch, including all three options.
+    Invoke-FindButton 'Saved terminal searches'
+    $null = Find-Edit 'Filter saved searches'
+    Invoke-FindButton ('Save current' + [char]0x2026)
+    $name = Find-Edit 'Saved search name'
+    $name.GetCurrentPattern($valuePattern).SetValue('Fleet errors')
+    Press-Key 13
+    $null = Wait-Until 'saved query is available' { Find-Element 'Use saved search Fleet errors' $buttonType }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+
     # Compare against a different pane. The pin includes north even though
     # the list was filtered down to south when the user pinned it.
     Close-LocalFind
     Press-Key 0x78
     Wait-Focus $local
     $field = Open-LocalFind
-    (Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)
+    Invoke-FindButton 'Saved terminal searches'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('nothing-matches')
+    $null = Wait-Until 'empty library filter' { Find-Element 'No searches match this filter.' }
+    $filter.GetCurrentPattern($valuePattern).SetValue('SOUTH')
+    $null = Wait-Until 'found query by regex source' { Find-Element 'Use saved search Fleet errors' $buttonType }
+    Press-Key 13
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
-    # The checkbox owns focus after Toggle. The query editor stays mounted.
-    $field.GetCurrentPattern($valuePattern).SetValue($regex)
+    $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     Wait-LocalStatus '1 / 1'
+    Invoke-FindButton 'Saved terminal searches'
+    Invoke-FindButton 'Remove saved search Fleet errors'
+    $null = Wait-Until 'confirm search removal' { Find-Element 'Confirm removal' $buttonType }
+    Press-Key 27
+    Invoke-FindButton 'Remove saved search Fleet errors'
+    Invoke-FindButton 'Confirm removal'
+    $null = Wait-Until 'search removed' { Find-Element 'Search removed.' }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
     $null = Find-Edit 'Filter counted values'
     Invoke-FindButton 'Compare with pinned counts'

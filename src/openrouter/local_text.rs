@@ -1,6 +1,7 @@
 //! Read an explicitly selected diagnostic file on a worker. The analysis
 //! receives display-safe text only. No path is retained for a later read.
 use super::*;
+use std::io::Read;
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 const MAX_FILE: usize = 4 * 1024 * 1024;
