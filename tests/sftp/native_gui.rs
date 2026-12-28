@@ -609,6 +609,28 @@ async fn native_cpu_flame_graph_reopens_profiles_offline_and_exports_the_zoom() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "waits for SSH Health thresholds from a background tab without opening the sidebar"]
+async fn native_wait_for_ssh_health_keeps_the_exact_sample_and_focus() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("health-mode"), "sample").unwrap();
+    fs::write(root.join("health-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("wait-ssh-health-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    assert_eq!(trace.lines().filter(|l| l.starts_with("probe ")).count(), 4);
+    assert!(!trace.contains("process-probe "));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "pauses live Health on a new matching resource sample and resumes without rearming"]
 async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
     let accepted = Arc::new(AtomicUsize::new(0));

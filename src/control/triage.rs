@@ -122,6 +122,75 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct WaitForSshHealth {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_basis_points: Option<u16>,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<PathBuf>,
+}
+
+impl WaitForSshHealth {
+    fn prepare(&self) -> Result<crate::ssh::health::spike::Rule> {
+        use crate::ssh::health::{
+            PressureSeries,
+            spike::{Metric, Rule},
+        };
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Health wait timeout must be 1..=3600 seconds"
+        );
+        let metric = match self.metric.as_str() {
+            "cpu" => Metric::Cpu,
+            "core" => Metric::Core,
+            "ram" => Metric::Ram,
+            "swap" => Metric::Swap,
+            "root" => Metric::Root,
+            "oom" => Metric::Oom,
+            "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
+            "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
+            "memory-full" => Metric::Pressure(PressureSeries::MemoryFull),
+            "io-some" => Metric::Pressure(PressureSeries::IoSome),
+            "io-full" => Metric::Pressure(PressureSeries::IoFull),
+            _ => anyhow::bail!("Unknown SSH Health metric"),
+        };
+        let limit_bp = match (metric, self.limit_basis_points) {
+            (Metric::Oom, None) => 0,
+            (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
+            (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
+            (Metric::Pressure(_), _) => {
+                anyhow::bail!("Provide --at-least from 0.01 to 100 percent for pressure")
+            }
+            (_, Some(n @ 100..=10000)) if n % 100 == 0 => n,
+            _ => anyhow::bail!("Provide --at-least as a whole percent from 1 through 100"),
+        };
+        Ok(Rule { metric, limit_bp })
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+}
+
+async fn save_health_snapshot(
+    path: PathBuf,
+    report: crate::ssh::health::Report,
+) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        crate::transcript::save_with(&path, false, |file| report.write(file))?;
+        Ok(path)
+    })
+    .await?
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WaitForDockerEvent {
     pub pane: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -792,6 +861,30 @@ impl Registry {
         }))
     }
 
+    pub(super) async fn wait_for_ssh_health(&self, request: WaitForSshHealth) -> Result<Value> {
+        let rule = request.prepare()?;
+        if let Some(path) = &request.output_file {
+            diagnostic_destination(path, "SSH Health snapshot")?;
+        }
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let matched = target
+            .wait_for_spike(rule, Duration::from_secs(request.timeout_seconds))
+            .await?;
+        let mut result = json!({
+            "pane": request.pane,
+            "connection_generation": target.connection_generation(),
+            "samples": matched.samples,
+            "sampled_at": matched.sampled_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            "hit": matched.hit,
+        });
+        if let Some(path) = request.output_file {
+            result["snapshot_path"] = json!(save_health_snapshot(path, matched.report).await?);
+        }
+        Ok(result)
+    }
+
     pub(super) async fn wait_for_docker_event(&self, request: WaitForDockerEvent) -> Result<Value> {
         let filter = request.prepare()?;
         let target = self
@@ -980,11 +1073,7 @@ impl Registry {
         let connection_generation = target.connection_generation();
         let report = target.collect_report(processes).await?;
         if let Some(path) = output_file {
-            let path = tokio::task::spawn_blocking(move || -> Result<_> {
-                crate::transcript::save_with(&path, false, |file| report.write(file))?;
-                Ok(path)
-            })
-            .await??;
+            let path = save_health_snapshot(path, report).await?;
             Ok(
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
             )

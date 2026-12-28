@@ -65,6 +65,7 @@ mod report;
 pub mod saved;
 mod services;
 mod snapshot_tail;
+pub mod spike;
 pub(super) use pressure::stall_delta;
 pub use pressure::{PressureSeries, PressureStalls, ResourceStalls, StallTimes};
 pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};

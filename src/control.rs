@@ -71,7 +71,8 @@ pub use sftp_folder_comparison::{
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
 pub use triage::{
-    LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForDockerEvent, WaitForSshLog,
+    LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForDockerEvent, WaitForSshHealth,
+    WaitForSshLog,
 };
 
 pub const VERSION: u32 = 1;
@@ -412,6 +413,7 @@ pub enum Request {
     },
     WaitForSshLog(WaitForSshLog),
     WaitForDockerEvent(WaitForDockerEvent),
+    WaitForSshHealth(WaitForSshHealth),
     SshHealthLog {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2789,6 +2791,7 @@ impl Registry {
             }
             Request::WaitForSshLog(wait) => self.wait_for_ssh_log(wait).await,
             Request::WaitForDockerEvent(wait) => self.wait_for_docker_event(wait).await,
+            Request::WaitForSshHealth(wait) => self.wait_for_ssh_health(wait).await,
             Request::SshHealthLog {
                 pane,
                 connection_generation,
@@ -4368,6 +4371,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::SshHealthLog { .. }
             | Request::WaitForSshLog(_)
             | Request::WaitForDockerEvent(_)
+            | Request::WaitForSshHealth(_)
             | Request::SshHealthOomLog { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
@@ -4940,6 +4944,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             })
             | Request::WaitForDockerEvent(WaitForDockerEvent {
+                timeout_seconds, ..
+            })
+            | Request::WaitForSshHealth(WaitForSshHealth {
                 timeout_seconds, ..
             })
             | Request::WaitCommand {

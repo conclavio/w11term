@@ -32,6 +32,8 @@ mod explorer_menu;
 mod group_files;
 #[path = "w11term-cli/health.rs"]
 mod health;
+#[path = "w11term-cli/health_wait.rs"]
+mod health_wait;
 #[path = "w11term-cli/local_forwards.rs"]
 mod local_forwards;
 #[path = "w11term-cli/log_capture.rs"]
@@ -380,6 +382,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 invocation.deployment_inputs = prepared;
                 return Ok(invocation);
             }
+            health_wait::VERB if verb.is_none() => {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "SSH Health waits accept --pid and --pane before the command"
+                );
+                return Ok(Invocation::new(pid, health_wait::parse(args, pane)?));
+            }
             timers::LIST_VERB | timers::INSPECT_VERB if verb.is_none() => {
                 ensure!(
                     payload.is_none()
@@ -701,6 +713,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::COMPARE_WATCH_JOURNALS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", log_capture::WAIT_HELP);
+        println!("{}", health_wait::HELP);
         println!("{}", log_capture::WAIT_DOCKER_HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
@@ -858,6 +871,10 @@ async fn main() -> ExitCode {
             && matches!(help.as_str(), "--help" | "-h")
     ) {
         println!("{}", sftp_folder_capture::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health_wait::VERB, "--help"] || args == [health_wait::VERB, "-h"] {
+        println!("{}", health_wait::HELP);
         return ExitCode::SUCCESS;
     }
     if args == [log_capture::WAIT_DOCKER_VERB, "--help"]

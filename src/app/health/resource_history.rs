@@ -1,9 +1,10 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
+use w11term::ssh::health::spike::MemoryUsage;
 use w11term::ssh::health::{
-    BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, OomIncrease,
-    PacketProblems, PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
+    BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, OomIncrease, PacketProblems,
+    PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
@@ -138,30 +139,6 @@ fn retain_peaks<'a, K: Clone + Ord + 'a, V: Copy>(
         let active: BTreeSet<_> = readings.map(|(id, _)| id).collect();
         peaks.retain(|id, _| active.contains(id));
     }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct MemoryUsage {
-    pub(super) ram: Option<u8>,
-    pub(super) swap: Option<u8>,
-}
-
-impl MemoryUsage {
-    pub(super) fn new(memory: &Memory) -> Self {
-        Self {
-            ram: used_percentage(memory.used(), memory.total),
-            swap: used_percentage(
-                memory.swap_total.saturating_sub(memory.swap_free),
-                memory.swap_total,
-            ),
-        }
-    }
-}
-
-fn used_percentage(used: u64, total: u64) -> Option<u8> {
-    let used = u128::from(used.min(total));
-    let total = u128::from(total);
-    (total != 0).then(|| ((used * 100 + total / 2) / total) as u8)
 }
 
 #[derive(Clone)]
@@ -1062,7 +1039,7 @@ mod tests {
     fn memory_peaks_survive_cooling_and_distinguish_disabled_swap_from_idle_swap() {
         let start = Instant::now();
         let mut history = History::default();
-        let mut memory = Memory {
+        let mut memory = w11term::ssh::health::Memory {
             total: 8,
             available: 5,
             free: 0,
@@ -1108,7 +1085,6 @@ mod tests {
             history.window().series(|slot| slot.memory.ram),
             [None; SLOTS]
         );
-        assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
     }
 
     #[test]
