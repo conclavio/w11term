@@ -118,6 +118,8 @@ For a query you want to keep, choose the **star** in Find → **Save current…*
 
 Up to 64 named searches are shared across sessions in `find-searches.dpapi` in the w11term data folder. Windows protects the names, patterns and options for your account. Only explicit saves go into this file. It contains no match output, pane identifiers or connection details.
 
+Use the pencil to rename a search. To revise the pattern, adjust it in Find first, open the star and choose the pencil beside the saved version. Review both patterns, select **Use current Find query and options**, then **Save changes**. Leaving that box clear keeps the original pattern and options. If another window changed the saved search first, reopen the library to review its latest version.
+
 Select a filename or error code and open **Find in scrollback** to search for it. Mouse, keyboard copy mode, and accessibility selections work. Find uses the selected text literally, including punctuation, and keeps the pane’s **Match case** setting. A single line can wrap across several displayed rows. With no eligible selection, Find restores the pane’s previous query and options. **Find next** and **Find previous** continue the previous search.
 
 Turn on **Whole word** to find `error` in `error: denied` while skipping `errors` and `error_count`. It also works with regular expressions, terms starting with punctuation like `--debug`, and **Notify on next matching line**. A soft wrap never creates a word break. Opening Find from a selection clears **Regex** and **Whole word** so you can find that exact text again.

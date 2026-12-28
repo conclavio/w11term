@@ -670,13 +670,27 @@ try {
     $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     Wait-LocalStatus '1 / 1'
     Invoke-FindButton 'Saved terminal searches'
+    # Rename without replacing the pattern, then explicitly replace a different query.
+    Invoke-FindButton 'Edit saved search Future event'
+    $name = Find-Edit 'Saved search name'
+    Assert-Query $name 'Future event'
+    $name.GetCurrentPattern($valuePattern).SetValue('Later')
+    Invoke-FindButton 'Save changes'
+    $null = Wait-Until 'renamed saved search' { Find-Element 'Use saved search Later' $buttonType }
+    Invoke-FindButton 'Edit saved search Later'
+    $null = Find-Edit 'Saved search name'
+    (Wait-CheckBox 'Use current Find query and options' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    Invoke-FindButton 'Save changes'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('south')
+    $null = Wait-Until 'updated query now matches the pattern filter' { Find-Element 'Use saved search Later' $buttonType }
     Invoke-FindButton 'Remove saved search Fleet errors'
     $null = Wait-Until 'confirm search removal' { Find-Element 'Confirm removal' $buttonType }
     Press-Key 27
     Invoke-FindButton 'Remove saved search Fleet errors'
     Invoke-FindButton 'Confirm removal'
     $null = Wait-Until 'only the chosen search was removed' {
-        (Find-Element 'Use saved search Future event' $buttonType) -and !(Find-Element 'Use saved search Fleet errors' $buttonType)
+        (Find-Element 'Use saved search Later' $buttonType) -and !(Find-Element 'Use saved search Fleet errors' $buttonType)
     }
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
