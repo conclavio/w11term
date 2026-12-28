@@ -23,7 +23,7 @@ struct Measurements {
     sampling: live_sampling::Schedule,
     reading: Option<Box<Reading>>,
     paused_list: Option<Box<process_list::Browser>>,
-    spike: Option<spike::Hit>,
+    spike: Option<spike::Trigger>,
     background: Option<background::Watch>,
     network: Option<network::InterfaceId>,
     disk: Option<disk::Device>,

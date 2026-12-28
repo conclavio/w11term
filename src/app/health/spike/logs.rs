@@ -7,6 +7,7 @@ use w11term::ssh::health::{JournalBootId, LogRange};
 enum Destination {
     Logs(LogDestination),
     Processes,
+    Rearm,
 }
 
 #[derive(Clone)]
@@ -33,12 +34,16 @@ impl TerminalApp {
         {
             return;
         }
+        if matches!(request.destination, Destination::Rearm) {
+            self.health.rearm_spike();
+            return;
+        }
         let Destination::Logs(log) = request.destination else {
-            if let Watch::Held(hit) = self.health.spike
+            if let Watch::Held(trigger) = self.health.spike
                 && let Processes::Sample(sample) = &reading.snapshot.processes
             {
                 self.health.open_processes(Some(process_order(
-                    hit,
+                    trigger.hit,
                     sample.readable_storage().is_some(),
                 )));
             }
@@ -84,12 +89,16 @@ pub(super) struct Input {
     pub(super) source: Connection,
     pub(super) sample: Weak<Snapshot>,
     pub(super) hit: Hit,
+    pub(super) can_rearm: bool,
     pub(super) sender: LocalSender<Message>,
 }
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
-        self.source == other.source && self.hit == other.hit && self.sample.ptr_eq(&other.sample)
+        self.source == other.source
+            && self.hit == other.hit
+            && self.can_rearm == other.can_rearm
+            && self.sample.ptr_eq(&other.sample)
     }
 }
 
@@ -109,6 +118,7 @@ impl Component for Actions {
             source,
             sample,
             hit,
+            can_rearm,
             sender,
         } = input.clone();
         let tip = "Open five minutes of logs around the spike · Time observed on Windows";
@@ -142,31 +152,58 @@ impl Component for Actions {
                     destination: Destination::Logs(destination),
                 }))
             }));
-        if !has_processes {
-            return logs;
-        }
-        let processes = title_tools::button("Processes at health spike")
+        let help = if !can_rearm {
+            "Cancel a background watch to free a slot for this watch"
+        } else if matches!(hit, Hit::Oom { .. }) {
+            "Resume with a fresh baseline and watch for the next OOM kill"
+        } else {
+            "Resume now and watch again after usage falls below the limit"
+        };
+        let next = sample.clone();
+        let rearm = title_tools::button("Watch for next health spike")
+            .automation_help_text(help)
+            .is_enabled(can_rearm)
             .width(32.)
             .height(32.)
-            .grid_column(1)
+            .grid_column(2)
             .on_click(sender.callback(move |_| {
                 Message::Health(Action::InspectSpike(Request {
                     source,
-                    sample: sample.clone(),
-                    destination: Destination::Processes,
+                    sample: next.clone(),
+                    destination: Destination::Rearm,
                 }))
             }))
             .content(
                 FontIcon::new()
-                    .glyph("\u{e9d2}")
-                    .tooltip_with(title_tools::below(
-                        "Show processes at the time of the spike",
-                    )),
+                    .glyph("\u{e8ee}")
+                    .tooltip_with(title_tools::below(help)),
             );
+        let processes: View = if has_processes {
+            title_tools::button("Processes at health spike")
+                .width(32.)
+                .height(32.)
+                .grid_column(1)
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::InspectSpike(Request {
+                        source,
+                        sample: sample.clone(),
+                        destination: Destination::Processes,
+                    }))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e9d2}")
+                        .tooltip_with(title_tools::below(
+                            "Show processes at the time of the spike",
+                        )),
+                )
+        } else {
+            View::empty()
+        };
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(4.)
-            .children((logs, processes))
+            .children((logs, processes, rearm))
     }
 }
 
