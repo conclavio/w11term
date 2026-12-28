@@ -26,6 +26,77 @@ pub struct Rule {
     pub limit_bp: u16,
 }
 
+/// Progress toward a run of matching observations. The default keeps the
+/// original first-match behavior, including the very first gauge reading.
+#[derive(Clone, Copy)]
+pub struct Streak {
+    required: u16,
+    matched: u16,
+}
+
+impl Default for Streak {
+    fn default() -> Self {
+        Self {
+            required: 1,
+            matched: 0,
+        }
+    }
+}
+
+impl Streak {
+    pub fn new(required: u16) -> Result<Self> {
+        anyhow::ensure!(required > 0, "Provide a positive consecutive sample count");
+        Ok(Self {
+            required,
+            matched: 0,
+        })
+    }
+
+    pub fn required(self) -> u16 {
+        self.required
+    }
+
+    pub fn matched(self) -> u16 {
+        self.matched
+    }
+
+    pub fn reset(&mut self) {
+        self.matched = 0;
+    }
+
+    pub fn observe(
+        &mut self,
+        rule: Rule,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> Option<Hit> {
+        let hit = rule.check(current, previous, total, cores);
+        if self.required == 1 {
+            return hit;
+        }
+        // Use remote uptime so a clock change or a repeated snapshot cannot
+        // turn one observation into several. Allow ordinary polling jitter.
+        let adjacent = previous.is_some_and(|before| {
+            current.boot_id == before.boot_id
+                && current.uptime > before.uptime
+                && current.uptime - before.uptime < HISTORY_INTERVAL * 2
+        });
+        if hit.is_none() || !adjacent {
+            self.reset();
+        }
+        let hit = hit?;
+        // A gauge can start a new run after a gap. An interval measurement
+        // spanning that gap needs a fresh baseline first.
+        if !adjacent && matches!(rule.metric, Metric::Cpu | Metric::Core) {
+            return None;
+        }
+        self.matched = self.matched.saturating_add(1);
+        (self.matched >= self.required).then_some(hit)
+    }
+}
+
 impl Rule {
     pub fn check(
         self,
@@ -134,6 +205,7 @@ impl Target {
     pub(crate) async fn wait_for_spike(
         &self,
         rule: Rule,
+        mut streak: Streak,
         timeout: Duration,
         processes: ProcessScope,
     ) -> Result<Match> {
@@ -151,7 +223,9 @@ impl Target {
                 samples += 1;
                 let before = previous.as_ref().map(|s| s.snapshot.as_ref());
                 let cpu = current.snapshot.cpu_usage(before);
-                if let Some(hit) = rule.check(&current.snapshot, before, cpu.total, &cpu.cores) {
+                if let Some(hit) =
+                    streak.observe(rule, &current.snapshot, before, cpu.total, &cpu.cores)
+                {
                     return Ok(Match {
                         hit,
                         samples,
@@ -177,6 +251,64 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_gauges_restart_on_miss_missing_boot_change_duplicate_and_gap() {
+        let mut streak = Streak::new(2).unwrap();
+        let rule = Rule {
+            metric: Metric::Pressure(PressureSeries::IoFull),
+            limit_bp: 50,
+        };
+        let mut previous = None;
+        for (tick, boot, value, matched) in [
+            (10, "a", Some(0.50), 1),
+            (15, "a", Some(0.49), 0),
+            (20, "a", Some(0.50), 1),
+            (25, "a", None, 0),
+            (30, "a", Some(0.50), 1),
+            (35, "b", Some(0.50), 1),
+            (35, "b", Some(0.50), 1),
+            (45, "b", Some(0.50), 1),
+            (50, "b", Some(0.75), 2),
+        ] {
+            let mut sample = sample_at(tick);
+            sample.boot_id = Some(boot.into());
+            sample.pressure.io.full = value.map(|v| [v, 0., 0.]);
+            let hit = streak.observe(rule, &sample, previous.as_ref(), None, &[]);
+            assert_eq!(streak.matched(), matched);
+            assert_eq!(hit.is_some(), matched == 2);
+            if let Some(Hit::Pressure { basis_points, .. }) = hit {
+                assert_eq!(basis_points, 75);
+            }
+            previous = Some(sample);
+        }
+    }
+
+    fn sample_at(seconds: u64) -> Snapshot {
+        super::super::parse(format!(
+            "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
+        ).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn cpu_interval_across_a_gap_cannot_start_a_run() {
+        let mut streak = Streak::new(2).unwrap();
+        let rule = Rule {
+            metric: Metric::Core,
+            limit_bp: 9000,
+        };
+        for (before, now, matched) in [(5, 10, 1), (10, 21, 0), (21, 26, 1), (26, 31, 2)] {
+            let hit = streak.observe(
+                rule,
+                &sample_at(now),
+                Some(&sample_at(before)),
+                None,
+                &[(1, Some(90))],
+            );
+            assert_eq!(streak.matched(), matched);
+            assert_eq!(hit.is_some(), matched == 2);
+        }
+    }
 
     #[test]
     fn full_memory_does_not_overflow() {

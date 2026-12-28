@@ -32,6 +32,7 @@ use crate::ssh::{
             oom::{latest_increase, select_increase},
             oom_bundle,
         },
+        spike::{Rule as HealthRule, Streak},
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
@@ -129,6 +130,8 @@ pub struct WaitForSshHealth {
     pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub processes: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -140,11 +143,8 @@ pub struct WaitForSshHealth {
 }
 
 impl WaitForSshHealth {
-    fn prepare(&self) -> Result<crate::ssh::health::spike::Rule> {
-        use crate::ssh::health::{
-            PressureSeries,
-            spike::{Metric, Rule},
-        };
+    fn prepare(&self) -> Result<(HealthRule, Streak)> {
+        use crate::ssh::health::{HISTORY_INTERVAL, PressureSeries, spike::Metric};
         ensure!(self.pane != 0, "Provide a positive pane ID");
         ensure!(
             (1..=3600).contains(&self.timeout_seconds),
@@ -178,7 +178,22 @@ impl WaitForSshHealth {
             (_, Some(n @ 100..=10000)) if n % 100 == 0 => n,
             _ => anyhow::bail!("Provide --at-least as a whole percent from 1 through 100"),
         };
-        Ok(Rule { metric, limit_bp })
+        let streak = Streak::new(self.consecutive.unwrap_or(1))?;
+        if streak.required() > 1 {
+            ensure!(
+                metric != Metric::Oom,
+                "A new OOM kill is an event. Omit --consecutive"
+            );
+            // The first CPU reading is a baseline. Gauges can match immediately.
+            let intervals = u64::from(streak.required() - 1)
+                + u64::from(matches!(metric, Metric::Cpu | Metric::Core));
+            let minimum = intervals * HISTORY_INTERVAL.as_secs();
+            ensure!(
+                self.timeout_seconds > minimum,
+                "Use --timeout greater than {minimum} seconds for this many consecutive readings"
+            );
+        }
+        Ok((HealthRule { metric, limit_bp }, streak))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -870,7 +885,7 @@ impl Registry {
     }
 
     pub(super) async fn wait_for_ssh_health(&self, request: WaitForSshHealth) -> Result<Value> {
-        let rule = request.prepare()?;
+        let (rule, streak) = request.prepare()?;
         if let Some(path) = &request.output_file {
             diagnostic_destination(path, "SSH Health snapshot")?;
         }
@@ -885,6 +900,7 @@ impl Registry {
         let matched = target
             .wait_for_spike(
                 rule,
+                streak,
                 Duration::from_secs(request.timeout_seconds),
                 processes,
             )
@@ -896,6 +912,9 @@ impl Registry {
             "sampled_at": matched.sampled_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
             "hit": matched.hit,
         });
+        if streak.required() > 1 {
+            result["consecutive"] = json!(streak.required());
+        }
         if let Some(path) = request.output_file {
             result["snapshot_path"] = json!(save_health_snapshot(path, matched.report).await?);
         }
