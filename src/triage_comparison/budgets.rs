@@ -1,4 +1,4 @@
-use super::{Comparison, check_complete, processes, same_recipe};
+use super::{Comparison, Kind, Scope, check_complete, processes, same_recipe};
 use crate::ssh::{
     TriageReport,
     health::saved::Outcome,
@@ -7,6 +7,7 @@ use crate::ssh::{
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     io::{self, Write},
 };
 
@@ -37,6 +38,20 @@ pub struct BudgetReport<'a> {
     same_endpoint: bool,
     pub outcome: Outcome,
     limits: Vec<Limit<'a>>,
+    #[serde(skip)]
+    sources: [&'a TriageReport; 2],
+}
+
+/// One limit in settings order. The target indexes the unfiltered comparison
+/// for that scope in the same report order, regardless of the current view.
+pub struct VerdictRow {
+    pub label: String,
+    pub unit: &'static str,
+    pub observed: Option<f64>,
+    pub maximum: f64,
+    pub outcome: Outcome,
+    pub reason: Option<&'static str>,
+    pub target: Option<(Scope, usize)>,
 }
 
 #[derive(Serialize)]
@@ -178,7 +193,77 @@ impl Comparison {
             same_endpoint,
             outcome,
             limits,
+            sources: reports,
         }
+    }
+
+    pub fn verdict_rows(&self, report: &BudgetReport<'_>) -> Vec<VerdictRow> {
+        let mut rows: Vec<_> = report
+            .limits
+            .iter()
+            .map(|limit| VerdictRow {
+                label: limit.evidence_label(),
+                unit: limit.unit_label(),
+                observed: limit.observed,
+                maximum: limit.maximum,
+                outcome: limit.outcome,
+                reason: limit.coverage_reason(),
+                target: None,
+            })
+            .collect();
+        // The same probe and line numbers can exist in unrelated captures.
+        if !self
+            .reports
+            .iter()
+            .zip(report.sources)
+            .all(|(current, source)| std::ptr::eq(current.as_ref(), source))
+        {
+            return rows;
+        }
+        // Index only requested limits. Build each needed scope once, even on
+        // hosts with thousands of process or device rows.
+        for (_, scope) in Scope::CHOICES {
+            let mut wanted = HashMap::new();
+            for (index, limit) in report.limits.iter().enumerate() {
+                if limit.scope() != scope || (limit.before.is_none() && limit.after.is_none()) {
+                    continue;
+                }
+                let lines = [&limit.before, &limit.after]
+                    .map(|reading| reading.as_ref().map(|r| r.stdout_line));
+                wanted
+                    .entry((limit.metric, lines))
+                    .or_insert_with(Vec::new)
+                    .push(index);
+            }
+            if wanted.is_empty() {
+                continue;
+            }
+            let scoped;
+            let model = if scope == self.scope() {
+                self
+            } else {
+                scoped = self.with_scope(scope);
+                &scoped
+            };
+            for (index, change) in model.changes().iter().enumerate() {
+                let Some(metric) = model
+                    .observation_metric(change, 0)
+                    .or_else(|| model.observation_metric(change, 1))
+                else {
+                    continue;
+                };
+                let lines =
+                    [0, 1].map(|side| model.observation_line(change, side).map(|(line, _)| line));
+                if let Some(indices) = wanted.get(&(metric, lines)) {
+                    for &i in indices {
+                        if report.limits[i].matches_subject(&change.kind) {
+                            rows[i].target = Some((scope, index));
+                        }
+                    }
+                }
+            }
+        }
+        rows
     }
 }
 
@@ -196,6 +281,35 @@ impl BudgetReport<'_> {
 }
 
 impl<'a> Limit<'a> {
+    fn scope(&self) -> Scope {
+        if self.device.is_some() {
+            Scope::Disks
+        } else if self.cpu.is_some() {
+            Scope::Cpus
+        } else if self.interface.is_some() {
+            Scope::Interfaces
+        } else if self.process.is_some() {
+            Scope::Processes
+        } else {
+            // Summary omits unchanged measurements, including passing limits.
+            Scope::Overview
+        }
+    }
+
+    fn matches_subject(&self, kind: &Kind) -> bool {
+        match kind {
+            Kind::Check => false,
+            Kind::Finding(_) => self.scope() == Scope::Overview,
+            Kind::Named(row) => match self.cpu {
+                Some(cpu) => row.name.parse::<u32>() == Ok(cpu),
+                None => self.device.or(self.interface) == Some(row.name.as_str()),
+            },
+            Kind::Process(row) => self
+                .process
+                .is_some_and(|target| target.uid == row.uid && target.command == row.command),
+        }
+    }
+
     pub(crate) fn evidence_label(&self) -> String {
         let direction = match self.direction {
             Direction::Increase => "increase",
@@ -447,4 +561,112 @@ fn reading_at<'a>(
 
 fn decimal(hundredths: u64) -> f64 {
     hundredths as f64 / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::triage::PROBES;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn report(after: bool) -> Arc<TriageReport> {
+        let probes = PROBES.map(
+            |(id, command, sampling)| json!({ "id": id, "command": command, "sampling": sampling }),
+        );
+        let samples = PROBES.map(|(id, _, _)| {
+            let text = match id {
+                "iostat" if after => "Device %util await\nsda 60 8\nsdb 30 10\n",
+                "iostat" => "Device %util await\nsdb 30 10\nsda 20 2\n",
+                "free" if after => "total available\nMem: 256 32\n",
+                "free" => "total available\nMem: 256 64\n",
+                "mpstat" => "00:00:00 CPU %idle %iowait %steal\n00:00:01 002 50 0 0\n",
+                "pidstat" => concat!(
+                    "00:00:00 UID PID %CPU Command\n",
+                    "00:00:01 8 42 99 worker\n00:00:01 7 9 5 worker\n",
+                ),
+                "sar-dev" if after => "00:00:00 IFACE rxkB/s txkB/s\n00:00:01 eth0 10 1\n",
+                _ => "",
+            };
+            json!({
+                "id": id, "status": "ok", "exit_status": 0,
+                "stdout": { "text": text, "at_byte_limit": false },
+                "stderr": { "text": "", "at_byte_limit": false }
+            })
+        });
+        let report: TriageReport = serde_json::from_value(json!({
+            "version": 1,
+            "target": {
+                "connection_generation": 1, "host": "fixture", "user": "admin", "port": 22,
+                "host_key_fingerprint": "SHA256:test", "deadline_seconds": 60,
+                "max_bytes_per_stream": 16384, "probes": probes
+            },
+            "collection": {
+                "started_unix_ms": 100, "finished_unix_ms": 200,
+                "supervisor_status": 0, "samples": samples
+            }
+        }))
+        .unwrap();
+        Arc::new(report.validate_loaded().unwrap())
+    }
+
+    #[test]
+    fn verdicts_link_exact_peaks_for_this_pair_even_when_hidden_from_summary() {
+        let model = Comparison::new([report(false), report(true)], [None, None]);
+        let settings = [
+            ("--max-io-latency-increase-ms", "sda=6"),
+            ("--max-device-busy-increase-pp", "sda=20"),
+            ("--max-process-cpu-increase-pp", "7:worker=0"),
+            ("--max-available-memory-drop-mib", "31"),
+            ("--max-interface-traffic-increase-kib-per-second", "eth0=1"),
+            ("--max-logical-cpu-busy-increase-pp", "2=0"),
+            ("--max-io-latency-increase-ms", "0"),
+            ("--max-io-latency-increase-ms", "missing=1"),
+        ]
+        .map(|(flag, value)| Budget::from_flag(flag, value).unwrap());
+        Budget::validate_limits(&settings).unwrap();
+        let verdict = model.check(&settings);
+        let rows = model.with_scope(Scope::Processes).verdict_rows(&verdict);
+        assert_eq!(rows.len(), settings.len());
+        assert_eq!(rows[0].outcome, Outcome::Passed);
+        assert_eq!(rows[0].unit, "ms");
+        assert_eq!(rows[1].observed, Some(40.0));
+        assert_eq!(rows[1].maximum, 20.0);
+        assert_eq!(rows[1].outcome, Outcome::Exceeded);
+        assert_eq!(rows[3].observed, Some(32.0));
+        assert!(rows[3].label.ends_with("drop"));
+        assert_eq!(rows[4].outcome, Outcome::Inconclusive);
+        assert!(rows[4].reason.is_some());
+        assert_eq!(rows[6].observed, Some(0.0));
+        assert!(rows[7].target.is_none());
+        for (i, (expected, lines)) in [
+            (Scope::Disks, [Some(3), Some(2)]),
+            (Scope::Disks, [Some(3), Some(2)]),
+            (Scope::Processes, [Some(3), Some(3)]),
+            (Scope::Overview, [Some(2), Some(2)]),
+            (Scope::Interfaces, [None, Some(2)]),
+            (Scope::Cpus, [Some(2), Some(2)]),
+            (Scope::Overview, [Some(2), Some(3)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (scope, index) = rows[i].target.unwrap();
+            assert!(scope == expected);
+            let view = model.with_scope(scope);
+            let change = &view.changes()[index];
+            assert!(view.observation_metric(change, 1) == Some(settings[i].metric));
+            assert_eq!(
+                [0, 1].map(|side| view.observation_line(change, side).map(|r| r.0)),
+                lines
+            );
+        }
+        assert!(
+            model
+                .swapped()
+                .verdict_rows(&verdict)
+                .iter()
+                .all(|row| row.target.is_none())
+        );
+    }
 }

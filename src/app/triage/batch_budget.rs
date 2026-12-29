@@ -208,9 +208,9 @@ impl Panel {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let purpose = file_picker::Purpose::CheckTriageBatchBudget(
+                    let purpose = file_picker::Purpose::CheckTriageBudget(Some(
                         comparison.paths()[1].to_owned(),
-                    );
+                    ));
                     let Some(selected) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
                     };

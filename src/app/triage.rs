@@ -74,6 +74,7 @@ pub enum Action {
     CompareBatch(Arc<TriageBatch>),
     CompareBatchReports(Arc<TriageBatchComparison>, usize),
     CheckBatchBudgets(Arc<TriageBatchComparison>),
+    ComparisonBudget(compare::budget::Request),
     SaveBatchVerdict(Arc<TriageBatchComparison>, Arc<batch_budget::Verdict>),
     BackToBatch,
     OpenBundle(PathBuf),
@@ -150,6 +151,8 @@ pub enum Outcome {
         endpoint: String,
     },
     CheckedBatchBudgets(Arc<batch_budget::Verdict>),
+    CheckedBudgets(Arc<TriageComparison>, Arc<compare::budget::Verdict>),
+    SavedBudgetVerdict,
     SavedBatchVerdict,
     Saved(PathBuf),
     Compared {
@@ -796,7 +799,9 @@ impl Panel {
         }
         let close = send(|| Action::Close);
         let heading = if let Some(comparison) = &self.comparison {
-            let back = if matches!(self.content, Some(Content::BatchComparison { .. })) {
+            let back = if comparison.inspecting_budget() {
+                "Back to budget results"
+            } else if matches!(self.content, Some(Content::BatchComparison { .. })) {
                 "Back to batch comparison"
             } else {
                 "Back to report"
@@ -1460,6 +1465,7 @@ impl TerminalApp {
                     return;
                 }
                 Action::ComparisonChange(..)
+                | Action::ComparisonBudget(_)
                 | Action::ComparisonPage(..)
                 | Action::ComparisonScope(..)
                 | Action::ComparisonFilter(..)
@@ -1800,6 +1806,13 @@ impl TerminalApp {
                 }
             }
             Action::BackFromComparison if panel.pending.is_none() => {
+                if panel
+                    .comparison
+                    .as_mut()
+                    .is_some_and(|view| view.return_to_budgets())
+                {
+                    return;
+                }
                 if let Some(comparison) = panel.comparison.take() {
                     if matches!(panel.content, Some(Content::BatchComparison { .. })) {
                         panel.status = Some(batch::COMPARED_BATCHES.into());
@@ -1909,6 +1922,11 @@ impl TerminalApp {
                     && matches!(&panel.content, Some(Content::BatchComparison { model, .. }) if Arc::ptr_eq(&comparison, model)) =>
             {
                 panel.compare_batch_reports(comparison, index, ctx);
+            }
+            Action::ComparisonBudget(request) if panel.pending.is_none() && panel.open => {
+                if let Some(owner) = self.keyboard.hwnd() {
+                    panel.budget_request(request, owner.0 as usize, ctx);
+                }
             }
             Action::CheckBatchBudgets(comparison)
                 if panel.pending.is_none()
@@ -2133,6 +2151,16 @@ impl TerminalApp {
                         panel.comparison = Some(*comparison);
                         panel.status =
                             Some(format!("Compared Linux triage reports for {endpoint}"));
+                    }
+                    Ok(Some(Outcome::CheckedBudgets(model, result))) => {
+                        if let Some(view) = &mut panel.comparison
+                            && Arc::ptr_eq(&model, &view.model)
+                        {
+                            view.set_budgets(result);
+                        }
+                    }
+                    Ok(Some(Outcome::SavedBudgetVerdict)) => {
+                        panel.status = Some("Saved triage budget verdict".into());
                     }
                     Ok(Some(Outcome::CheckedBatchBudgets(result))) => {
                         if let Some(Content::BatchComparison { verdict, .. }) = &mut panel.content {
