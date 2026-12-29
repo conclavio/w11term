@@ -19,11 +19,11 @@ impl Comparison {
                 .on_click(context.callback(move |_| Message::Files(event.clone())))
                 .content(label)
         };
-        let refresh = if self.captured_reference().is_some() {
+        let refresh = if self.compared_text().is_some() && self.captured_reference().is_some() {
             button(
                 "Compare again",
                 enabled,
-                FileAction::RefreshComparison(pane, generation, serial, id),
+                FileAction::RefreshComparison(pane, generation, serial, ComparisonRead::Again(id)),
             )
         } else {
             View::empty()
@@ -146,6 +146,19 @@ impl EntryPreview {
                 context,
             );
         }
+        let revision = self.view.revision.clone();
+        let check = title_tools::button("Check for changes")
+            .automation_help_text("Compare the entire preview with a fresh read of this file")
+            .is_enabled(files.picking.is_none() && !self.saving_snapshot)
+            .on_click(context.callback(move |_| {
+                Message::Files(FileAction::RefreshComparison(
+                    pane,
+                    generation,
+                    serial,
+                    ComparisonRead::Check(revision.clone()),
+                ))
+            }))
+            .content(FontIcon::new().glyph("\u{e72c}"));
         let edit = if files.editor.is_none() {
             action(
                 "Edit",
@@ -188,6 +201,7 @@ impl EntryPreview {
                     FileAction::SavePreviewSnapshot(pane, generation, serial),
                 ),
                 dotfiles,
+                check,
                 action(
                     "Compare with local file…",
                     "Local diff…",

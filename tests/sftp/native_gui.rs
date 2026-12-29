@@ -8372,6 +8372,8 @@ async fn native_sftp_compares_two_remote_text_files_across_folders_and_search() 
         [
             "OPEN /shell directory/archive/config.txt",
             "OPEN /shell directory/live/config.txt",
+            "OPEN /shell directory/live/config.txt",
+            "OPEN /shell directory/live/config.txt",
             "OPEN /shell directory/live/matching.txt",
         ]
     );
@@ -8386,7 +8388,7 @@ async fn native_sftp_compares_two_remote_text_files_across_folders_and_search() 
     );
     assert_eq!(
         fs::read(live.join("config.txt")).unwrap(),
-        changed.as_bytes()
+        b"header\r\ndeployed\nfooter\r\n"
     );
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();

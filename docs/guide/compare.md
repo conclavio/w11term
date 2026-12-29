@@ -8,6 +8,8 @@
 
 ## Compare files
 
+To check a deployment while a file is open, choose the circular arrow (**Check for changes**) in its text or Markdown preview. w11term reads the same path once over SFTP and compares the whole file with the captured version, even when Find is showing an excerpt. **Compare again** keeps that original version as the reference. **Return to preview** shows the latest successful read. If the first read fails, the old preview and Find selection stay available for retry. Neither action changes your pane or window reference.
+
 Choose **Local diff…** above a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
 
 To compare two remote text files, open the first preview and choose **Set** in the **Pane reference** row. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.

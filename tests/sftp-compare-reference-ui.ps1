@@ -102,6 +102,35 @@ try {
     }
     Click 'Compare with reference'
     Wait-Difference
+    Click 'Return to preview'
+    $livePath = Join-Path $fixture 'shell directory/live/config.txt'
+    [IO.File]::WriteAllBytes($livePath, [byte[]]@(255, 254))
+    Click 'Check for changes'
+    $null = Wait-Until 'failed reread keeps the original preview available for retry' {
+        $body = Read-NativeDocumentText (Find-Element 'File contents')
+        $retry = Find-Element 'Check for changes' $button
+        $body -and $body.Contains('live') -and $retry -and $retry.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like 'Could not check for changes*')
+    }
+    [IO.File]::WriteAllText($livePath, "header`r`ndeployed`nfooter`r`n", [Text.UTF8Encoding]::new($false))
+    Click 'Check for changes'
+    $null = Wait-Until 'same-file comparison uses the pre-failure preview, not the pinned file' {
+        $body = Read-NativeDocumentText (Find-Element 'Text differences')
+        $body -and $body.Contains("$([char]0x2212) Reference line 2 $dot live [LF]") -and
+            $body.Contains("+ Current line 2 $dot deployed [LF]") -and !$body.Contains('pinned') -and
+            !((Get-NativeTextLabels) -like 'Could not check for changes*')
+    }
+    Click 'Return to preview'
+    $null = Wait-Until 'successful check updates the captured file' {
+        $body = Read-NativeDocumentText (Find-Element 'File contents')
+        $body -and $body.Contains('deployed')
+    }
+    Click 'Compare with reference'
+    $null = Wait-Until 'the pane reference is still the original archive snapshot' {
+        $body = Read-NativeDocumentText (Find-Element 'Text differences')
+        $body -and $body.Contains("$([char]0x2212) Reference line 2 $dot pinned [CRLF]") -and
+            $body.Contains("+ Current line 2 $dot deployed [LF]") -and (Find-Element "Reference  $reference")
+    }
     Close-Preview
 
     Click ('Find files' + [char]0x2026)
