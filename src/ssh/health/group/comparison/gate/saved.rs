@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, path::Path};
 mod comparison;
 pub use comparison::{BaselineMatch, VerdictChange, VerdictComparison};
 
-// Pretty-printed checks include two reports' distinct endpoints and up to three
+// Pretty-printed checks include two reports' distinct endpoints and up to five
 // evaluations per endpoint. Their JSON can be much larger than either source.
 pub(in crate::ssh::health) const CHECK_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -88,6 +88,7 @@ struct StoredChecks {
     memory_used_increase_bytes: Option<Evaluation<u64>>,
     load_one_minute_increase: Option<Evaluation<ExactFloat>>,
     root_available_drop_bytes: Option<Evaluation<u64>>,
+    root_free_drop_inodes: Option<Evaluation<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -266,6 +267,8 @@ impl Limits {
                 .map(|value| format!("1 min load {:.3}", value as f64 / 1000.0)),
             self.root_available_drop_bytes
                 .map(|value| format!("Root (/) space drop {}", bytes(value))),
+            self.root_free_drop_inodes
+                .map(|value| format!("Root (/) inode drop {value}")),
         ]
         .into_iter()
         .flatten()
@@ -431,6 +434,7 @@ impl StoredHost {
                 .map(|value| value.map(|n| n.0)),
             memory_used_increase_bytes: checks.memory_used_increase_bytes,
             root_available_drop_bytes: checks.root_available_drop_bytes,
+            root_free_drop_inodes: checks.root_free_drop_inodes,
             load_one_minute_increase: checks
                 .load_one_minute_increase
                 .map(|value| value.map(|n| n.0)),
@@ -496,6 +500,7 @@ mod tests {
                 cpu_increase_hundredths_pp: Some(1000),
                 memory_used_increase_bytes: Some(u64::MAX - 1),
                 root_available_drop_bytes: None,
+                root_free_drop_inodes: None,
                 load_increase_thousandths: Some(100),
             })
             .unwrap()

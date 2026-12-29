@@ -19,7 +19,7 @@ You can also sort by CPU, percentage of RAM used, or one-minute load. Hosts with
 
 Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory, load, available root disk space and inode counts, or the error that prevented a reading.
 
-Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM and one-minute load. When both reports include root space, the comparison also shows how much available space the host gained or lost. A negative value means less space remains. The free inode change works the same way when both readings have counts. Use a space limit to check for a drop in available bytes during a rollout. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
+Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM and one-minute load. When both reports include root space, the comparison also shows how much available space the host gained or lost. A negative value means less space remains. The free inode change works the same way when both readings have counts. You can set rollout limits independently for space and inode consumption. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
 
 ## Check a rollout baseline
 
@@ -51,7 +51,9 @@ Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved gro
 
 Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](../control/group-health.md#collect-an-ssh-group-health-snapshot)
 
-Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, load or root space limits (`--max-root-space-drop-mib`) to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](../control/group-health.md#check-saved-ssh-group-health-reports)
+Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, load, root space or free inode limits to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](../control/group-health.md#check-saved-ssh-group-health-reports)
+
+For example, a deployment that creates many small files could use up the remaining inodes long before it fills the disk. In the policy editor, set **Maximum drop in free inodes on /** to a whole count, or use `--max-root-inode-drop 500` in the CLI to allow up to 500 fewer free inodes per host. Enter 0 to flag any decrease. Leave it blank to skip this check.
 
 Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline. Add `--setup FILE` to use the baseline and limits saved together by **Save rollout setup…**. [Live check options](../control/group-health.md#check-a-live-ssh-group-against-a-baseline)
 
@@ -73,7 +75,7 @@ Use **Export watch comparison** to save the full comparison or the shown hosts a
 
 Choose **Inspect Before watch** or **Inspect After watch** to browse the original rounds from a comparison. A host’s breach button opens the recorded round with that host first. Back returns to the comparison with its filter restored.
 
-Turn on **Show peak increases** to see the largest CPU, RAM and load increases and the largest drop in available root space that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds. In **Root (/) space drop** history, positive values mean space was consumed and negative values mean space was freed.
+Turn on **Show peak increases** to see the largest CPU, RAM and load increases and the largest drops in available root space and free inodes that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds. In the space and inode drop charts, positive values mean consumption and negative values mean recovery.
 
 Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset. Use **Inspect Before round** or **Inspect After round** to see a recorded round. If the round contains the selected host, its entry appears first. **Back to host history comparison** restores the metric, alignment, and selected reading.
 

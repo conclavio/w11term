@@ -4148,6 +4148,9 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
                 "available_bytes": u64::MAX - memory,
             });
         }
+        if round != 2 {
+            host["reading"]["root_inodes"] = json!({"total": 12, "free": 12 - round});
+        }
         let mut report = group_report(&[host, gate_host("ops@sparse:22", None, 3, 0.2)]);
         report["completed_at"] = json!(format!("2026-11-01T01:00:{:02}.000-08:00", 12 + round));
         GroupReport::from_document(report).unwrap()
@@ -4190,6 +4193,7 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
             cpu_increase_hundredths_pp: Some(1000),
             load_increase_thousandths: Some(10000),
             root_available_drop_bytes: Some(u64::MAX),
+            root_free_drop_inodes: Some(3),
             ..ram_only
         },
         &[
@@ -4234,7 +4238,20 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
         json["hosts"][1]["after"]["peaks"]["root_available_drop_bytes"],
         json!({"measured_rounds": 0, "peak": null})
     );
-    let shared = compare(&["--max-root-space-drop-mib", "0"]);
+    let inodes = &after["root_free_drop_inodes"];
+    assert_eq!(inodes["measured_rounds"], 2);
+    assert_eq!(inodes["peak"]["value"], 3);
+    assert_eq!(inodes["peak"]["round"], 3);
+    assert_eq!(
+        json["hosts"][1]["after"]["peaks"]["root_free_drop_inodes"],
+        json!({"measured_rounds": 0, "peak": null})
+    );
+    let shared = compare(&[
+        "--max-root-space-drop-mib",
+        "0",
+        "--max-root-inode-drop",
+        "0",
+    ]);
     assert!(shared.status.success(), "{shared:?}");
     let shared: Value = serde_json::from_slice(&shared.stdout).unwrap();
     assert_eq!(
@@ -4244,6 +4261,10 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
     assert_eq!(
         shared["hosts"][0]["after"]["peaks"]["root_available_drop_bytes"]["peak"]["value"],
         ram_peak
+    );
+    assert_eq!(
+        shared["hosts"][0]["before"]["peaks"]["root_free_drop_inodes"]["peak"]["value"],
+        1
     );
     assert_eq!(after["load_one_minute_increase"]["measured_rounds"], 3);
     assert_eq!(after["load_one_minute_increase"]["peak"]["value"], 0.6);
@@ -4259,6 +4280,8 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
     assert!(text.contains("Before peak · RAM 0 B · round 1"));
     assert!(text.contains("CPU · No measurement · 0 of 3 rounds measured"));
     assert!(text.contains("Root (/) space drop · No measurement · 0 of 3 rounds measured"));
+    assert!(text.contains("After peak · Root (/) inode drop 3 · round 3"));
+    assert!(text.contains("Root (/) inode drop · No measurement · 0 of 3 rounds measured"));
 }
 
 #[test]
@@ -4317,6 +4340,74 @@ fn group_root_space_policy_counts_only_losses_and_preserves_missing_observations
         let result = check_group(dir, args);
         assert_eq!(result.status.code(), Some(1));
         assert!(result.stdout.is_empty(), "{result:?}");
+    }
+}
+
+#[test]
+fn group_root_inode_limit_is_exact_and_rechecks_saved_evaluations() {
+    use w11term::ssh::health::group::comparison::SavedCheck;
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let flag = "--max-root-inode-drop";
+    let total = u64::MAX - 1;
+    let write = |file, free: Option<u64>| {
+        let mut host = gate_host("ops@edge:22", Some(20), 3, 0.1);
+        if let Some(free) = free {
+            host["reading"]["root_inodes"] = json!({"total": total, "free": free});
+        }
+        fs::write(dir.join(file), group_report(&[host]).to_string()).unwrap();
+    };
+    let saved = run(
+        dir,
+        "save-ssh-group-health-policy",
+        &[flag, "1", "--output-file", "inodes.json"],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let path = dir.join("check.json");
+    for (before, after, observed, code) in [
+        (Some(total), Some(total - 1), Some(1), 0),
+        (Some(total), Some(total - 2), Some(2), 2),
+        (Some(0), Some(total), Some(0), 0),
+        (Some(total), Some(0), Some(total), 2),
+        (Some(0), None, None, 1),
+        (None, Some(0), None, 1),
+    ] {
+        write("before.json", before);
+        write("after.json", after);
+        let result = check_group(dir, &[flag, "1"]);
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            check_group(dir, &["--policy", "inodes.json"]).stdout
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let check = &report["hosts"][0]["checks"]["root_free_drop_inodes"];
+        assert_eq!(check["maximum"], 1);
+        assert_eq!(check["observed"], json!(observed));
+        assert_eq!(check["outcome"], report["outcome"]);
+        fs::write(&path, result.stdout).unwrap();
+        SavedCheck::load(&path).unwrap();
+    }
+    write("before.json", Some(1));
+    write("after.json", Some(0));
+    let strict = check_group(dir, &[flag, "0", "--max-root-space-drop-mib", "0"]);
+    assert_eq!(strict.status.code(), Some(2), "{strict:?}");
+    let mut tampered: Value = serde_json::from_slice(&strict.stdout).unwrap();
+    tampered["hosts"][0]["checks"]["root_free_drop_inodes"]["observed"] = json!(2);
+    fs::write(&path, tampered.to_string()).unwrap();
+    assert!(SavedCheck::load(&path).is_err());
+    for args in [
+        &[flag, "0", flag, "1"][..],
+        &[flag, "1.5"],
+        &[flag, "-1"],
+        &[flag, "18446744073709551616"],
+        &["--policy", "inodes.json", flag, "1"],
+        &[flag, "1", "--policy", "inodes.json"],
+    ] {
+        let invalid = check_group(dir, args);
+        assert_eq!(invalid.status.code(), Some(1));
+        assert!(invalid.stdout.is_empty(), "{invalid:?}");
     }
 }
 

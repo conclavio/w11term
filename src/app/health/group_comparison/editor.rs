@@ -12,6 +12,7 @@ pub enum Field {
     Ram,
     Load,
     RootDrop,
+    InodeDrop,
 }
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub(in crate::app) struct Draft {
     ram: String,
     load: String,
     root_drop: String,
+    inode_drop: String,
 }
 
 impl Draft {
@@ -36,6 +38,9 @@ impl Draft {
                 .map_or_else(String::new, |n| format!("{}.{:02}", n / 100, n % 100)),
             ram: format_bytes_limit(limits.memory_used_increase_bytes),
             root_drop: format_bytes_limit(limits.root_available_drop_bytes),
+            inode_drop: limits
+                .root_free_drop_inodes
+                .map_or_else(String::new, |n| n.to_string()),
             load: limits
                 .load_increase_thousandths
                 .map_or_else(String::new, |n| format!("{}.{:03}", n / 1000, n % 1000)),
@@ -48,6 +53,7 @@ impl Draft {
             Field::Ram => self.ram = value,
             Field::Load => self.load = value,
             Field::RootDrop => self.root_drop = value,
+            Field::InodeDrop => self.inode_drop = value,
         }
     }
 
@@ -59,6 +65,11 @@ impl Draft {
             })?,
             root_available_drop_bytes: optional(&self.root_drop, |value| {
                 bytes_limit(value, "Root (/) space drop")
+            })?,
+            root_free_drop_inodes: optional(&self.inode_drop, |value| {
+                value
+                    .parse()
+                    .context("Root (/) inode drop must be a nonnegative whole number")
             })?,
             load_increase_thousandths: optional(&self.load, |value| {
                 parse_thousandths(value).context("One-minute load increase is invalid")
@@ -97,6 +108,11 @@ impl Draft {
                 Field::RootDrop,
                 "Maximum drop in available space on / (MiB or B)",
                 &self.root_drop,
+            ),
+            input(
+                Field::InodeDrop,
+                "Maximum drop in free inodes on /",
+                &self.inode_drop,
             ),
         ))
     }
@@ -209,6 +225,7 @@ mod tests {
             cpu_increase_hundredths_pp: Some(10_000),
             memory_used_increase_bytes: Some(u64::MAX),
             root_available_drop_bytes: Some(u64::MAX - 1),
+            root_free_drop_inodes: Some(u64::MAX - 2),
             load_increase_thousandths: Some(u64::MAX),
         };
         let parsed = Draft::new(limits).limits().unwrap();
@@ -229,6 +246,23 @@ mod tests {
             limits.root_available_drop_bytes
         );
         assert_eq!(bytes_limit("8 MiB", "RAM increase").unwrap(), 8 * MIB);
+        assert_eq!(parsed.root_free_drop_inodes, limits.root_free_drop_inodes);
+    }
+
+    #[test]
+    fn inode_limit_preserves_zero_and_counts_without_space_units() {
+        let mut draft = Draft::new(Limits::default());
+        for input in ["-1", "0.5", "10 B", "1 MiB", "18446744073709551616"] {
+            draft.change(Field::InodeDrop, input.into());
+            assert!(draft.limits().err().unwrap().to_string().contains("inode"));
+        }
+        draft.change(Field::InodeDrop, " 0 ".into());
+        assert_eq!(draft.limits().unwrap().root_free_drop_inodes, Some(0));
+        draft.change(Field::RootDrop, "1".into());
+        draft.change(Field::InodeDrop, String::new());
+        let limits = draft.limits().unwrap();
+        assert_eq!(limits.root_available_drop_bytes, Some(MIB));
+        assert_eq!(limits.root_free_drop_inodes, None);
     }
 
     #[test]
