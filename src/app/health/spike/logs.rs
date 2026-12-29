@@ -1,12 +1,13 @@
-//! Bind the log and process actions to the same frozen observation.
+//! Bind the log, storage and process actions to the same frozen observation.
 use super::*;
 use std::sync::Weak;
-use w11term::ssh::health::{JournalBootId, LogRange};
+use w11term::ssh::health::{DiskUnit, JournalBootId, LogRange};
 
 #[derive(Clone)]
 enum Destination {
     Logs(LogDestination),
     Processes,
+    Disk,
     Rearm,
 }
 
@@ -18,7 +19,11 @@ pub struct Request {
 }
 
 impl TerminalApp {
-    pub(in crate::app::health) fn inspect_spike(&mut self, request: Request) {
+    pub(in crate::app::health) fn inspect_spike(
+        &mut self,
+        request: Request,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(reading) = &self.health.reading else {
             return;
         };
@@ -36,6 +41,10 @@ impl TerminalApp {
         }
         if matches!(request.destination, Destination::Rearm) {
             self.health.rearm_spike();
+            return;
+        }
+        if matches!(request.destination, Destination::Disk) {
+            self.scan_health_spike(request.source, ctx);
             return;
         }
         let Destination::Logs(log) = request.destination else {
@@ -76,7 +85,9 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
             series: PressureSeries::MemorySome | PressureSeries::MemoryFull,
             ..
         } => Order::Memory,
-        Hit::Pressure {
+        Hit::Root { .. }
+        | Hit::RootInodes { .. }
+        | Hit::Pressure {
             series: PressureSeries::IoSome | PressureSeries::IoFull,
             ..
         } if storage => Order::Storage,
@@ -165,7 +176,7 @@ impl Component for Actions {
             .is_enabled(can_rearm)
             .width(32.)
             .height(32.)
-            .grid_column(2)
+            .grid_column(3)
             .on_click(sender.callback(move |_| {
                 Message::Health(Action::InspectSpike(Request {
                     source,
@@ -178,6 +189,34 @@ impl Component for Actions {
                     .glyph("\u{e8ee}")
                     .tooltip_with(title_tools::below(help)),
             );
+        let scan = sample
+            .upgrade()
+            .and_then(|s| s.spike_mount(hit).map(|(_, unit)| unit));
+        let disk = if let Some(unit) = scan {
+            let label = match unit {
+                DiskUnit::Inodes => "Scan current inode use on /",
+                DiskUnit::Space => "Scan current disk use on /",
+            };
+            let frozen = sample.clone();
+            title_tools::button(label)
+                .grid_column(2)
+                .width(32.)
+                .height(32.)
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::InspectSpike(Request {
+                        source,
+                        sample: frozen.clone(),
+                        destination: Destination::Disk,
+                    }))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{eda2}")
+                        .tooltip_with(title_tools::below(label)),
+                )
+        } else {
+            View::empty()
+        };
         let processes: View = if has_processes {
             title_tools::button("Processes at health spike")
                 .width(32.)
@@ -201,9 +240,14 @@ impl Component for Actions {
             View::empty()
         };
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(4.)
-            .children((logs, processes, rearm))
+            .children((logs, processes, disk, rearm))
     }
 }
 
@@ -242,5 +286,18 @@ mod tests {
         assert!(process_order(pressure(PressureSeries::MemorySome), true) == Order::Memory);
         assert!(process_order(pressure(PressureSeries::IoFull), true) == Order::Storage);
         assert!(process_order(pressure(PressureSeries::IoFull), false) == Order::Cpu);
+        for hit in [
+            Hit::Root {
+                percent: 99,
+                limit: 90,
+            },
+            Hit::RootInodes {
+                percent: 100,
+                limit: 90,
+            },
+        ] {
+            assert!(process_order(hit, true) == Order::Storage);
+            assert!(process_order(hit, false) == Order::Cpu);
+        }
     }
 }

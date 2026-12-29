@@ -12,6 +12,7 @@ const INODE_HEADER: &[u8] = b"w11term-health-inodes-v1\0";
 const FILE_HEADER: &[u8] = b"w11term-health-files-v1\0device=";
 const COMPLETE: &[u8] = b"\0disk-end=complete\0";
 const PARTIAL: &[u8] = b"\0disk-end=partial\0";
+const TIMEOUT: &[u8] = b"\0disk-end=timeout\0";
 
 /// An absolute, normalized Linux path. Preserve the original bytes even if it
 /// can only be displayed with replacement characters on Windows.
@@ -101,8 +102,14 @@ impl DiskUnit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskBudget {
+    Quick,
+    Extended,
+}
+
 enum Scan {
-    Directories(DiskUnit),
+    Directories(DiskUnit, DiskBudget),
     Files,
 }
 
@@ -119,6 +126,7 @@ pub struct Usage {
     pub total: Option<u64>,
     pub directories: Vec<Directory>,
     pub partial: bool,
+    pub timed_out: Option<DiskBudget>,
 }
 
 #[derive(Debug)]
@@ -162,14 +170,33 @@ impl Target {
         unit: DiskUnit,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
+        self.disk_directories_with_budget_blocking(
+            device,
+            mount_id,
+            directory,
+            unit,
+            DiskBudget::Quick,
+            cancel,
+        )
+    }
+
+    pub fn disk_directories_with_budget_blocking(
+        self,
+        device: Option<(u32, u32)>,
+        mount_id: u32,
+        directory: RemotePath,
+        unit: DiskUnit,
+        budget: DiskBudget,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Usage> {
         let output = self.scan(
             device,
             mount_id,
             &directory,
-            Scan::Directories(unit),
+            Scan::Directories(unit, budget),
             cancel,
         )?;
-        parse(&output, &directory, unit)
+        parse_directories(&output, &directory, unit, budget)
     }
 
     pub fn disk_files_blocking(
@@ -201,11 +228,23 @@ impl Target {
         }
         let mut args =
             device.map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
-        let (suffix, header) = match scan {
-            Scan::Directories(DiskUnit::Space) => ("", HEADER.len()),
-            Scan::Directories(DiskUnit::Inodes) => (" inodes", INODE_HEADER.len()),
+        let (suffix, header, deadline) = match scan {
+            Scan::Directories(unit, budget) => {
+                let suffix = match (unit, budget) {
+                    (DiskUnit::Space, DiskBudget::Quick) => "",
+                    (DiskUnit::Inodes, DiskBudget::Quick) => " inodes",
+                    (DiskUnit::Space, DiskBudget::Extended) => " space extended",
+                    (DiskUnit::Inodes, DiskBudget::Extended) => " inodes extended",
+                };
+                // Allow the same six seconds for mount checks and transport.
+                let deadline = match budget {
+                    DiskBudget::Quick => DEADLINE,
+                    DiskBudget::Extended => Duration::from_secs(26),
+                };
+                (suffix, unit.header().len(), deadline)
+            }
             // A file scan adds a decimal u64 device ID and its NUL terminator.
-            Scan::Files => (" files", FILE_HEADER.len() + 21),
+            Scan::Files => (" files", FILE_HEADER.len() + 21, DEADLINE),
         };
         if !suffix.is_empty() {
             if device.is_none() {
@@ -221,17 +260,19 @@ impl Target {
         self.read_blocking(
             "SSH disk scan",
             command,
-            DEADLINE,
+            deadline,
             MAX_BODY + header + COMPLETE.len().max(PARTIAL.len()),
             cancel,
         )
     }
 }
 
-fn scan_records(output: &[u8]) -> Result<(&[u8], bool)> {
+fn scan_records(output: &[u8], timeout_allowed: bool) -> Result<(&[u8], bool)> {
     let (body, cut_short) = if let Some(body) = output.strip_suffix(COMPLETE) {
         (body, false)
     } else if let Some(body) = output.strip_suffix(PARTIAL) {
+        (body, true)
+    } else if timeout_allowed && let Some(body) = output.strip_suffix(TIMEOUT) {
         (body, true)
     } else {
         bail!("Missing disk scan status");
@@ -267,7 +308,7 @@ fn parse_files(output: &[u8], directory: &RemotePath) -> Result<FileUsage> {
         .position(|&byte| byte == 0)
         .context("Missing file scan device")?;
     let device = number(&output[..end])?;
-    let (records, mut partial) = scan_records(&output[end + 1..])?;
+    let (records, mut partial) = scan_records(&output[end + 1..], false)?;
     let mut entries = BTreeMap::new();
     for (index, row) in records
         .split(|&byte| byte == 0)
@@ -314,14 +355,21 @@ fn parse_files(output: &[u8], directory: &RemotePath) -> Result<FileUsage> {
     Ok(FileUsage { files, partial })
 }
 
-fn parse(output: &[u8], directory: &RemotePath, unit: DiskUnit) -> Result<Usage> {
+fn parse_directories(
+    output: &[u8],
+    directory: &RemotePath,
+    unit: DiskUnit,
+    budget: DiskBudget,
+) -> Result<Usage> {
+    let timed_out = output.ends_with(TIMEOUT).then_some(budget);
     let (records, cut_short) = scan_records(
         output
             .strip_prefix(unit.header())
             .context("Unexpected disk scan measurement")?,
+        true,
     )?;
     ensure!(
-        unit != DiskUnit::Inodes || !records.is_empty(),
+        unit != DiskUnit::Inodes || timed_out.is_some() || !records.is_empty(),
         "No inode counts returned. Check directory access and support for du --inodes, or retry."
     );
     let mut total = None;
@@ -364,12 +412,34 @@ fn parse(output: &[u8], directory: &RemotePath, unit: DiskUnit) -> Result<Usage>
         total,
         directories,
         partial,
+        timed_out,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(output: &[u8], directory: &RemotePath, unit: DiskUnit) -> Result<Usage> {
+        parse_directories(output, directory, unit, DiskBudget::Quick)
+    }
+
+    #[test]
+    fn timeouts_retain_whole_rows_and_distinguish_empty_counts_from_missing_inode_support() {
+        let root = RemotePath::mount(b"/").unwrap();
+        for unit in [DiskUnit::Space, DiskUnit::Inodes] {
+            let empty = parse(&[unit.header(), TIMEOUT].concat(), &root, unit).unwrap();
+            assert!(empty.partial && empty.total.is_none() && empty.directories.is_empty());
+            assert_eq!(empty.timed_out, Some(DiskBudget::Quick));
+            let output = [unit.header(), b"5\t/done\x001\t/unfinished", TIMEOUT].concat();
+            let usage = parse_directories(&output, &root, unit, DiskBudget::Extended).unwrap();
+            assert_eq!(usage.timed_out, Some(DiskBudget::Extended));
+            assert!(usage.partial && usage.total.is_none());
+            assert_eq!(usage.directories.len(), 1);
+            assert_eq!(usage.directories[0].path.name(), "done");
+        }
+        assert!(files(b"", TIMEOUT).is_err());
+    }
 
     fn reply(body: &[u8], ending: &[u8]) -> Vec<u8> {
         [HEADER, body, ending].concat()

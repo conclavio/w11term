@@ -915,6 +915,21 @@ impl server::Handler for Peer {
             )?;
             let header = b"w11term-health-disk-v1\0".as_slice();
             let payload = match (mount, directory.as_str(), operation) {
+                ("1", "/", "inodes") => b"w11term-health-inodes-v1\0\0disk-end=timeout\0".to_vec(),
+                ("1", "/", "inodes extended") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"980\t/var\0",
+                    b"1024\t/\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("1", "/", "scan") => [
+                    header,
+                    b"1073741824\t/opt\0",
+                    b"2147483648\t/\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
                 ("22", "/data archive", "inodes") => [
                     b"w11term-health-inodes-v1\0".as_slice(),
                     b"22\t/data archive/logs\0",

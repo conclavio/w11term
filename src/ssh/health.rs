@@ -28,7 +28,7 @@ pub use block_io::{
     MAX_DEVICES as MAX_BLOCK_DEVICES, NamedBlockDevice,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
-pub use disk::{DiskUnit, FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
+pub use disk::{DiskBudget, DiskUnit, FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
     ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,
@@ -449,21 +449,17 @@ pub struct CpuUsage {
 }
 
 impl Snapshot {
+    // Only the uppermost mount at / is visible to a new df or du request.
+    fn visible_root(&self) -> Option<&Mount> {
+        self.mounts.iter().rev().find(|mount| mount.path.is_root())
+    }
+
     pub fn root_inodes(&self) -> Option<Inodes> {
-        self.mounts
-            .iter()
-            .rev()
-            .find(|mount| mount.path.is_root())?
-            .inodes
+        self.visible_root()?.inodes
     }
 
     fn root_space(&self) -> Option<Space> {
-        // Several mounts can share a path. Only the visible mount has df data.
-        self.mounts
-            .iter()
-            .filter(|mount| mount.path.as_bytes() == b"/")
-            .find_map(|mount| mount.space)
-            .filter(Space::is_consistent)
+        self.visible_root()?.space.filter(Space::is_consistent)
     }
 
     pub fn can_compare_counters(&self, before: &Self) -> bool {

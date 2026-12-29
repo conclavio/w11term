@@ -652,6 +652,7 @@ impl Panel {
     fn can_control_sampling(&self, source: flame_graph::Connection) -> bool {
         self.open
             && self.saved.is_none()
+            && self.spike_scan().is_none()
             && self.inventory.is_none()
             && self
                 .processes
@@ -700,7 +701,11 @@ impl Panel {
     fn set_expanded(&mut self, index: usize, open: bool) {
         let was_sampling_processes = self.process_scope();
         self.expanded[index] = open;
-        if index == Resource::Disk as usize && !open && self.device_mounts.is_none() {
+        if index == Resource::Disk as usize
+            && !open
+            && self.device_mounts.is_none()
+            && self.spike_scan().is_none()
+        {
             self.disk = None;
         }
         self.adjust_process_sampling(was_sampling_processes);
@@ -1013,6 +1018,7 @@ impl Panel {
             || self.log_inspection.is_some()
             || self.command_logs.is_some()
             || self.device_mounts.is_some()
+            || self.spike_scan().is_some()
         {
             return None;
         }
@@ -1542,7 +1548,7 @@ impl TerminalApp {
                     self.health.edit_spike(edit);
                 }
             }
-            Action::InspectSpike(request) => self.inspect_spike(request),
+            Action::InspectSpike(request) => self.inspect_spike(request, ctx),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
@@ -2153,6 +2159,7 @@ impl TerminalApp {
             .process_inspection
             .as_ref()
             .filter(|_| !reviewing_journal);
+        let spike_scan = health.spike_scan();
         let (title, refresh) = if handles.is_some() {
             (process_handles::TITLE, process_handles::REFRESH)
         } else if let Some(tool) = process_tool {
@@ -2165,6 +2172,8 @@ impl TerminalApp {
             (process_list::TITLE, process_list::REFRESH)
         } else if health.device_mounts.is_some() {
             ("Device mounts", "Refresh SSH Health")
+        } else if spike_scan.is_some() {
+            ("Current disk use", "Refresh SSH Health")
         } else {
             ("Health", "Refresh SSH Health")
         };
@@ -2207,6 +2216,14 @@ impl TerminalApp {
             body.push(KeyedView::new(
                 "device-mounts",
                 device_mounts.view(health, files_allowed, ctx),
+            ));
+        } else if let Some(scan) = spike_scan {
+            body.push(KeyedView::new(
+                "spike-scan",
+                StackPanel::new().spacing(6.).children((
+                    caption("Live directory scan · The spike reading stays paused"),
+                    scan.view(files_allowed, ctx),
+                )),
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
@@ -2262,6 +2279,8 @@ impl TerminalApp {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
                             tool.header_buttons(&health.recording, can_export, ctx)
+                        } else if spike_scan.is_some() {
+                            View::empty()
                         } else {
                             inventory.map_or_else(
                                 || {
@@ -2287,6 +2306,8 @@ impl TerminalApp {
                             inspection.filter(|_| inventory.is_none() && handles.is_none())
                         {
                             details.refresh_button(ctx)
+                        } else if spike_scan.is_some() {
+                            View::empty()
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)

@@ -917,7 +917,8 @@ cgroup_mount_id() {
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
-    def disk_probe(self, path, mount_id=None, device=None, *, files=False, inodes=False):
+    def disk_probe(self, path, mount_id=None, device=None, *, files=False, inodes=False,
+                   extended=False, env=None):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
@@ -925,15 +926,67 @@ cgroup_mount_id() {
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
         args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
-        if files or inodes:
-            args.extend([device or "", "files" if files else "inodes"])
+        if files or inodes or extended:
+            args.extend([device or "", "files" if files else "inodes" if inodes else "space"])
+            if extended:
+                args.append("extended")
         elif device is not None:
             args.append(device)
         return subprocess.run(
             args,
+            env=env,
             capture_output=True,
             timeout=8,
         )
+
+    def test_disk_timeout_keeps_completed_rows_and_only_extends_directory_retries(self):
+        real_timeout = shutil.which("timeout")
+        if real_timeout is None:
+            self.skipTest("Health disk scans require timeout")
+        with tempfile.TemporaryDirectory(prefix="w11term disk retry ") as root:
+            directory = Path(root).resolve() / "mount"
+            (directory / "done").mkdir(parents=True)
+            log = Path(root) / "budgets"
+            timeout = Path(root) / "timeout"
+            # Simulate a timeout after a complete row, leaving the mount checks
+            # and the extended scan of the small test directory intact.
+            timeout.write_text(
+                r"""#!/bin/bash
+cmd=$4
+if [[ $cmd == stdbuf ]]; then cmd=$6; fi
+if [[ $cmd == du || $cmd == find ]]; then
+    printf '%s %s\n' "$cmd" "$3" >> "$W11TERM_TEST_BUDGETS"
+    if [[ $cmd == du && $3 == 3 ]]; then
+        printf '7\t%s/done\0' "${!#}"
+        exit 124
+    fi
+fi
+exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
+""",
+                encoding="ascii",
+            )
+            timeout.chmod(0o700)
+            env = os.environ.copy()
+            env["W11TERM_TEST_REAL_TIMEOUT"] = real_timeout
+            env["W11TERM_TEST_BUDGETS"] = str(log)
+            env["PATH"] = root + os.pathsep + env["PATH"]
+            for inodes, header in [(False, b"w11term-health-disk-v1"), (True, b"w11term-health-inodes-v1")]:
+                with self.subTest(inodes=inodes):
+                    short = self.disk_probe(directory, inodes=inodes, env=env)
+                    self.assertEqual(short.returncode, 0, short.stderr)
+                    self.assertEqual(short.stdout.split(b"\0"), [
+                        header, b"7\t" + os.fsencode(directory / "done"), b"", b"disk-end=timeout", b"",
+                    ])
+                    retry = self.disk_probe(directory, inodes=inodes, extended=True, env=env)
+                    self.assertEqual(retry.returncode, 0, retry.stderr)
+                    rows = retry.stdout.split(b"\0")
+                    self.assertEqual(rows[0], header)
+                    self.assertEqual(rows[-3:], [b"", b"disk-end=complete", b""])
+                    self.assertIn(b"\t" + os.fsencode(directory / "done") + b"\0", retry.stdout)
+            files = self.disk_probe(directory, files=True, extended=True, env=env)
+            self.assertEqual(files.returncode, 0, files.stderr)
+            self.assertTrue(files.stdout.endswith(b"\0disk-end=complete\0"))
+            self.assertEqual(log.read_text().splitlines(), ["du 3", "du 20", "du 3", "du 20", "find 3"])
 
     def test_disk_probe_keeps_raw_names_and_refuses_a_changed_mount_or_symlink(self):
         with tempfile.TemporaryDirectory(prefix="w11term disk '") as directory:
