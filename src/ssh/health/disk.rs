@@ -20,6 +20,15 @@ const TIMEOUT: &[u8] = b"\0disk-end=timeout\0";
 pub struct RemotePath(Vec<u8>);
 
 impl RemotePath {
+    /// A literal mount point from a control client, not an escaped mountinfo field.
+    pub fn from_utf8(path: &str) -> Result<Self> {
+        ensure!(
+            path.len() < 4096 && !path.chars().any(char::is_control),
+            "Use a Linux mount path under 4096 bytes without control characters"
+        );
+        Self::new(path.as_bytes().to_vec())
+    }
+
     fn new(bytes: Vec<u8>) -> Result<Self> {
         ensure!(
             bytes.starts_with(b"/") && !bytes.contains(&0),

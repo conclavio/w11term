@@ -5,11 +5,12 @@ use w11term::control::{Request, WaitForSshHealth};
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--mount PATH] [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Omit for oom.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
-    "  cpu, core, ram, swap, root, root-inodes require whole percentages (1-100).\n",
+    "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
+    "  mount checks disk space and mount-inodes checks inode usage. Both require --mount with the exact Linux mount path.\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
     "  oom waits for a new kill and takes no percentage. Timeout defaults to 30 seconds."
 );
@@ -37,6 +38,7 @@ pub(super) fn parse(
     let mut seen = HashSet::new();
     let mut connection_generation = None;
     let mut metric = None;
+    let mut mount = None;
     let mut limit_basis_points = None;
     let mut consecutive = None;
     let mut processes = false;
@@ -60,6 +62,7 @@ pub(super) fn parse(
                     Some(value()?.parse().context("Invalid connection generation")?);
             }
             "--metric" => metric = Some(value()?),
+            "--mount" => mount = Some(value()?),
             "--processes" => processes = true,
             "--process-io" => process_io = true,
             "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
@@ -81,6 +84,7 @@ pub(super) fn parse(
         pane: pane.context("Provide --pane ID")?,
         connection_generation,
         metric: metric.context("Provide --metric")?,
+        mount,
         limit_basis_points,
         consecutive,
         processes,
@@ -183,6 +187,87 @@ mod tests {
             "pane":3,"metric":"oom","process_io":true
         }))?;
         assert!(request.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mount_waits_preserve_exact_linux_paths_on_the_pipe() -> Result<()> {
+        for (metric, path) in [
+            ("mount", "/"),
+            ("mount-inodes", "/data archive/日本語"),
+            ("mount", r"/dev/backup\jobs $HOME"),
+        ] {
+            let invocation = crate::parse_invocation(
+                [
+                    VERB,
+                    "--pane",
+                    "9",
+                    "--mount",
+                    path,
+                    "--metric",
+                    metric,
+                    "--at-least",
+                    "95%",
+                    "--consecutive",
+                    "2",
+                ]
+                .map(String::from),
+            )?;
+            assert_eq!(
+                serde_json::to_value(invocation.request)?,
+                json!({
+                    "verb": VERB, "pane": 9, "metric": metric, "mount": path,
+                    "limit_basis_points": 9500, "consecutive": 2, "timeout_seconds": 30
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mount_waits_reject_invalid_paths_and_metric_combinations() -> Result<()> {
+        for args in [
+            "--metric mount --at-least 90",
+            "--metric mount-inodes --at-least 90",
+            "--metric mount --mount /var --at-least 90 --mount /tmp",
+            "--metric mount --mount /var",
+            "--metric mount-inodes --mount /var --at-least 99.99",
+            "--metric root --mount / --at-least 90",
+            "--metric root-inodes --mount /var --at-least 90",
+            "--metric cpu --mount /var --at-least 90",
+            "--metric oom --mount /var",
+        ] {
+            assert!(
+                parse(args.split_whitespace().map(String::from), Some(2)).is_err(),
+                "{args}"
+            );
+        }
+        let mut pipe: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 1, "metric": "mount-inodes", "limit_basis_points": 10000
+        }))?;
+        assert!(pipe.validate().is_err());
+        for bad in [
+            "",
+            "var",
+            "//var",
+            "/var/",
+            "/var//log",
+            "/a/./b",
+            "/var/..",
+            "/a\0b",
+            "/a\nb",
+            "/a\u{7f}b",
+        ] {
+            pipe.mount = Some(bad.into());
+            assert!(pipe.validate().is_err(), "{bad:?}");
+        }
+        pipe.mount = Some(format!("/{}", "é".repeat(2047)));
+        pipe.validate()?;
+        pipe.mount.as_mut().unwrap().push('x');
+        assert!(pipe.validate().is_err());
+        pipe.mount = Some("/var".into());
+        pipe.metric = "ram".into();
+        assert!(pipe.validate().is_err());
         Ok(())
     }
 
