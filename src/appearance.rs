@@ -473,6 +473,8 @@ mod tests {
         assert!(appearance.interaction.sticky_command_context);
         assert!(!appearance.interaction.visual_bell);
         assert!(!appearance.interaction.copy_on_select);
+        assert!(!appearance.interaction.send_ctrl_v_to_terminal);
+        appearance.interaction.send_ctrl_v_to_terminal = true;
         appearance.font_family = "Fira Code".into();
         appearance.ligatures = false;
         appearance.interaction.application_tab_titles = true;
@@ -498,6 +500,7 @@ mod tests {
         assert!(!saved.interaction.sticky_command_context);
         assert!(saved.interaction.visual_bell);
         assert!(!saved.interaction.copy_on_select);
+        assert!(saved.interaction.send_ctrl_v_to_terminal);
         assert_eq!(saved.extra["other_setting"], 42);
         let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["interaction"]["future"], 42);

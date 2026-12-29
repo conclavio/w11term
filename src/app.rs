@@ -538,6 +538,7 @@ pub enum InteractionField {
     FailedCommandMarks,
     StickyCommandContext,
     CopyOnSelect,
+    SendCtrlVToTerminal,
     LargePasteWarning,
     TrimBlock,
     TrimPaste,
@@ -9706,6 +9707,9 @@ impl Component for TerminalApp {
                         &mut appearance.interaction.restore_window_on_tab_switch
                     }
                     InteractionField::CopyOnSelect => &mut appearance.interaction.copy_on_select,
+                    InteractionField::SendCtrlVToTerminal => {
+                        &mut appearance.interaction.send_ctrl_v_to_terminal
+                    }
                     InteractionField::LargePasteWarning => {
                         &mut appearance.interaction.large_paste_warning
                     }
