@@ -902,12 +902,11 @@ impl server::Handler for Peer {
                 directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
             }
             let directory = String::from_utf8(directory)?;
-            let files = device.is_some_and(|args| args.ends_with(" files"));
-            let device = device
-                .map(|args| args.strip_suffix(" files").unwrap_or(args))
-                .filter(|arg| *arg != "''");
+            let (device, operation) = device
+                .and_then(|args| args.split_once(' '))
+                .map_or((device, "scan"), |(id, operation)| (Some(id), operation));
+            let device = device.filter(|arg| *arg != "''");
             let device = device.map_or_else(String::new, |device| format!(" device={device}"));
-            let operation = if files { "files" } else { "scan" };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
@@ -915,8 +914,22 @@ impl server::Handler for Peer {
                 "{operation} {c} {mount} {directory}{device}"
             )?;
             let header = b"w11term-health-disk-v1\0".as_slice();
-            let payload = match (mount, directory.as_str(), files) {
-                ("22", "/data archive/logs", true) => [
+            let payload = match (mount, directory.as_str(), operation) {
+                ("22", "/data archive", "inodes") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"22\t/data archive/logs\0",
+                    b"1001\t/data archive/media\0",
+                    b"1024\t/data archive\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs", "inodes") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"1\t/data archive/logs/old\0",
+                    b"\0disk-end=partial\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs", "files") => [
                     b"w11term-health-files-v1\0device=93\0".as_slice(),
                     b"93\t0\t1073741824\t/data archive/logs/sparse.data\0",
                     b"93\t8192\t4194304\t/data archive/logs/access.log\0",
@@ -924,7 +937,7 @@ impl server::Handler for Peer {
                     b"\0disk-end=partial\0",
                 ]
                 .concat(),
-                ("22", "/data archive", false) => [
+                ("22", "/data archive", "scan") => [
                     header,
                     b"2147483648\t/data archive/media\0",
                     b"3221225472\t/data archive/logs\0",
@@ -932,7 +945,7 @@ impl server::Handler for Peer {
                     b"\0disk-end=complete\0",
                 ]
                 .concat(),
-                ("22", "/data archive/logs", false) => [
+                ("22", "/data archive/logs", "scan") => [
                     header,
                     b"4096\t/data archive/logs/old\0",
                     b"\0disk-end=partial\0",

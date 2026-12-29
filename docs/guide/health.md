@@ -151,6 +151,10 @@ If a new file fails with `No space left on device` while bytes are still free, c
 
 Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Switching between shells on the same SSH connection keeps the selected device, directory and scan. A running scan continues on its original channel while that shell stays connected. A stopped scan stays stopped. Choose **Rescan** for fresh results.
 
+**Space** ranks immediate subdirectories by allocated bytes. If a filesystem has space left but cannot create files, choose **Inodes** to find directories with many entries. Each row counts the inodes in that whole subtree. The total includes the current directory and files directly inside it. A scan counts hard links to the same file once and counts a symbolic link without following it. Scanning a child separately can count a hard-linked file that the parent scan attributed to a sibling.
+
+The inode scan needs `du --inodes` on Linux. It stays on the same filesystem and uses the same time and output limits as **Space**. Partial results may omit directories or undercount their contents. Opening a child, going up or rescanning keeps the selected measurement. Switch back to **Space** at any time, including after a scan stops or fails.
+
 **Back** or **Up** scans the parent directory. At the root, **Back** returns to the mount list. **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
 
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](../control/health.md#collect-an-ssh-health-snapshot)
@@ -173,7 +177,7 @@ Use **Browse mountpoints** beside a device to see filesystems with that device n
 
 In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files** to check the regular files directly inside it. Results are ranked by allocated space. A sparse file can have a large logical size while occupying very little disk space. A partial scan ranks only the files it could read within the limits.
 
-**Rescan** refreshes the current list. **Directories** or the toolbar **Back** arrow returns to the previous directory results without scanning again. You can switch to another shell sharing the SSH connection while a scan runs.
+**Rescan** refreshes the current list. From **Largest files**, use the toolbar **Back** arrow or select the previous tab (**Space** or **Inodes**) to restore its directory results without scanning again. Choosing the other measurement starts a fresh scan. You can switch to another shell sharing the SSH connection while a scan runs.
 
 Choose the folder icon beside a file to select its name in a fresh SSH Files listing. Close Files to return to your ranked results. If the name has disappeared, Files tells you. The icon is available only for paths that Files can represent exactly. Opening the listing does not download the file.
 

@@ -52,6 +52,23 @@ function Wait-ChildScan {
     }
 }
 
+function Wait-InodeRoot {
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'media outranks logs by inode count on the selected device' {
+        $media = Find-Element 'Scan directory media' $button
+        $logs = Find-Element 'Scan directory logs' $button
+        (Find-Element 'Device 259:0') -and (Find-Element "Inode scan complete${dot}1024 inodes") -and
+            $media -and $logs -and $media.Current.BoundingRectangle.Top -lt $logs.Current.BoundingRectangle.Top
+    }
+}
+
+function Wait-InodeChild {
+    $null = Wait-Until 'drill-down retained inode counts for the partial logs scan' {
+        (Find-Element '/data archive/logs') -and (Find-Element 'Partial inode scan') -and
+            (Find-Element 'Scan directory old' $button)
+    }
+}
+
 function Wait-Files {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'largest direct files with their allocated and logical sizes' {
@@ -115,11 +132,22 @@ try {
         (Find-Element 'Device 259:0') -and (Find-Element 'Scan directory logs' $button)
     }
 
+    Invoke-DiskAction 'Inodes'
+    Wait-InodeRoot
+    Invoke-DiskAction 'Scan directory logs'
+    Wait-InodeChild
+    Invoke-DiskAction 'Largest files'
+    Wait-Files
+    Invoke-DiskAction 'Go back in active view'
+    Wait-InodeChild
+    Invoke-DiskAction 'Up'
+    Wait-InodeRoot
+
     Remove-Item -LiteralPath $diskRelease -ErrorAction Stop
     [IO.File]::WriteAllText($diskMode, 'hold')
     Invoke-DiskAction 'Rescan'
-    $held = Wait-Until 'the explicit rescan starts' {
-        $scans = @(Read-LiveLogTrace $diskTrace | Where-Object { $_ -match $rootScan })
+    $held = Wait-Until 'the explicit rescan still counts inodes on the selected device' {
+        $scans = @(Read-LiveLogTrace $diskTrace | Where-Object { $_ -match '^inodes [0-9]+ 22 /data archive device=259:0$' })
         if ($scans.Count -eq 3) { $scans[-1].Split(' ')[1] }
     }
     Invoke-DiskAction 'Stop disk scan'
@@ -145,7 +173,11 @@ try {
     Wait-ChildScan
     Invoke-DiskAction 'Largest files'
     Wait-Files
-    Invoke-DiskAction 'Directories'
+    Invoke-DiskAction 'Space'
+    Wait-ChildScan
+    Invoke-DiskAction 'Inodes'
+    Wait-InodeChild
+    Invoke-DiskAction 'Space'
     Wait-ChildScan
     $null = Control @('focus-pane','--pane',"$peer")
     Wait-Focus $peer
@@ -158,10 +190,12 @@ try {
         (Find-Element 'Scan disk /data archive' $button) -and (Find-Element 'Scan disk /net' $button) -and
             !(Find-Element '/data archive/logs') -and !(Find-Element 'Scan directory old' $button)
     }
-    $paths = @(Read-LiveLogTrace $diskTrace | ForEach-Object { $_ -replace '^(scan |files )([0-9]+) 22 ', '$1' -replace '^scan ', '' })
+    $paths = @(Read-LiveLogTrace $diskTrace | ForEach-Object { $_ -replace '^(scan |files |inodes )([0-9]+) 22 ', '$1' -replace '^scan ', '' })
     $root = '/data archive device=259:0'
     $expected = @($root, '/data archive/logs device=259:0', 'files /data archive/logs device=259:0',
-        $root, $root, '/data archive', '/data archive/logs', 'files /data archive/logs')
+        $root, "inodes $root", 'inodes /data archive/logs device=259:0', 'files /data archive/logs device=259:0',
+        "inodes $root", "inodes $root", '/data archive', '/data archive/logs', 'files /data archive/logs',
+        'inodes /data archive/logs', '/data archive/logs')
     if (($paths -join '|') -cne ($expected -join '|')) { throw "Unexpected scans: $paths" }
 } finally {
     Close-FixtureApp $app

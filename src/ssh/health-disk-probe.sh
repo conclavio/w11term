@@ -44,6 +44,9 @@ if [[ ${4:-} == files ]]; then
     # exclude such entries even though find never descends into a child.
     printf 'w11term-health-files-v1\0device=%s\0' "${identity%% *}"
     scan=(find -P "$directory" -xdev -mindepth 1 -maxdepth 1 -type f -printf '%D\t%b\t%s\t%p\0')
+elif [[ ${4:-} == inodes ]]; then
+    printf 'w11term-health-inodes-v1\0'
+    scan=(du -P -x -d 1 --inodes -0 -- "$directory")
 else
     printf 'w11term-health-disk-v1\0'
     scan=(du -P -x -d 1 -B 1 -0 -- "$directory")
