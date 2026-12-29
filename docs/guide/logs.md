@@ -2,6 +2,7 @@
 
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
+- [Save and reuse searches](#save-and-reuse-searches)
 - [Pop out a snapshot](#pop-out-a-snapshot)
 - [Timestamps and live logs](#timestamps-and-live-logs)
 - [Copy and review entries](#copy-and-review-entries)
@@ -11,17 +12,23 @@
 - [Reopen and search logs from scripts](#reopen-and-search-logs-from-scripts)
 - [Search and compare saved captures](#search-and-compare-saved-captures)
 
-## Pop out a snapshot
+## Save and reuse searches
+
+In SSH Health, saved logs, SFTP log previews and the detached reader, choose **Whole word** to skip partial matches. For example, `event 2` matches `event 2:` and skips `event 20`. The same rule applies to regular expressions, filters and **Pause on next match**. It checks the characters just outside the match, so punctuation in a literal such as `--pid` works too.
 
 The **star** beside Find in SSH Health, saved logs and SFTP log previews opens the [same saved searches as terminal Find](search.md#find-text-in-one-pane). Use **Save current…** to name a pattern and its Regex, Match case and Whole word settings. Filter by name or text and select a search to use it. Removal requires confirmation and applies to the shared library. Use terminal Find to rename or update an entry.
 
-Selecting a different saved search scans a paused snapshot. In a live sidebar or SFTP log, it fills Find and clears any previous match filter or pending match pause, just like editing the text. Following continues until you choose what to do next. Closing the library or choosing the same query leaves the current position and live settings alone. Only the name, pattern and search options go into the Windows-protected library. The log text, connection and clock stay with the viewer.
+When a log is paused, choosing a different search scans the current snapshot. In a live sidebar or SFTP log, it fills Find and clears the previous match filter or pending match pause. Following continues. Closing the library or choosing the same query leaves the current position and live settings alone.
+
+Windows protects the name, pattern and search options for your account. The library does not store log lines, file paths or connection details.
+
+## Pop out a snapshot
 
 Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading and stays there by default. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
 
 If a search match is selected on the visible page, the reader opens on that match with the same query, case, regex and whole-word options. Press **F3** to continue the search or **Esc** to see the page of results containing that match. Press **Esc** again to clear the reader’s filter and return to the original lines. Searching in either window leaves the other window where it was.
 
-In SSH Health, saved logs, SFTP log previews and the detached reader, choose **Whole word** to skip partial matches. For example, `event 2` matches `event 2:` and skips `event 20`. The same rule applies to regular expressions, filters and **Pause on next match**. It checks the characters just outside the match, so punctuation in a literal such as `--pid` works too.
+In the detached reader, choose the **star** next to the filter to browse, save or remove searches. Press **Esc** to close the library without disturbing the displayed lines. Using a different saved search pauses only this reader and searches its current snapshot. **Back** returns to the previous filter, page and selected match. **Forward** revisits the saved search. Editing or deleting a saved entry later does not change the search in this window’s navigation history.
 
 Click any line number to read its full entry, including in filtered results or the lines around a match. This pauses a live reader. You can also highlight a line with **F3** or **Go to line** and choose **View full entry** beside **Copy page**. The reader wraps the retained text and opens at the part containing the match. Use **Previous part** and **Next part** for long entries. **Copy full entry** copies all parts together. Entries over 1 MiB stay in preview. **Back to log**, mouse Back or **Esc** returns to the previous page and highlight without using a history step.
 

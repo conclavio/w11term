@@ -303,8 +303,8 @@ impl Reader {
             ));
         let filter = Grid::new()
             .grid_row(1)
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(14.0)
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(4.0)
             .children((
                 TextBox::new()
                     .element_ref(&self.keys.filter)
@@ -313,8 +313,11 @@ impl Reader {
                     .text(&self.query.text)
                     .min_width(0.0)
                     .on_text_changed(ctx.callback(Edit::Filter)),
+                self.library
+                    .button(1, ctx, Edit::Library)
+                    .tooltip_with(title_tools::below("Saved searches")),
                 StackPanel::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
@@ -341,8 +344,7 @@ impl Reader {
                             .content("Wrap lines"),
                     )),
             ));
-        let body = Border::new()
-            .grid_row(2)
+        let page = Border::new()
             .background(Color::rgb(14, 16, 20))
             .border_brush(Color::rgb(55, 60, 68))
             .border_thickness(1.0)
@@ -353,6 +355,20 @@ impl Reader {
                 format!("page-{}", self.revision),
                 self.log_view(ctx),
             )]));
+        let saved = self
+            .library
+            .panel(&self.query, ctx, Edit::Library)
+            .map_or_else(View::empty, |panel| {
+                ScrollViewer::new()
+                    .grid_column(1)
+                    .width(306.0)
+                    .content(panel)
+            });
+        let body = Grid::new()
+            .grid_row(2)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(if self.library.is_open() { 8.0 } else { 0.0 })
+            .children((page, saved));
         let first = self.page.first;
         let total = self.total();
         let (step_size, names) = if context {
