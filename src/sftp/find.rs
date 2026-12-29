@@ -1,5 +1,6 @@
 use super::folder_comparison::InventoryBuilder;
 use super::*;
+use crate::byte_count::parse as parse_size_bound;
 use chrono::{DateTime, Local, NaiveDate};
 use std::{
     cmp::Ordering,
@@ -160,32 +161,6 @@ impl FileSizeRange {
                     && self.maximum.is_none_or(|max| size <= max)
             })
     }
-}
-
-fn parse_size_bound(text: &str) -> Result<Option<u64>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let boundary = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (number, suffix) = text.split_at(boundary);
-    let bytes: u64 = number
-        .parse()
-        .context("Expected a whole, nonnegative file size")?;
-    let scale = match suffix.trim().to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "kib" => 1 << 10,
-        "mib" => 1 << 20,
-        "gib" => 1 << 30,
-        "tib" => 1 << 40,
-        "pib" => 1 << 50,
-        "eib" => 1 << 60,
-        _ => bail!("Use bytes or a binary unit such as KiB, MiB, or GiB"),
-    };
-    bytes
-        .checked_mul(scale)
-        .map(Some)
-        .context("File size is too large")
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -277,7 +277,7 @@ mod tests {
             },
             rule: w11term::ssh::health::spike::Rule {
                 metric: spike::Metric::Ram,
-                limit_bp: 8500,
+                limit: w11term::ssh::health::spike::Limit::BasisPoints(8500),
             },
             options: spike::WatchOptions::default(),
         });

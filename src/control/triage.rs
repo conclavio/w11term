@@ -133,6 +133,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub processes: bool,
@@ -147,7 +149,8 @@ pub struct WaitForSshHealth {
 impl WaitForSshHealth {
     fn prepare(&self) -> Result<(HealthRule, Streak)> {
         use crate::ssh::health::{
-            DiskUnit, HISTORY_INTERVAL, PressureSeries, RemotePath, spike::Metric,
+            DiskUnit, HISTORY_INTERVAL, PressureSeries, RemotePath,
+            spike::{Limit, Metric},
         };
         ensure!(self.pane != 0, "Provide a positive pane ID");
         ensure!(
@@ -165,8 +168,8 @@ impl WaitForSshHealth {
             "swap" => Metric::Swap,
             "root" => Metric::Root,
             "root-inodes" => Metric::RootInodes,
-            "mount" => Metric::Mount(DiskUnit::Space, None),
-            "mount-inodes" => Metric::Mount(DiskUnit::Inodes, None),
+            "mount" | "mount-free" => Metric::Mount(DiskUnit::Space, None),
+            "mount-inodes" | "mount-free-inodes" => Metric::Mount(DiskUnit::Inodes, None),
             "oom" => Metric::Oom,
             "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
             "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
@@ -182,20 +185,32 @@ impl WaitForSshHealth {
                 .context("Provide --mount with the exact Linux mount path")?;
             RemotePath::from_utf8(path).context("Invalid --mount path")?;
         } else {
-            ensure!(
-                self.mount.is_none(),
-                "--mount requires --metric mount or mount-inodes"
-            );
+            ensure!(self.mount.is_none(), "--mount requires a mount metric");
         }
-        let limit_bp = match (metric, self.limit_basis_points) {
-            (Metric::Oom, None) => 0,
-            (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
-            (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
-            (Metric::Pressure(_), _) => {
-                anyhow::bail!("Provide --at-least from 0.01 to 100 percent for pressure")
-            }
-            (_, Some(n @ 100..=10000)) if n % 100 == 0 => n,
-            _ => anyhow::bail!("Provide --at-least as a whole percent from 1 through 100"),
+        let limit = if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
+            ensure!(
+                self.limit_basis_points.is_none(),
+                "Use --at-most for free mount capacity"
+            );
+            Limit::AtMost(
+                self.at_most
+                    .context("Provide --at-most for free mount capacity")?,
+            )
+        } else {
+            ensure!(
+                self.at_most.is_none(),
+                "--at-most requires --metric mount-free or mount-free-inodes"
+            );
+            Limit::BasisPoints(match (metric, self.limit_basis_points) {
+                (Metric::Oom, None) => 0,
+                (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
+                (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
+                (Metric::Pressure(_), _) => {
+                    anyhow::bail!("Provide --at-least from 0.01 to 100 percent for pressure")
+                }
+                (_, Some(n @ 100..=10000)) if n % 100 == 0 => n,
+                _ => anyhow::bail!("Provide --at-least as a whole percent from 1 through 100"),
+            })
         };
         let streak = Streak::new(self.consecutive.unwrap_or(1))?;
         if streak.required() > 1 {
@@ -212,7 +227,7 @@ impl WaitForSshHealth {
                 "Use --timeout greater than {minimum} seconds for this many consecutive readings"
             );
         }
-        Ok((HealthRule { metric, limit_bp }, streak))
+        Ok((HealthRule { metric, limit }, streak))
     }
 
     pub fn validate(&self) -> Result<()> {

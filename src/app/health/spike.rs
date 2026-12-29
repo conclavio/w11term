@@ -5,7 +5,7 @@ pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
     DiskUnit, Mount, PressureSeries,
-    spike::{MountKey, Rule, Streak},
+    spike::{Limit, MountKey, Rule, Streak, format_free_limit},
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
@@ -115,18 +115,28 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
 }
 
 fn description(rule: Rule, comparison: &str) -> String {
+    let limit_bp = match rule.limit {
+        Limit::BasisPoints(value) => value,
+        Limit::AtMost(value) => {
+            let Metric::Mount(unit, _) = rule.metric else {
+                return label(rule.metric);
+            };
+            let name = match unit {
+                DiskUnit::Space => "Mount space available",
+                DiskUnit::Inodes => "Mount inodes free",
+            };
+            let sign = if comparison == "<" { ">" } else { "≤" };
+            return format!("{name} {sign} {}", format_free_limit(unit, value));
+        }
+    };
     match rule.metric {
         Metric::Oom => label(rule.metric),
         Metric::Pressure(series) => format!(
             "{} · 10 s {comparison} {}%",
             series.label(),
-            f64::from(rule.limit_bp) / 100.
+            f64::from(limit_bp) / 100.
         ),
-        _ => format!(
-            "{} {comparison} {}%",
-            label(rule.metric),
-            rule.limit_bp / 100
-        ),
+        _ => format!("{} {comparison} {}%", label(rule.metric), limit_bp / 100),
     }
 }
 
@@ -227,7 +237,7 @@ impl Watch {
                 *self = Self::Editing(
                     Rule {
                         metric: Metric::Cpu,
-                        limit_bp: 9000,
+                        limit: Limit::BasisPoints(9000),
                     },
                     WatchOptions::default(),
                 )
@@ -245,7 +255,7 @@ impl Watch {
                 }
                 let pressure = matches!(metric, Metric::Pressure(_));
                 if pressure != matches!(rule.metric, Metric::Pressure(_)) {
-                    rule.limit_bp = if pressure { 500 } else { 9000 };
+                    rule.limit = Limit::BasisPoints(if pressure { 500 } else { 9000 });
                 }
                 // Preserve the selection when changing the measurement.
                 rule.metric = match (rule.metric, metric) {
@@ -260,7 +270,7 @@ impl Watch {
             (Self::Editing(rule, _), Edit::Limit(metric, value))
                 if rule.metric == metric && limits(metric).contains(&value) =>
             {
-                rule.limit_bp = value
+                rule.limit = Limit::BasisPoints(value)
             }
             (Self::Editing(rule, options), Edit::Consecutive(metric, n))
                 if metric == rule.metric && metric != Metric::Oom && COUNTS.contains(&n) =>
@@ -299,7 +309,7 @@ impl Watch {
                 return None;
             }
             Phase::Recovery => {
-                if rule.below_limit(&reading.snapshot, reading.cpu, &reading.core_usage) {
+                if rule.recovered(&reading.snapshot, reading.cpu, &reading.core_usage) {
                     options.phase = Phase::Watching;
                 }
                 return None;
@@ -447,7 +457,11 @@ impl Panel {
                                 .iter()
                                 .map(|&n| format!("≥ {}%", f64::from(n) / 100.)),
                         )
-                        .selected_index(limits.iter().position(|&n| n == rule.limit_bp))
+                        .selected_index(
+                            limits
+                                .iter()
+                                .position(|&n| Limit::BasisPoints(n) == rule.limit),
+                        )
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                             index
                                 .and_then(|i| limits.get(i))
@@ -619,7 +633,7 @@ mod tests {
             },
             rule: Rule {
                 metric: Metric::Ram,
-                limit_bp: 7500,
+                limit: Limit::BasisPoints(7500),
             },
             options: WatchOptions {
                 across_tabs: true,
@@ -653,7 +667,7 @@ mod tests {
             },
             rule: Rule {
                 metric: Metric::RootInodes,
-                limit_bp: 9900,
+                limit: Limit::BasisPoints(9900),
             },
             options: WatchOptions {
                 across_tabs: true,
@@ -697,7 +711,7 @@ mod tests {
                 hit,
                 rule: Rule {
                     metric,
-                    limit_bp: if metric == Metric::Oom { 0 } else { 8000 },
+                    limit: Limit::BasisPoints(if metric == Metric::Oom { 0 } else { 8000 }),
                 },
                 options: WatchOptions::default(),
             };
@@ -788,19 +802,37 @@ mod tests {
         }
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 500, .. }, _)
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(500),
+                    ..
+                },
+                _
+            )
         ));
         watch.edit(Edit::Limit(pressure, 25));
         watch.edit(Edit::Choose(Metric::Pressure(PressureSeries::MemorySome)));
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 25, .. }, _)
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(25),
+                    ..
+                },
+                _
+            )
         ));
         watch.edit(Edit::Choose(Metric::Ram));
         watch.edit(Edit::Limit(pressure, 25));
         assert!(matches!(
             watch,
-            Watch::Editing(Rule { limit_bp: 9000, .. }, _)
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(9000),
+                    ..
+                },
+                _
+            )
         ));
     }
 
@@ -832,7 +864,7 @@ mod tests {
             Watch::Editing(
                 Rule {
                     metric: Metric::Swap,
-                    limit_bp: 5000
+                    limit: Limit::BasisPoints(5000)
                 },
                 WatchOptions {
                     across_tabs: false,
@@ -847,7 +879,7 @@ mod tests {
             hit: Hit::Oom { count: 1 },
             rule: Rule {
                 metric: Metric::Oom,
-                limit_bp: 0,
+                limit: Limit::BasisPoints(0),
             },
             options: WatchOptions::default(),
         });
