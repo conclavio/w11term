@@ -337,32 +337,48 @@ impl Browser {
                 self.report.failed_files,
             )
         };
+        let query = visible(&self.report.query, 240);
+        let summary = if let Some(settings) = self.report.search_settings() {
+            let options = settings.query("");
+            let visit = self.visit.clone();
+            let edit = "Edit SSH log search";
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((
+                    caption(&format!(
+                        "{} · {} · {query}",
+                        options.mode_label(),
+                        options.case_label()
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+                    title_tools::button(edit)
+                        .grid_column(1)
+                        .is_enabled(!self.sources.busy())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Search(search::Action::Edit(visit.clone())))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e70f}")
+                                .tooltip_with(title_tools::below(edit)),
+                        ),
+                ))
+        } else {
+            caption(&query).into()
+        };
         let mut rows = vec![
-            KeyedView::new("query", caption(&visible(&self.report.query, 240))),
+            KeyedView::new("query", summary),
             KeyedView::new("coverage", caption(&coverage)),
         ];
-        match &self.origin {
-            Origin::Saved(path) => rows.insert(
+        if let Origin::Saved(path) = &self.origin {
+            rows.insert(
                 0,
                 KeyedView::new(
                     "path",
                     caption(&diagnostics::safe_text(&path.to_string_lossy())),
                 ),
-            ),
-            Origin::Search(_) => {
-                let visit = self.visit.clone();
-                rows.insert(
-                    0,
-                    KeyedView::new(
-                        "edit",
-                        Button::new()
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::Search(search::Action::Edit(visit.clone())))
-                            }))
-                            .content("Edit SSH log search"),
-                    ),
-                );
-            }
+            );
         }
         if matches!(self.origin, Origin::Saved(_)) && total > 0 {
             rows.push(KeyedView::new("filter", self.filter.view(&self.visit, ctx)));
@@ -717,7 +733,8 @@ impl TerminalApp {
                 if let Origin::Search(batch) = &browser.origin
                     && let Some(saved) = &batch.saved
                 {
-                    *state = State::Ready(saved.revisit(browser.reference, ctx));
+                    *state =
+                        State::Ready(saved.revisit(batch.return_reference(browser.reference), ctx));
                 }
             }
             Action::Filter(visit, query)
@@ -737,7 +754,10 @@ impl TerminalApp {
                     if let Origin::Search(batch) = &browser.origin {
                         if let Some(adjacent) = batch.adjacent(forward) {
                             self.start_log_timeline_search(adjacent, !forward, ctx);
-                        } else if !forward && let Some(saved) = &batch.saved {
+                        } else if !forward
+                            && batch.is_continuation()
+                            && let Some(saved) = &batch.saved
+                        {
                             *state = State::Ready(saved.revisit(browser.reference, ctx));
                         }
                     }
