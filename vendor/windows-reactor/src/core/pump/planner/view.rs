@@ -468,9 +468,13 @@ impl<R: NativeRuntime> Pump<R> {
                 )?;
                 let target = Self::native_root(tree, current_target)?;
                 let kind = menu_kind(tree.kind(target), menu.button_context)?;
+                // A native property observation can revisit an unchanged button.
+                // Replacing its flyout would invalidate a click already in the queue.
                 if matches!(
                     kind,
-                    OwnedMenuKind::TabViewItemContext | OwnedMenuKind::ButtonContext
+                    OwnedMenuKind::TabViewItemContext
+                        | OwnedMenuKind::ButtonContext
+                        | OwnedMenuKind::ButtonFlyout
                 ) && kind == previous_kind
                     && previous_target == target
                     && tree.owned_menu(node) == menu.items
