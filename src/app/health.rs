@@ -708,6 +708,9 @@ impl Panel {
             && self.device_mounts.is_none()
             && self.spike_scan().is_none()
         {
+            if self.inline_scan_watch().is_some() {
+                self.spike.cancel_wait();
+            }
             self.disk = None;
         }
         self.adjust_process_sampling(was_sampling_processes);
@@ -1395,6 +1398,8 @@ impl TerminalApp {
             } else {
                 process_list::Action::Back(processes.visit.clone())
             })
+        } else if let Some(ticket) = panel.inline_scan_watch() {
+            Action::Disk(disk::Action::CancelWatch(ticket.clone()))
         } else if let Some(disk) = &panel.disk {
             Action::Disk(disk.back_action())
         } else if let Some(mounts) = &panel.device_mounts {
@@ -2224,12 +2229,14 @@ impl TerminalApp {
                 "spike-scan",
                 StackPanel::new().spacing(6.).children((
                     caption("Live directory scan · The spike reading stays paused"),
-                    scan.view(files_allowed, ctx),
+                    scan.view(health, files_allowed, ctx),
                 )),
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
-            body.extend(health.spike_view(ctx));
+            if health.inline_scan_watch().is_none() {
+                body.extend(health.spike_view(ctx));
+            }
             body.extend(self.background_watch_rows(ctx));
             body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
@@ -2607,7 +2614,7 @@ fn health_resources(
         expand(Resource::Disk, "Disk", disk, &|| {
             let body = health.disk.as_ref().map_or_else(
                 || reading.mounts.all.view(ctx),
-                |disk| disk.view(files_allowed, ctx),
+                |disk| disk.view(health, files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),
