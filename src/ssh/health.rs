@@ -336,14 +336,22 @@ impl Memory {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Space {
+    #[serde(rename = "total_bytes")]
     pub total: u64,
+    #[serde(rename = "used_bytes")]
     pub used: u64,
+    #[serde(rename = "available_bytes")]
     pub available: u64,
 }
 
 impl Space {
+    fn is_consistent(&self) -> bool {
+        // Reserved blocks can make used + available smaller than total.
+        u128::from(self.used) + u128::from(self.available) <= u128::from(self.total)
+    }
+
     /// Match the usable-space basis of df, which excludes reserved blocks.
     pub fn used_percent(&self) -> Option<u8> {
         let (used, available) = (u128::from(self.used), u128::from(self.available));
@@ -397,6 +405,15 @@ pub struct CpuUsage {
 }
 
 impl Snapshot {
+    fn root_space(&self) -> Option<Space> {
+        // Several mounts can share a path. Only the visible mount has df data.
+        self.mounts
+            .iter()
+            .filter(|mount| mount.path.as_bytes() == b"/")
+            .find_map(|mount| mount.space)
+            .filter(Space::is_consistent)
+    }
+
     pub fn can_compare_counters(&self, before: &Self) -> bool {
         self.boot_id == before.boot_id && self.uptime_seconds >= before.uptime_seconds
     }
@@ -775,6 +792,26 @@ mod tests {
         assert_eq!(snapshot.mounts.len(), 2);
         assert!(snapshot.mounts[0].space.is_none());
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().used, 30);
+    }
+
+    #[test]
+    fn root_space_uses_only_the_visible_root_even_with_partial_coverage() {
+        let snapshot = filesystem_reply(
+            "mount\t4\t/\text4\t8:1\nmount\t6\t/\txfs\t8:2\nmount\t7\t/data\txfs\t8:3\n\
+             mount-end\tpartial\nspace\t100\t30\t60\t/\nspace\t300\t1\t299\t/data\n\
+             space-end\ttimed-out\n",
+        )
+        .unwrap();
+        let root = snapshot.root_space().unwrap();
+        assert_eq!(root.available, 60);
+        assert_eq!(root.used_percent(), Some(34));
+        for records in [
+            "mount\t4\t/data\txfs\nspace\t100\t30\t60\t/data\n",
+            "mount\t4\t/\txfs\nspace-end\ttimed-out\n",
+            "mount\t4\t/\txfs\nspace\t100\t30\t71\t/\n",
+        ] {
+            assert!(filesystem_reply(records).unwrap().root_space().is_none());
+        }
     }
 
     #[test]

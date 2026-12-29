@@ -52,7 +52,7 @@ struct Document {
     hosts: Vec<StoredHost>,
 }
 
-// Read the flattened wire fields directly so signed RAM deltas outside the i64
+// Read the flattened wire fields directly so signed byte deltas outside the i64
 // range stay integers through deserialization.
 #[derive(Deserialize)]
 struct StoredHost {
@@ -62,6 +62,7 @@ struct StoredHost {
     cpu_delta_percent_points: Option<i16>,
     memory_used_delta_bytes: Option<i128>,
     load_one_minute_delta: Option<ExactFloat>,
+    root_available_delta_bytes: Option<i128>,
     baseline_error: Option<String>,
     current_error: Option<String>,
     baseline_entries: Option<usize>,
@@ -299,6 +300,7 @@ impl SavedHostReview {
             cpu_delta_percent_points,
             memory_used_delta_bytes,
             load_one_minute_delta,
+            ..
         } = self.host.outcome
         else {
             return None;
@@ -340,6 +342,7 @@ impl StoredHost {
             cpu_delta_percent_points,
             memory_used_delta_bytes,
             load_one_minute_delta,
+            root_available_delta_bytes,
             baseline_error,
             current_error,
             baseline_entries,
@@ -347,6 +350,12 @@ impl StoredHost {
             outcome,
             checks,
         } = self;
+        ensure!(
+            root_available_delta_bytes.is_none_or(|n| {
+                matches!(status, Status::Compared) && n.unsigned_abs() <= u128::from(u64::MAX)
+            }),
+            "Invalid root filesystem change"
+        );
         let change = match status {
             Status::Compared => {
                 let memory_used_delta_bytes =
@@ -363,6 +372,7 @@ impl StoredHost {
                     cpu_delta_percent_points,
                     memory_used_delta_bytes,
                     load_one_minute_delta,
+                    root_available_delta_bytes,
                 }
             }
             Status::ReadingUnavailable => {
@@ -447,6 +457,7 @@ mod tests {
                         memory_used,
                         memory_total: u64::MAX,
                         load_one_minute,
+                        root_space: None,
                         sampled_at,
                     }),
                 )
@@ -483,6 +494,22 @@ mod tests {
         assert_eq!(report.hosts()[0].outcome.label(), "Exceeded");
         assert_eq!(report.hosts()[1].outcome.label(), "Passed");
         assert!(report.hosts()[0].checks_caption().contains("limit 0.100"));
+    }
+
+    #[test]
+    fn rejects_impossible_root_deltas_in_saved_checks() {
+        let document = export().replacen(
+            "\"status\": \"compared\"",
+            "\"status\": \"compared\", \"root_available_delta_bytes\": -18446744073709551616",
+            1,
+        );
+        assert!(
+            SavedCheck::parse(document.as_bytes())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("root filesystem")
+        );
     }
 
     #[test]

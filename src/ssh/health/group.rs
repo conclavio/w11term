@@ -1,4 +1,5 @@
-use super::{ProcessScope, Target};
+use super::{ProcessScope, Space, Target};
+use crate::diagnostic_text::bytes;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, Local};
 use sha2::{Digest, Sha256};
@@ -37,7 +38,18 @@ pub struct Reading {
     pub memory_used: u64,
     pub memory_total: u64,
     pub load_one_minute: f64,
+    pub root_space: Option<Space>,
     pub sampled_at: DateTime<FixedOffset>,
+}
+
+pub fn root_space_caption(space: Option<Space>) -> String {
+    let Some(space) = space else {
+        return "Root (/) unavailable".into();
+    };
+    let used = space
+        .used_percent()
+        .map_or_else(String::new, |percent| format!(" ({percent}% used)"));
+    format!("Root (/) {} available{used}", bytes(space.available))
 }
 
 pub type Results = Vec<(u64, Result<Reading, String>)>;
@@ -198,6 +210,16 @@ async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_usable_blocks_has_no_invented_percentage() {
+        let space = Space {
+            total: 512,
+            used: 0,
+            available: 0,
+        };
+        assert_eq!(root_space_caption(Some(space)), "Root (/) 0 B available");
+    }
 
     #[test]
     fn snapshot_roster_token_tracks_panes_and_destinations_but_not_order_or_labels() {

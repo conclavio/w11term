@@ -697,6 +697,7 @@ mod tests {
             memory_used: 25,
             memory_total: 100,
             load_one_minute: 0.25,
+            root_space: None,
             sampled_at: timestamp,
         };
         let baseline = Report::new(
