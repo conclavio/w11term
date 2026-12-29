@@ -53,7 +53,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 ## Wait for a new SSH log line
 
-`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
+`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--whole-word] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
 
 Use this for a new event on an already connected SSH pane. The request opens a separate tool channel with zero initial history. It never types into the terminal. Use `ssh-health-log` to check for an event that may already have happened. A wait can only observe events after the remote follow command starts.
 
@@ -68,7 +68,9 @@ With `--output-file`, the snapshot ends at the first matching entry, even when m
 
 The default source is the system journal. Journal sources accept the severity levels used by `ssh-health-log`. Only a service accepts an invocation ID. Boot IDs, completed commands and historical time ranges are excluded. For a container use its full ID. Timestamped Docker standard error counts as log output. The pattern stays on Windows. Search uses Windows local timestamps and case-insensitive literal matching by default. It skips entries shortened at the 16 KiB live line limit.
 
-The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
+Add `--whole-word` to wait for a distinct value. For example, `--whole-word 'job 12'` accepts `job 12:` and skips `job 123`. You can combine it with `--regex` and `--match-case`.
+
+The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `whole_word`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
 
 ## Wait for a new Docker event
 
@@ -97,7 +99,9 @@ If Docker cannot start, the wait reports the remote exit status and guidance for
 
 ## Search a saved SSH log
 
-`w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--whole-word] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+
+Use `--whole-word` for the same boundaries as terminal Find. `error` matches `(error)` and skips `errors`, `error_count` and `雪error`. This works with regexes, archived logs, gap rankings and multi-file searches. `--exact-message` already compares the entire message and cannot be combined with `--whole-word`.
 
 For a saved comparison, run `w11term-cli search-ssh-log pair.w11log --side after --context 3 'request failed'`. Choose `before` or `after` in the order stored in the archive. This works even if both snapshots have the same filename or the originals are unavailable. The result adds `archive.side`, `archive.file_name` and `archive.grouping_regex`. Searches use the selected snapshot’s original entries. Neither matching nor context crosses into the other snapshot or an attached watch. Use the same side when resuming with `--after-line`.
 
@@ -194,7 +198,7 @@ Choose **Open original log line** to see the entry in context. Opening or relink
 
 ## Search several saved SSH logs
 
-`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--whole-word] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
 
 ```powershell
 $search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
@@ -218,7 +222,7 @@ Add `--output-file incident.w11timeline` to save the current timeline page and i
 
 Open the report with `w11term --open-health-log-timeline incident.w11timeline`, **Open saved diagnostic…**, or the control command `open-diagnostic --kind health-log-timeline --file incident.w11timeline`. You can inspect the saved context without the original snapshots. **Open original log line** uses the recorded source path and line number.
 Reports with stored search options offer **Continue SSH log search** when more hits remain. Continuation uses the
-original source order, query, match options, time bounds, and context size. It verifies the last saved line's
+original source order, query, match options (including whole words), time bounds, and context size. It verifies the last saved line's
 position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
 **Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
 saved entries for that file. **Export → Save relinked copy…** saves the updated locations in a separate report.

@@ -23,7 +23,8 @@ try {
     Wait-Focus $local
     $wait = @('wait-for-ssh-log','--pane',"$remote")
     $report = Join-Path $State 'journal match.txt'
-    $result = Control ($wait + @('--journal','--severity','warning','--original-timestamps','--regex','--timeout','5','--output-file',$report,'deployed [0-9]+'))
+    # "Start" also matches the first line, "Starting", unless the wait honors whole words.
+    $result = Control ($wait + @('--journal','--severity','warning','--original-timestamps','--regex','--whole-word','--timeout','5','--output-file',$report,'Start|deployed [0-9]+'))
     if ($result.pane -ne $remote -or $result.connection_generation -lt 1 -or $result.line_number -ne 2 -or
         $result.line -cne '2026-07-01T00:05:04+0000 app: deployed 42' -or
         $result.match_start_byte -ne $result.line.IndexOf('deployed')) {
@@ -36,7 +37,7 @@ try {
         !$text.Contains('Starting') -or !$text.Contains($result.line) -or $text.Contains('deployed 43')) {
         throw "Expected snapshot to end at the first matching entry. $text"
     }
-    $saved = & $Cli search-ssh-log $report 'deployed' | ConvertFrom-Json
+    $saved = & $Cli search-ssh-log $report --regex --whole-word 'Start|deployed [0-9]+' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$saved.ok -or $saved.result.match_count -ne 1 -or
         $saved.result.matches[0].line -ne $result.line_number) {
         throw "Search did not find the original matching row in the saved snapshot"

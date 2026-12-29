@@ -57,6 +57,8 @@ fn is_zero(value: &usize) -> bool {
 pub struct SavedSearch {
     pub regex: bool,
     pub match_case: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
     pub timestamps: TimestampFormat,
     pub from: Option<String>,
     pub before: Option<String>,
@@ -69,7 +71,7 @@ impl SavedSearch {
             text: text.to_owned(),
             regex: self.regex,
             match_case: self.match_case,
-            whole_word: false,
+            whole_word: self.whole_word,
         }
     }
 
