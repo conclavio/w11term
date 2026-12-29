@@ -85,6 +85,24 @@ try {
     if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancel wrote a snapshot' }
 
     Set-RangeField 'Find in container logs' 'arrived'
+    Click-Log 'Saved searches'
+    Click-Log ('Save current' + [char]0x2026)
+    Set-RangeField 'Saved search name' 'Track arrival'
+    Click-Log 'Save search'
+    $null = Wait-Until 'save without stopping live logs' {
+        (Find-Element 'Use saved search Track arrival' $button) -and (Find-Element 'Pause follow' $button)
+    }
+    Click-Log 'Close saved searches'
+    Set-RangeField 'Find in container logs' 'unrelated'
+    (Wait-CheckBox 'Whole word' 'Off').Toggle()
+    $null = Wait-CheckBox 'Whole word' 'On'
+    Click-Log 'Saved searches'
+    Click-Log 'Use saved search Track arrival'
+    $null = Wait-CheckBox 'Whole word' 'Off'
+    $null = Wait-Until 'using a named query keeps the log live' {
+        (Find-Element 'Find in container logs').GetCurrentPattern($value).Current.Value -ceq 'arrived' -and
+            (Find-Element 'Pause follow' $button)
+    }
     Click-Log 'Show only matching live lines'
     $null = Wait-Until 'the filtered view starts empty' { Find-Element 'No matching lines in the live log' }
     $dialog = Open-Save
