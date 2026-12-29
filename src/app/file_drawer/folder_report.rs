@@ -1,6 +1,8 @@
 use super::*;
 use russh_sftp::extensions::Statvfs;
-use w11term::sftp::{FolderComparison, FolderContents, FolderOrigin, capture_local_folder};
+use w11term::sftp::{
+    FolderComparison, FolderContents, FolderOrigin, MeasuredFile, capture_local_folder,
+};
 
 pub(super) mod archive;
 mod comparison;
@@ -15,13 +17,19 @@ pub(super) use reveal::Listing as ComparedListing;
 
 const READ_ONLY: u64 = 1;
 
+#[derive(Clone, Copy)]
+pub enum RevealRow {
+    Comparison(comparison::Row),
+    Measured(usize),
+}
+
 #[derive(Clone)]
 pub enum Action {
     Refresh,
     Stop,
     Close,
     Browse(comparison::Action),
-    Reveal { revision: u64, row: comparison::Row },
+    Reveal { revision: u64, row: RevealRow },
     Verify(verify::Action),
     ArchiveDigests(digests::Action),
     Text(text::Action),
@@ -315,6 +323,22 @@ impl Panel {
             }
             State::Loaded(Ok(Report::Contents(counts, bytes))) => {
                 rows.extend(contents_rows(counts, *bytes));
+                if !counts.largest_files.is_empty() {
+                    rows.push(KeyedView::new(
+                        "largest-heading",
+                        TextBlock::new().text("Largest files measured"),
+                    ));
+                    rows.push(KeyedView::new(
+                        format!("largest-{}", self.revision),
+                        largest_files(
+                            &counts.largest_files,
+                            self.revision,
+                            !self.reveal.checking(),
+                            context,
+                            message,
+                        ),
+                    ));
+                }
             }
             State::Loaded(Ok(Report::Saved(entries))) => {
                 rows.push(KeyedView::new(
@@ -336,15 +360,6 @@ impl Panel {
                     },
                     &self.verification.checks,
                 ));
-                if let Some(status) = self.reveal.text() {
-                    rows.push(KeyedView::new(
-                        "reveal-status",
-                        TextBlock::new()
-                            .automation_id("sftp-comparison-reveal-status")
-                            .text(status)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ));
-                }
                 let target = text_export::FolderComparisonTarget {
                     pane,
                     generation,
@@ -372,6 +387,19 @@ impl Panel {
                 }
             }
         }
+        if let Some(status) = self.reveal.text() {
+            rows.push(KeyedView::new(
+                "reveal-status",
+                TextBlock::new()
+                    .automation_id(if self.kind == Kind::Contents {
+                        "sftp-contents-reveal-status"
+                    } else {
+                        "sftp-comparison-reveal-status"
+                    })
+                    .text(status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if let Some(refresh) = refresh {
             rows.push(KeyedView::new(
                 "refresh",
@@ -394,6 +422,49 @@ impl Panel {
                     .keyed_children(rows),
             )
     }
+}
+
+fn largest_files(
+    files: &[MeasuredFile],
+    revision: u64,
+    enabled: bool,
+    context: &ViewContext<TerminalApp>,
+    message: impl Fn(Action) -> Message + Copy + 'static,
+) -> View {
+    let entries = files.iter().enumerate().map(|(index, file)| {
+        let path = w11term::diagnostic_text::approval_text(&file.path);
+        let size = size_value("Size", u128::from(file.size));
+        let rank = index + 1;
+        KeyedView::new(
+            format!("file-{rank}"),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .automation_id(format!("sftp-contents-largest-{rank}"))
+                        .text(format!("{path}\n{size}"))
+                        .text_wrapping(TextWrapping::Wrap),
+                    // Reactor rejects tooltips inside a ContentDialog. Keep the action
+                    // name on the button and the glyph as its only visual content.
+                    crate::app::title_tools::button(&format!("Show remote entry {path}"))
+                        .grid_column(1)
+                        .is_enabled(enabled)
+                        .on_click(context.callback(move |_| {
+                            message(Action::Reveal {
+                                revision,
+                                row: RevealRow::Measured(index),
+                            })
+                        }))
+                        .content(FontIcon::new().glyph("\u{e838}")),
+                )),
+        )
+    });
+    ScrollViewer::new()
+        .automation_name("Largest files measured")
+        .max_height(180.0)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .content(StackPanel::new().spacing(6.0).keyed_children(entries))
 }
 
 fn contents_rows(counts: &FolderContents, bytes: u128) -> Vec<KeyedView> {

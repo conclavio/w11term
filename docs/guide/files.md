@@ -34,6 +34,10 @@ Choose **More folder actions → Filesystem space…** to check the filesystem c
 
 Choose **More folder actions → Folder contents…** to total the reported lengths of regular files in the displayed folder and its subfolders. The scan reads SFTP metadata and skips symbolic links. Sparse files count by their logical length, and each hard-linked name counts separately. The scan reports missing sizes and unreadable folders, and labels the total partial if it skips unmeasurable entries or reaches the existing scan bounds of 128 folders, 16,384 entries, or 24 nested levels. **Stop scan** keeps the partial totals, and **Measure again** starts a fresh scan.
 
+**Largest files measured** lists up to ten regular files from the entire scan, largest first. Each row shows the path relative to the folder you measured and the file’s logical size. Equal sizes sort by path. A partial scan ranks only the files it measured.
+
+Choose the folder icon **Show in drawer** to select a file in its containing folder. w11term checks the folder and file type again before navigating. If the path no longer leads to a regular file, the report stays open so you can **Measure again**. When you open a subfolder this way, **Back** returns to the folder you measured.
+
 Choose **Select entries…** to mark files or folders across pages, sorts, and filters. **Mark all matches** adds every file and folder that matches the current filter across all pages. The drawer shows how many existing marks are outside the filter. **Clear marks** clears the whole selection. **Download marked** saves the selected entries to a local folder. An existing destination, transfer error, or cancellation stops the batch and keeps items already saved. **Move marked entries…** moves them to another folder on the same SSH connection. The drawer refreshes the source listing and keeps untouched entries marked. Use **Stop after current move** to skip the remaining queued moves.
 
 ## Bookmarks and shell directories

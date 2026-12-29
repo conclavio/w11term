@@ -629,7 +629,10 @@ impl Browser {
                                 .automation_name(format!("Show remote entry {}", item.path))
                                 .is_enabled(reveal_enabled)
                                 .on_click(context.callback(move |_| {
-                                    message(super::Action::Reveal { revision, row })
+                                    message(super::Action::Reveal {
+                                        revision,
+                                        row: RevealRow::Comparison(row),
+                                    })
                                 }))
                                 .content("Show in drawer")
                         });

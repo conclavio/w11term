@@ -34,13 +34,11 @@ impl Listing {
         let directory = reply["directory"]
             .as_str()
             .context("Missing containing folder")?;
-        let selected = reply["selected"]
-            .as_str()
-            .context("Missing compared entry")?;
+        let selected = reply["selected"].as_str().context("Missing remote entry")?;
         let entries = directory_entries(&reply, order)?;
         ensure!(
             entries.iter().any(|entry| entry.name == selected),
-            "The remote entry is no longer in its folder. Compare again"
+            "The remote entry is no longer in its folder. Run the scan again"
         );
         Ok(Self {
             directory: directory.into(),
@@ -55,7 +53,7 @@ impl FileDrawer {
         &mut self,
         serial: u64,
         revision: u64,
-        row: comparison::Row,
+        row: RevealRow,
     ) -> Option<Operation> {
         let panel = self.folder_report.as_mut()?;
         if !self.open
@@ -67,22 +65,33 @@ impl FileDrawer {
         {
             return None;
         }
-        let super::State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
+        let super::State::Loaded(Ok(report)) = &panel.state else {
             return None;
         };
-        if self.directory.as_ref() != Some(&report.current_root) {
+        let (root, relative, expected) = match (report, row) {
+            (Report::Comparison(report), RevealRow::Comparison(row)) => {
+                let item = row.get(report)?;
+                (&report.current_root, item.path, item.current?)
+            }
+            (Report::Contents(counts, _), RevealRow::Measured(index)) => {
+                let file = counts.largest_files.get(index)?;
+                (
+                    &panel.directory,
+                    file.path.as_str(),
+                    w11term::sftp::FolderEntry::measured_file(file.size),
+                )
+            }
+            _ => return None,
+        };
+        if self.directory.as_ref() != Some(root)
+            || !w11term::sftp::valid_folder_comparison_root(root)
+            || !w11term::sftp::valid_comparison_file_path(relative)
+        {
             return None;
         }
-        let item = row.get(report)?;
-        let expected = item.current?;
-        if !w11term::sftp::valid_comparison_file_path(item.path) {
-            return None;
-        }
-        let path = format!(
-            "{}/{}",
-            report.current_root.trim_end_matches('/'),
-            item.path
-        );
+        let path = format!("{}/{relative}", root.trim_end_matches('/'));
+        // A stopped measurement still has usable rows. The lookup is a new request.
+        panel.cancel = TransferCancel::default();
         panel.reveal = State::Checking;
         Some(Operation::RevealComparedEntry { path, expected })
     }
@@ -150,6 +159,56 @@ mod tests {
     use w11term::sftp::{FolderChange, FolderDifference, FolderEntry};
 
     #[test]
+    fn measured_reveal_rechecks_the_report_and_uses_a_fresh_request_after_stop() {
+        let mut files = FileDrawer {
+            open: true,
+            generation: 7,
+            directory: Some("/".into()),
+            ..Default::default()
+        };
+        let serial = files.begin_folder_report(Kind::Contents, "/".into());
+        let result = |path: &str| {
+            Ok(json!({
+                "logical_bytes": "12", "files": 1, "files_without_size": 0, "links": 0,
+                "unclassified_entries": 0, "scanned_directories": 2, "skipped_directories": 0,
+                "truncated": false, "cancelled": true,
+                "largest_files": [{"path": path, "size": 12}]
+            }))
+        };
+        let row = RevealRow::Measured(0);
+        for path in [
+            "/etc/file",
+            "data/../file",
+            "empty//file",
+            "dir\\file",
+            "a\nb",
+        ] {
+            files.finish_folder_report(serial, result(path));
+            assert!(files.begin_compared_reveal(serial, 0, row).is_none());
+        }
+        files.refresh_folder_report(serial).unwrap();
+        files.stop_folder_report(serial);
+        files.finish_folder_report(serial, result("logs/雪 file"));
+        assert!(files.folder_report.as_ref().unwrap().cancel.is_cancelled());
+        assert!(files.begin_compared_reveal(serial, 0, row).is_none());
+        assert!(
+            files
+                .begin_compared_reveal(serial, 1, RevealRow::Measured(1))
+                .is_none()
+        );
+        assert!(matches!(
+            files.begin_compared_reveal(serial, 1, row),
+            Some(Operation::RevealComparedEntry { path, expected })
+                if path == "/logs/雪 file" && expected.is_file() && expected.size == Some(12)
+        ));
+        assert!(!files.folder_report.as_ref().unwrap().cancel.is_cancelled());
+        assert!(files.refresh_folder_report(serial).is_none());
+        files.finish_compared_reveal(serial, 1, Err("Missing file".into()));
+        assert_eq!(files.directory.as_deref(), Some("/"));
+        assert!(files.begin_compared_reveal(serial, 1, row).is_some());
+    }
+
+    #[test]
     fn reveal_uses_the_current_side_and_discards_previous_report_callbacks() {
         let mut files = FileDrawer {
             open: true,
@@ -183,16 +242,24 @@ mod tests {
             }))));
         assert!(
             files
-                .begin_compared_reveal(serial, 0, comparison::Row::Difference(0))
+                .begin_compared_reveal(
+                    serial,
+                    0,
+                    RevealRow::Comparison(comparison::Row::Difference(0))
+                )
                 .is_none()
         );
         assert!(
             files
-                .begin_compared_reveal(serial, 1, comparison::Row::Difference(1))
+                .begin_compared_reveal(
+                    serial,
+                    1,
+                    RevealRow::Comparison(comparison::Row::Difference(1))
+                )
                 .is_none()
         );
         assert!(matches!(
-            files.begin_compared_reveal(serial, 0, comparison::Row::Difference(1)),
+            files.begin_compared_reveal(serial, 0, RevealRow::Comparison(comparison::Row::Difference(1))),
             Some(Operation::RevealComparedEntry { path, expected })
                 if path == "/current/nested/live.txt" && expected == file
         ));
