@@ -419,6 +419,7 @@ mod tests {
             cpu_percent_points: None,
             memory_used_bytes: 0,
             root_available_bytes: None,
+            root_free_inodes: None,
             load_one_minute: 0.0,
         };
         assert_eq!(Metric::Cpu.value(sample), None);

@@ -366,9 +366,26 @@ pub struct Inodes {
     free: u64,
 }
 
+impl<'de> serde::Deserialize<'de> for Inodes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Counts {
+            total: u64,
+            free: u64,
+        }
+        let counts: Counts = serde::Deserialize::deserialize(deserializer)?;
+        Self::new(counts.total, counts.free)
+            .ok_or_else(|| serde::de::Error::custom("Invalid filesystem inode counts"))
+    }
+}
+
 impl Inodes {
-    fn new(total: u64, free: u64) -> Option<Self> {
+    pub fn new(total: u64, free: u64) -> Option<Self> {
         (total != 0 && total != u64::MAX && free <= total).then_some(Self { total, free })
+    }
+
+    pub fn free(&self) -> u64 {
+        self.free
     }
 
     /// Reserve 100% for an actual zero-free reading, even on very large mounts.

@@ -52,7 +52,7 @@ struct Document {
     hosts: Vec<StoredHost>,
 }
 
-// Read the flattened wire fields directly so signed byte deltas outside the i64
+// Read the flattened wire fields directly so signed deltas outside the i64
 // range stay integers through deserialization.
 #[derive(Deserialize)]
 struct StoredHost {
@@ -63,6 +63,7 @@ struct StoredHost {
     memory_used_delta_bytes: Option<i128>,
     load_one_minute_delta: Option<ExactFloat>,
     root_available_delta_bytes: Option<i128>,
+    root_free_delta_inodes: Option<i128>,
     baseline_error: Option<String>,
     current_error: Option<String>,
     baseline_entries: Option<usize>,
@@ -304,6 +305,7 @@ impl SavedHostReview {
             memory_used_delta_bytes,
             load_one_minute_delta,
             root_available_delta_bytes,
+            root_free_delta_inodes,
         } = self.host.outcome
         else {
             return None;
@@ -313,6 +315,7 @@ impl SavedHostReview {
             memory_used_bytes: memory_used_delta_bytes,
             load_one_minute: load_one_minute_delta,
             root_available_bytes: root_available_delta_bytes,
+            root_free_inodes: root_free_delta_inodes,
         })
     }
 
@@ -347,6 +350,7 @@ impl StoredHost {
             memory_used_delta_bytes,
             load_one_minute_delta,
             root_available_delta_bytes,
+            root_free_delta_inodes,
             baseline_error,
             current_error,
             baseline_entries,
@@ -359,6 +363,13 @@ impl StoredHost {
                 matches!(status, Status::Compared) && n.unsigned_abs() <= u128::from(u64::MAX)
             }),
             "Invalid root filesystem change"
+        );
+        ensure!(
+            root_free_delta_inodes.is_none_or(|n| {
+                // u64::MAX represents an unknown inode total, never a measured count.
+                matches!(status, Status::Compared) && n.unsigned_abs() < u128::from(u64::MAX)
+            }),
+            "Invalid root inode change"
         );
         let change = match status {
             Status::Compared => {
@@ -377,6 +388,7 @@ impl StoredHost {
                     memory_used_delta_bytes,
                     load_one_minute_delta,
                     root_available_delta_bytes,
+                    root_free_delta_inodes,
                 }
             }
             Status::ReadingUnavailable => {
@@ -463,6 +475,7 @@ mod tests {
                         memory_total: u64::MAX,
                         load_one_minute,
                         root_space: None,
+                        root_inodes: None,
                         sampled_at,
                     }),
                 )
@@ -516,6 +529,28 @@ mod tests {
                 .to_string()
                 .contains("root filesystem")
         );
+    }
+
+    #[test]
+    fn saved_root_inode_changes_require_two_plausible_readings() {
+        for (status, delta) in [
+            ("compared", "-18446744073709551615"),
+            ("compared", "18446744073709551616"),
+            ("only_in_current", "1"),
+        ] {
+            let document = export().replacen(
+                "\"status\": \"compared\"",
+                &format!("\"status\": \"{status}\", \"root_free_delta_inodes\": {delta}"),
+                1,
+            );
+            assert!(
+                SavedCheck::parse(document.as_bytes())
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("root inode")
+            );
+        }
     }
 
     #[test]

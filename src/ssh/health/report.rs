@@ -41,6 +41,7 @@ impl Report {
             memory_total: self.snapshot.memory.total,
             load_one_minute: self.snapshot.load[0],
             root_space: self.snapshot.root_space(),
+            root_inodes: self.snapshot.root_inodes(),
             sampled_at: self.sampled_at,
         }
     }

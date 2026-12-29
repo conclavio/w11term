@@ -9,15 +9,17 @@
 
 ## Compare SSH host groups
 
-In an SSH host group, use **Roster actions → Check SSH Health…** to compare CPU, RAM, one-minute load and root filesystem space for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
+In an SSH host group, use **Roster actions → Check SSH Health…** to compare CPU, RAM, one-minute load, root filesystem space and free inodes for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
 
 Choose **Least available space on /** to find hosts closest to running out of space on their root filesystem. Each row shows available space and the percentage used, excluding reserved blocks. **0 B available** means the host reported no usable space left. **Root (/) unavailable** means the check had no usable reading for that mount. Select a host name to open SSH Health beside its shell and inspect individual mounts under **Disk**.
 
+Choose **Fewest free inodes on /** to find hosts that may run out of file entries even with disk space to spare. **Inodes exhausted** means the root filesystem reported zero free inodes. Hosts without a count sort below measured hosts. Open a host and expand **Disk** to investigate which directories use the most inodes.
+
 You can also sort by CPU, percentage of RAM used, or one-minute load. Hosts without a reading for the selected metric appear below measured hosts. Return to the group tab to see the same readings and sort order.
 
-Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory, load and available root disk measurements, or the error that prevented a reading.
+Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory, load, available root disk space and inode counts, or the error that prevented a reading.
 
-Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM and one-minute load. When both reports include root space, the comparison also shows how much available space the host gained or lost. A negative value means less space remains. Disk changes do not affect rollout verdicts. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
+Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM and one-minute load. When both reports include root space, the comparison also shows how much available space the host gained or lost. A negative value means less space remains. The free inode change works the same way when both readings have counts. Use a space limit to check for a drop in available bytes during a rollout. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
 
 ## Check a rollout baseline
 

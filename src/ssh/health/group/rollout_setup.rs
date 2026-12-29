@@ -180,6 +180,7 @@ mod tests {
             memory_total: 2_147_483_648,
             load_one_minute: 0.125,
             root_space: None,
+            root_inodes: None,
             sampled_at: now,
         };
         let baseline = report::Report::new(

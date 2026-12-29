@@ -27,6 +27,8 @@ Without `--output-file`, the control reply includes the report in `result.snapsh
 
 When the probe reports capacity for the visible root mount (`/`), `reading.root_space` contains `total_bytes`, `used_bytes` and `available_bytes`. Use `available_bytes` directly because the filesystem may reserve blocks. The displayed percentage rounds `100 × used_bytes / (used_bytes + available_bytes)` up to a whole number and is omitted when the denominator is zero. Older reports and hosts without a root reading omit `root_space`. Reports saved from Windows with `sort` set to `root_available` list the smallest available byte counts first and missing readings last.
 
+`reading.root_inodes` contains `total` and `free` counts for the visible root mount. Zero free inodes means exhaustion. A missing field means no usable count was available. Windows reports with `sort` set to `root_free_inodes` list the fewest free inodes first and missing readings last.
+
 Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `tab_id`, optional `timeout_seconds`, and an optional absolute Windows `output_file`.
 
 An inline reply also includes `result.roster_token`. Send that value as `expected_roster` on a later request to require the same selected panes and SSH endpoints before probes begin. A token is scoped to the running process and survives a change in display order or host labels.
@@ -49,7 +51,7 @@ w11term-cli compare-ssh-group-health .\before.json .\after.json
 w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md
 ```
 
-JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. When both readings include root capacity, comparisons and check reports also include `root_available_delta_bytes`. A negative delta means less space is available on `/`. This measurement does not affect policies or watch verdicts.
+JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. When both readings include root capacity, comparisons and check reports also include `root_available_delta_bytes`. A negative delta means less space is available on `/`. When both readings include inode counts, `root_free_delta_inodes` reports the signed change in free inodes. An omitted delta means the counts could not be compared.
 
 Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
 
