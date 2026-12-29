@@ -46,7 +46,7 @@ pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat | --require-no-regressions] ",
     "[--swap] [--host-query TEXT] [--host-evidence FILTER] [--sort ORDER] ",
     "[--format json|markdown|archive] [--output-file PATH]\n",
-    "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N.\n",
     "--host exports both histories for one endpoint as JSON. ",
     "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, regressed, recovered, either-gap, after-gap, before-gap.\n",
     "Host orders: ssh-address, host-name, after-breaches, after-gaps.\n",
@@ -58,13 +58,13 @@ pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health (BEFORE AFTER [--policy PATH | LIMITS] | --setup FILE AFTER) [--output-file PATH]\n",
-    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N.\n",
     "A rollout setup supplies both the baseline and limits. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const SAVE_GROUP_POLICY_VERB: &str = "save-ssh-group-health-policy";
 pub(super) const SAVE_GROUP_POLICY_HELP: &str = concat!(
     "w11term-cli save-ssh-group-health-policy --output-file PATH ",
-    "[--max-cpu-increase-pp N] [--max-ram-increase-mib N] [--max-load-increase N]\n",
+    "[--max-cpu-increase-pp N] [--max-ram-increase-mib N] [--max-load-increase N] [--max-root-space-drop-mib N]\n",
     "Specify at least one limit."
 );
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
@@ -258,6 +258,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
             "--policy"
             | "--max-cpu-increase-pp"
             | "--max-ram-increase-mib"
+            | "--max-root-space-drop-mib"
             | "--max-load-increase"
                 if verb == COMPARE_GROUP_WATCHES_VERB =>
             {
@@ -561,7 +562,10 @@ impl<'a> GroupLimitInput<'a> {
             (Self::Inline(limits), _) => group_limit(limits, flag, value, verb),
             (
                 Self::Policy(_),
-                "--max-cpu-increase-pp" | "--max-ram-increase-mib" | "--max-load-increase",
+                "--max-cpu-increase-pp"
+                | "--max-ram-increase-mib"
+                | "--max-load-increase"
+                | "--max-root-space-drop-mib",
             ) => bail!("{MIXED}"),
             (Self::Policy(_), _) => bail!("unknown option {flag} for {verb}"),
         }
@@ -620,19 +624,21 @@ fn group_limit(limits: &mut GroupLimits, flag: &str, value: &str, verb: &str) ->
             limits.cpu_increase_hundredths_pp =
                 Some(offline::parse_percentage_points(flag, value)?);
         }
-        "--max-ram-increase-mib" => {
-            ensure!(
-                limits.memory_used_increase_bytes.is_none(),
-                "specify {flag} only once"
-            );
+        "--max-ram-increase-mib" | "--max-root-space-drop-mib" => {
+            let slot = if flag == "--max-root-space-drop-mib" {
+                &mut limits.root_available_drop_bytes
+            } else {
+                &mut limits.memory_used_increase_bytes
+            };
+            ensure!(slot.is_none(), "specify {flag} only once");
             let bytes = value
                 .parse::<u64>()
                 .ok()
                 .and_then(|mib| mib.checked_mul(1024 * 1024))
-                .context(
-                    "--max-ram-increase-mib requires a nonnegative integer that fits in bytes",
-                )?;
-            limits.memory_used_increase_bytes = Some(bytes);
+                .with_context(|| {
+                    format!("{flag} requires a nonnegative integer that fits in bytes")
+                })?;
+            *slot = Some(bytes);
         }
         "--max-load-increase" => {
             ensure!(

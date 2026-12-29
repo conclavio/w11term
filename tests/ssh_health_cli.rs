@@ -4141,6 +4141,13 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
         let mut host = group_host("ops@edge:22", "Edge", memory, load);
         host["reading"]["cpu_percent"] = json!(cpu);
         host["reading"]["memory_total_bytes"] = json!(u64::MAX);
+        if round != 3 {
+            host["reading"]["root_space"] = json!({
+                "total_bytes": u64::MAX,
+                "used_bytes": memory,
+                "available_bytes": u64::MAX - memory,
+            });
+        }
         let mut report = group_report(&[host, gate_host("ops@sparse:22", None, 3, 0.2)]);
         report["completed_at"] = json!(format!("2026-11-01T01:00:{:02}.000-08:00", 12 + round));
         GroupReport::from_document(report).unwrap()
@@ -4182,6 +4189,7 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
         GroupLimits {
             cpu_increase_hundredths_pp: Some(1000),
             load_increase_thousandths: Some(10000),
+            root_available_drop_bytes: Some(u64::MAX),
             ..ram_only
         },
         &[
@@ -4218,6 +4226,25 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
         ram_peak
     );
     assert_eq!(after["memory_used_increase_bytes"]["peak"]["round"], 2);
+    let disk = &after["root_available_drop_bytes"];
+    assert_eq!(disk["measured_rounds"], 2);
+    assert_eq!(disk["peak"]["value"], ram_peak);
+    assert_eq!(disk["peak"]["round"], 2);
+    assert_eq!(
+        json["hosts"][1]["after"]["peaks"]["root_available_drop_bytes"],
+        json!({"measured_rounds": 0, "peak": null})
+    );
+    let shared = compare(&["--max-root-space-drop-mib", "0"]);
+    assert!(shared.status.success(), "{shared:?}");
+    let shared: Value = serde_json::from_slice(&shared.stdout).unwrap();
+    assert_eq!(
+        shared["hosts"][0]["before"]["peaks"]["root_available_drop_bytes"]["peak"]["value"],
+        0
+    );
+    assert_eq!(
+        shared["hosts"][0]["after"]["peaks"]["root_available_drop_bytes"]["peak"]["value"],
+        ram_peak
+    );
     assert_eq!(after["load_one_minute_increase"]["measured_rounds"], 3);
     assert_eq!(after["load_one_minute_increase"]["peak"]["value"], 0.6);
     assert_eq!(after["load_one_minute_increase"]["peak"]["round"], 3);
@@ -4231,6 +4258,66 @@ fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
     assert!(text.contains("After peak · CPU 5.00 pp · round 1"));
     assert!(text.contains("Before peak · RAM 0 B · round 1"));
     assert!(text.contains("CPU · No measurement · 0 of 3 rounds measured"));
+    assert!(text.contains("Root (/) space drop · No measurement · 0 of 3 rounds measured"));
+}
+
+#[test]
+fn group_root_space_policy_counts_only_losses_and_preserves_missing_observations() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let flag = "--max-root-space-drop-mib";
+    let mib = 1024 * 1024_u64;
+    let write = |file, available: Option<u64>| {
+        let mut host = gate_host("ops@WEB:22", Some(20), 3, 0.1);
+        if let Some(available) = available {
+            host["reading"]["root_space"] = json!({
+                "total_bytes": u64::MAX, "used_bytes": u64::MAX - available, "available_bytes": available
+            });
+        }
+        fs::write(dir.join(file), group_report(&[host]).to_string()).unwrap();
+    };
+    let saved = run(
+        dir,
+        "save-ssh-group-health-policy",
+        &[flag, "1", "--output-file", "disk.json"],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    for (before, after, observed, code) in [
+        (Some(mib), Some(0), Some(mib), 0),
+        (Some(mib + 1), Some(0), Some(mib + 1), 2),
+        (Some(0), Some(u64::MAX), Some(0), 0),
+        (Some(u64::MAX), Some(0), Some(u64::MAX), 2),
+        (Some(0), None, None, 1),
+        (None, Some(0), None, 1),
+    ] {
+        write("before.json", before);
+        write("after.json", after);
+        let result = check_group(dir, &[flag, "1"]);
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            check_group(dir, &["--policy", "disk.json"]).stdout
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let check = &report["hosts"][0]["checks"]["root_available_drop_bytes"];
+        assert_eq!(check["maximum"], mib);
+        assert_eq!(check["observed"], json!(observed));
+        assert_eq!(check["outcome"], report["outcome"]);
+        let path = dir.join("checked.json");
+        fs::write(&path, result.stdout).unwrap();
+        w11term::ssh::health::group::comparison::SavedCheck::load(&path).unwrap();
+    }
+    for args in [
+        &[flag, "0", flag, "1"][..],
+        &[flag, "1.5"],
+        &[flag, "17592186044416"],
+        &["--policy", "disk.json", flag, "1"],
+        &[flag, "1", "--policy", "disk.json"],
+    ] {
+        let result = check_group(dir, args);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty(), "{result:?}");
+    }
 }
 
 #[test]

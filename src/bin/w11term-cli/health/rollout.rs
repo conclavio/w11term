@@ -7,7 +7,7 @@ pub(crate) const SAVE_VERB: &str = "save-ssh-group-health-rollout-setup";
 pub(crate) const SAVE_HELP: &str = concat!(
     "w11term-cli save-ssh-group-health-rollout-setup --baseline FILE ",
     "(--policy FILE | LIMITS) --output-file PATH\n",
-    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N."
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N."
 );
 pub(crate) const INSPECT_VERB: &str = "inspect-ssh-group-health-rollout-setup";
 pub(crate) const INSPECT_HELP: &str = "w11term-cli inspect-ssh-group-health-rollout-setup FILE";

@@ -22,6 +22,8 @@ pub struct Limits {
     pub memory_used_increase_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_increase_thousandths: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_available_drop_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +55,8 @@ pub(in crate::ssh::health::group) struct Checks {
     memory_used_increase_bytes: Option<Evaluation<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     load_one_minute_increase: Option<Evaluation<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_available_drop_bytes: Option<Evaluation<u64>>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -67,6 +71,7 @@ impl Limits {
         self.cpu_increase_hundredths_pp.is_none()
             && self.memory_used_increase_bytes.is_none()
             && self.load_increase_thousandths.is_none()
+            && self.root_available_drop_bytes.is_none()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -157,6 +162,10 @@ impl Checks {
         self.load_one_minute_increase.as_ref()?.observed
     }
 
+    pub(in crate::ssh::health::group) fn observed_root_drop(&self) -> Option<u64> {
+        self.root_available_drop_bytes.as_ref()?.observed
+    }
+
     pub(in crate::ssh::health::group) fn caption(&self) -> String {
         [
             self.cpu_increase_percentage_points
@@ -168,6 +177,9 @@ impl Checks {
             self.load_one_minute_increase
                 .as_ref()
                 .map(|check| check.caption("1 min load", |value| format!("{value:.3}"))),
+            self.root_available_drop_bytes
+                .as_ref()
+                .map(|check| check.caption("Root (/) space drop", bytes)),
         ]
         .into_iter()
         .flatten()
@@ -178,19 +190,22 @@ impl Checks {
 
 impl<'a> HostReview<'a> {
     fn new(host: &'a HostChange, limits: &Limits) -> Self {
-        let (cpu, memory, load) = match host.outcome {
+        let (cpu, memory, load, root_drop) = match host.outcome {
             Change::Compared {
                 cpu_delta_percent_points,
                 memory_used_delta_bytes,
                 load_one_minute_delta,
-                ..
+                root_available_delta_bytes,
             } => (
                 cpu_delta_percent_points.map(|value| f64::from(value.max(0))),
                 // The signed difference comes from two u64 readings.
                 Some(memory_used_delta_bytes.max(0) as u64),
                 Some(load_increase(load_one_minute_delta)),
+                // Reports store current minus baseline. Only a loss of available
+                // space counts against the policy, which compares exact bytes.
+                root_available_delta_bytes.map(|delta| (-delta).max(0) as u64),
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, None),
         };
         let checks = Checks {
             cpu_increase_percentage_points: limits
@@ -202,6 +217,9 @@ impl<'a> HostReview<'a> {
             load_one_minute_increase: limits
                 .load_increase_thousandths
                 .map(|value| Evaluation::new(value as f64 / 1000.0, load)),
+            root_available_drop_bytes: limits
+                .root_available_drop_bytes
+                .map(|value| Evaluation::new(value, root_drop)),
         };
         let outcome = [
             checks
@@ -214,6 +232,10 @@ impl<'a> HostReview<'a> {
                 .map(|check| check.outcome),
             checks
                 .load_one_minute_increase
+                .as_ref()
+                .map(|check| check.outcome),
+            checks
+                .root_available_drop_bytes
                 .as_ref()
                 .map(|check| check.outcome),
         ]

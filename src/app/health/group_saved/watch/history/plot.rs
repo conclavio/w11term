@@ -29,17 +29,19 @@ pub enum Metric {
     Cpu,
     Ram,
     Load,
+    RootDrop,
 }
 
 impl Metric {
-    pub(in crate::app::health::group_saved) const ALL: [Self; 3] =
-        [Self::Cpu, Self::Ram, Self::Load];
+    pub(in crate::app::health::group_saved) const ALL: [Self; 4] =
+        [Self::Cpu, Self::Ram, Self::Load, Self::RootDrop];
 
     pub(in crate::app::health::group_saved) fn label(self) -> &'static str {
         match self {
             Self::Cpu => "CPU",
             Self::Ram => "RAM used",
             Self::Load => "1 min load",
+            Self::RootDrop => "Root (/) space drop",
         }
     }
 
@@ -48,6 +50,7 @@ impl Metric {
             Self::Cpu => 0,
             Self::Ram => 1,
             Self::Load => 2,
+            Self::RootDrop => 3,
         }
     }
 
@@ -63,6 +66,8 @@ impl Metric {
             Self::Cpu => sample.cpu_percent_points.map(f64::from),
             Self::Ram => Some(sample.memory_used_bytes as f64),
             Self::Load => Some(sample.load_one_minute),
+            // Positive bars consume space. A negative drop means the host freed space.
+            Self::RootDrop => sample.root_available_bytes.map(|delta| -delta as f64),
         }
         .filter(|value| value.is_finite())
     }
@@ -76,13 +81,14 @@ impl Metric {
             Self::Load => limits
                 .load_increase_thousandths
                 .map(|value| value as f64 / 1000.0),
+            Self::RootDrop => limits.root_available_drop_bytes.map(|bytes| bytes as f64),
         }
     }
 
     fn format(self, value: f64) -> String {
         match self {
             Self::Cpu => format!("{value:+.2} pp"),
-            Self::Ram => {
+            Self::Ram | Self::RootDrop => {
                 let sign = if value < 0.0 { "−" } else { "+" };
                 format!("{sign}{}", bytes(value.abs() as u64))
             }
@@ -124,7 +130,7 @@ impl Metric {
         Self::preferred(available, limited)
     }
 
-    fn preferred(available: [bool; 3], limited: [bool; 3]) -> Self {
+    fn preferred(available: [bool; 4], limited: [bool; 4]) -> Self {
         Self::ALL
             .into_iter()
             .find(|metric| available[metric.index()] && limited[metric.index()])
@@ -412,9 +418,30 @@ mod tests {
         let sample = HostDeltas {
             cpu_percent_points: None,
             memory_used_bytes: 0,
+            root_available_bytes: None,
             load_one_minute: 0.0,
         };
         assert_eq!(Metric::Cpu.value(sample), None);
         assert_eq!(Metric::Ram.value(sample), Some(0.0));
+        assert_eq!(Metric::RootDrop.value(sample), None);
+        let loss = HostDeltas {
+            root_available_bytes: Some(-2048),
+            ..sample
+        };
+        let gain = HostDeltas {
+            root_available_bytes: Some(1024),
+            ..sample
+        };
+        assert_eq!(Metric::RootDrop.review_value(loss).unwrap(), "+2.0 KiB");
+        assert_eq!(Metric::RootDrop.review_value(gain).unwrap(), "−1.0 KiB");
+        let limits = Limits {
+            root_available_drop_bytes: Some(2048),
+            ..Limits::default()
+        };
+        assert_eq!(Metric::RootDrop.limit(limits), Some(2048.0));
+        assert!(matches!(
+            Metric::initial_pair([(&[Some(loss)], limits), (&[Some(gain)], limits)]),
+            Metric::RootDrop
+        ));
     }
 }

@@ -198,6 +198,7 @@ mod tests {
         let limits = Limits {
             cpu_increase_hundredths_pp: Some(125),
             memory_used_increase_bytes: Some(u64::MAX),
+            root_available_drop_bytes: Some(77),
             load_increase_thousandths: Some(0),
         };
         let mut bytes = Vec::new();

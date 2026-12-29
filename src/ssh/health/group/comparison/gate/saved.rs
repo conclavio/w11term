@@ -86,6 +86,7 @@ struct StoredChecks {
     cpu_increase_percentage_points: Option<Evaluation<ExactFloat>>,
     memory_used_increase_bytes: Option<Evaluation<u64>>,
     load_one_minute_increase: Option<Evaluation<ExactFloat>>,
+    root_available_drop_bytes: Option<Evaluation<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -262,6 +263,8 @@ impl Limits {
                 .map(|value| format!("RAM used {}", bytes(value))),
             self.load_increase_thousandths
                 .map(|value| format!("1 min load {:.3}", value as f64 / 1000.0)),
+            self.root_available_drop_bytes
+                .map(|value| format!("Root (/) space drop {}", bytes(value))),
         ]
         .into_iter()
         .flatten()
@@ -300,7 +303,7 @@ impl SavedHostReview {
             cpu_delta_percent_points,
             memory_used_delta_bytes,
             load_one_minute_delta,
-            ..
+            root_available_delta_bytes,
         } = self.host.outcome
         else {
             return None;
@@ -309,6 +312,7 @@ impl SavedHostReview {
             cpu_percent_points: cpu_delta_percent_points,
             memory_used_bytes: memory_used_delta_bytes,
             load_one_minute: load_one_minute_delta,
+            root_available_bytes: root_available_delta_bytes,
         })
     }
 
@@ -414,6 +418,7 @@ impl StoredHost {
                 .cpu_increase_percentage_points
                 .map(|value| value.map(|n| n.0)),
             memory_used_increase_bytes: checks.memory_used_increase_bytes,
+            root_available_drop_bytes: checks.root_available_drop_bytes,
             load_one_minute_increase: checks
                 .load_one_minute_increase
                 .map(|value| value.map(|n| n.0)),
@@ -477,6 +482,7 @@ mod tests {
             .check(&Limits {
                 cpu_increase_hundredths_pp: Some(1000),
                 memory_used_increase_bytes: Some(u64::MAX - 1),
+                root_available_drop_bytes: None,
                 load_increase_thousandths: Some(100),
             })
             .unwrap()

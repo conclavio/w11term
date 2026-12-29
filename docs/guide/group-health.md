@@ -37,6 +37,8 @@ Choose **Open policy…** in that comparison to apply the same saved thresholds 
 
 Choose **New policy…** or **Edit policy…** to set the thresholds in Windows. Leave unused limits blank and choose **Save and apply…** to write the policy file and evaluate the current comparison.
 
+To catch a deployment that fills the root filesystem, set **Maximum drop in available space on / (MiB or B)**. Enter `512` for 512 MiB or `4096 B` for an exact byte limit. A loss equal to the limit passes. Freeing space also passes. A missing reading in either report makes this check inconclusive.
+
 Use **Save check report…** beside the applied policy to save the verdict, effective limits, and per-host results in the same JSON format as `check-ssh-group-health`.
 
 Open a saved check report from **Open saved diagnostic…** or **Recent diagnostics** to review its overall verdict, thresholds, and host results without the source reports or policy file. Filter to **Exceeded**, **Inconclusive**, or **Passed** to focus on the hosts you need. [Reopen a group Health check report](../control/group-health.md#reopen-a-saved-group-health-check)
@@ -47,7 +49,7 @@ Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved gro
 
 Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](../control/group-health.md#collect-an-ssh-group-health-snapshot)
 
-Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, or load limits to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](../control/group-health.md#check-saved-ssh-group-health-reports)
+Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, load or root space limits (`--max-root-space-drop-mib`) to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](../control/group-health.md#check-saved-ssh-group-health-reports)
 
 Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline. Add `--setup FILE` to use the baseline and limits saved together by **Save rollout setup…**. [Live check options](../control/group-health.md#check-a-live-ssh-group-against-a-baseline)
 
@@ -69,7 +71,7 @@ Use **Export watch comparison** to save the full comparison or the shown hosts a
 
 Choose **Inspect Before watch** or **Inspect After watch** to browse the original rounds from a comparison. A host’s breach button opens the recorded round with that host first. Back returns to the comparison with its filter restored.
 
-Turn on **Show peak increases** to see the largest CPU, RAM, and load increases that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds.
+Turn on **Show peak increases** to see the largest CPU, RAM and load increases and the largest drop in available root space that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds. In **Root (/) space drop** history, positive values mean space was consumed and negative values mean space was freed.
 
 Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset. Use **Inspect Before round** or **Inspect After round** to see a recorded round. If the round contains the selected host, its entry appears first. **Back to host history comparison** restores the metric, alignment, and selected reading.
 
