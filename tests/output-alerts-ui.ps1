@@ -275,6 +275,53 @@ try {
     if ($hits.Count -ne 1 -or (Control @('inspect','--pane',"$local")).notifications.one_shot.matching_line) {
         throw 'Expected independent one-shot watches on both shells'
     }
+
+    # Stop a background watch through a filtered row without visiting the pane.
+    function Arm-Both {
+        Run-Palette ('Find in all panes' + [char]0x2026)
+        $field = Wait-PickerEditor 'Find in all panes' 'arm both shells'
+        $field.GetCurrentPattern($value).SetValue('unprinted-incident')
+        $null = Wait-Until 'empty pattern results' { Find-Element 'No matching panes' }
+        Invoke-NativeMenuAction 'Watch matching lines in search scope' 'At most once a minute' 'Repeat in 2 panes'
+        $null = Wait-Until 'two repeating alerts' { Find-Element ('Line alerts set in 2 panes' + $dot + 'No matching panes') }
+        Press-Key 27
+        $null = Wait-Until 'closed search' { !(Find-Element 'Find in all panes' $edit) }
+    }
+    Arm-Both
+    Run-Palette 'Manage matching line alerts'
+    $field = Wait-PickerEditor 'Find pane' 'manage line alerts'
+    $null = Wait-Until 'both line watches listed' { @(Get-PickerRows).Count -eq 2 }
+    $field.GetCurrentPattern($value).SetValue('is:line-watch palette-ssh')
+    $null = Wait-Until 'one filtered line watch' {
+        @(Get-PickerRows).Count -eq 1 -and !(Find-Element 'Manage filtered line alerts' $button)
+    }
+    Invoke-Button (Wait-Until 'stop background SSH alert' {
+        Find-Element "Stop matching line alerts in pane $remote" $button -Visible
+    })
+    $null = Wait-Until 'background line watch cleared' { Find-Element 'No matching line alerts' }
+    Wait-Focus $local
+    if ((Control @('inspect','--pane',"$local")).notifications.automatic.matching_line_seconds -ne 60) {
+        throw 'Filtered action affected a different pane'
+    }
+    Press-Key 27
+    $null = Wait-Until 'close line-watch filter' { !(Find-Element 'Find pane' $edit) }
+    Run-Palette 'Cancel matching line notification'
+    $null = Wait-Until 'PowerShell alert cleared' { !(Control @('inspect','--pane',"$local")).notifications.automatic.matching_line_seconds }
+
+    Run-Palette 'Notify after 5 minutes without output'
+    Arm-Both
+    Run-Palette 'Manage matching line alerts'
+    $null = Wait-PickerEditor 'Find pane' 'stop filtered watches'
+    Invoke-NativeMenuAction 'Manage filtered line alerts' 'Stop line alerts in 2 panes'
+    $null = Wait-Until 'all line watches cleared' { Find-Element 'No matching line alerts' }
+    Wait-Focus $local
+    $current = (Control @('inspect','--pane',"$local")).notifications
+    if ($current.automatic.matching_line_seconds -or $current.one_shot.quiet_seconds -ne 300) {
+        throw 'Stopping line alerts changed an unrelated quiet timer'
+    }
+    Press-Key 27
+    $null = Wait-Until 'closed alert picker' { !(Find-Element 'Find pane' $edit) }
+    Run-Palette 'Cancel output notification'
 } finally {
     Close-FixtureApp $app
 }

@@ -1957,6 +1957,7 @@ impl TerminalApp {
                         | Shortcut::FindTabActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
+                        | Shortcut::ManageLineAlerts
                         | Shortcut::FindRecentPanes
                         | Shortcut::FindSshConnections
                         | Shortcut::FindOfflineSsh
