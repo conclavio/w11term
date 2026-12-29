@@ -67,6 +67,8 @@ You can also watch total CPU, RAM, swap or root filesystem usage. The limits use
 
 Choose **Root inodes used** to catch a filesystem filling up with small files while plenty of disk space remains. It watches the visible mount at `/`. Choose **≥ 95%** for an early warning or **≥ 100%** to pause only when no inodes remain free. The watch shows **No reading** when the server omits a usable inode count. **Root disk used** continues to check space in bytes.
 
+For a separate volume, select **Mount disk used** or **Mount inodes used**. Choose the mount point and its Linux ID from the list. Only mounts with a reading for the selected metric appear. The watch follows that mount across samples, including while watching across tabs. A missing or replaced mount cannot trigger the watch or clear an existing alert. If you remount a volume, select it again to watch the new mount.
+
 To catch resource contention, select a **PSI** metric. The watch checks the same 10-second average as [Pressure stalls](#inspect-linux-pressure-stalls). **Some** means at least one task stalled. **Full** means all non-idle tasks stalled. For example, **PSI · I/O full** at **≥ 0.5%** ignores a reading of 0.49% even if the I/O **some** value is much higher. **No reading** means the last sample lacked that series. The watch keeps waiting.
 
 Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
@@ -79,7 +81,7 @@ Up to three inactive connections can be watched. By default the background probe
 
 Select **Include process CPU, memory and I/O** to collect process details on every watch sample, even with charts collapsed or another tab active. This adds work on the host and includes process names and IDs in saved snapshots. The alert itself only describes the metric. With no comparable previous reading, resident memory is still useful but CPU and I/O rates are unavailable.
 
-For a frozen storage alert, choose **Scan current inode use on /** or **Scan current disk use on /** beside the log menu. The scan ranks directories on the root filesystem by the resource that triggered the alert. It checks the mount identity and uses the same time and output limits as the **Disk** view. The directory counts reflect the time of the scan. Files may have changed since the alert. Use **Back** to return to the frozen reading.
+For a frozen storage alert, choose **Scan current inode use** or **Scan current disk use** beside the log menu. The tooltip names the mount point. The scan ranks directories on the filesystem that triggered the alert. It checks the mount identity and uses the same time and output limits as the **Disk** view. The directory counts reflect the time of the scan. Files may have changed since the alert. Use **Back** to return to the frozen reading.
 
 When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory. Disk space, inode and I/O pressure alerts sort by storage activity when available. Other spikes use CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
 

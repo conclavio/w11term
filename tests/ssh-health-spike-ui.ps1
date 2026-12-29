@@ -10,7 +10,8 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 [IO.File]::WriteAllText($diskTrace, '')
 [IO.File]::WriteAllText((Join-Path $fixture 'disk-mode'), 'normal')
 
-function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1, [int]$Used = 1) {
+function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1, [int]$Used = 1,
+        [int]$ArchiveFreeInodes = -1) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -33,6 +34,13 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
         $records = $records[0..($records.Count - 2)] + @(
             "mount`t1`t/`text4`t8:1",
             "space-inodes`t1000`t$Used`t$(1000-$Used)`t1000`t$FreeInodes`t/", 'end'
+        )
+    }
+    if ($ArchiveFreeInodes -ge 0) {
+        $records = $records[0..($records.Count - 2)] + @(
+            "mount`t21`t/data\040archive`text4`t8:2",
+            "mount`t22`t/data\040archive`txfs`t259:0",
+            "space-inodes`t1000`t1`t999`t1000`t$ArchiveFreeInodes`t/data archive", 'end'
         )
     }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
@@ -307,7 +315,7 @@ try {
     Select-NativeComboItem 'Health watch metric' 'Root disk used' -Close
     Select-NativeComboItem 'Health watch threshold' "$atLeast 100%" -Close
     Click-Spike 'Start health watch'
-    Write-SpikeReading 150 512 15 -FreeInodes 750 -Used 1000
+    Write-SpikeReading 150 512 15 -FreeInodes 750 -Used 1000 -ArchiveFreeInodes 100
     $null = Wait-Until 'disk space exhaustion with spare inodes' {
         Find-Element "Paused${dot}Root disk used 100%${dot}Limit 100%"
     } 20
@@ -322,6 +330,46 @@ try {
     Click-Spike 'Go back in active view'
     $null = Wait-Until 'Back returns to the held disk alert' { Find-Element 'Scan current disk use on /' $button }
     Click-Spike 'Resume SSH Health sampling'
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Mount inodes used' -Close
+    $null = Wait-Until 'a mount watch requires an explicit selection' {
+        $start = Find-Element 'Start health watch' $button
+        $start -and !$start.Current.IsEnabled -and (Find-Element 'Health watch mount')
+    }
+    Select-NativeComboItem 'Health watch mount' "/data archive${dot}ID 22" -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 95%" -Close
+    Click-Spike 'Start health watch'
+    $archiveWatch = "Watching${dot}Mount inodes used $atLeast 95%${dot}/data archive"
+    $archiveHeld = "Paused${dot}Mount 22 inodes used 100%${dot}Limit 95%${dot}/data archive"
+    $null = Wait-Until 'watching the selected filesystem' { Find-Element $archiveWatch }
+    Write-SpikeReading 155 512 15 -FreeInodes 750 -ArchiveFreeInodes 0
+    $null = Wait-Until 'the archive is exhausted while root has spare inodes' {
+        (Find-Element $archiveHeld) -and (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+    $archiveTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
+    $archiveProbes = [IO.File]::ReadAllText($trace)
+    Click-Spike 'Scan current inode use on /data archive'
+    $null = Wait-Until 'direct inode scan of the selected mount' {
+        (Find-Element "Inode scan complete${dot}1024 inodes") -and (Find-Element 'Scan directory media' $button)
+    }
+    $scans = [IO.File]::ReadAllLines($diskTrace)
+    if ($scans.Count -ne 4 -or $scans[3] -notmatch '^inodes \S+ 22 /data archive device=259:0$') {
+        throw 'Expected only the visible mount at the selected path, in inode mode'
+    }
+    Click-Spike 'Go back in active view'
+    $null = Wait-Until 'Back restores the held archive watch' { Find-Element $archiveHeld }
+    if ((Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $archiveTime -or
+        [IO.File]::ReadAllText($trace) -cne $archiveProbes) {throw 'The archive watch lost its frozen sample'}
+    Write-SpikeReading 156 512 15 -FreeInodes 750 -ArchiveFreeInodes 0
+    Click-Spike $again
+    $null = Wait-Until 'a healthy root cannot clear an incident on the archive' {
+        (Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $archiveTime -and
+            (Find-Element "Waiting for recovery${dot}Mount inodes used < 95%${dot}/data archive")
+    } 20
+    Write-SpikeReading 160 512 15 -FreeInodes 0 -ArchiveFreeInodes 51
+    $null = Wait-Until 'the archive recovers even when root is exhausted' { Find-Element $archiveWatch } 20
+    Click-Spike 'Cancel health watch'
+    $null = Wait-Until 'archive watch canceled' { !(Find-Element 'Cancel health watch' $button) }
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Click-Spike 'Start health watch'
     Click-Spike 'Cancel health watch'
@@ -344,7 +392,7 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 7 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 8 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
@@ -353,6 +401,9 @@ try {
         $hits[4].data.basis_points -ne 50 -or $hits[4].data.limit_basis_points -ne 50 -or
         $hits[5].data.metric -cne 'root-inodes' -or $hits[5].data.percent -ne 100 -or $hits[5].data.limit -ne 100 -or
         $hits[6].data.metric -cne 'root' -or $hits[6].data.percent -ne 100 -or $hits[6].data.limit -ne 100 -or
+        $hits[7].data.metric -cne 'mount-inodes' -or $hits[7].data.mount_id -ne 22 -or
+        $hits[7].data.percent -ne 100 -or $hits[7].data.limit -ne 95 -or $hits[7].data.connection -ne $login.connection_generation -or
+        (($hits[7].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,limit,metric,mount_id,percent' -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }

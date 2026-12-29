@@ -26,7 +26,7 @@ pub enum Metric {
 /// Compact, connection-local identity for a selected mount. A path can be
 /// reused, and the kernel can recycle a mount ID. Keep the raw path (including
 /// non-UTF-8 bytes), boot and device in the comparison, out of event payloads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MountKey {
     id: u32,
     identity: [u8; 32],
@@ -281,17 +281,29 @@ impl Snapshot {
     /// Resolve a storage alert against its frozen snapshot. Directory scans
     /// use the same mount ID and device even when the path is overmounted.
     pub fn spike_mount(&self, hit: Hit) -> Option<(&Mount, DiskUnit)> {
-        let mount = self.visible_root()?;
-        let unit = match hit {
-            Hit::Root { percent, .. } if mount.space.as_ref()?.used_percent()? == percent => {
-                DiskUnit::Space
+        let (mount, unit, percent) = match hit {
+            Hit::Root { percent, .. } => (self.visible_root()?, DiskUnit::Space, percent),
+            Hit::RootInodes { percent, .. } => (self.visible_root()?, DiskUnit::Inodes, percent),
+            Hit::Mount {
+                mount_id, percent, ..
             }
-            Hit::RootInodes { percent, .. } if mount.inodes?.used_percent() == percent => {
-                DiskUnit::Inodes
+            | Hit::MountInodes {
+                mount_id, percent, ..
+            } => {
+                let selected = self.mounts.iter().find(|item| item.id == mount_id)?;
+                if self.visible_at(selected.path.as_bytes())?.id != mount_id {
+                    return None;
+                }
+                let unit = if matches!(hit, Hit::Mount { .. }) {
+                    DiskUnit::Space
+                } else {
+                    DiskUnit::Inodes
+                };
+                (selected, unit, percent)
             }
             _ => return None,
         };
-        Some((mount, unit))
+        (mount.watch_percent(unit)? == percent).then_some((mount, unit))
     }
 }
 
@@ -570,6 +582,27 @@ mod tests {
             limit: 88,
         };
         assert_eq!(rule.check(&selected, None, None, &[]), Some(hit));
+        let (mount, unit) = selected.spike_mount(hit).unwrap();
+        assert_eq!(mount.path.as_bytes(), b"/data archive");
+        assert_eq!(unit, DiskUnit::Space);
+        assert!(
+            selected
+                .spike_mount(Hit::Mount {
+                    mount_id: 2,
+                    percent: 88,
+                    limit: 88
+                })
+                .is_none()
+        );
+        assert!(
+            selected
+                .spike_mount(Hit::Mount {
+                    mount_id: 3,
+                    percent: 87,
+                    limit: 88
+                })
+                .is_none()
+        );
         let mut renamed = sample(15, 3, "8:3");
         renamed.mounts[2].path = super::super::RemotePath::from_utf8("/renamed").unwrap();
         let mut rebooted = sample(15, 3, "8:3");
@@ -632,6 +665,14 @@ mod tests {
         rule.bind_mount(&current, Some("/var"));
         assert!(rule.check(&current, None, None, &[]).is_none());
         current.mounts[0].id = 42;
+        let (_, unit) = current
+            .spike_mount(Hit::MountInodes {
+                mount_id: 42,
+                percent: 100,
+                limit: 100,
+            })
+            .unwrap();
+        assert_eq!(unit, DiskUnit::Inodes);
         assert_eq!(
             rule.check(&current, None, None, &[]),
             Some(Hit::MountInodes {
