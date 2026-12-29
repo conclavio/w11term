@@ -760,6 +760,7 @@ fn menu_shortcut(message: Message) -> Option<Shortcut> {
         Message::SplitPane(Axis::Rows, None) => Some(Shortcut::SplitBelow),
         Message::ZoomPane => Some(Shortcut::ZoomPane),
         Message::Health(health::Action::Open) => Some(Shortcut::SshHealth),
+        Message::Files(FileAction::Toggle) => Some(Shortcut::SftpFiles),
         Message::ClosePane => Some(Shortcut::ClosePane),
         Message::MovePaneToTab => Some(Shortcut::MovePane),
         Message::Workspace(workspace_view::WorkspaceAction::Show) => Some(Shortcut::Workspaces),
@@ -1933,6 +1934,11 @@ impl TerminalApp {
             {
                 continue;
             }
+            if shortcut == Shortcut::SftpFiles
+                && !live.is_some_and(|tab| matches!(tab.source, Source::Ssh(_)))
+            {
+                continue;
+            }
             let id = if let Shortcut::ScrollMark(action) = shortcut {
                 CommandId::ScrollMark(origin, action)
             } else if shortcut == Shortcut::FindWindowBookmarks {
@@ -2817,6 +2823,7 @@ impl TerminalApp {
             CommandId::BroadcastTyping(action) => Message::BroadcastTyping(action),
             CommandId::Recording(choice) => recordings::invoke(choice),
             CommandId::Shortcut(Shortcut::SshHealth) => Message::Health(health::Action::Open),
+            CommandId::Shortcut(Shortcut::SftpFiles) => Message::Files(FileAction::Toggle),
             CommandId::Shortcut(shortcut) => Message::Shortcut(shortcut),
         };
         let tab_switch = matches!(
@@ -5453,6 +5460,7 @@ mod tests {
     fn menu_labels_resolve_with_and_without_chords() {
         for action in [
             KeyAction::SshHealth,
+            KeyAction::SftpFiles,
             KeyAction::CopyOneLine,
             KeyAction::CopySelectionMarkdown,
             KeyAction::PasteOneLine,

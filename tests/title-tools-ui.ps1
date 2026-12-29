@@ -18,6 +18,9 @@ public static class TitlePixels {
 '@
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName sftp_files -NotePropertyValue 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 8))
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -239,10 +242,16 @@ try {
         $ink.Width -lt $ink.Height * 0.80 -or $ink.Width -gt $ink.Height * 1.20) {
         throw "The title-bar plus is clipped. Ink=$($ink.Width)x$($ink.Height) button=$($ink.ButtonWidth)"
     }
+    Press-Key 0x7c # F13 toggles the drawer without sending bytes to SSH.
+    $null = Wait-FilesToggle 'On'
+    $null = Wait-Until 'remote listing opened by keyboard' { Find-Element 'title-tools.txt' }
+    Run-Palette 'SFTP files    F13' -Enter
+    $null = Wait-FilesToggle 'Off'
+    $null = Wait-Until 'command palette closed the drawer' { !(Find-Element 'title-tools.txt') }
     (Wait-FilesToggle 'Off').Toggle()
     $null = Wait-FilesToggle 'On'
     $null = Wait-Until 'remote folder listing from title bar' { Find-Element 'title-tools.txt' }
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SFTP files' -Submenu 'Panes')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SFTP files    F13' -Submenu 'Panes')
     $null = Wait-FilesToggle 'Off'
     $null = Wait-Until 'remote file drawer closed' { !(Find-Element 'title-tools.txt') }
 
@@ -332,7 +341,7 @@ try {
     $resize.Resize($compactWidth, $bounds.Height)
     Wait-CompactTitle 'Terminal tools and Attention remain visible in the compact title bar'
     Wait-CaptionGap
-    $localFiles = Get-NativeMenuAction 'Terminal tools' 'Show SFTP files' -AllowDisabled
+    $localFiles = Get-NativeMenuAction 'Terminal tools' 'Show SFTP files    F13' -AllowDisabled
     if ($localFiles.Current.IsEnabled) { throw 'The compact menu offered SFTP for PowerShell' }
     Click 'Find in scrollback    Ctrl+Shift+F' $menu
     $null = Wait-PickerEditor 'Find in scrollback' 'Find from Terminal tools'
@@ -371,9 +380,9 @@ try {
         $restored = Control @('inspect','--pane',"$remote")
         $restored.cols -eq $compactSsh.cols -and $restored.rows -eq $compactSsh.rows
     }
-    Invoke-NativeMenuAction 'Terminal tools' 'Show SFTP files'
+    Invoke-NativeMenuAction 'Terminal tools' 'Show SFTP files    F13'
     $null = Wait-Until 'compact SSH files open the original drawer' { Find-Element 'title-tools.txt' }
-    Invoke-NativeMenuAction 'Terminal tools' 'Hide SFTP files'
+    Invoke-NativeMenuAction 'Terminal tools' 'Hide SFTP files    F13'
     $null = Wait-Until 'compact SSH files close the same drawer' { !(Find-Element 'title-tools.txt') }
     Invoke-NativeMenuAction 'Tab menu' 'Find in scrollback    Ctrl+Shift+F' -Submenu 'Find'
     $null = Wait-PickerEditor 'Find in scrollback' 'Find from More'
