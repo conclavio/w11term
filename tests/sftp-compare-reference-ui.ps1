@@ -121,17 +121,25 @@ try {
             $body.Contains("+ Current line 2 $dot deployed [LF]") -and !$body.Contains('pinned') -and
             !((Get-NativeTextLabels) -like 'Could not check for changes*')
     }
+    [IO.File]::WriteAllText($livePath, "header`r`nreloaded`nfooter`r`n", [Text.UTF8Encoding]::new($false))
+    Click 'Since last read'
+    $null = Wait-Until 'compare with the last successful read instead of the initial snapshot' {
+        $body = Read-NativeDocumentText (Find-Element 'Text differences')
+        $body -and $body.Contains("$([char]0x2212) Reference line 2 $dot deployed [LF]") -and
+            $body.Contains("+ Current line 2 $dot reloaded [LF]") -and !$body.Contains('live')
+    }
     Click 'Return to preview'
     $null = Wait-Until 'successful check updates the captured file' {
         $body = Read-NativeDocumentText (Find-Element 'File contents')
-        $body -and $body.Contains('deployed')
+        $body -and $body.Contains('reloaded')
     }
     Click 'Compare with reference'
     $null = Wait-Until 'the pane reference is still the original archive snapshot' {
         $body = Read-NativeDocumentText (Find-Element 'Text differences')
         $body -and $body.Contains("$([char]0x2212) Reference line 2 $dot pinned [CRLF]") -and
-            $body.Contains("+ Current line 2 $dot deployed [LF]") -and (Find-Element "Reference  $reference")
+            $body.Contains("+ Current line 2 $dot reloaded [LF]") -and (Find-Element "Reference  $reference")
     }
+    if (Find-Element 'Since last read' $button) { throw 'A pane reference must remain fixed' }
     Close-Preview
 
     Click ('Find files' + [char]0x2026)

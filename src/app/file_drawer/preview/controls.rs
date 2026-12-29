@@ -11,7 +11,7 @@ impl Comparison {
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let id = self.id;
-        let enabled = !picking && !self.saving && !self.refreshing;
+        let enabled = !picking && !self.saving && self.refresh.is_none();
         let button = |label: &'static str, available, event: FileAction| {
             Button::new()
                 .is_enabled(available)
@@ -28,11 +28,26 @@ impl Comparison {
         } else {
             View::empty()
         };
+        let since_last = if self.can_advance() {
+            button(
+                "Since last read",
+                enabled,
+                FileAction::RefreshComparison(
+                    pane,
+                    generation,
+                    serial,
+                    ComparisonRead::SinceLastRead(id),
+                ),
+            )
+        } else {
+            View::empty()
+        };
         let row = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .children((
                 refresh,
+                since_last,
                 button(
                     "Return to preview",
                     !picking,
