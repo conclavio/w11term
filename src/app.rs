@@ -1597,6 +1597,7 @@ fn tab_menu_message(label: String) -> Message {
         "Select all terminal text" => Message::Shortcut(Shortcut::SelectAll),
         "Copy selection" => Message::Shortcut(Shortcut::Copy),
         "Copy selection as one line" => Message::Shortcut(Shortcut::CopyOneLine),
+        "Copy selection as Markdown" => Message::Shortcut(Shortcut::CopySelectionMarkdown),
         "Paste as one line…" => Message::Shortcut(Shortcut::PasteOneLine),
         "Keyboard hints" => Message::Shortcut(Shortcut::KeyboardHints),
         _ => Message::ControlIdle,
@@ -3099,27 +3100,43 @@ impl TerminalApp {
         self.keyboard.set_selection(false);
         self.invalidator.invalidate();
     }
-    fn copy(&self, format: keyboard_copy::Format) {
+    fn copy_plain_selection(&self) {
+        if let Err(error) = self.copy_selection(keyboard_copy::Format::Original) {
+            log::warn!("Copy: {error:#}");
+        }
+    }
+
+    fn copy_selection(&self, format: keyboard_copy::Format) -> anyhow::Result<()> {
         if let Some(AppTab {
             page: Page::Terminal(tab),
             ..
         }) = self.tabs.active()
             && let Some(selection) = tab.selection.borrow().as_ref()
         {
-            let text = selection.text(
-                &tab.session.frames.load(),
-                self.appearance
-                    .read()
-                    .unwrap()
-                    .interaction
-                    .trim_block_selection,
-            );
-            if !text.is_empty()
-                && let Err(e) = format.write(&text)
-            {
-                log::warn!("Copy: {e:#}");
+            let sequence = w11term::clipboard::sequence();
+            // Joining rows can shrink a selection. Other formats must fit the
+            // clipboard before allocating any extra space for formatting.
+            let limit = if format == keyboard_copy::Format::OneLine {
+                usize::MAX
+            } else {
+                w11term::clipboard::MAX_TEXT
+            };
+            let text = selection
+                .text_bounded(
+                    &tab.session.frames.load(),
+                    self.appearance
+                        .read()
+                        .unwrap()
+                        .interaction
+                        .trim_block_selection,
+                    limit,
+                )
+                .map_err(anyhow::Error::msg)?;
+            if !text.is_empty() {
+                format.write(&text, sequence)?;
             }
         }
+        Ok(())
     }
     fn switch_tabs(&mut self, delta: isize, context: &ComponentContext<Self>) {
         let mode = self
@@ -3438,7 +3455,7 @@ impl TerminalApp {
             self.keyboard.set_selection(selected);
         }
         if should_copy {
-            self.copy(keyboard_copy::Format::Original);
+            self.copy_plain_selection();
             if kind == MouseEventKind::Press
                 && button == MouseButton::Right
                 && !preferences.copy_on_select
@@ -5375,6 +5392,9 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::CopyOneLine) => {
                     Message::CopySelection(paste, keyboard_copy::Format::OneLine)
                 }
+                Message::Shortcut(Shortcut::CopySelectionMarkdown) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::Markdown)
+                }
                 Message::Shortcut(Shortcut::PasteOneLine) => {
                     clipboard_paste::Mode::OneLine.start(paste)
                 }
@@ -6618,6 +6638,9 @@ impl Component for TerminalApp {
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
                 Shortcut::CopyOneLine => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
+                }
+                Shortcut::CopySelectionMarkdown => {
+                    Message::CopySelection(paste_origin.get(), keyboard_copy::Format::Markdown)
                 }
                 Shortcut::PasteOneLine => clipboard_paste::Mode::OneLine.start(paste_origin.get()),
                 Shortcut::CommandInView(operation, link) => Message::History(
@@ -9024,6 +9047,7 @@ impl Component for TerminalApp {
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard and menu dispatch bind these actions to the original pane.
                 Shortcut::CopyOneLine
+                | Shortcut::CopySelectionMarkdown
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
@@ -9352,7 +9376,7 @@ impl Component for TerminalApp {
                         context,
                     );
                 }
-                Shortcut::Copy => self.copy(keyboard_copy::Format::Original),
+                Shortcut::Copy => self.copy_plain_selection(),
                 Shortcut::Paste => self.paste(false, context),
                 Shortcut::PasteRaw => self.paste(true, context),
                 Shortcut::ClearSelection => self.clear_selection(),
@@ -9667,8 +9691,8 @@ impl Component for TerminalApp {
                 if origin.is_some() && self.paste_origin() == origin && self.active_selection() {
                     if self.copy_mode.borrow().is_some() {
                         self.copy_key(format.key(), context);
-                    } else {
-                        self.copy(format);
+                    } else if let Err(error) = self.copy_selection(format) {
+                        self.window_error = Some(format!("Couldn’t copy selection. {error:#}"));
                     }
                 }
             }

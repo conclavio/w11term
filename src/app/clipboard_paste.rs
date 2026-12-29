@@ -177,6 +177,12 @@ impl TerminalApp {
                     can_copy,
                 ),
                 self.binding_menu_enabled(
+                    "copy-selection-markdown",
+                    KeyAction::CopySelectionMarkdown.binding().label,
+                    KeyAction::CopySelectionMarkdown,
+                    can_copy,
+                ),
+                self.binding_menu_enabled(
                     "select-all",
                     KeyAction::SelectAll.binding().label,
                     KeyAction::SelectAll,

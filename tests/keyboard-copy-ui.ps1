@@ -215,6 +215,24 @@ try {
         return (Read-ClipboardFixture) -ceq '731 42 8'
     }
     $null = Wait-Until 'one-line copy mode closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for a Markdown column' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x4a,0x4c,0x4c,0x4c,0x4c,0x52,0x4a,0x4a,0x4c,0x4c) { Press-Key $key }
+    Wait-Selection $column 'column before copying as Markdown'
+    $markdown = @('```text', ($column -join "`n"), '```', '') -join "`n"
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+m')
+    } else {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as Markdown' -Submenu 'Clipboard' -VisibleItem)
+    }
+    $null = Wait-Until 'Markdown preserves every padded column' {
+        if ($verifyClipboard) { return [FixtureClipboard]::ContainsNewText($before, $markdown) }
+        return (Read-ClipboardFixture) -ceq $markdown
+    }
+    $null = Wait-Until 'Markdown copy mode closed' { !(Copy-ModeOpen) }
     Post-Key 0x102 0x21 # explicit WM_CHAR proves that normal shell input resumed
     $null = Wait-Until 'SSH peer received following input' { (Get-Item -LiteralPath $Trace).Length -gt 0 }
 } finally {

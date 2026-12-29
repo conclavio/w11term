@@ -81,6 +81,7 @@ pub enum CopyKey {
     FollowUp,
     Copy,
     CopyOneLine,
+    CopyMarkdown,
     PinText,
     CompareText,
     SaveText,
@@ -139,7 +140,8 @@ impl CopyKey {
             0x52 if !shift => Block,
             0x58 if !shift => SwapEnds,
             0x43 if !shift => SelectOutput,
-            0x4d if !shift => ToggleBookmark,
+            0x4d if shift => CopyMarkdown,
+            0x4d => ToggleBookmark,
             0x41 if !shift => Analyze,
             0x46 if !shift => FollowUp,
             0x50 if !shift => PinText,
@@ -167,6 +169,7 @@ impl CopyKey {
                 | Self::FollowUp
                 | Self::Copy
                 | Self::CopyOneLine
+                | Self::CopyMarkdown
                 | Self::PinText
                 | Self::CompareText
                 | Self::SaveText
@@ -475,6 +478,7 @@ impl CopyMode {
             | FollowUp
             | Copy
             | CopyOneLine
+            | CopyMarkdown
             | PinText
             | CompareText
             | SaveText
@@ -1391,9 +1395,16 @@ mod tests {
         assert_eq!(CopyKey::from_vk(0x43, Mods::NONE), Some(SelectOutput));
         assert_eq!(CopyKey::from_vk(0x43, Mods::CTRL), Some(Copy));
         assert!(!SelectOutput.repeats());
+        assert_eq!(CopyKey::from_vk(0x4d, Mods::NONE), Some(ToggleBookmark));
+        assert_eq!(CopyKey::from_vk(0x4d, Mods::SHIFT), Some(CopyMarkdown));
+        assert!(!ToggleBookmark.repeats());
+        assert!(!CopyMarkdown.repeats());
+        for modifier in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+            assert_eq!(CopyKey::from_vk(0x4d, modifier), None);
+            assert_eq!(CopyKey::from_vk(0x4d, modifier | Mods::SHIFT), None);
+        }
         for (key, action) in [
             (0x70, Help),
-            (0x4d, ToggleBookmark),
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),

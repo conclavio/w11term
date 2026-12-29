@@ -12,6 +12,7 @@ $sentinel = 'existing clipboard ' + [Guid]::NewGuid().ToString('N')
 $label = 'Select all terminal text'
 $settings = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
 $settings.shortcuts | Add-Member -NotePropertyName copy_selection_one_line -NotePropertyValue 'F6'
+$settings.shortcuts | Add-Member -NotePropertyName copy_selection_markdown -NotePropertyValue 'F13'
 if ($real) {
     Remove-Item Env:W11TERM_TEST_COPY_FILE -ErrorAction SilentlyContinue
     . (Join-Path $PSScriptRoot 'support/clipboard.ps1')
@@ -65,8 +66,10 @@ function Start-Selection([string]$Scope, [string]$Marker, [switch]$Palette, [swi
         $selected.Contains($Marker)
     }
 }
-function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine,[switch]$Assigned) {
-    if ($Assigned) {
+function Copy-Selection([uint32]$Sequence,[string]$Expected,[switch]$Menu,[switch]$OneLine,[switch]$Assigned,[switch]$Markdown) {
+    if ($Markdown) {
+        Press-Key 0x7c # F13, configured copy as Markdown
+    } elseif ($Assigned) {
         Press-Key 0x75 # F6, configured copy as one line
     } elseif ($OneLine) {
         Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as one line    F6' -Submenu 'Clipboard' -VisibleItem)
@@ -164,6 +167,11 @@ try {
     Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
     Copy-Selection $sequence $joinedHistory -Assigned
     Wait-Focus $remote
+    $sequence = Set-Sentinel
+    Start-Selection 'All retained text selected' 'LAST-RETAINED-SSH'
+    $markdown = @('```text', $primaryText.Replace([Environment]::NewLine, "`n"), '```', '') -join "`n"
+    Copy-Selection $sequence $markdown -Markdown
+    Wait-Focus $remote
     if ($real) { Send-Chord '^a' } else { Post-Key 0x102 1 } # translated Ctrl+A -> SOH
     $inputDir = [IO.File]::ReadAllText((Join-Path $State 'input-dir'))
     $null = Wait-Until 'only plain Ctrl+A reaches the SSH channel' {
@@ -214,6 +222,13 @@ try {
     $null = Wait-Until 'palette joined the selected rows' {
         if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $joined) }
         return (Read-ClipboardFixture) -ceq $joined
+    }
+    $sequence = Set-Sentinel
+    $markdown = @('```text', $lines[0], $lines[1], '```', '') -join "`n"
+    Run-Palette 'Copy selection as Markdown    F13'
+    $null = Wait-Until 'palette fenced only the two visible selected rows' {
+        if ($real) { return [FixtureClipboard]::ContainsNewText($sequence, $markdown) }
+        return (Read-ClipboardFixture) -ceq $markdown
     }
     Send-RemoteBytes ([Text.Encoding]::ASCII.GetBytes(([char]27 + '[?1049l')))
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','LAST-RETAINED-SSH!')

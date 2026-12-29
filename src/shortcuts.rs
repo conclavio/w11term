@@ -122,6 +122,7 @@ pub enum Action {
     CopyMode,
     SelectAll,
     CopyOneLine,
+    CopySelectionMarkdown,
     PasteOneLine,
     ClearScrollback,
     NextTab,
@@ -789,6 +790,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CopySelectionMarkdown,
+        "copy_selection_markdown",
+        "Copy selection as Markdown",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PasteOneLine,
         "paste_one_line",
         "Paste as one line…",
@@ -927,6 +935,7 @@ impl Action {
                 | CopyMode
                 | SelectAll
                 | CopyOneLine
+                | CopySelectionMarkdown
                 | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
@@ -1344,16 +1353,24 @@ mod tests {
     }
 
     #[test]
-    fn one_line_clipboard_keys_are_opt_in_and_terminal_only() {
+    fn formatted_clipboard_keys_are_opt_in_and_terminal_only() {
         let mut keys = Shortcuts::default();
-        for (action, chord) in [(CopyOneLine, "F6"), (PasteOneLine, "F8")] {
+        for (action, chord) in [
+            (CopyOneLine, "F6"),
+            (CopySelectionMarkdown, "F7"),
+            (PasteOneLine, "F8"),
+        ] {
             assert_eq!(keys.get(action.binding()), None);
             keys.set(action, Some(chord.parse().unwrap())).unwrap();
         }
         let mut keys: Shortcuts =
             serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
         assert!(keys.set(PasteOneLine, Some("F6".parse().unwrap())).is_err());
-        for (action, vk) in [(CopyOneLine, 0x75), (PasteOneLine, 0x77)] {
+        for (action, vk) in [
+            (CopyOneLine, 0x75),
+            (CopySelectionMarkdown, 0x76),
+            (PasteOneLine, 0x77),
+        ] {
             let map = keys.keymap().unwrap();
             assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
             assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);

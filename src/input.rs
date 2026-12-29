@@ -383,6 +383,7 @@ pub enum Shortcut {
     Select(usize),
     Copy,
     CopyOneLine,
+    CopySelectionMarkdown,
     Paste,
     PasteOneLine,
     PasteRaw,
@@ -2348,14 +2349,6 @@ impl State {
                             if !repeat {
                                 (self.shortcut)(Shortcut::from(action));
                             }
-                        } else if action == Some(Action::CopyOneLine) {
-                            // Select All can still be reading retained rows. Queue
-                            // this behind it just like the local copy-mode key.
-                            if !repeat {
-                                (self.shortcut)(Shortcut::CopyKey(
-                                    w11term::copy_mode::CopyKey::CopyOneLine,
-                                ));
-                            }
                         } else if let Some(key) = copy_mode_key(action, vk, mods)
                             && (!repeat || key.repeats())
                         {
@@ -3388,6 +3381,10 @@ fn copy_mode_key(
 ) -> Option<w11term::copy_mode::CopyKey> {
     use w11term::copy_mode::{CopyKey, Mark};
     let (mark, previous) = match action {
+        // Queue formatted copies behind a pending Select All or movement,
+        // just like their local copy-mode keys.
+        Some(Action::CopyOneLine) => return Some(CopyKey::CopyOneLine),
+        Some(Action::CopySelectionMarkdown) => return Some(CopyKey::CopyMarkdown),
         Some(Action::ToggleBookmark) => return Some(CopyKey::ToggleBookmark),
         Some(Action::PreviousBookmark) => (Mark::Bookmark, true),
         Some(Action::NextBookmark) => (Mark::Bookmark, false),
@@ -3514,6 +3511,7 @@ impl From<Action> for Shortcut {
             Action::CopyMode => Self::CopyMode,
             Action::SelectAll => Self::SelectAll,
             Action::CopyOneLine => Self::CopyOneLine,
+            Action::CopySelectionMarkdown => Self::CopySelectionMarkdown,
             Action::PasteOneLine => Self::PasteOneLine,
             Action::ClearScrollback => Self::ClearScrollback,
             Action::NextTab => Self::NextTab,
@@ -5340,7 +5338,7 @@ mod tests {
     }
 
     #[test]
-    fn one_line_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
+    fn formatted_copy_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
         let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let lab = Session::start(Source::Demo);
@@ -5351,6 +5349,7 @@ mod tests {
         for (action, chord) in [
             (Action::SelectAll, "F10"),
             (Action::CopyOneLine, "F6"),
+            (Action::CopySelectionMarkdown, "F7"),
             (Action::PasteOneLine, "F8"),
             (Action::ToggleSelectionHighlight, "F14"),
             (Action::ClearPaneHighlights, "F15"),
@@ -5365,7 +5364,9 @@ mod tests {
             }),
             ..State::new(move |action| observed.borrow_mut().push(action))
         };
-        for vk in [0x75, 0x77, 0x7d, 0x7e, 0x79, 0x75, 0x77, 0x7d, 0x7e] {
+        for vk in [
+            0x75, 0x76, 0x77, 0x7d, 0x7e, 0x79, 0x75, 0x76, 0x77, 0x7d, 0x7e,
+        ] {
             for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
                 assert!(state.handle(&MSG {
                     message,
@@ -5379,11 +5380,13 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::CopyOneLine,
+                Shortcut::CopySelectionMarkdown,
                 Shortcut::PasteOneLine,
                 Shortcut::ToggleSelectionHighlight,
                 Shortcut::ClearPaneHighlights,
                 Shortcut::SelectAll,
                 Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine),
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyMarkdown),
                 Shortcut::ToggleSelectionHighlight,
                 Shortcut::ClearPaneHighlights,
             ]

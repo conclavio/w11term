@@ -98,6 +98,10 @@ Open **Tab menu → Clipboard** for **Paste**, **Paste as one line…**, **Paste
 
 Select several lines and choose **Copy selection as one line** in **Clipboard** or the command palette. In keyboard copy mode, press **o** with a selection. For example, select a column of PIDs with **r** and press **o** to put `731 42 8` on the clipboard. This uses the same spacing rules as [Paste as one line](#paste-confirmation-and-osc-52). Normal copy and copy-on-select keep their usual line breaks.
 
+To quote terminal output in a bug report, choose **Clipboard → Copy selection as Markdown**. For a mouse selection, you can also use the command palette. In keyboard copy mode, press **Shift+M**. To use the same shortcut for both kinds of selection, assign one under **Settings → Keyboard**.
+
+The clipboard gets one fenced `text` block containing only your selection. It keeps indentation, blank lines and your rectangular selection padding setting. Hidden formatting characters appear as escapes, and the fence expands to enclose any backticks in the text. The 1 MiB clipboard limit includes the fence.
+
 ## Keyboard copy mode
 
 In **Keyboard copy mode**, press **s** to save the selection as text, **p** to pin it or **d** to compare it with the reference. These keys also work after **Select all terminal text**. Each action reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Saving accepts up to 32 MiB. Pinning and comparing accept up to 256 KiB per selection.
