@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use w11term::copy_mode::{CopyKey, CopyMode};
+use w11term::copy_mode::{CopyKey, CopyMode, WordAction, WordTarget};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
@@ -63,7 +63,7 @@ enum Pending {
     Match(u64),
     Bookmark(u64),
     Word(u64),
-    AwaitingFrame(u64, Point),
+    AwaitingFrame(u64, WordTarget),
     Clipboard(u64),
     Stopped,
 }
@@ -143,9 +143,10 @@ impl ActiveCopy {
             .text(text);
         let body = if self.help_open {
             let shortcuts = [
+                ("Move", "Arrows or h j k l · 3j down three rows"),
                 (
-                    "Move",
-                    "Arrows or h j k l · w b e words · W B E fields · 3j down three rows",
+                    "Words",
+                    "w b e move · i select · Hold Shift for a whole field",
                 ),
                 (
                     "Scroll",
@@ -500,9 +501,9 @@ impl TerminalApp {
         };
         let frame = tab.session.frames.load();
         if frame.prompt.is_none() && mode.state.valid(&frame) {
-            if let Some(Pending::AwaitingFrame(request, point)) = mode.pending {
+            if let Some(Pending::AwaitingFrame(request, target)) = mode.pending {
                 drop(active);
-                self.finish_copy_word(id, request, Some(point), ctx);
+                self.finish_copy_word(id, request, Some(target), ctx);
                 return;
             }
             let top = mode.state.top.max(frame.oldest_stable_row);
@@ -633,16 +634,23 @@ impl TerminalApp {
                     );
                     break;
                 }
-                CopyKey::Word(motion) | CopyKey::Field(motion) => {
+                CopyKey::Word(_) | CopyKey::Field(_) | CopyKey::SelectWord { .. } => {
+                    let action = match key {
+                        CopyKey::Word(motion) | CopyKey::Field(motion) => WordAction::Move(motion),
+                        _ => WordAction::Select,
+                    };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Word(request));
                     let (reply, result) = tokio::sync::oneshot::channel();
                     let _ = tab.session.input.send(Command::CopyWord {
                         screen: mode.state.screen,
                         cursor: mode.state.cursor,
-                        motion,
+                        action,
                         count,
-                        delimiters: if matches!(key, CopyKey::Field(_)) {
+                        delimiters: if matches!(
+                            key,
+                            CopyKey::Field(_) | CopyKey::SelectWord { field: true }
+                        ) {
                             String::new()
                         } else {
                             self.appearance
@@ -884,7 +892,7 @@ impl TerminalApp {
         &mut self,
         pane: TabId,
         request: u64,
-        point: Option<Point>,
+        target: Option<WordTarget>,
         ctx: &ComponentContext<Self>,
     ) {
         let mut active = self.copy_mode.borrow_mut();
@@ -903,8 +911,13 @@ impl TerminalApp {
             return;
         };
         let frame = tab.session.frames.load();
-        let Some(point) = point.filter(|p| {
-            frame.prompt.is_none() && mode.state.valid(&frame) && p.row >= frame.oldest_stable_row
+        let Some(target) = target.filter(|target| {
+            let first = match target {
+                WordTarget::Move(point) => point.row,
+                WordTarget::Select { start, .. } => start.row,
+                WordTarget::Blank => mode.state.cursor.row,
+            };
+            frame.prompt.is_none() && mode.state.valid(&frame) && first >= frame.oldest_stable_row
         }) else {
             let requested_find = mode.find_origin.is_some();
             mode.queued.clear();
@@ -919,15 +932,23 @@ impl TerminalApp {
         };
         // The worker can have read output that WinUI has yet to paint. Wait for
         // its frame rather than clamping this destination to an unrelated row.
-        if point.row
-            >= frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize
+        let last = match target {
+            WordTarget::Move(point) => point.row,
+            WordTarget::Select { end, .. } => end.row,
+            WordTarget::Blank => mode.state.cursor.row,
+        };
+        if last >= frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize
         {
-            mode.pending = Some(Pending::AwaitingFrame(request, point));
+            mode.pending = Some(Pending::AwaitingFrame(request, target));
             return;
         }
         mode.pending = None;
         let previous = mode.state.top;
-        mode.state.move_to(point, &frame);
+        mode.state.apply_word_target(target, &frame);
+        if target == WordTarget::Blank {
+            mode.queued.clear();
+            mode.error = Some("Copy mode · No word here · Move to text and try again".into());
+        }
         if mode.state.top != previous {
             let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
         }

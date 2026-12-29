@@ -156,6 +156,28 @@ try {
     Press-Key 0x1b
     $null = Wait-Until 'return from Escape' { !(Copy-ModeOpen) }
 
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for selecting the current word' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x57,0x4c,0x49) { Press-Key $key } # g Home w l i
+    Wait-Selection '/srv/game/zone' 'select within a delimited path'
+    Press-Key 0x58
+    Press-Key 0x4c
+    Wait-Selection 'srv/game/zone' 'adjust the selected start'
+    foreach ($key in 0x24,0x57,0x48,0x49) { Press-Key $key }
+    $null = Wait-Until 'a gap cannot copy the previous selection' {
+        (Copy-ModeOpen) -and ((Get-NativeTextLabels) -like 'Copy mode*No word here*')
+    }
+    Wait-Selection '' 'gap cleared selection'
+    Press-Key 0x59
+    Press-Key 0x4c
+    Press-Key 0x49
+    Wait-Selection '/srv/game/zone' 'selection resumes after an empty copy'
+    foreach ($key in 0x24,0x57,0x48,0x49,0x59) { Press-Key $key }
+    Wait-Selection '' 'queued copy on a gap clears the old selection'
+    $null = Wait-Until 'the copy cursor is still usable after the queued copy' { Copy-ModeOpen }
+    Press-Key 0x1b
+    $null = Wait-Until 'word selection closed' { !(Copy-ModeOpen) }
+
     if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
         Press-Key 0x77
         $null = Wait-Until 'copy mode for field navigation' { Copy-ModeOpen }
@@ -164,6 +186,12 @@ try {
         # g 0 2W B v E. The configured colon still divides ordinary words.
         [Windows.Forms.SendKeys]::SendWait('g02+w+bv+e')
         Wait-Selection '/srv/game/zone:pilot' 'counted field motion across punctuation'
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('0wwi')
+        Wait-Selection ':' 'ordinary selection on the configured delimiter'
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+i')
+        Wait-Selection '/srv/game/zone:pilot' 'select a field with the cursor on a delimiter'
         Press-Key 0x1b
         $null = Wait-Until 'field navigation closed' { !(Copy-ModeOpen) }
     }
