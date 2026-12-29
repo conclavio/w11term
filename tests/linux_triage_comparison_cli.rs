@@ -3091,7 +3091,11 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
     assert!(output.status.success(), "{output:?}");
     let disks: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(disks["scope"], "disks");
-    assert_eq!(disks["changes"].as_array().unwrap().len(), 9);
+    assert_eq!(disks["changes"].as_array().unwrap().len(), 12);
+    let reads = change(&disks, "sda · Peak read IOPS");
+    assert_eq!(reads["before"]["value"], "3.00 IOPS");
+    assert_eq!(reads["after"]["value"], "3.00 IOPS");
+    assert!(reads["delta"].is_null());
     assert_eq!(disks["changed_checks"].as_array().unwrap().len(), 1);
     assert_eq!(disks["changed_checks"][0]["id"], "iostat");
 
@@ -3120,7 +3124,7 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
     let text = compare(path, &["--scope", "disks", "--format", "text"]);
     assert!(text.status.success(), "{text:?}");
     let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains("Disk measurements · 9"));
+    assert!(text.contains("Disk measurements · 12"));
     assert!(text.contains("After · 26.0% · iostat stdout line 3"));
     assert!(text.contains("Delta · +6.0 pp"));
 
@@ -3140,6 +3144,47 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
         assert!(busy["delta"].is_null());
         assert_eq!(busy["after"]["value"], "26.0%");
     }
+}
+
+#[test]
+fn disk_iops_keeps_interval_gaps_and_distinguishes_operation_and_byte_rates() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device w/s r/s rkB/s wkB/s\nsda 1 1 300 300\n");
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s w/s rkB/s wkB/s\nsda 0 0 0 0\n",
+        "Device r/s w/s rkB/s wkB/s\n\n",
+        "Device r/s w/s rkB/s wkB/s\nsda 7.25 1.25 128 16\n",
+        "Device r/s\nsda 12\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--scope", "disks"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let total = change(&result, "sda · Peak disk IOPS");
+    assert_eq!(total["disk"]["metric"], "disk_iops");
+    assert_eq!(
+        total["delta"],
+        json!({"amount":6.5,"unit":"operations_per_second"})
+    );
+    assert_eq!(total["after"]["evidence"]["stdout_line"], 6);
+    let series = &total["after"]["intervals"];
+    assert_eq!(series["unit"], "IOPS");
+    assert_eq!(series["reported"], 4);
+    assert_eq!(series["mean"], 4.25);
+    assert_eq!(series["observations"][1]["interval"], 3);
+    assert_eq!(
+        change(&result, "sda · Peak read IOPS")["after"]["value"],
+        "12.00 IOPS"
+    );
+    assert_eq!(
+        change(&result, "sda · Peak disk throughput")["delta"]["amount"],
+        -456.
+    );
 }
 
 #[test]

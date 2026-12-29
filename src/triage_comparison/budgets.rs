@@ -222,6 +222,7 @@ impl<'a> Limit<'a> {
             Unit::Tasks => "tasks",
             Unit::Mebibytes => "MiB",
             Unit::KibibytesPerSecond => "KiB/s",
+            Unit::OperationsPerSecond => "IOPS",
             Unit::Queue => "requests",
             Unit::Milliseconds => "ms",
             Unit::EventsPerSecond => "events/s",
