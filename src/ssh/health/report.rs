@@ -96,7 +96,8 @@ impl Report {
                 "path_bytes_base64": encoded_if_non_utf8(mount.path.as_bytes()),
                 "filesystem": mount.filesystem,
                 "device_number": mount.device_number.map(|(major, minor)| format!("{major}:{minor}")),
-                "space": mount.space
+                "space": mount.space,
+                "inodes": mount.inodes
             })
         }).collect();
         let mut report = json!({

@@ -360,6 +360,32 @@ impl Space {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Inodes {
+    total: u64,
+    free: u64,
+}
+
+impl Inodes {
+    fn new(total: u64, free: u64) -> Option<Self> {
+        (total != 0 && total != u64::MAX && free <= total).then_some(Self { total, free })
+    }
+
+    /// Reserve 100% for an actual zero-free reading, even on very large mounts.
+    pub fn used_percent(&self) -> u8 {
+        ((u128::from(self.total - self.free) * 100) / u128::from(self.total)) as u8
+    }
+
+    pub fn label(&self) -> String {
+        let state = if self.free == 0 {
+            "Inodes exhausted".to_owned()
+        } else {
+            format!("Inodes {}% used", self.used_percent())
+        };
+        format!("{state} · {} of {} free", self.free, self.total)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Mount {
     pub id: u32,
@@ -367,6 +393,7 @@ pub struct Mount {
     pub filesystem: String,
     pub device_number: Option<(u32, u32)>,
     pub space: Option<Space>,
+    pub inodes: Option<Inodes>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -405,6 +432,14 @@ pub struct CpuUsage {
 }
 
 impl Snapshot {
+    pub fn root_inodes(&self) -> Option<Inodes> {
+        self.mounts
+            .iter()
+            .rev()
+            .find(|mount| mount.path.is_root())?
+            .inodes
+    }
+
     fn root_space(&self) -> Option<Space> {
         // Several mounts can share a path. Only the visible mount has df data.
         self.mounts
@@ -572,7 +607,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         // Bound the raw records before decoding any non-UTF-8 bytes.
         let accepted = match raw_line.split(|&byte| byte == b'\t').next() {
             Some(b"mount") => mount_section.accept(raw_line),
-            Some(b"space") => capacity_section.accept(raw_line),
+            Some(b"space" | b"space-inodes") => capacity_section.accept(raw_line),
             _ => true,
         };
         if !accepted {
@@ -666,7 +701,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                                 path: RemotePath::mount(path)?,
                                 filesystem,
                                 device_number,
-                                space: None
+                                space: None,
+                                inodes: None,
                             }
                         )
                         .is_none(),
@@ -674,21 +710,35 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 );
             }
             "mount-end" => mount_section.record_end(fields, false),
-            "space" => {
+            kind @ ("space" | "space-inodes") => {
                 let total = fields.next().context("Missing filesystem size")?.parse()?;
                 let used = fields.next().context("Missing used space")?.parse()?;
                 let available = fields.next().context("Missing available space")?.parse()?;
+                let with_inodes = kind == "space-inodes";
+                let inodes = if with_inodes {
+                    let total = fields.next().and_then(|value| value.parse().ok());
+                    let free = fields.next().and_then(|value| value.parse().ok());
+                    total
+                        .zip(free)
+                        .and_then(|(total, free)| Inodes::new(total, free))
+                } else {
+                    None
+                };
+                let columns = if with_inodes { 6 } else { 4 };
                 let path = raw_line
-                    .splitn(5, |&byte| byte == b'\t')
-                    .nth(4)
+                    .splitn(columns + 1, |&byte| byte == b'\t')
+                    .nth(columns)
                     .context("Missing filesystem path")?;
                 spaces.insert(
                     path,
-                    Space {
-                        total,
-                        used,
-                        available,
-                    },
+                    (
+                        Space {
+                            total,
+                            used,
+                            available,
+                        },
+                        inodes,
+                    ),
                 );
             }
             "space-end" => capacity_section.record_end(fields, true),
@@ -703,7 +753,10 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut mounts: Vec<_> = mounts.into_values().collect();
     // A path may refer to multiple mounts. df reports the visible mount only.
     for item in mounts.iter_mut().rev() {
-        item.space = spaces.remove(item.path.as_bytes());
+        if let Some((space, inodes)) = spaces.remove(item.path.as_bytes()) {
+            item.space = Some(space);
+            item.inodes = inodes;
+        }
     }
     mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
     let uptime = uptime.context("Missing uptime")?;
@@ -792,6 +845,39 @@ mod tests {
         assert_eq!(snapshot.mounts.len(), 2);
         assert!(snapshot.mounts[0].space.is_none());
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().used, 30);
+    }
+
+    #[test]
+    fn mount_inodes_track_the_visible_mount_without_losing_byte_readings() {
+        let snap = filesystem_reply(
+            "mount\t1\t/\text4\nmount\t2\t/\txfs\nmount\t3\t/new\\040files\text4\n\
+             space-inodes\t123\t23\t100\t400\t0\t/\n\
+             space-inodes\t100\t5\t95\t18446744073709551614\t1\t/new files\nspace-end\ttimed-out\n",
+        )
+        .unwrap();
+        assert_eq!(snap.capacity_coverage, Some(FilesystemScan::TimedOut));
+        assert!(snap.mounts[0].inodes.is_none());
+        assert_eq!(snap.root_space().unwrap().available, 100);
+        assert_eq!(snap.root_inodes().unwrap().used_percent(), 100);
+        assert_eq!(
+            snap.root_inodes().unwrap().label(),
+            "Inodes exhausted · 0 of 400 free"
+        );
+        assert_eq!(snap.mounts[2].inodes.unwrap().used_percent(), 99);
+        for pair in [
+            "0\t0",
+            "12\t13",
+            "18446744073709551615\t0",
+            "-\t-",
+            "100\tbad",
+        ] {
+            let sample = filesystem_reply(&format!(
+                "mount\t7\t/\txfs\nspace-inodes\t10\t3\t6\t{pair}\t/\n"
+            ))
+            .unwrap();
+            assert!(sample.root_inodes().is_none());
+            assert_eq!(sample.root_space().unwrap().available, 6);
+        }
     }
 
     #[test]

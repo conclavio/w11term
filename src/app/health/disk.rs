@@ -279,13 +279,17 @@ fn mount_rows<'a>(
         .map(|mount| {
             let label = path_label(&mount.path.display());
             let filesystem = diagnostics::safe_text(&mount.filesystem);
-            let size = mount.space.as_ref().map_or(filesystem.clone(), |space| {
+            let mut size = mount.space.as_ref().map_or(filesystem.clone(), |space| {
                 format!(
                     "{filesystem} · {} free of {}",
                     bytes(space.available),
                     bytes(space.total)
                 )
             });
+            if let Some(inodes) = mount.inodes {
+                size.push('\n');
+                size.push_str(&inodes.label());
+            }
             (mount.id, mount.path.clone(), label, size)
         })
         .collect();

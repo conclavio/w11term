@@ -388,6 +388,22 @@ fn mounts(before_sample: &Snapshot, after_sample: &Snapshot) -> Section {
                 new.map(|space| space.total_bytes),
             );
             let mut reading = joined([free.labeled("Free"), total.labeled("Capacity")]);
+            let [old_counts, new_counts] =
+                [before, after].map(|mount| mount.and_then(|m| m.inodes));
+            if old_counts.is_some() || new_counts.is_some() {
+                let counts = joined([
+                    Unit::Count
+                        .compare(old_counts.map(|n| n.free), new_counts.map(|n| n.free))
+                        .labeled("Free inodes"),
+                    Unit::Count
+                        .compare(old_counts.map(|n| n.total), new_counts.map(|n| n.total))
+                        .labeled("Total inodes"),
+                ]);
+                // An older snapshot lacking the optional counters is not evidence of a change.
+                reading.changed |= old_counts.is_some() && new_counts.is_some() && counts.changed;
+                reading.text.push('\n');
+                reading.text.push_str(&counts.text);
+            }
             if (old.is_none() && capacity_warnings[0].is_some())
                 || (new.is_none() && capacity_warnings[1].is_some())
             {

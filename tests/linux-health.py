@@ -44,7 +44,7 @@ class HealthProbe(unittest.TestCase):
         timeout = root / "timeout"
         timeout.write_text(
             """#!/bin/sh
-[ "$*" = '-k 1 1 df --local --block-size=1 --output=size,used,avail,target' ] || exit 99
+[ "$*" = '-k 1 1 df --local --block-size=1 --output=size,used,avail,itotal,iavail,target' ] || exit 99
 cat "$W11TERM_TEST_DF_OUTPUT"
 exit "$W11TERM_TEST_DF_STATUS"
 """,
@@ -63,17 +63,17 @@ exit "$W11TERM_TEST_DF_STATUS"
         return env
 
     def test_capacity_coverage_retains_only_complete_rows(self):
-        header = b"Size Used Avail Target\n"
-        root_row = b" 1000 700 300 /\n"
-        path_row = b" 500 100 400 /media/New Drive\n"
+        header = b"Size Used Avail Inodes IFree Target\n"
+        root_row = b" 1000 700 300 - - /\n"
+        path_row = b" 500 100 400 - - /media/New Drive\n"
         kept = [b"space\t1000\t700\t300\t/", b"space\t500\t100\t400\t/media/New Drive"]
         for status, output, rows, coverage in [
             (0, header + root_row + path_row, kept, b"complete"),
-            (1, header + root_row + path_row + b"- - - /broken\n", kept, b"partial"),
-            (124, header + root_row + path_row + b" 500 100 400 /truncated", kept, b"timed-out"),
+            (1, header + root_row + path_row + b"- - - - - /broken\n", kept, b"partial"),
+            (124, header + root_row + path_row + b" 500 100 400 30 4 /truncated", kept, b"timed-out"),
             (137, b"", [], b"timed-out"),
-            (0, header + root_row + b"18446744073709551616 1 1 /overflow\n", kept[:1], b"partial"),
-            (0, header + root_row + b"1000 1000 -12 /overfull\n", kept[:1], b"partial"),
+            (0, header + root_row + b"18446744073709551616 1 1 12 0 /overflow\n", kept[:1], b"partial"),
+            (0, header + root_row + b"1000 1000 -12 5 2 /overfull\n", kept[:1], b"partial"),
         ]:
             with self.subTest(status=status, coverage=coverage, output=output):
                 with tempfile.TemporaryDirectory(prefix="w11term-df-scan-") as directory:
@@ -83,10 +83,26 @@ exit "$W11TERM_TEST_DF_STATUS"
                 self.assertEqual([line for line in lines if line.startswith(b"space\t")], rows)
                 self.assertIn(b"space-end\t" + coverage, lines)
 
+    def test_inode_counts_share_the_capacity_probe_and_preserve_paths(self):
+        output = (b"Size Used Avail Inodes IFree Target\n"
+                  b" 500 100 400  99 0 /media/New Drive\n"
+                  b" 1000 123 800 18446744073709551614 1234 /odd\tname\n"
+                  b" 200 20 180 18446744073709551616 0 /overflow\n"
+                  b" 300 100 200 - - /missing\n")
+        with tempfile.TemporaryDirectory(prefix="w11term-inodes-") as directory:
+            lines = self.probe(env=self.filesystem_fixture(Path(directory), output, 0))
+        self.assertEqual([row for row in lines if row.startswith(b"space")], [
+            b"space-inodes\t500\t100\t400\t99\t0\t/media/New Drive",
+            b"space-inodes\t1000\t123\t800\t18446744073709551614\t1234\t/odd\tname",
+            b"space\t200\t20\t180\t/overflow",
+            b"space\t300\t100\t200\t/missing",
+            b"space-end\tcomplete",
+        ])
+
     def test_missing_mountinfo_keeps_the_base_sample(self):
         with tempfile.TemporaryDirectory(prefix="w11term-mount-scan-") as directory:
             root = Path(directory)
-            env = self.filesystem_fixture(root, b"Size Used Avail Target\n 1000 700 300 /\n", 0)
+            env = self.filesystem_fixture(root, b"Size Used Avail Inodes IFree Target\n 1000 700 300 - - /\n", 0)
             lines = self.probe(env=env, mountinfo=root / "missing")
         self.assert_resource_sample(lines)
         self.assertIn(b"mount-end\tunavailable", lines)
@@ -98,7 +114,7 @@ exit "$W11TERM_TEST_DF_STATUS"
                     + b" /dev/root rw\n")
 
         def df_row(path):
-            return b"1 1 1 " + path + b"\n"
+            return b"1 1 1 - - " + path + b"\n"
 
         with tempfile.TemporaryDirectory(prefix="w11term-filesystem-scan-") as directory:
             root = Path(directory)
@@ -115,7 +131,7 @@ exit "$W11TERM_TEST_DF_STATUS"
                         mount_row(i, path, filesystem) for i, path in enumerate(paths, 2)
                     ))
                     env = self.filesystem_fixture(
-                        root, b"Size Used Avail Target\n" + df_row(b"/") + b"".join(map(df_row, paths)), 0,
+                        root, b"Size Used Avail Inodes IFree Target\n" + df_row(b"/") + b"".join(map(df_row, paths)), 0,
                     )
                     lines = self.probe(env=env, mountinfo=table)
                     self.assert_resource_sample(lines)
@@ -246,7 +262,8 @@ exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
 
         records = {}
         for line in lines[1:-1]:
-            kind, *fields = line.split(b"\t", 4) if line.startswith(b"space\t") else line.split(b"\t")
+            limit = {b"space": 4, b"space-inodes": 6}.get(line.partition(b"\t")[0], -1)
+            kind, *fields = line.split(b"\t", limit)
             records.setdefault(kind, []).append(fields)
 
         self.assertGreaterEqual(float(records[b"uptime"][0][0]), 0)
@@ -298,6 +315,9 @@ exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
         for size, used, available, path in records.get(b"space", []):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
+        for size, used, available, total, free, path in records.get(b"space-inodes", []):
+            self.assertTrue(path.startswith(b"/"))
+            self.assertGreaterEqual(min(map(int, (size, used, available, total, free))), 0)
 
     def test_vmstat_counters_are_optional_and_preserve_integer_precision(self):
         with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
