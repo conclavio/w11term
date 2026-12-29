@@ -136,6 +136,7 @@ struct Capacity {
     used: u128,
     available: u128,
     reserved: u128,
+    inodes: String,
     read_only: bool,
 }
 
@@ -157,9 +158,31 @@ impl Capacity {
             used: bytes(stats.blocks - stats.blocks_free),
             available: bytes(stats.blocks_avail),
             reserved: bytes(stats.blocks_free - stats.blocks_avail),
+            inodes: inode_summary(&stats),
             read_only: stats.flags & READ_ONLY != 0,
         })
     }
+}
+
+fn inode_summary(stats: &Statvfs) -> String {
+    // Filesystems without a fixed inode pool can report zero or all ones.
+    // Invalid inode counters must not hide a valid block-space reading.
+    let total = stats.inodes;
+    let free = stats.inodes_free;
+    let available = stats.inodes_avail;
+    if matches!(total, 0 | u64::MAX) || free > total || available > free {
+        return "Inode counts unavailable".into();
+    }
+    let used = total - free;
+    let mut text =
+        format!("Inodes available to unprivileged users  {available}\n{used} used · {total} total");
+    if free > available {
+        text.push_str(&format!(" · {} reserved", free - available));
+    }
+    if available == 0 {
+        text.push_str("\nCreating files may fail even with free disk space.");
+    }
+    text
 }
 
 fn size_value(label: &str, bytes: u128) -> String {
@@ -314,6 +337,13 @@ impl Panel {
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
+                rows.push(KeyedView::new(
+                    "inodes",
+                    TextBlock::new()
+                        .automation_id("sftp-space-inodes")
+                        .text(capacity.inodes.clone())
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
                 if capacity.read_only {
                     rows.push(KeyedView::new(
                         "read-only",
@@ -816,6 +846,47 @@ mod tests {
             size_value("Total", capacity.total),
             "Total  4 GiB (4294967296 bytes)"
         );
+    }
+
+    #[test]
+    fn inode_counts_distinguish_reserved_space_from_exhaustion_for_regular_users() {
+        let mut reply = statistics(4096, 10, 8, 7);
+        reply["inodes"] = json!(100);
+        reply["inodes_free"] = json!(30);
+        reply["inodes_avail"] = json!(30);
+        let capacity = Capacity::from_reply(reply.clone()).unwrap();
+        assert_eq!(
+            capacity.inodes,
+            "Inodes available to unprivileged users  30\n70 used · 100 total"
+        );
+        reply["inodes_avail"] = json!(0);
+        let capacity = Capacity::from_reply(reply).unwrap();
+        assert_eq!(capacity.available, 7 * 4096);
+        assert!(
+            capacity
+                .inodes
+                .contains("70 used · 100 total · 30 reserved")
+        );
+        assert!(capacity.inodes.contains("Creating files may fail"));
+    }
+
+    #[test]
+    fn unavailable_inode_counts_preserve_space_without_an_exhaustion_warning() {
+        for (total, free, available) in [
+            (0, 0, 0),
+            (u64::MAX, 0, 0),
+            (100, 101, 0),
+            (100, 5, 6),
+            (100, 5, u64::MAX),
+        ] {
+            let mut reply = statistics(4096, 10, 8, 7);
+            reply["inodes"] = json!(total);
+            reply["inodes_free"] = json!(free);
+            reply["inodes_avail"] = json!(available);
+            let capacity = Capacity::from_reply(reply).unwrap();
+            assert_eq!(capacity.available, 7 * 4096);
+            assert_eq!(capacity.inodes, "Inode counts unavailable");
+        }
     }
 
     #[test]
