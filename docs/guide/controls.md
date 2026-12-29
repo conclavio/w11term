@@ -114,7 +114,9 @@ The copy-mode status moves to the edge opposite the cursor. It shows the number 
 
 Press **x** to switch which end of the selection you move. If you selected one character too early, press **x**, then **Right** to trim it. Press **x** again to adjust the other end. For a rectangle, **x** moves to the opposite corner. The viewport follows the active end across scrollback. **Esc** still returns to where you entered copy mode.
 
-In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
+In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. The **Word selection delimiters** setting controls where punctuation splits a word.
+
+Hold **Shift** with **W**, **B** or **E** to make the same moves across whitespace-separated fields. A URL, a path or `host:port` stays together. To copy the next field, press **Shift+W**, **v**, **Shift+E**, then **y**. Both kinds of motion support counts, skip whitespace and continue through soft wraps and retained scrollback.
 
 Type a count before a movement to repeat it. **12j** moves down twelve rows and **3w** advances three words. Counts also work with the arrows, **h/j/k/l**, **b/e**, **Ctrl+Left/Right** and **Page Up/Down**. The overlay shows up to four digits. **Backspace** removes the last digit. **0** on its own still moves to the start of the row. To select ten rows, press **Shift+V** and then **9j** because the starting row is already selected.
 
