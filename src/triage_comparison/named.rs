@@ -15,17 +15,7 @@ pub(super) struct NamedChange {
 impl NamedChange {
     pub fn value(&self, side: usize) -> Option<String> {
         let value = self.readings[side]?.value;
-        Some(match self.metric {
-            Metric::DeviceBusy
-            | Metric::LogicalCpuBusy
-            | Metric::LogicalCpuIoWait
-            | Metric::LogicalCpuSteal => format!("{value:.1}%"),
-            Metric::IoLatency => format!("{value:.2} ms"),
-            Metric::InterfaceReceive | Metric::InterfaceTransmit | Metric::InterfaceTraffic => {
-                format!("{value:.2} KiB/s")
-            }
-            _ => format!("{value:.2}"),
-        })
+        Some(self.metric.named_value(value))
     }
 
     pub fn line(&self, side: usize) -> Option<usize> {

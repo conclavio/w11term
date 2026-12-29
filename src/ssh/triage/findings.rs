@@ -76,6 +76,9 @@ pub enum Metric {
     DeviceBusy,
     DiskQueue,
     IoLatency,
+    DiskRead,
+    DiskWrite,
+    DiskThroughput,
     InterfaceReceive,
     InterfaceTransmit,
     InterfaceTraffic,
@@ -104,6 +107,9 @@ impl Metric {
             Self::DeviceBusy => "Peak device busy time",
             Self::DiskQueue => "Peak average disk queue",
             Self::IoLatency => "Peak average I/O latency",
+            Self::DiskRead => "Peak disk read rate",
+            Self::DiskWrite => "Peak disk write rate",
+            Self::DiskThroughput => "Peak disk throughput",
             Self::InterfaceReceive => "Peak receive rate",
             Self::InterfaceTransmit => "Peak transmit rate",
             Self::InterfaceTraffic => "Peak interface traffic",
@@ -127,11 +133,25 @@ impl Metric {
             | Self::SwapIn
             | Self::SwapOut => "vmstat",
             Self::AvailableMemory => "free",
-            Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
+            Self::DeviceBusy
+            | Self::DiskQueue
+            | Self::IoLatency
+            | Self::DiskRead
+            | Self::DiskWrite
+            | Self::DiskThroughput => "iostat",
             Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
             Self::TcpRetransmits | Self::TcpInputErrors => "sar-tcp",
             Self::LogicalCpuBusy | Self::LogicalCpuIoWait | Self::LogicalCpuSteal => "mpstat",
             Self::ProcessCpu => "pidstat",
+        }
+    }
+
+    pub(crate) fn named_value(self, value: f64) -> String {
+        match self.unit() {
+            Unit::Percent => format!("{value:.1}%"),
+            Unit::Milliseconds => format!("{value:.2} ms"),
+            Unit::KibibytesPerSecond => format!("{value:.2} KiB/s"),
+            _ => format!("{value:.2}"),
         }
     }
 
@@ -149,6 +169,9 @@ impl Metric {
             Self::RunnableTasks | Self::BlockedTasks => Unit::Tasks,
             Self::SwapIn
             | Self::SwapOut
+            | Self::DiskRead
+            | Self::DiskWrite
+            | Self::DiskThroughput
             | Self::InterfaceReceive
             | Self::InterfaceTransmit
             | Self::InterfaceTraffic => Unit::KibibytesPerSecond,
@@ -283,12 +306,9 @@ impl Finding {
             return self.value.clone();
         };
         match m.metric {
-            Metric::DeviceBusy
-            | Metric::LogicalCpuBusy
-            | Metric::LogicalCpuIoWait
-            | Metric::LogicalCpuSteal => format!("{:.1}%", m.amount),
-            Metric::DiskQueue => format!("{:.2}", m.amount),
-            Metric::IoLatency => format!("{:.2} ms", m.amount),
+            metric if DISK_METRICS.contains(&metric) || CPU_METRICS.contains(&metric) => {
+                metric.named_value(m.amount)
+            }
             Metric::InterfaceTraffic => format!("{:.1} KiB/s RX + TX", m.amount),
             _ => "Subject withheld".to_owned(),
         }
@@ -905,7 +925,14 @@ fn memory(sample: &Sample, summary: &mut Vec<Finding>) {
 
 pub(crate) struct DiskRows<'a>(Vec<Row<'a>>);
 
-const DISK_METRICS: [Metric; 3] = [Metric::DeviceBusy, Metric::DiskQueue, Metric::IoLatency];
+const DISK_METRICS: [Metric; 6] = [
+    Metric::DeviceBusy,
+    Metric::DiskQueue,
+    Metric::IoLatency,
+    Metric::DiskRead,
+    Metric::DiskWrite,
+    Metric::DiskThroughput,
+];
 const INTERFACE_METRICS: [Metric; 3] = [
     Metric::InterfaceReceive,
     Metric::InterfaceTransmit,
@@ -982,7 +1009,28 @@ fn named_peaks<'a>(
 }
 
 fn disk_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    // Each header describes its own interval. Do not guess between competing
+    // units or carry a missing direction over from a different device row.
+    let rate = |kib: &str, mib: &str| {
+        let mut columns = row
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| **name == kib || **name == mib);
+        let (index, name) = columns.next()?;
+        let scale = if *name == mib { 1024.0 } else { 1.0 };
+        let value = numeric(row.cells[index])? * scale;
+        (columns.next().is_none() && value.is_finite()).then_some(value)
+    };
+    let read = || rate("rkB/s", "rMB/s");
+    let write = || rate("wkB/s", "wMB/s");
     match metric {
+        Metric::DiskRead => read(),
+        Metric::DiskWrite => write(),
+        Metric::DiskThroughput => {
+            let total = read()? + write()?;
+            total.is_finite().then_some(total)
+        }
         Metric::DeviceBusy => row.value("%util"),
         Metric::DiskQueue => row.value("aqu-sz").or_else(|| row.value("avgqu-sz")),
         Metric::IoLatency => ["await", "r_await", "w_await"]
@@ -996,50 +1044,22 @@ fn disk_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
 fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
     let start = summary.len();
     let rows = DiskRows::new(sample);
-    if let Some(DiskPeak {
-        line,
-        value,
-        device,
-    }) = rows.peak(Metric::DeviceBusy, None)
-    {
-        add_measurement(
-            summary,
-            Resource::Disk,
-            sample,
+    for metric in DISK_METRICS {
+        if let Some(DiskPeak {
             line,
-            format!("{value:.1}% on {device}"),
-            Measurement::new(value, Metric::DeviceBusy).on(device),
-        );
-    }
-    if let Some(DiskPeak {
-        line,
-        value,
-        device,
-    }) = rows.peak(Metric::DiskQueue, None)
-    {
-        add_measurement(
-            summary,
-            Resource::Disk,
-            sample,
-            line,
-            format!("{value:.2} on {device}"),
-            Measurement::new(value, Metric::DiskQueue).on(device),
-        );
-    }
-    if let Some(DiskPeak {
-        line,
-        value,
-        device,
-    }) = rows.peak(Metric::IoLatency, None)
-    {
-        add_measurement(
-            summary,
-            Resource::Disk,
-            sample,
-            line,
-            format!("{value:.2} ms on {device}"),
-            Measurement::new(value, Metric::IoLatency).on(device),
-        );
+            value,
+            device,
+        }) = rows.peak(metric, None)
+        {
+            add_measurement(
+                summary,
+                Resource::Disk,
+                sample,
+                line,
+                format!("{} on {device}", metric.named_value(value)),
+                Measurement::new(value, metric).on(device),
+            );
+        }
     }
     if summary.len() == start {
         let (line, reason) =
@@ -1914,6 +1934,48 @@ mod tests {
                 (label == "Peak interface traffic").then_some("eth0")
             );
         }
+    }
+
+    #[test]
+    fn disk_rates_normalize_units_and_share_one_device_and_interval_for_the_total() {
+        let findings = collect(vec![sample(
+            "iostat",
+            concat!(
+                "Device wkB/s dkB/s rkB/s\nprivate-volume 1 9000 800\n",
+                "Device: rMB/s wMB/s\nprivate-volume 0.25 0.75\n",
+                "Device rkB/s wkB/s\nother 500 500\n",
+            ),
+        )]);
+        for (label, value, line) in [
+            ("Peak disk read rate", "800.00 KiB/s", 2),
+            ("Peak disk write rate", "768.00 KiB/s", 4),
+            ("Peak disk throughput", "1024.00 KiB/s", 4),
+        ] {
+            let f = finding(&findings, label);
+            assert_eq!(f.stdout_line, Some(line));
+            assert_eq!(f.value, format!("{value} on private-volume"));
+            assert_eq!(f.anonymous_value(), value);
+        }
+    }
+
+    #[test]
+    fn disk_throughput_requires_both_finite_unambiguous_rates_in_the_same_row() {
+        let s = sample(
+            "iostat",
+            concat!(
+                "Device rkB/s\nsda 2\nDevice wkB/s\nsda 4\n",
+                "Device rkB/s rMB/s wkB/s\nsda 4 4 8\n",
+                "Device rkB/s rkB/s wkB/s\nsda 4 4 8\n",
+                "Device rMB/s wMB/s\nsda 1e308 1\n",
+                "Device rkB/s wkB/s\nsda 1e308 1e308\n",
+                "Device rkB/s wkB/s\nidle 0 0\n",
+            ),
+        );
+        let rows = DiskRows::new(&s);
+        assert!(rows.peak(Metric::DiskThroughput, Some("sda")).is_none());
+        let idle = rows.peak(Metric::DiskThroughput, Some("idle")).unwrap();
+        assert_eq!(idle.value, 0.);
+        assert_eq!(idle.line, 14);
     }
 
     #[test]
