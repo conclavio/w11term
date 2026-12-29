@@ -5,7 +5,7 @@ pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
     DiskUnit, Mount, PressureSeries,
-    spike::{Limit, MountKey, Rule, Streak, format_free_limit},
+    spike::{Limit, MountKey, Rule, Streak, format_free_limit, parse_free_limit},
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
@@ -70,12 +70,34 @@ fn metric_choice(metric: Metric) -> Metric {
     }
 }
 
-fn can_arm(metric: Metric, sample: Option<&Snapshot>) -> bool {
-    match metric {
+const FREE_CHOICES: [DiskUnit; 2] = [DiskUnit::Space, DiskUnit::Inodes];
+
+fn free_label(unit: DiskUnit) -> &'static str {
+    match unit {
+        DiskUnit::Space => "Mount space available",
+        DiskUnit::Inodes => "Mount inodes free",
+    }
+}
+
+fn free_setting(rule: Rule) -> Option<(DiskUnit, u64)> {
+    match (rule.metric, rule.limit) {
+        (Metric::Mount(unit, _), Limit::AtMost(amount)) => Some((unit, amount)),
+        _ => None,
+    }
+}
+
+fn measured(mount: &Mount, unit: DiskUnit, limit: Limit) -> bool {
+    match limit {
+        Limit::BasisPoints(_) => mount.watch_percent(unit).is_some(),
+        Limit::AtMost(_) => mount.watch_free(unit).is_some(),
+    }
+}
+
+fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
+    match rule.metric {
         Metric::Mount(unit, Some(key)) => sample
             .and_then(|snapshot| key.resolve(snapshot))
-            .and_then(|mount| mount.watch_percent(unit))
-            .is_some(),
+            .is_some_and(|mount| measured(mount, unit, rule.limit)),
         Metric::Mount(_, None) => false,
         _ => true,
     }
@@ -98,7 +120,7 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
     if let Metric::Mount(unit, Some(key)) = rule.metric {
         if let Some(mount) = reading.and_then(|sample| key.resolve(&sample.snapshot)) {
             label.push_str(&format!(" · {}", mount_path(mount)));
-            if mount.watch_percent(unit).is_none() {
+            if !measured(mount, unit, rule.limit) {
                 label.push_str(" · No reading");
             }
         } else {
@@ -121,10 +143,7 @@ fn description(rule: Rule, comparison: &str) -> String {
             let Metric::Mount(unit, _) = rule.metric else {
                 return label(rule.metric);
             };
-            let name = match unit {
-                DiskUnit::Space => "Mount space available",
-                DiskUnit::Inodes => "Mount inodes free",
-            };
+            let name = free_label(unit);
             let sign = if comparison == "<" { ">" } else { "≤" };
             return format!("{name} {sign} {}", format_free_limit(unit, value));
         }
@@ -185,15 +204,19 @@ impl Trigger {
 pub(super) enum Watch {
     #[default]
     Off,
-    Editing(Rule, WatchOptions),
+    // Preserve partial and invalid text across samples. Only the parsed
+    // value is copied to a running watch or retained incident.
+    Editing(Rule, WatchOptions, String),
     Waiting(Rule, WatchOptions),
     Held(Trigger),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Edit {
     Open,
     Choose(Metric),
+    Free(DiskUnit),
+    Amount(DiskUnit, String),
     Mount(DiskUnit, MountKey),
     Limit(Metric, u16),
     Consecutive(Metric, u16),
@@ -240,21 +263,49 @@ impl Watch {
                         limit: Limit::BasisPoints(9000),
                     },
                     WatchOptions::default(),
+                    String::new(),
                 )
             }
             (Self::Waiting(rule, options), Edit::Open) => {
                 options.streak.reset();
                 options.phase = Phase::Watching;
-                *self = Self::Editing(*rule, *options);
+                let text = free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
+                    format_free_limit(unit, amount)
+                });
+                *self = Self::Editing(*rule, *options, text);
             }
-            (Self::Editing(_, options), Edit::AcrossTabs(value)) => options.across_tabs = value,
-            (Self::Editing(_, options), Edit::Processes(value)) => options.processes = value,
-            (Self::Editing(rule, options), Edit::Choose(metric)) => {
+            (Self::Editing(_, options, _), Edit::AcrossTabs(value)) => options.across_tabs = value,
+            (Self::Editing(_, options, _), Edit::Processes(value)) => options.processes = value,
+            (Self::Editing(rule, _, draft), Edit::Free(unit)) => {
+                if free_setting(*rule).is_some_and(|(current, _)| current == unit) {
+                    return;
+                }
+                let key = match rule.metric {
+                    Metric::Mount(_, key) => key,
+                    _ => None,
+                };
+                let amount = match unit {
+                    DiskUnit::Space => 5 << 30,
+                    DiskUnit::Inodes => 1000,
+                };
+                rule.metric = Metric::Mount(unit, key);
+                rule.limit = Limit::AtMost(amount);
+                *draft = format_free_limit(unit, amount);
+            }
+            (Self::Editing(rule, _, draft), Edit::Amount(unit, text))
+                if free_setting(*rule).is_some_and(|(current, _)| current == unit) =>
+            {
+                *draft = text;
+            }
+            (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                draft.clear();
                 if metric == Metric::Oom {
                     options.streak = Streak::default();
                 }
                 let pressure = matches!(metric, Metric::Pressure(_));
-                if pressure != matches!(rule.metric, Metric::Pressure(_)) {
+                if matches!(rule.limit, Limit::AtMost(_))
+                    || pressure != matches!(rule.metric, Metric::Pressure(_))
+                {
                     rule.limit = Limit::BasisPoints(if pressure { 500 } else { 9000 });
                 }
                 // Preserve the selection when changing the measurement.
@@ -263,21 +314,31 @@ impl Watch {
                     _ => metric,
                 };
             }
-            (Self::Editing(rule, _), Edit::Mount(unit, key)) if matches!(rule.metric, Metric::Mount(current, _) if current == unit) =>
+            (Self::Editing(rule, _, _), Edit::Mount(unit, key)) if matches!(rule.metric, Metric::Mount(current, _) if current == unit) =>
             {
                 rule.metric = Metric::Mount(unit, Some(key));
             }
-            (Self::Editing(rule, _), Edit::Limit(metric, value))
-                if rule.metric == metric && limits(metric).contains(&value) =>
+            (Self::Editing(rule, _, _), Edit::Limit(metric, value))
+                if matches!(rule.limit, Limit::BasisPoints(_))
+                    && rule.metric == metric
+                    && limits(metric).contains(&value) =>
             {
                 rule.limit = Limit::BasisPoints(value)
             }
-            (Self::Editing(rule, options), Edit::Consecutive(metric, n))
+            (Self::Editing(rule, options, _), Edit::Consecutive(metric, n))
                 if metric == rule.metric && metric != Metric::Oom && COUNTS.contains(&n) =>
             {
                 options.streak = Streak::new(n).expect("positive reading count");
             }
-            (Self::Editing(rule, options), Edit::Arm) => *self = Self::Waiting(*rule, *options),
+            (Self::Editing(rule, options, draft), Edit::Arm) => {
+                if let Some((unit, _)) = free_setting(*rule) {
+                    let Ok(value) = parse_free_limit(unit, draft) else {
+                        return;
+                    };
+                    rule.limit = Limit::AtMost(value);
+                }
+                *self = Self::Waiting(*rule, *options);
+            }
             (_, Edit::Cancel) => self.cancel_wait(),
             _ => {}
         }
@@ -346,12 +407,30 @@ impl Panel {
         }
     }
 
+    pub(super) fn has_free_limit_editor(&self) -> bool {
+        self.spike_source().is_some()
+            && matches!(self.spike, Watch::Editing(rule, _, _) if free_setting(rule).is_some())
+    }
+
     pub(super) fn edit_spike(&mut self, edit: Edit) {
         let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
         // A newer reading may have replaced the mount since the callback was built.
         match edit {
-            Edit::Mount(unit, key) if !can_arm(Metric::Mount(unit, Some(key)), snapshot) => return,
-            Edit::Arm if matches!(self.spike, Watch::Editing(rule, _) if !can_arm(rule.metric, snapshot)) =>
+            Edit::Mount(unit, key) => {
+                let Watch::Editing(rule, _, _) = self.spike else {
+                    return;
+                };
+                if !can_arm(
+                    Rule {
+                        metric: Metric::Mount(unit, Some(key)),
+                        ..rule
+                    },
+                    snapshot,
+                ) {
+                    return;
+                }
+            }
+            Edit::Arm if matches!(self.spike, Watch::Editing(rule, _, _) if !can_arm(rule, snapshot)) =>
             {
                 return;
             }
@@ -426,27 +505,49 @@ impl Panel {
                         cancel,
                     )),
             )),
-            Watch::Editing(rule, options) => {
+            Watch::Editing(rule, options, ref draft) => {
                 let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
-                let ready = can_arm(rule.metric, snapshot);
-                let selected = METRICS
-                    .iter()
-                    .position(|&m| m == metric_choice(rule.metric));
+                let available = can_arm(rule, snapshot);
+                let free = free_setting(rule);
+                let error = free.and_then(|(unit, _)| parse_free_limit(unit, draft).err());
+                let ready = available && error.is_none();
+                let selected = if let Some((unit, _)) = free {
+                    FREE_CHOICES
+                        .iter()
+                        .position(|&u| u == unit)
+                        .map(|i| METRICS.len() + i)
+                } else {
+                    METRICS
+                        .iter()
+                        .position(|&m| m == metric_choice(rule.metric))
+                };
                 let metric = ComboBox::new()
                     .automation_name("Health watch metric")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .items_source(METRICS.map(label))
+                    .items_source(
+                        METRICS
+                            .map(label)
+                            .into_iter()
+                            .chain(FREE_CHOICES.map(|unit| free_label(unit).to_owned())),
+                    )
                     .selected_index(selected)
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index
                             .filter(|&i| Some(i) != selected)
-                            .and_then(|i| METRICS.get(i))
-                            .map_or(Message::ControlIdle, |&metric| {
-                                message(Edit::Choose(metric))
+                            .map_or(Message::ControlIdle, |i| {
+                                if let Some(&metric) = METRICS.get(i) {
+                                    message(Edit::Choose(metric))
+                                } else {
+                                    FREE_CHOICES
+                                        .get(i - METRICS.len())
+                                        .map_or(Message::ControlIdle, |&unit| {
+                                            message(Edit::Free(unit))
+                                        })
+                                }
                             })
                     }));
                 let limits = limits(rule.metric);
-                let threshold: View = if limits.is_empty() {
+                let threshold: View = if limits.is_empty() || free.is_some() {
                     View::empty()
                 } else {
                     ComboBox::new()
@@ -470,6 +571,41 @@ impl Panel {
                                 })
                         }))
                         .into()
+                };
+                let free_editor: View = if let Some((unit, _)) = free {
+                    let (placeholder, guidance) = match unit {
+                        DiskUnit::Space => (
+                            "5 GiB",
+                            "Use whole bytes or a binary unit such as MiB or GiB.",
+                        ),
+                        DiskUnit::Inodes => (
+                            "1000",
+                            "Use a whole number of free inodes. Zero is allowed.",
+                        ),
+                    };
+                    let help = error.map(|error| error.to_string());
+                    StackPanel::new().spacing(3.).children((
+                        Grid::new()
+                            .columns([GridLength::Auto, GridLength::STAR])
+                            .column_spacing(6.)
+                            .children((
+                                TextBlock::new()
+                                    .text("At most")
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                TextBox::new()
+                                    .grid_column(1)
+                                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                                    .automation_name("Health watch free limit")
+                                    .placeholder_text(placeholder)
+                                    .text(draft)
+                                    .on_text_changed(
+                                        ctx.callback(move |text| message(Edit::Amount(unit, text))),
+                                    ),
+                            )),
+                        caption(help.as_deref().unwrap_or(guidance)),
+                    ))
+                } else {
+                    View::empty()
                 };
                 let trigger: View = if rule.metric == Metric::Oom {
                     caption("Pause on the next new OOM kill")
@@ -504,17 +640,29 @@ impl Panel {
                         if let Some(snapshot) = snapshot {
                             // The probe assigns capacity only to the visible mount per raw path.
                             for mount in &snapshot.mounts {
-                                if mount.watch_percent(unit).is_some() {
+                                if measured(mount, unit, rule.limit) {
                                     labels.push(format!("{} · ID {}", mount_path(mount), mount.id));
                                     keys.push(MountKey::new(snapshot, mount));
                                 }
                             }
                         }
                         let selected = keys.iter().position(|&k| Some(k) == key);
+                        let current = free.and_then(|_| {
+                            let value = key?.resolve(snapshot?)?.watch_free(unit)?;
+                            let amount = format_free_limit(unit, value);
+                            Some(match unit {
+                                DiskUnit::Space => format!("{amount} available now"),
+                                DiskUnit::Inodes => format!("{amount} free inodes now"),
+                            })
+                        });
                         let hint = if keys.is_empty() {
                             "No mounts have a reading for this metric."
-                        } else if key.is_some() && !ready {
+                        } else if key.is_some() && !available {
                             "The selected mount is unavailable. Choose a measured mount."
+                        } else if free.is_some() {
+                            current
+                                .as_deref()
+                                .unwrap_or("Choose a mount to watch its remaining capacity.")
                         } else if unit == DiskUnit::Inodes {
                             "Choose a mount. 100% means no free inodes remain."
                         } else {
@@ -563,6 +711,7 @@ impl Panel {
                             .column_spacing(6.)
                             .children((metric, threshold)),
                         hint,
+                        free_editor,
                         CheckBox::new()
                             .automation_name("Include process CPU, memory and I/O")
                             .is_checked(options.processes)
@@ -807,7 +956,7 @@ mod tests {
                     limit: Limit::BasisPoints(500),
                     ..
                 },
-                _
+                ..
             )
         ));
         watch.edit(Edit::Limit(pressure, 25));
@@ -819,7 +968,7 @@ mod tests {
                     limit: Limit::BasisPoints(25),
                     ..
                 },
-                _
+                ..
             )
         ));
         watch.edit(Edit::Choose(Metric::Ram));
@@ -831,6 +980,48 @@ mod tests {
                     limit: Limit::BasisPoints(9000),
                     ..
                 },
+                ..
+            )
+        ));
+    }
+
+    #[test]
+    fn free_limit_edits_validate_the_latest_draft_and_ignore_stale_controls() {
+        let mut watch = Watch::Off;
+        for edit in [
+            Edit::Open,
+            Edit::Free(DiskUnit::Space),
+            Edit::Amount(DiskUnit::Space, "1025".into()),
+            Edit::Amount(DiskUnit::Space, "1.5 GiB".into()),
+            Edit::Free(DiskUnit::Space),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert!(matches!(&watch, Watch::Editing(_, _, text) if text == "1.5 GiB"));
+        for edit in [
+            Edit::Amount(DiskUnit::Space, "1025".into()),
+            Edit::Amount(DiskUnit::Inodes, "10".into()),
+            Edit::Limit(Metric::Mount(DiskUnit::Space, None), 5000),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert!(
+            matches!(watch, Watch::Waiting(rule, _) if free_setting(rule) == Some((DiskUnit::Space, 1025)))
+        );
+        watch.edit(Edit::Open);
+        assert!(matches!(&watch, Watch::Editing(_, _, text) if text == "1025 B"));
+        watch.edit(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
+        watch.edit(Edit::Amount(DiskUnit::Space, "0".into()));
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(9000),
+                    ..
+                },
+                _,
                 _
             )
         ));
@@ -869,7 +1060,8 @@ mod tests {
                 WatchOptions {
                     across_tabs: false,
                     ..
-                }
+                },
+                _
             )
         ));
         watch.edit(Edit::Cancel);

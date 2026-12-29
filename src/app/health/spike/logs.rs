@@ -89,6 +89,8 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
         | Hit::RootInodes { .. }
         | Hit::Mount { .. }
         | Hit::MountInodes { .. }
+        | Hit::MountFree { .. }
+        | Hit::MountFreeInodes { .. }
         | Hit::Pressure {
             series: PressureSeries::IoSome | PressureSeries::IoFull,
             ..
@@ -142,8 +144,13 @@ impl Component for Actions {
         let snapshot = sample.upgrade();
         let scan = snapshot.as_ref().and_then(|s| s.spike_mount(hit));
         let mut summary = format!("Paused · {}", hit.description());
-        if matches!(hit, Hit::Mount { .. } | Hit::MountInodes { .. })
-            && let Some((mount, _)) = scan
+        if matches!(
+            hit,
+            Hit::Mount { .. }
+                | Hit::MountInodes { .. }
+                | Hit::MountFree { .. }
+                | Hit::MountFreeInodes { .. }
+        ) && let Some((mount, _)) = scan
         {
             summary.push_str(&format!(" · {}", mount_path(mount)));
         }
@@ -177,6 +184,8 @@ impl Component for Actions {
             "Cancel a background watch to free a slot for this watch"
         } else if matches!(hit, Hit::Oom { .. }) {
             "Resume with a fresh baseline and watch for the next OOM kill"
+        } else if matches!(hit, Hit::MountFree { .. } | Hit::MountFreeInodes { .. }) {
+            "Resume now and watch again after free capacity rises above the limit"
         } else {
             "Resume now and watch again after usage falls below the limit"
         };
@@ -295,6 +304,16 @@ mod tests {
         assert!(process_order(pressure(PressureSeries::IoFull), true) == Order::Storage);
         assert!(process_order(pressure(PressureSeries::IoFull), false) == Order::Cpu);
         for hit in [
+            Hit::MountFree {
+                mount_id: 2,
+                available_bytes: 500,
+                limit_bytes: 501,
+            },
+            Hit::MountFreeInodes {
+                mount_id: 2,
+                free_inodes: 0,
+                limit_inodes: 50,
+            },
             Hit::Mount {
                 mount_id: 2,
                 percent: 90,
