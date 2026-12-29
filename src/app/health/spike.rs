@@ -10,12 +10,13 @@ use w11term::ssh::health::{
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 11] = [
+const METRICS: [Metric; 12] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
     Metric::Swap,
     Metric::Root,
+    Metric::RootInodes,
     Metric::Oom,
     Metric::Pressure(PressureSeries::CpuSome),
     Metric::Pressure(PressureSeries::MemorySome),
@@ -47,6 +48,7 @@ fn label(metric: Metric) -> String {
         Metric::Ram => "RAM used",
         Metric::Swap => "Swap used",
         Metric::Root => "Root disk used",
+        Metric::RootInodes => "Root inodes used",
         Metric::Oom => "New OOM kill",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
@@ -67,10 +69,11 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
             streak.required()
         ));
     }
-    if let Metric::Pressure(series) = rule.metric
-        && let Some(sample) = reading
-        && series.readings(&sample.snapshot.pressure).is_none()
-    {
+    if reading.is_some_and(|sample| match rule.metric {
+        Metric::Pressure(series) => series.readings(&sample.snapshot.pressure).is_none(),
+        Metric::RootInodes => sample.snapshot.root_inodes().is_none(),
+        _ => false,
+    }) {
         label.push_str(" · No reading");
     }
     label
@@ -420,6 +423,9 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
+                    Metric::RootInodes => {
+                        caption("Inodes on / · 100% means no free inodes remain").into()
+                    }
                     Metric::Pressure(PressureSeries::MemoryFull | PressureSeries::IoFull) => {
                         caption("10 s average · All active tasks stalled").into()
                     }
@@ -512,6 +518,35 @@ mod tests {
         assert_eq!(
             panel.spike.background_label(None).unwrap(),
             "Watching · RAM used ≥ 75% · 0/3 in a row"
+        );
+    }
+
+    #[test]
+    fn rearm_keeps_the_root_inode_limit_and_waits_for_recovery() {
+        let trigger = Trigger {
+            hit: Hit::RootInodes {
+                percent: 100,
+                limit: 99,
+            },
+            rule: Rule {
+                metric: Metric::RootInodes,
+                limit_bp: 9900,
+            },
+            options: WatchOptions {
+                across_tabs: true,
+                ..Default::default()
+            },
+        };
+        let mut watch = trigger.rearm();
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Waiting for recovery · Root inodes used < 99%"
+        );
+        watch.edit(Edit::Open);
+        watch.edit(Edit::Arm);
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · Root inodes used ≥ 99%"
         );
     }
 

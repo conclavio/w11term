@@ -55,10 +55,13 @@ if ($reply.ok) { $reply.result.hit }
 | --- | --- |
 | `cpu`, `core` | Total CPU or any single logical CPU, 1–100 whole percent |
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
+| `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
 | `cpu-some`, `memory-some`, `memory-full`, `io-some`, `io-full` | Linux pressure stall average over 10 seconds, 0.01–100 percent with up to two decimal places |
 | `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
 
 The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts. CPU and OOM require two comparable readings. Missing data never matches. A short spike can fall between samples.
+
+Use `w11term-cli wait-for-ssh-health --pane 4 --metric root-inodes --at-least 95 --timeout 120` to detect inode pressure even when the root filesystem has space for more data. A match returns `hit.metric` of `root-inodes` with `percent` and `limit`. The separate `root` metric measures disk space.
 
 To ignore isolated spikes, use `--consecutive` with a positive whole number of readings. For example, wait for three high RAM readings in a row and capture the processes present at the third.
 

@@ -16,6 +16,7 @@ pub enum Metric {
     Ram,
     Swap,
     Root,
+    RootInodes,
     Oom,
     Pressure(PressureSeries),
 }
@@ -126,6 +127,7 @@ impl Rule {
             Metric::Ram => MemoryUsage::new(&current.memory).ram,
             Metric::Swap => MemoryUsage::new(&current.memory).swap,
             Metric::Root => current.root_used_percent(),
+            Metric::RootInodes => current.root_inodes().map(|counts| counts.used_percent()),
             _ => None,
         }
     }
@@ -180,6 +182,7 @@ impl Rule {
             Metric::Ram => Hit::Ram { percent, limit },
             Metric::Swap => Hit::Swap { percent, limit },
             Metric::Root => Hit::Root { percent, limit },
+            Metric::RootInodes => Hit::RootInodes { percent, limit },
             Metric::Oom | Metric::Pressure(_) => return None,
         })
     }
@@ -304,6 +307,47 @@ mod tests {
             limit_bp: 7500,
         };
         assert!(!swap.below_limit(&sample, None, &[]));
+    }
+
+    #[test]
+    fn root_inode_watch_uses_only_the_visible_root_counts_and_requires_measured_recovery() {
+        let rule = Rule {
+            metric: Metric::RootInodes,
+            limit_bp: 9000,
+        };
+        let sample = |root: &str| {
+            super::super::parse(
+                format!(
+                    "w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+                     memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+                     mount\t1\t/\text4\t8:1\nmount\t2\t/\txfs\t8:2\nmount\t3\t/other\text4\t8:3\n\
+                     space-inodes\t100\t100\t0\t100\t0\t/other\n{root}\nend\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        for row in [
+            "space\t100\t100\t0\t/",
+            "space-inodes\t100\t100\t0\t0\t0\t/",
+            "space-inodes\t100\t100\t0\t100\t101\t/",
+        ] {
+            let missing = sample(row);
+            assert!(rule.check(&missing, None, None, &[]).is_none());
+            assert!(!rule.below_limit(&missing, None, &[]));
+        }
+        let below = sample("space-inodes\t100\t100\t0\t1000\t101\t/");
+        assert!(rule.check(&below, None, None, &[]).is_none());
+        assert!(rule.below_limit(&below, None, &[]));
+        let at_limit = sample("space-inodes\t100\t1\t99\t1000\t100\t/");
+        assert_eq!(
+            rule.check(&at_limit, None, None, &[]),
+            Some(Hit::RootInodes {
+                percent: 90,
+                limit: 90,
+            })
+        );
+        assert!(!rule.below_limit(&at_limit, None, &[]));
     }
 
     #[test]
