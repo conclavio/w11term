@@ -90,6 +90,17 @@ impl FileChanges {
         self.total == 0
     }
 
+    /// Locate one change without materializing a page of formatted text.
+    pub(in crate::app) fn source_at(&self, mut index: usize) -> Option<(Edit, usize)> {
+        for run in &self.runs {
+            if index < run.len {
+                return Some((run.edit, run.line + index));
+            }
+            index -= run.len;
+        }
+        None
+    }
+
     /// Materialize at most one page of formatted lines. Each source's line
     /// numbers increase monotonically, so neither iterator needs to rewind.
     pub(in crate::app) fn lines(

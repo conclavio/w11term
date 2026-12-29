@@ -8,6 +8,7 @@ use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
 
+mod change_source;
 mod controls;
 mod local_find;
 mod source_pin;
@@ -76,6 +77,7 @@ pub(super) struct EntryPreview {
     link_target: Option<String>,
     opening_link: bool,
     comparison: Option<Comparison>,
+    source_visit: Option<Box<change_source::Visit>>,
     tail: Option<TailView>,
     log: Option<log_document::Document>,
     status: Option<String>,
@@ -404,6 +406,7 @@ impl Comparison {
         pane: u64,
         generation: u64,
         serial: u64,
+        source: View,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let summary = |text: &str| {
@@ -438,7 +441,7 @@ impl Comparison {
                     ))
                     .into()
                 } else {
-                    snapshots.changes(&self.review, inspect, context)
+                    snapshots.changes(&self.review, inspect, source, context)
                 };
                 let mode = comparison.difference.toggle(
                     &self.review,
@@ -598,6 +601,10 @@ impl EntryPreview {
             && matches!(self.content, Contents::Ready(_))
     }
 
+    fn can_use_reference(&self) -> bool {
+        self.editable() && self.source_visit.is_none()
+    }
+
     fn comparing(&self) -> bool {
         self.comparison
             .as_ref()
@@ -727,7 +734,8 @@ impl EntryPreview {
                             .into()
                     }
                     Contents::Ready(_) if let Some(comparison) = text_compare => {
-                        comparison.text_view(pane, generation, self.serial, context)
+                        let source = self.comparison_source_button(pane, files, context);
+                        comparison.text_view(pane, generation, self.serial, source, context)
                     }
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
@@ -992,7 +1000,7 @@ impl EntryPreview {
                         ),
                     );
                 }
-                if self.editable() {
+                if self.can_use_reference() {
                     fields.push(KeyedView::new(
                         "references",
                         self.reference_rows(pane, files, window_reference, context),
@@ -1365,6 +1373,7 @@ impl FileDrawer {
             link_target: None,
             opening_link: false,
             comparison: None,
+            source_visit: None,
             tail: (kind == PreviewKind::Tail).then(TailView::default),
             log,
             status: None,
@@ -2013,6 +2022,7 @@ impl FileDrawer {
 
     pub(super) fn show_full_preview(&mut self, serial: u64, full: bool) {
         if let Some(preview) = self.preview.as_mut().filter(|p| p.serial == serial)
+            && preview.editable()
             && preview
                 .current_matches()
                 .is_some_and(|hits| !hits.lines.is_empty())
@@ -2071,7 +2081,7 @@ impl FileDrawer {
 
     pub(super) fn can_compare_local(&self, serial: u64) -> bool {
         self.comparable_preview(serial)
-            .is_some_and(|(preview, _)| !preview.comparing())
+            .is_some_and(|(preview, _)| !preview.comparing() && preview.source_visit.is_none())
     }
 
     pub(super) fn reference_id(&self) -> Option<u64> {
@@ -2143,7 +2153,7 @@ impl FileDrawer {
     fn set_reference(&mut self, serial: u64) {
         let Some((preview, text)) = self
             .ready_preview(serial)
-            .filter(|(preview, _)| self.picking.is_none() && preview.editable())
+            .filter(|(preview, _)| self.picking.is_none() && preview.can_use_reference())
         else {
             return;
         };
@@ -2167,7 +2177,7 @@ impl FileDrawer {
                 self.picking.is_none()
                     && self
                         .ready_preview(serial)
-                        .is_some_and(|(current, _)| current.editable())
+                        .is_some_and(|(current, _)| current.can_use_reference())
             }
         };
         if self.open && available && self.reference_id() == Some(id) {
@@ -2281,7 +2291,7 @@ impl FileDrawer {
     ) -> Option<WindowReference> {
         let (preview, text) = self
             .ready_preview(serial)
-            .filter(|(preview, _)| self.picking.is_none() && preview.editable())?;
+            .filter(|(preview, _)| self.picking.is_none() && preview.can_use_reference())?;
         let path = self.checked_target_path(&preview.target).ok()?;
         Some(WindowReference {
             id: next_comparison_id(),
@@ -2320,7 +2330,7 @@ impl FileDrawer {
     ) {
         let Some((preview, current)) = self
             .ready_preview(serial)
-            .filter(|(preview, _)| self.picking.is_none() && preview.editable())
+            .filter(|(preview, _)| self.picking.is_none() && preview.can_use_reference())
         else {
             return;
         };
@@ -2500,7 +2510,7 @@ impl FileDrawer {
         let path = self.checked_target_path(&preview.target).ok()?;
         let original = match read {
             ComparisonRead::Check(revision) => {
-                if !preview.editable() || !Arc::ptr_eq(&revision, &preview.view.revision) {
+                if !preview.can_use_reference() || !Arc::ptr_eq(&revision, &preview.view.revision) {
                     return None;
                 }
                 Some(Arc::from(text))
@@ -2709,13 +2719,16 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn dismiss_comparison(&mut self, serial: u64) {
+    pub(super) fn dismiss_comparison(&mut self, serial: u64, id: u64) {
         if self.picking.is_none()
             && let Some(preview) = self
                 .preview
                 .as_mut()
                 .filter(|preview| preview.serial == serial && preview.kind.is_text())
-            && preview.comparison.take().is_some()
+            && preview
+                .comparison
+                .take_if(|comparison| comparison.id == id)
+                .is_some()
         {
             if matches!(
                 self.pending.as_ref().map(|p| &p.step),
@@ -3373,7 +3386,7 @@ mod tests {
         let cancel = old.cancel.clone();
         files.preview.as_mut().unwrap().comparison = Some(old);
         assert!(!files.preview.as_ref().unwrap().editable());
-        files.dismiss_comparison(serial);
+        files.dismiss_comparison(serial, 20);
         assert!(cancel.is_cancelled());
         assert!(files.preview.as_ref().unwrap().editable());
         files.preview.as_mut().unwrap().comparison = Some(task(21));
@@ -3398,7 +3411,7 @@ mod tests {
                 .begin_comparison_refresh(serial, ComparisonRead::Again(21))
                 .is_none()
         );
-        files.dismiss_comparison(serial);
+        files.dismiss_comparison(serial, 21);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
     }
 
@@ -3466,6 +3479,107 @@ mod tests {
     }
 
     #[test]
+    fn visiting_a_filtered_change_restores_both_the_diff_and_the_prior_find() {
+        use crate::app::text_diff::ChangePosition::Context;
+        use comparison_view::Action;
+
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        let current = "same\r\nnew\n";
+        files.finish_preview(serial, Ok(json!({"text": current})));
+        files.preview.as_mut().unwrap().text_match = Some(MatchPreview {
+            lines: (1..=2)
+                .map(|n| FileTextMatch::at_line(current, NonZeroUsize::new(n).unwrap()).unwrap())
+                .collect(),
+            selected: 1,
+        });
+        files.find_in_preview(serial, ":1".into());
+        let mut diff = Comparison::new(
+            12,
+            ComparisonFiles::Remote {
+                reference: "a".into(),
+                current: "b".into(),
+            },
+        );
+        diff.result = Some(Ok(ComparisonOutput::Text(ComparedText::new(
+            Arc::from("same\r\nold\n"),
+            current.into(),
+        ))));
+        diff.review.position = Context(0);
+        assert_eq!(diff.source_line(), None); // Removed from the reference.
+        files.preview.as_mut().unwrap().comparison = Some(diff);
+        let revision = |f: &FileDrawer| f.preview.as_ref().unwrap().view.revision.clone();
+        let stale = revision(&files);
+        files.review_comparison(serial, 12, Action::Filter("new".into()));
+        files.review_comparison(serial, 12, Action::Go(1, Context(0)));
+        files.toggle_comparison_source(serial, &stale);
+        assert!(files.preview.as_ref().unwrap().comparison.is_some());
+        let jump = revision(&files);
+        files.toggle_comparison_source(serial, &jump);
+        let preview = files.preview.as_ref().unwrap();
+        assert_eq!(preview.selected_line(), NonZeroUsize::new(2));
+        assert!(preview.source_visit.is_some());
+        assert!(!files.can_compare_local(serial));
+        assert!(
+            files
+                .begin_comparison_refresh(serial, ComparisonRead::Check(revision(&files)))
+                .is_none()
+        );
+        files.toggle_comparison_source(serial, &jump);
+        assert!(files.preview.as_ref().unwrap().source_visit.is_some());
+        files.find_in_preview(serial, String::new());
+        files.move_preview_match(serial, false);
+        assert!(files.preview.as_ref().unwrap().current_matches().is_none());
+        files.find_in_preview(serial, "same".into());
+        files.toggle_comparison_source(serial, &revision(&files));
+        files.review_comparison(serial, 12, Action::Filter(String::new()));
+        files.dismiss_comparison(serial, 12);
+        files.show_full_preview(serial, true);
+        assert!(!files.preview.as_ref().unwrap().full_text);
+        let restored = files.preview.as_ref().unwrap().comparison.as_ref().unwrap();
+        assert_ne!(restored.id, 12);
+        assert_eq!(restored.review.position, Context(0));
+        assert_eq!(restored.source_line(), NonZeroUsize::new(2));
+        files.dismiss_comparison(serial, restored.id);
+        assert_eq!(
+            files.preview.as_ref().unwrap().selected_line(),
+            NonZeroUsize::new(1)
+        );
+        files.find_in_preview(serial, String::new());
+        assert_eq!(
+            files.preview.as_ref().unwrap().selected_line(),
+            NonZeroUsize::new(2)
+        );
+    }
+
+    #[test]
+    fn only_offer_local_diff_jumps_for_unambiguous_remote_lines() {
+        use crate::app::text_diff::ChangePosition::Context;
+        let mut diff = Comparison::new(
+            9,
+            ComparisonFiles::Local {
+                name: "disk".into(),
+                remote: "host".into(),
+            },
+        );
+        for (before, after, line) in [
+            ("same\r\nold\n", "same\r\nnew\n", NonZeroUsize::new(2)),
+            ("same\rold\n", "same\rnew\n", None),
+        ] {
+            diff.result = Some(Ok(ComparisonOutput::Text(ComparedText::new(
+                Arc::from(before),
+                after.into(),
+            ))));
+            diff.review.position = Context(0);
+            assert_eq!(diff.source_line(), line);
+            diff.review.position = Context(1);
+            assert_eq!(diff.source_line(), None);
+        }
+    }
+
+    #[test]
     fn checking_a_preview_rejects_stale_views_and_keeps_the_entire_baseline_across_retries() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
@@ -3530,7 +3644,7 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(&before, &reference(&files)));
         complete(&mut files, next, "newer");
-        files.dismiss_comparison(serial);
+        files.dismiss_comparison(serial, next);
         assert_eq!(files.ready_preview(serial).unwrap().1, "newer");
     }
 
@@ -3632,7 +3746,7 @@ mod tests {
             .begin_comparison_refresh(serial, ComparisonRead::Again(second))
             .unwrap();
         let cancel = files.comparison_cancel().unwrap();
-        files.dismiss_comparison(serial);
+        files.dismiss_comparison(serial, last);
         assert!(cancel.is_cancelled());
         files.finish_comparison(serial, last, Ok(output("late")));
         assert_eq!(files.ready_preview(serial).unwrap().1, "updated");

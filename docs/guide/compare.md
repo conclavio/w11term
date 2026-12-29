@@ -30,6 +30,8 @@ With the filter focused, **Enter** opens the first change on the current page an
 
 **Show context** starts at the first change on the current page. Step through changes across page boundaries to see the full selected line, its original number, and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
 
+Choose **Open line** on a change in the previewed file to explore that line in the captured source. You can search the file and use **Back to diff** to return to the same filtered change. **Return to preview** still restores your earlier Find selection. This shortcut applies to **+ Current** in remote comparisons and **− Remote** when comparing with a local file. It stays hidden if the preview uses different line numbering.
+
 In a text-preview comparison, choose **Analyze…** to review just the current page of changes or the context on screen. The editable copy keeps the side labels, line numbers and any ellipses. It leaves out the file names, paths, connection details and search query. [Analysis](analysis.md) lets you edit the copy before adding it to a new question or an eligible conversation. Sending requires a separate review.
 
 After reviewing a text preview or file diff in Analysis, use the title bar’s **Back** arrow to return to the SSH pane. Your search, selected line and diff filter stay in place. Switching to the pane yourself works too. The preview uses the captured text, even if either file has since changed. Reconnecting clears the preview.

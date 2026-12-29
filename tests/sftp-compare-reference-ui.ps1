@@ -84,6 +84,7 @@ try {
             $text.Contains("3 $dot footer [CRLF]") -and !$text.Contains('archive changed') -and
             !(Find-Element 'Previous change' $button).Current.IsEnabled
     }
+    if (Find-Element 'Go to source line' $button) { throw 'Reference line opened in the current file' }
     Click 'Next change'
     $null = Wait-Until 'step into the captured current text and stop at the last previewed change' {
         $field = Find-Element 'Text differences'
