@@ -181,6 +181,34 @@ try {
         (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 00') -and
             !(Find-Element 'new message 23')
     }
+    Set-MessageFilter 'message 2'
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'the literal prefix matches messages 20 through 23' {
+        (Find-Element "Messages 1$($dash)4 of 4") -and (Find-Element 'new message 23')
+    }
+    (Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    Click-Comparison 'Saved searches'
+    Click-Comparison ('Save current' + [char]0x2026)
+    $name = Wait-Until 'name the comparison filter' { Find-Element 'Saved search name' }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Specific message')
+    Click-Comparison 'Save search'
+    $null = Wait-Until 'saved the comparison search' { Find-Element 'Use saved search Specific message' $button }
+    Click-Comparison 'Close saved searches'
+    (Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    Set-MessageFilter 'other text'
+    Click-Comparison 'Saved searches'
+    Click-Comparison 'Use saved search Specific message'
+    $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'the saved filter is staged until Apply' {
+        $filter = Find-Element 'Filter log messages'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'message 2' -and
+            (Find-Element 'Showing the previous filter results') -and (Find-Element 'new message 23')
+    }
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'applying just the whole word flag excludes longer codes' {
+        Find-Element 'No changed messages match the filter'
+    }
+    (Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)).Toggle()
     Set-MessageFilter 'FINAL ALERT'
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'the filter searches the whole category' {

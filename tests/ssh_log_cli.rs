@@ -803,6 +803,63 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
 }
 
 #[test]
+fn whole_word_comparison_filters_counts_order_and_check_limits_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    write_snapshot(&path.join("old"), "", "ready\n");
+    write_snapshot(
+        &path.join("new"),
+        "",
+        "already\nready\nready_count\nready雪\n",
+    );
+    let filter = [
+        "old",
+        "new",
+        "--filter",
+        "read|ready",
+        "--regex",
+        "--whole-word",
+    ];
+    let default = report(run(path, &["old", "new", "--filter", "ready"]));
+    assert_eq!(default["rows"].as_array().unwrap().len(), 3);
+    assert!(
+        default["metadata"]["view"]["filter"]
+            .get("whole_word")
+            .is_none()
+    );
+    let compared = report(run(path, &filter));
+    assert_eq!(compared["rows"], json!([]));
+    let options = &compared["metadata"]["view"]["filter"];
+    assert_eq!(options["whole_word"], true);
+    assert_eq!(options["regex"], true);
+    let order = report(run(
+        path,
+        &[filter.as_slice(), &["--first-difference"]].concat(),
+    ));
+    assert_eq!(order["equal"], true);
+    assert_eq!(order["matched_pairs"], 1);
+    assert_eq!(&order["filter"], options);
+    let limits = ["--max-new", "0", "--require-same-order"];
+    let verdict = check(path, &[filter.as_slice(), &limits].concat(), 0);
+    assert_eq!(verdict["matched_changes"], 0);
+    assert_eq!(&verdict["filter"], options);
+    let failed = check(path, &[&filter[..5], &limits].concat(), 2);
+    assert_eq!(failed["matched_changes"], 3);
+    for extra in [
+        &["--whole-word"][..],
+        &["--filter", "x", "--whole-word", "--whole-word"],
+    ] {
+        let args = [&["old", "new"][..], extra].concat();
+        assert!(!run(path, &args).status.success());
+        assert!(
+            !run_verb(path, "check-ssh-logs", &[args.as_slice(), &limits].concat())
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn first_difference_detects_reordered_duplicates_with_unchanged_counts() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
