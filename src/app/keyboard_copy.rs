@@ -150,7 +150,7 @@ impl ActiveCopy {
                 ),
                 (
                     "Scroll",
-                    "Page Up/Down · g G first/last row · Home/End row edges",
+                    "Page Up/Down · g G first/last row · Home/End edges · Shift skips blanks",
                 ),
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
                 ("Mark", "m add or remove a bookmark at the copy cursor"),
@@ -561,7 +561,11 @@ impl TerminalApp {
             // bookmark revision. Keep the count until the key is consumed.
             if matches!(
                 key,
-                CopyKey::Left | CopyKey::Right | CopyKey::ToggleBookmark
+                CopyKey::Left
+                    | CopyKey::Right
+                    | CopyKey::FirstText
+                    | CopyKey::LastText
+                    | CopyKey::ToggleBookmark
             ) && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
                 .contains(&mode.state.cursor.row)
             {

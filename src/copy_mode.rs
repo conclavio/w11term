@@ -65,6 +65,8 @@ pub enum CopyKey {
     Right,
     Home,
     End,
+    FirstText,
+    LastText,
     PageUp,
     PageDown,
     First,
@@ -119,6 +121,8 @@ impl CopyKey {
             0x30..=0x39 if !shift => Digit((vk - 0x30) as u8),
             0x60..=0x69 if !shift => Digit((vk - 0x60) as u8),
             0x08 if !shift => Backspace,
+            0x24 | 0x36 if shift => FirstText,
+            0x23 if shift => LastText,
             0x24 | 0x30 => Home,
             0x34 if shift => End,
             0x23 => End,
@@ -466,6 +470,25 @@ impl CopyMode {
             }
             Home => self.cursor.col = 0,
             End => self.cursor.col = last_col,
+            FirstText | LastText => {
+                let Some(line) = line else { return };
+                let mut text = line
+                    .visible_cells()
+                    .take_while(|cell| cell.cell_index() <= last_col)
+                    .filter(|cell| {
+                        !crate::terminal::visible_cell_text(cell)
+                            .chars()
+                            .all(char::is_whitespace)
+                    });
+                // Land on a leading column even if the last grapheme is wide.
+                let edge = if key == FirstText {
+                    text.next()
+                } else {
+                    text.last()
+                };
+                let Some(cell) = edge else { return };
+                self.cursor.col = cell.cell_index();
+            }
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
@@ -1433,6 +1456,51 @@ mod tests {
                 assert_eq!(CopyKey::from_vk(key, modifier), None);
             }
         }
+    }
+
+    #[test]
+    fn text_edges_skip_indentation_concealed_cells_and_unused_columns() {
+        let t = terminal("  a 界  \r\n  \x1b[8mxx\x1b[28m\r\n\x1b[8mx\x1b[28me\u{301}  ");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.navigate(First, &frame);
+        mode.navigate(FirstText, &frame);
+        assert_eq!(mode.cursor.col, 2);
+        mode.navigate(Character, &frame);
+        mode.navigate(LastText, &frame);
+        assert_eq!(mode.cursor.col, 4);
+        assert_eq!(
+            selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+            "a 界"
+        );
+        mode.navigate(Down, &frame);
+        let selected = mode.selection().unwrap();
+        for key in [FirstText, LastText] {
+            mode.navigate(key, &frame);
+            assert_eq!(mode.cursor, selected.end);
+        }
+        mode.navigate(Down, &frame);
+        for key in [FirstText, LastText] {
+            mode.navigate(End, &frame);
+            assert_eq!(mode.cursor.col, 7);
+            mode.navigate(key, &frame);
+            assert_eq!(mode.cursor.col, 1);
+        }
+    }
+
+    #[test]
+    fn nonblank_edge_chords_keep_the_grid_and_history_shortcuts() {
+        for (vk, key, shifted, ctrl) in
+            [(0x24, Home, FirstText, First), (0x23, End, LastText, Last)]
+        {
+            assert_eq!(CopyKey::from_vk(vk, Mods::NONE), Some(key));
+            assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT), Some(shifted));
+            assert_eq!(CopyKey::from_vk(vk, Mods::CTRL), Some(ctrl));
+            assert_eq!(CopyKey::from_vk(vk, Mods::CTRL | Mods::SHIFT), Some(ctrl));
+        }
+        assert_eq!(CopyKey::from_vk(0x36, Mods::NONE), Some(Digit(6)));
+        assert_eq!(CopyKey::from_vk(0x36, Mods::SHIFT), Some(FirstText));
+        assert_eq!(CopyKey::from_vk(0x34, Mods::SHIFT), Some(End));
     }
 
     #[test]

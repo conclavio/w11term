@@ -114,6 +114,8 @@ The copy-mode status moves to the edge opposite the cursor. It shows the number 
 
 Press **x** to switch which end of the selection you move. If you selected one character too early, press **x**, then **Right** to trim it. Press **x** again to adjust the other end. For a rectangle, **x** moves to the opposite corner. The viewport follows the active end across scrollback. **Esc** still returns to where you entered copy mode.
 
+To skip indentation and trailing spaces on the current screen row, press **Shift+Home** or **Shift+End**. **^** (Shift+6) also goes to the first nonblank character. On an empty row the cursor stays put. To select the text between the edges, press **Shift+Home**, **v**, then **Shift+End**.
+
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. The **Word selection delimiters** setting controls where punctuation splits a word.
 
 Press **i** to select the word under the cursor, or **Shift+I** to select the whole field, including punctuation. Use a count such as **3i** to include two more words and the spaces or delimiters between them. Punctuation runs count as words when listed in **Word selection delimiters**. A selection can cross a soft wrap. On a blank or concealed cell, these keys clear the selection.

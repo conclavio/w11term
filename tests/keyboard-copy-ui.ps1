@@ -194,6 +194,15 @@ try {
         Wait-Selection '/srv/game/zone:pilot' 'select a field with the cursor on a delimiter'
         Press-Key 0x1b
         $null = Wait-Until 'field navigation closed' { !(Copy-ModeOpen) }
+
+        Press-Key 0x77
+        $null = Wait-Until 'copy mode for nonblank edges' { Copy-ModeOpen }
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        # The target line is in scrollback when the edge commands are queued.
+        [Windows.Forms.SendKeys]::SendWait('g5j+{HOME}v+{END}')
+        Wait-Selection 'first  and last' 'nonblank edges of an offscreen row'
+        Press-Key 0x1b
+        $null = Wait-Until 'text edge selection closed' { !(Copy-ModeOpen) }
     }
 
     # From the first retained line move into the numeric column of the table.
