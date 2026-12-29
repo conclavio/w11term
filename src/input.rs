@@ -418,6 +418,7 @@ pub enum Shortcut {
     FindSshConnections,
     FindOfflineSsh,
     FindSshPrompts,
+    SshHealth,
     FindTab,
     FindTabActivity,
     RenameTab,
@@ -3463,6 +3464,7 @@ impl From<Action> for Shortcut {
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
+            Action::SshHealth => Self::SshHealth,
             Action::FindTab => Self::FindTab,
             Action::FindTabActivity => Self::FindTabActivity,
             Action::RenameTab => Self::RenameTab,
@@ -5391,6 +5393,51 @@ mod tests {
                 Shortcut::ClearPaneHighlights,
             ]
         );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn health_shortcut_runs_once_in_the_terminal_and_leaves_editors_alone() {
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::SshHealth, Some("F13".parse().unwrap()))
+            .unwrap();
+        let mut state = State {
+            keymap: bindings.keymap().unwrap(),
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        let key = |message, repeat| MSG {
+            message,
+            wParam: WPARAM(0x7c),
+            lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+            ..Default::default()
+        };
+        for (search, drawer, modal) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            state.search = search;
+            state.drawer_focused = drawer;
+            state.modal = modal;
+            assert!(!state.handle(&key(WM_KEYDOWN, false)));
+            assert!(!state.handle(&key(WM_KEYUP, false)));
+        }
+        state.modal = false;
+        assert!(state.handle(&key(WM_KEYDOWN, false)));
+        assert!(state.handle(&key(WM_KEYDOWN, true)));
+        assert!(state.handle(&key(WM_KEYUP, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::SshHealth]);
         assert!(input.try_recv().is_err());
     }
 

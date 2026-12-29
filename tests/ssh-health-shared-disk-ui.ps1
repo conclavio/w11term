@@ -3,6 +3,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 
+$keymap.shortcuts.ssh_health = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
+
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $diskMode = Join-Path $fixture 'disk-mode'
 $diskTrace = Join-Path $fixture 'disk-trace'
@@ -85,7 +88,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $first = (Control @('list')).sessions[0].id
     $generation = (Control @('wait-ssh-connected','--pane',"$first",'--timeout','15')).connection_generation
-    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Press-Key 0x7c # F13 opens SSH Health on the connected pane.
     Set-NativeExpansion 'Disk I/O' $true
     Invoke-DiskAction 'Browse mountpoints for nvme0n1'
     Wait-DeviceMounts

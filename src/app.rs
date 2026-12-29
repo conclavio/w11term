@@ -2245,6 +2245,7 @@ pub enum Message {
     PaneDrop(pane_drop::Action),
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
+    OpenSshHealth(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
     SelectFindMatch(find_copy::Offer),
@@ -6008,7 +6009,7 @@ impl TerminalApp {
             ),
             self.clipboard_menu(),
             MenuItem::separator("profile-actions"),
-            MenuItem::item("ssh-health", health::LABEL),
+            self.binding_menu("ssh-health", health::LABEL, KeyAction::SshHealth),
             MenuItem::submenu(
                 "ssh-options",
                 "SSH & profiles",
@@ -6636,6 +6637,7 @@ impl Component for TerminalApp {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::SshHealth => Message::OpenSshHealth(paste_origin.get()),
                 Shortcut::CopyOneLine => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
                 }
@@ -7130,6 +7132,17 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let message = match message {
+            // Only the key binding requires a live SSH pane. The menu and palette
+            // also let users browse saved snapshots while offline.
+            Message::OpenSshHealth(Some(origin))
+                if self.paste_origin() == Some(origin)
+                    && self.triage_session().is_some_and(|session| {
+                        session.health_connection_generation() == Some(origin.connection)
+                    }) =>
+            {
+                Message::Health(health::Action::Open)
+            }
+            Message::OpenSshHealth(_) => return,
             Message::Shortcut(Shortcut::NavigateBack) => {
                 self.toolbar_back().unwrap_or(Message::ControlIdle)
             }
@@ -9047,6 +9060,7 @@ impl Component for TerminalApp {
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard and menu dispatch bind these actions to the original pane.
                 Shortcut::CopyOneLine
+                | Shortcut::SshHealth
                 | Shortcut::CopySelectionMarkdown
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
@@ -9502,6 +9516,7 @@ impl Component for TerminalApp {
             Message::CommandReference(action) => self.command_reference_action(action, context),
             Message::Diagnostics(action) => self.diagnostics_action(action, context),
             Message::Health(action) => self.health_action(action, context),
+            Message::OpenSshHealth(_) => unreachable!(),
             Message::Triage(action) => self.triage_action(action, context),
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),

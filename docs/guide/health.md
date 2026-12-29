@@ -13,6 +13,8 @@
 
 ## Read SSH Health
 
+In **Settings → Keyboard**, assign a shortcut to **SSH Health** to open the live dashboard from a connected SSH terminal. The shortcut starts unassigned and skips game sessions. The tab menu and command palette show your chosen keys and remain available for browsing saved snapshots offline.
+
 Choose **Pause SSH Health sampling** beside the sample time to hold the current graphs and process list still. You can search, sort, expand a tree or pin a memory baseline. **Refresh** collects one reading and leaves the panel paused. Choose **Resume SSH Health sampling** to take a fresh reading and restart polling. If you just enabled storage I/O, collect two readings within 30 seconds to see rates.
 
 A manual pause follows shells sharing this SSH connection. Changing to another connection normally restores automatic sampling. A [process match or a paused page opened for review](processes.md#find-linux-processes) stays paused on its original connection when you switch tabs and return with **Processes** selected. Closing Health clears the pause. Separate recordings, process watches and log streams keep their own controls.

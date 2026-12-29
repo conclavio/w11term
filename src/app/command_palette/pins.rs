@@ -35,6 +35,7 @@ impl Row {
         }
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
+            CommandId::Shortcut(Shortcut::SshHealth) => return Some((Kind::Menu, health::LABEL)),
             CommandId::WatchOutput(_, choice) => return Some((Kind::Menu, choice.label)),
             // Preserve pins and history saved before rename actions had bindings.
             CommandId::TabAction(Shortcut::RenameTab, _)
@@ -452,8 +453,9 @@ mod tests {
     }
 
     #[test]
-    fn rename_actions_still_match_their_original_pins() {
+    fn remappable_actions_still_match_their_original_pins() {
         for (id, key) in [
+            (CommandId::Shortcut(Shortcut::SshHealth), "SSH Health"),
             (
                 CommandId::TabAction(Shortcut::RenameTab, Some(8)),
                 "Rename tab…",
