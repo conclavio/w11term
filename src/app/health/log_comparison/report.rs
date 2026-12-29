@@ -455,6 +455,7 @@ mod tests {
                 text: "^warning".into(),
                 regex: true,
                 match_case: true,
+                whole_word: false,
             },
             sort: Sort::Largest,
             swapped: true,

@@ -112,6 +112,7 @@ mod tests {
                 text: "^event".into(),
                 regex: true,
                 match_case: false,
+                whole_word: false,
             };
             reader.query = query.clone();
             reader.page = Read::Search(query.clone())

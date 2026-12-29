@@ -54,6 +54,7 @@ impl Reader {
                     text: String::new(),
                     regex: self.query.regex,
                     match_case: self.query.match_case,
+                    whole_word: self.query.whole_word,
                 },
             },
             first: self.page.first,

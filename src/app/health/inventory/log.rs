@@ -226,6 +226,7 @@ pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     Find { previous: bool },
     Found(Arc<()>, bool, Result<SearchHits, String>),
     Match(bool),
@@ -948,6 +949,7 @@ impl Document {
                     Action::Query(_)
                         | Action::Regex(_)
                         | Action::MatchCase(_)
+                        | Action::WholeWord(_)
                         | Action::LocalTimestamps(_)
                 ))
         {
@@ -979,6 +981,10 @@ impl Document {
             }
             Action::MatchCase(value) if value != self.query.match_case => {
                 self.query.match_case = value;
+                self.invalidate_search();
+            }
+            Action::WholeWord(value) if value != self.query.whole_word => {
+                self.query.whole_word = value;
                 self.invalidate_search();
             }
             Action::LineInput(text) if text != self.line_input => {
@@ -1372,12 +1378,14 @@ impl Document {
         let edit_query = dispatch();
         let edit_regex = dispatch();
         let edit_case = dispatch();
+        let edit_word = dispatch();
         let edit_timestamp_format = dispatch();
         let search_name = format!("Find in {}", name.to_lowercase());
         let mut search = vec![KeyedView::new(
             "query",
             TextBox::new()
                 .automation_name(&search_name)
+                .min_width(0.0)
                 .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
                 .placeholder_text(search_name)
                 .text(&self.query.text)
@@ -1424,6 +1432,21 @@ impl Document {
                     ),
             ));
         }
+        let find = dispatch();
+        search.push(KeyedView::new(
+            "find",
+            title_tools::button("Find")
+                .grid_column(3)
+                .is_enabled(
+                    self.can_search() && self.search.is_none() && !self.query.text.is_empty(),
+                )
+                .on_click(ctx.callback(move |_| find(Action::Find { previous: false })))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e721}")
+                        .tooltip_with(title_tools::below("Find · Enter")),
+                ),
+        ));
         let last = (self.first + PAGE_LINES).min(self.snapshot.len());
         body.extend([
             KeyedView::new(
@@ -1439,7 +1462,12 @@ impl Document {
             KeyedView::new(
                 "log-search",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(4.0)
                     .keyed_children(search),
             ),
@@ -1463,13 +1491,13 @@ impl Document {
                                 ctx.callback(move |v| edit_case(Action::MatchCase(v))),
                             )
                             .content("Match case"),
-                        button(
-                            "Find",
-                            self.can_search()
-                                && self.search.is_none()
-                                && !self.query.text.is_empty(),
-                            Action::Find { previous: false },
-                        ),
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.query.whole_word)
+                            .on_is_checked_changed(
+                                ctx.callback(move |v| edit_word(Action::WholeWord(v))),
+                            )
+                            .content("Whole word"),
                     )),
             ),
         ]);

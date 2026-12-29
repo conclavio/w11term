@@ -28,6 +28,7 @@ pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     LocalTimestamps(bool),
     Submit(crate::input::LogNavigation),
     Find { previous: bool },
@@ -501,7 +502,14 @@ impl Document {
                 self.clear_match_list();
                 self.query.match_case = value;
             }
-            Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
+            Action::WholeWord(value) if value != self.query.whole_word => {
+                self.pause.clear();
+                self.clear_match_list();
+                self.query.whole_word = value;
+            }
+            Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) | Action::WholeWord(_) => {
+                return;
+            }
             Action::LineInput(text) if text != self.line_input => self.line_input = text,
             Action::LineInput(_) => return,
             Action::TimeInput(text) if text != self.time_input => {
@@ -1092,6 +1100,7 @@ impl Document {
                                 .spacing(6.0)
                                 .children((
                                     CheckBox::new()
+                                        .min_width(0.0)
                                         .is_checked(self.query.regex)
                                         .on_is_checked_changed(
                                             context.callback(move |value| {
@@ -1100,16 +1109,19 @@ impl Document {
                                         )
                                         .content("Regex"),
                                     CheckBox::new()
+                                        .min_width(0.0)
                                         .is_checked(self.query.match_case)
                                         .on_is_checked_changed(context.callback(move |value| {
                                             dispatch(Action::MatchCase(value))
                                         }))
                                         .content("Match case"),
-                                    button(
-                                        "Find",
-                                        ready && !self.query.text.is_empty(),
-                                        Action::Find { previous: false },
-                                    ),
+                                    CheckBox::new()
+                                        .min_width(0.0)
+                                        .is_checked(self.query.whole_word)
+                                        .on_is_checked_changed(context.callback(move |value| {
+                                            dispatch(Action::WholeWord(value))
+                                        }))
+                                        .content("Whole word"),
                                     save(LogSaveKind::Matches),
                                 )),
                         ),

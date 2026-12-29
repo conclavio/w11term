@@ -15,7 +15,9 @@
 
 Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading and stays there by default. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
 
-If a search match is selected on the visible page, the reader opens on that match with the same query, case and regex options. Press **F3** to continue the search or **Esc** to see the page of results containing that match. Press **Esc** again to clear the reader’s filter and return to the original lines. Searching in either window leaves the other window where it was.
+If a search match is selected on the visible page, the reader opens on that match with the same query, case, regex and whole-word options. Press **F3** to continue the search or **Esc** to see the page of results containing that match. Press **Esc** again to clear the reader’s filter and return to the original lines. Searching in either window leaves the other window where it was.
+
+In SSH Health, saved logs, SFTP log previews and the detached reader, choose **Whole word** to skip partial matches. For example, `event 2` matches `event 2:` and skips `event 20`. The same rule applies to regular expressions, filters and **Pause on next match**. It checks the characters just outside the match, so punctuation in a literal such as `--pid` works too.
 
 Click any line number to read its full entry, including in filtered results or the lines around a match. This pauses a live reader. You can also highlight a line with **F3** or **Go to line** and choose **View full entry** beside **Copy page**. The reader wraps the retained text and opens at the part containing the match. Use **Previous part** and **Next part** for long entries. **Copy full entry** copies all parts together. Entries over 1 MiB stay in preview. **Back to log**, mouse Back or **Esc** returns to the previous page and highlight without using a history step.
 

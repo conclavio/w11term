@@ -674,6 +674,7 @@ mod tests {
             text: "failed (to open|again)".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         let hits = document
             .snapshot

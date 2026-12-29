@@ -174,6 +174,7 @@ mod tests {
             text: "^warning 雪$".into(),
             regex: true,
             match_case: false,
+            whole_word: false,
         };
         let cancel = TransferCancel::default();
         for lines in sources(&text)? {

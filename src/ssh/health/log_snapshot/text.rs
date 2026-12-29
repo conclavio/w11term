@@ -136,11 +136,17 @@ pub struct Query {
     pub text: String,
     pub regex: bool,
     pub match_case: bool,
+    pub whole_word: bool,
 }
 
 impl Query {
     pub fn mode_label(&self) -> &'static str {
-        if self.regex { "Regex" } else { "Literal" }
+        match (self.regex, self.whole_word) {
+            (false, false) => "Literal",
+            (true, false) => "Regex",
+            (false, true) => "Literal · Whole word",
+            (true, true) => "Regex · Whole word",
+        }
     }
 
     pub fn case_label(&self) -> &'static str {
@@ -158,6 +164,11 @@ impl Query {
             self.text.clone()
         } else {
             regex::escape(&self.text)
+        };
+        let pattern = if self.whole_word {
+            crate::search::whole_word_pattern(&pattern).map_err(anyhow::Error::msg)?
+        } else {
+            pattern
         };
         Ok(RegexBuilder::new(&pattern)
             .case_insensitive(!self.match_case)
@@ -282,6 +293,33 @@ fn write_segment(
 mod tests {
     use super::*;
     use chrono::FixedOffset;
+
+    #[test]
+    fn log_whole_words_keep_punctuation_case_and_unicode_boundaries() -> Result<()> {
+        let mut q = Query {
+            text: "--pid".into(),
+            whole_word: true,
+            ..Query::default()
+        };
+        let text = "a--pid --PID: --pid2 --pid_ --pid雪 --pid";
+        let hits = |q: &Query| -> Result<Vec<&str>> {
+            Ok(q.compile()?.find_iter(text).map(|m| m.as_str()).collect())
+        };
+        assert_eq!(hits(&q)?, ["--PID", "--pid"]);
+        q.match_case = true;
+        assert_eq!(hits(&q)?, ["--pid"]);
+        q.text = "a.b".into();
+        assert!(!q.compile()?.is_match("axb"));
+        assert!(q.compile()?.is_match("(a.b)"));
+        assert_eq!(q.mode_label(), "Literal · Whole word");
+        q.regex = true;
+        q.text = "(?x) err|error # final comment".into();
+        assert_eq!(q.compile()?.find("errors error").unwrap().as_str(), "error");
+        assert_eq!(q.mode_label(), "Regex · Whole word");
+        q.text = "broken)|(".into();
+        assert!(q.compile().is_err());
+        Ok(())
+    }
 
     #[test]
     fn converts_a_zulu_docker_prefix_and_preserves_nanoseconds_and_message() {

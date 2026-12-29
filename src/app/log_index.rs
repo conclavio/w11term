@@ -524,6 +524,7 @@ mod tests {
             text: r"^ERROR \[overheat\]$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         let timestamps = TimestampFormat::Windows;
         let literal = literal.compile()?;
@@ -728,6 +729,7 @@ mod tests {
             text: "^x+$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         let timestamps = TimestampFormat::Windows;
         let pattern = pattern.compile()?;
