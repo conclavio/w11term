@@ -430,7 +430,8 @@ impl Panel {
             )
             || (self.saved.is_none()
                 && self.connection.is_some()
-                && (self.handles.is_some()
+                && (self.has_mount_filter()
+                    || self.handles.is_some()
                     || self
                         .process_inspection
                         .as_ref()
@@ -2604,11 +2605,7 @@ fn health_resources(
         ),
         expand(Resource::Disk, "Disk", disk, &|| {
             let body = health.disk.as_ref().map_or_else(
-                || {
-                    ItemsRepeater::new()
-                        .virtual_source(reading.mounts.all.clone())
-                        .into()
-                },
+                || reading.mounts.all.view(ctx),
                 |disk| disk.view(files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)

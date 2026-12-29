@@ -155,6 +155,10 @@ Expand **Disk I/O** in SSH Health to see per-device read and write rates, time s
 
 The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
 
+In **Disk** or a device’s **Disk I/O** mount list, filter by path, filesystem type or device number. For example, `xfs 259:0` finds XFS mounts on that device. All words must match, in any order and regardless of case. Filtering and sorting use the existing sample. Clearing the filter brings back the other mounts in the same list.
+
+Use **Disk used** or **Inodes used** for the highest percentages first. **Least free space** and **Fewest free inodes** put the lowest available counts first, which can bring smaller volumes to the top. Unmeasured entries come last. **Path** restores the original order. Each device list and the main list keep separate choices while you inspect directories or switch between shells on the same connection.
+
 If a new file fails with `No space left on device` while bytes are still free, check **Disk** for exhausted inodes. A filesystem needs an inode for each new file or directory. The summary shows inode use on `/`, and each measured mount shows the free and total counts. w11term rounds usage down so 100% means zero free. Filesystems without a usable count still show their byte readings. Saved snapshots and comparisons include these counts when available.
 
 Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Switching between shells on the same SSH connection keeps the selected device, directory and scan. A running scan continues on its original channel while that shell stays connected. A stopped scan stays stopped. Choose **Rescan** for fresh results.
