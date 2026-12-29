@@ -27,6 +27,32 @@ pub(super) enum Click {
 }
 
 impl Click {
+    fn sftp(
+        pane: u64,
+        frame: &Snapshot,
+        host: &str,
+        path: &str,
+        position: Option<SourcePosition>,
+        spans: &[(isize, std::ops::Range<usize>)],
+    ) -> Option<Self> {
+        // Use the beginning even when the click is on the wrapped suffix.
+        let (row, span) = spans.first()?;
+        let start = Point {
+            row: *row,
+            col: span.start,
+        };
+        let cwd = keyboard_hints::ssh_path_directory(frame, host, start);
+        let (directory, name) = keyboard_hints::reveal_path(path, cwd.as_deref())?;
+        Some(Self::Sftp {
+            pane,
+            generation: frame.connection_generation,
+            start,
+            directory,
+            name,
+            position,
+        })
+    }
+
     pub(super) fn command(
         pane: u64,
         frame: &Snapshot,
@@ -134,23 +160,15 @@ pub(super) fn target(
             {
                 return Target::None;
             }
-            let cwd = file_drawer::shell_directory(frame.reported_directory.as_deref(), &ssh.host);
-            let Some((directory, name)) = keyboard_hints::reveal_path(&path, cwd.as_deref()) else {
-                return Target::None;
-            };
-            let Some((row, span)) = spans.first() else {
-                return Target::None;
-            };
-            let click = Click::Sftp {
-                pane: tab.session.pane_id,
-                generation: frame.connection_generation,
-                start: Point {
-                    row: *row,
-                    col: span.start,
-                },
-                directory,
-                name,
+            let Some(click) = Click::sftp(
+                tab.session.pane_id,
+                frame,
+                &ssh.host,
+                &path,
                 position,
+                &spans,
+            ) else {
+                return Target::None;
             };
             Target::File(click, spans)
         }
@@ -161,6 +179,56 @@ pub(super) fn target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_click_on_a_wrapped_line_number_uses_the_build_directory_and_connection() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(
+            TerminalSize {
+                cols: 8,
+                rows: 3,
+                ..Default::default()
+            },
+            tx,
+        );
+        term.advance_bytes(concat!(
+            "before\r\nbefore\r\n\x1b]7;file://build/old\x07\x1b]133;C\x07",
+            "src/界.rs:12:3\x1b]133;D;1\x07\r\n\x1b]7;file://build/new\x07",
+            "after\r\nafter\r\n",
+        ));
+        let mut frame = Snapshot::capture(&term, None, 1, 2, String::new(), 0);
+        frame.connection_generation = 4;
+        let row = frame.first_stable_row;
+        assert!(row > 0);
+        let Some(PointerTarget::Path {
+            path,
+            position,
+            spans,
+        }) = pointer_target(
+            &frame,
+            Point {
+                row: row + 1,
+                col: 3,
+            },
+            true,
+            true,
+        )
+        else {
+            panic!("missing wrapped diagnostic");
+        };
+        let click =
+            |frame: &Snapshot, host: &str| Click::sftp(7, frame, host, &path, position, &spans);
+        let press = click(&frame, "build").unwrap();
+        assert!(matches!(
+            &press,
+            Click::Sftp { generation: 4, start, directory, name: Some(file), position: Some(number), .. }
+                if *start == (Point { row, col: 0 }) && directory == "/old/src"
+                    && file == "界.rs" && number.to_string() == "12:3"
+        ));
+        assert!(click(&frame, "other").is_none());
+        frame.connection_generation += 1;
+        assert!(click(&frame, "build").unwrap() != press);
+    }
 
     #[test]
     fn middle_click_requires_the_same_pane_connection_and_output_row() {

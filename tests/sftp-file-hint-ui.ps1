@@ -66,7 +66,7 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0]
-    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
+    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','build complete')
     $viewport = Wait-Until 'measured viewport with all three diagnostics' {
         $grid = Control @('get-text','--pane',"$($pane.id)")
         if (($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs') -and
@@ -165,7 +165,9 @@ try {
     Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
     $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }
     $line.GetCurrentPattern($value).SetValue('0')
-    (Find-Element 'Remote file path').GetCurrentPattern($value).SetValue('src/chart.PNG')
+    # The palette resolves a freshly typed path from the current directory.
+    # The hint above resolves src/chart.PNG from the earlier build's parent.
+    (Find-Element 'Remote file path').GetCurrentPattern($value).SetValue('chart.PNG')
     Invoke-Button (Wait-Until 'image preview ignores a hidden line error' {
         $open = Find-Element 'Preview image' $button
         if ($open -and $open.Current.IsEnabled -and !(Find-Element 'Open at line')) { $open }

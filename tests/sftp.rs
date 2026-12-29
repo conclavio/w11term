@@ -4325,19 +4325,23 @@ impl server::Handler for Peer {
                 c,
                 b"\x1b[35mfixture status\x1b[0m\r\n\x1b]133;D;7\x07".as_slice(),
             )?;
-            if self.root.join("shell directory/src/chart.PNG").is_file() {
+            let earlier_build = self.root.join("shell directory/src/chart.PNG").is_file();
+            if earlier_build {
                 // The first actionable hint must remain src/trace.rs. Neither
                 // a hidden label nor a path with a hidden suffix owns a key.
                 s.data(
                     c,
                     b"\x1b[8msecret.log\x1b[28m src/other.rs\x1b[8m.bak\x1b[28m\r\n".as_slice(),
                 )?;
+                // Both Ctrl+click and keyboard hints must keep using the build
+                // directory even after the shell has moved somewhere else.
+                s.data(c, b"\x1b]7;file://127.0.0.1/shell%20directory\x07\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C\x07".as_slice())?;
             }
             s.data(
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
             )?;
-            if self.root.join("shell directory/src/chart.PNG").is_file() {
+            if earlier_build {
                 s.data(c, b"src/chart.PNG\r\n".as_slice())?;
             }
             if self
@@ -4348,6 +4352,13 @@ impl server::Handler for Peer {
                 s.data(
                     c,
                     b"  File \"src/task runner.py\", line 4, in check\r\n".as_slice(),
+                )?;
+            }
+            if earlier_build {
+                s.data(
+                    c,
+                    b"\x1b]133;D;1\x07\x1b]7;file://127.0.0.1/shell%20directory/src\x07build complete\r\n"
+                        .as_slice(),
                 )?;
             }
         }
