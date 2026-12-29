@@ -246,6 +246,9 @@ Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and
 - `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
 - `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
 - `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-disk-queue-increase` limits the increase in peak average queue depth, in requests.
+- `--max-disk-read-increase-kib-per-second`, `--max-disk-write-increase-kib-per-second` and `--max-disk-throughput-increase-kib-per-second` limit increases in peak read, write and combined throughput, in KiB/s.
+- `--max-disk-read-iops-increase`, `--max-disk-write-iops-increase` and `--max-disk-iops-increase` apply to the corresponding operation rates, in operations per second.
 - `--max-interface-receive-increase-kib-per-second INTERFACE=N`, `--max-interface-transmit-increase-kib-per-second INTERFACE=N`, and `--max-interface-traffic-increase-kib-per-second INTERFACE=N` limit increases in peak receive, transmit, and combined traffic for a named interface, in KiB/s.
 - `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
 
@@ -257,7 +260,13 @@ Limits accept up to two decimal places. The check rounds readings to hundredths 
 
 The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
 
-For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+For any disk limit, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+
+For example, check whether a deployment added more than 20 MiB/s of peak throughput or 100 read and write operations per second on `sda`. The two peaks can occur in different intervals. Each uses only rows that report both directions. An increase can reflect a change in workload, so check latency and queue depth alongside these rates.
+
+```powershell
+& $ctl check-linux-triage before.json after.json --max-disk-throughput-increase-kib-per-second sda=20480 --max-disk-iops-increase sda=100
+```
 
 For example, `--max-logical-cpu-busy-increase-pp 2=10 --max-logical-cpu-io-wait-increase-pp 2=2.5` checks CPU 2 using the same `mpstat` peaks as the **Logical CPUs** view. Repeat a flag to check another CPU. If a complete probe omits a selected CPU on either side, the result is inconclusive with `cpu_not_observed`. Each result includes the numeric `cpu` and the available source rows.
 
@@ -272,7 +281,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The disk metrics `device_busy`, `io_latency`, `disk_queue`, `disk_read`, `disk_write`, `disk_throughput`, `disk_read_iops`, `disk_write_iops` and `disk_iops` can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 

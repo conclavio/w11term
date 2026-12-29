@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 
-const LIMITS: [(&str, BudgetMetric, bool); 15] = [
+const LIMITS: [(&str, BudgetMetric, bool); 22] = [
     ("--max-load-1m-increase", BudgetMetric::Load1m, false),
     ("--max-load-5m-increase", BudgetMetric::Load5m, false),
     ("--max-load-15m-increase", BudgetMetric::Load15m, false),
@@ -45,6 +45,33 @@ const LIMITS: [(&str, BudgetMetric, bool); 15] = [
         BudgetMetric::IoLatency,
         false,
     ),
+    ("--max-disk-queue-increase", BudgetMetric::DiskQueue, false),
+    (
+        "--max-disk-read-increase-kib-per-second",
+        BudgetMetric::DiskRead,
+        false,
+    ),
+    (
+        "--max-disk-write-increase-kib-per-second",
+        BudgetMetric::DiskWrite,
+        false,
+    ),
+    (
+        "--max-disk-throughput-increase-kib-per-second",
+        BudgetMetric::DiskThroughput,
+        false,
+    ),
+    (
+        "--max-disk-read-iops-increase",
+        BudgetMetric::DiskReadIops,
+        false,
+    ),
+    (
+        "--max-disk-write-iops-increase",
+        BudgetMetric::DiskWriteIops,
+        false,
+    ),
+    ("--max-disk-iops-increase", BudgetMetric::DiskIops, false),
     (
         "--max-tcp-retransmits-increase-per-second",
         BudgetMetric::TcpRetransmits,
@@ -192,11 +219,8 @@ impl Budget {
             let (flag, percentage) = limit_spec(budget.metric)?;
             if let Some(device) = budget.device.as_deref() {
                 ensure!(
-                    matches!(
-                        budget.metric,
-                        BudgetMetric::DeviceBusy | BudgetMetric::IoLatency
-                    ),
-                    "Only device busy time and I/O latency limits support a device"
+                    budget.metric.probe() == "iostat",
+                    "Only disk limits support a device"
                 );
                 ensure!(
                     valid_name(device),
