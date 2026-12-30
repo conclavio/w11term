@@ -343,53 +343,6 @@ impl Inspection {
         ))
     }
 
-    fn snapshot_button(
-        &self,
-        app: &TerminalApp,
-        enabled: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> View {
-        let Some((origin, (target, text))) =
-            app.inspection_checks_origin().zip(self.analysis_snapshot())
-        else {
-            return View::empty();
-        };
-        let visit = self.visit.clone();
-        let resume = app.existing_snapshot_review(origin, &text);
-        let (name, hint) = match &target {
-            InventoryTarget::Service(_) => (
-                "Review service snapshot with OpenRouter…",
-                "Review this snapshot · Unit name, paths and status text stay local",
-            ),
-            InventoryTarget::Container(_) => (
-                "Review container snapshot with OpenRouter…",
-                "Review Docker state and limits · Pause live usage to include the last reading",
-            ),
-        };
-        let (name, glyph, hint) = if resume.is_some() {
-            (
-                "Return to snapshot review",
-                "\u{e8a7}",
-                "Reopen the draft or conversation for this reading",
-            )
-        } else {
-            (name, "\u{e8f2}", hint)
-        };
-        title_tools::button(name)
-            .is_enabled(enabled && app.can_start_analysis())
-            .on_click(ctx.callback(move |_| {
-                message(Action::ReviewSnapshot {
-                    visit: visit.clone(),
-                    origin,
-                    target: target.clone(),
-                    expected: text.clone(),
-                    resume,
-                })
-            }))
-            .content(FontIcon::new().glyph(glyph))
-            .tooltip_with(title_tools::below(hint))
-    }
-
     pub fn service_unit(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
         if !Arc::ptr_eq(&self.visit, visit) {
             return None;

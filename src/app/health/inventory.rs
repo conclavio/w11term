@@ -51,6 +51,7 @@ mod service_details;
 mod service_events;
 mod service_runs;
 mod shared;
+pub(in crate::app) mod snapshot;
 mod timers;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::SftpReview;
@@ -1053,13 +1054,7 @@ pub enum Action {
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
     ReviewChecks(Arc<()>, clipboard_paste::Origin, CheckSubject),
-    ReviewSnapshot {
-        visit: Arc<()>,
-        origin: clipboard_paste::Origin,
-        target: InventoryTarget,
-        expected: Arc<str>,
-        resume: Option<(TabId, u64)>,
-    },
+    ReviewSnapshot(snapshot::Source, snapshot::Route, bool),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -4087,35 +4082,8 @@ impl TerminalApp {
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
         }
-        if let Action::ReviewSnapshot {
-            visit,
-            origin,
-            target,
-            expected,
-            resume,
-        } = &action
-        {
-            // A refresh can replace the inspected measurements within the same visit.
-            if self.inspection_checks_origin() == Some(*origin)
-                && let Some((current, text)) = self
-                    .health
-                    .inventory
-                    .as_ref()
-                    .filter(|b| !b.pending() && b.action_review.is_none() && b.selected.is_none())
-                    .and_then(|b| b.inspection.as_ref())
-                    .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
-                    .and_then(inspection::Inspection::analysis_snapshot)
-                && current == *target
-                && Arc::ptr_eq(&text, expected)
-            {
-                use w11term::openrouter::Task;
-                let task = match target {
-                    InventoryTarget::Service(_) => Task::ServiceSnapshot,
-                    InventoryTarget::Container(_) => Task::ContainerSnapshot,
-                };
-                self.review_health_snapshot(*origin, task, &text, *resume, ctx);
-            }
-            return;
+        if let Action::ReviewSnapshot(source, route, new) = &action {
+            return source.activate(self, *route, *new, ctx);
         }
         if let Action::ReviewChecks(visit, origin, subject) = &action {
             let current = self

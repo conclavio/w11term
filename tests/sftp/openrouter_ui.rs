@@ -5,6 +5,8 @@ mod command_in_view_analysis;
 mod cpu_analysis;
 #[path = "cpu_change_analysis.rs"]
 mod cpu_change_analysis;
+#[path = "inspection_analysis.rs"]
+mod inspection_analysis;
 #[path = "interval_analysis.rs"]
 mod interval_analysis;
 #[path = "interval_log_analysis.rs"]

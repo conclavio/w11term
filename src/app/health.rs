@@ -41,6 +41,7 @@ mod saved_logs;
 mod selection;
 mod width;
 pub(super) use inventory::LogDestination;
+pub(super) use inventory::snapshot;
 pub(super) use process_list::review::ReviewedProcesses;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
