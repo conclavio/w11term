@@ -175,6 +175,50 @@ try {
             $rows.Contains("Memory limit$($dot)Unavailable$($arrow)32.0 MiB") -and
             $rows.Contains("Restarts$($dot)Unavailable$($arrow)4")
     }
+    $span = Get-InspectionWindow
+    $since = $span.From.ToUnixTimeSeconds()
+    $through = $span.Last.ToUnixTimeSeconds()
+    $rangeTrace = Join-Path $fixture 'docker-events-range-trace'
+    $recentTrace = Join-Path $fixture 'docker-events-trace'
+    $eventRows = foreach ($row in @(
+        @{ action = 'outside-before'; time = $since - 1 },
+        @{ action = 'oom'; time = $since },
+        @{ action = 'die'; time = $through; exit_code = '137' },
+        @{ action = 'outside-after'; time = $through + 1 }
+    )) {
+        $row.id = $container
+        $row.kind = 'container'
+        $row.time_nano = 0
+        $row | ConvertTo-Json -Compress
+    }
+    [IO.File]::WriteAllLines((Join-Path $fixture 'docker-events-range'), [string[]]$eventRows)
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-range-window'), "$since $through")
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-range-release'), '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-mode'), 'empty')
+    [IO.File]::WriteAllText($rangeTrace, '')
+    [IO.File]::WriteAllText($recentTrace, '')
+    Click-Docker 'Container events'
+    $checkRange = {
+        $text = Get-DockerEventHistory
+        $text -and $text.Contains("die$($dot)Exit 137") -and $text.Contains('oom') -and
+            !$text.Contains('outside-') -and (Find-Element $span.Caption) -and
+            (Find-Element 'Back to container details' $button)
+    }
+    $null = Wait-Until 'the pinned comparison opens at its exact event range' $checkRange
+    if (Read-LiveLogTrace $recentTrace) { throw 'Opening a pinned window read recent events too' }
+    Select-NativeComboItem 'Container event window' 'Last hour' -Close
+    $null = Wait-Until 'switching to recent events replaces the range' {
+        (Find-Element "No retained events${dot}Last hour") -and !(Find-Element $span.Caption)
+    }
+    Select-NativeComboItem 'Container event window' 'Between inspections' -Close
+    $null = Wait-Until 'the same event range can be reselected' $checkRange
+    $ranges = @(Read-LiveLogTrace $rangeTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+    if ($ranges.Count -ne 2 -or ($ranges -cne "$since $through $container")) {
+        throw "Unexpected inspection event requests: $($ranges -join ' / ')"
+    }
+    Click-Docker 'Back to container details'
+    Wait-ContainerUsage 'Resume live usage'
+    Set-NativeExpansion 'Changes since pinned inspection' $true
     Test-InspectionLog container $container
     Wait-ContainerUsage 'Resume live usage'
     if (!(Find-Element 'Clear inspection baseline' $button)) { throw 'Opening logs lost the pinned inspection' }

@@ -1,6 +1,6 @@
 # Derive the only command the loopback SSH peer will accept from the two
 # timestamps actually displayed by the native comparison.
-function Test-InspectionLog([string]$Kind, [string]$Target) {
+function Get-InspectionWindow {
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $stamp = Get-NativeTextLabels | Where-Object { $_.StartsWith("Before$dot") } | Select-Object -First 1
@@ -9,6 +9,14 @@ function Test-InspectionLog([string]$Kind, [string]$Target) {
     $from = [DateTimeOffset]::ParseExact($lines[0].Substring("Before$dot".Length), $format, $culture)
     $last = [DateTimeOffset]::ParseExact($lines[1].Substring("After$dot".Length), $format, $culture)
     $before = $last.AddSeconds(1).ToLocalTime().ToString($format, $culture)
+    @{ From = $from; Last = $last; Caption = "From $($from.ToString($format, $culture))$($dot)Before $before" }
+}
+
+function Test-InspectionLog([string]$Kind, [string]$Target) {
+    $span = Get-InspectionWindow
+    $from = $span.From
+    $last = $span.Last
+    $culture = [Globalization.CultureInfo]::InvariantCulture
     $start = $from.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', $culture)
     $end = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss', $culture)
     $marker = 'inspection interval entry'
@@ -31,14 +39,13 @@ function Test-InspectionLog([string]$Kind, [string]$Target) {
     }
     Click $label
     $back = "Back to $Kind details"
-    $expectedRange = "From $($from.ToString($format, $culture))$($dot)Before $before"
     $null = Wait-Until "exact $Kind inspection interval for $Target" {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $id = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
         $log = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
         $log -and ([string](Read-NativeDocumentText $log)).Contains($marker) -and
-            (Find-Element $expectedRange) -and (Find-Element $back $button)
+            (Find-Element $span.Caption) -and (Find-Element $back $button)
     }
     if ([IO.File]::ReadAllLines($traceFile).Length -ne 1) { throw 'Expected one bounded log request' }
     Click $back
