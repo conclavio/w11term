@@ -19,6 +19,15 @@ function Set-Reading([int]$Tick, [int]$Kills) {
         'end'
     )
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), (($data -join [char]10) + [char]10))
+    $bytes = 1000 + ($Tick - 100) * 1024
+    $started = if ($Tick -eq 100) { 8 } else { 9 }
+    $storage = @(
+        "process-io-units`t$Tick.00`t100`t4096",
+        "process-io-linked`t42`t1`t7`t$Tick`t2`t14`treader`t$bytes`t0",
+        "process-io-linked`t60`t1`t$started`t4`t2`t14`treused`t$bytes`t0",
+        "process-end`tcomplete"
+    )
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-io-sample'), (($storage -join [char]10) + [char]10))
 }
 
 function Expect-WaitFailure([string[]]$Arguments, [string]$Reason) {
@@ -46,7 +55,8 @@ try {
     if ($hit.connection_generation -ne $generation -or $hit.pane -ne $remote -or $hit.samples -ne 1 -or
         $hit.hit.metric -cne 'pressure' -or $hit.hit.series -cne 'io_full' -or $hit.hit.basis_points -ne 50 -or
         $hit.snapshot_path -ne $report -or $snapshot.kind -cne 'w11term-ssh-health' -or
-        $snapshot.sampled_at -ne $hit.sampled_at -or $snapshot.pressure.io_full_percent[0] -ne 0.5) {
+        $snapshot.sampled_at -ne $hit.sampled_at -or $snapshot.pressure.io_full_percent[0] -ne 0.5 -or
+        $snapshot.processes.state -cne 'not_requested') {
         throw 'Expected the matching PSI sample and a snapshot of that very reading'
     }
     Expect-WaitFailure $pressure 'already exists'
@@ -55,10 +65,27 @@ try {
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'
     if (Test-Path $missing) { throw 'A timeout left a report behind' }
 
+    $basic = @(
+        "process-units`t100.00`t100`t4096",
+        "process`t42`t7`t20`t10`t256`tworker",
+        "process-end`tcomplete"
+    )
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), (($basic -join [char]10) + [char]10))
+    $first = Join-Path $State 'memory snapshot.json'
+    $match = Control ($wait + @('--metric','ram','--at-least','25','--timeout','8','--processes','--output-file',$first))
+    $worker = ([IO.File]::ReadAllText($first) | ConvertFrom-Json).processes.entries[0]
+    if ($match.samples -ne 1 -or $worker.name -cne 'worker' -or $worker.resident_bytes -ne 1048576 -or
+        $null -ne $worker.cpu_tenths_percent -or $null -ne $worker.storage_io -or
+        ($match | ConvertTo-Json -Depth 6) -match '"worker"') {
+        throw 'A first-sample capture should keep process memory in the snapshot without guessing any rates'
+    }
+
     # The first probe has already read the old counter when the fixture signals ready.
     [IO.File]::WriteAllText((Join-Path $fixture 'health-mode'), 'hold')
     $log = Join-Path $State 'oom.json'
-    $job = Start-Process -FilePath $Cli -ArgumentList (@('--pid',"$($app.Id)") + $wait + @('--metric','oom','--timeout','18')) -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
+    $oomPath = Join-Path $State 'oom snapshot.json'
+    $argsList = @('--pid',"$($app.Id)") + $wait + @('--metric','oom','--timeout','18','--process-io','--output-file',('"' + $oomPath + '"'))
+    $job = Start-Process -FilePath $Cli -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
     $null = Wait-Until 'baseline' { Test-Path (Join-Path $fixture 'health-ready') }
     Set-Reading 105 6
     [IO.File]::WriteAllText((Join-Path $fixture 'health-release'), '')
@@ -67,6 +94,14 @@ try {
     $oom = [IO.File]::ReadAllText($log) | ConvertFrom-Json
     if (!$oom.ok -or $oom.result.samples -ne 2 -or $oom.result.hit.metric -cne 'oom' -or $oom.result.hit.count -ne 2) {
         throw "Expected a delta of two, got $($oom | ConvertTo-Json -Compress)"
+    }
+    $report = [IO.File]::ReadAllText($oomPath) | ConvertFrom-Json
+    $reader = $report.processes.entries | Where-Object pid -eq 42
+    $reused = $report.processes.entries | Where-Object pid -eq 60
+    if ($report.sampled_at -ne $oom.result.sampled_at -or $report.memory.oom_kills_since_previous_sample -ne 2 -or
+        $reader.storage_io.read_bytes_per_second -ne 1024 -or $reader.cpu_tenths_percent -ne 10 -or
+        !$reused -or $null -ne $reused.storage_io -or $null -ne $reused.cpu_tenths_percent) {
+        throw 'Expected process rates for the interval ending at the hit, excluding a reused PID'
     }
     Wait-Focus $local
     $events = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')

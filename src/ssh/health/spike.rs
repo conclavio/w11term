@@ -131,7 +131,12 @@ pub(crate) struct Match {
 }
 
 impl Target {
-    pub(crate) async fn wait_for_spike(&self, rule: Rule, timeout: Duration) -> Result<Match> {
+    pub(crate) async fn wait_for_spike(
+        &self,
+        rule: Rule,
+        timeout: Duration,
+        processes: ProcessScope,
+    ) -> Result<Match> {
         let mut lease = self.lease.clone();
         let observe = async {
             let mut previous: Option<ReportSample> = None;
@@ -139,7 +144,8 @@ impl Target {
             loop {
                 let next = Instant::now() + HISTORY_INTERVAL;
                 let current = ReportSample {
-                    snapshot: self.sample(ProcessScope::None).await?.into(),
+                    // The sample before a hit is the baseline for process rates.
+                    snapshot: self.sample(processes).await?.into(),
                     timestamp: Local::now().fixed_offset(),
                 };
                 samples += 1;

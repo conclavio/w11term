@@ -39,7 +39,7 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -60,7 +60,11 @@ The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) o
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 
-The pipe verb is `wait-for-ssh-health`. Send `pane`, `metric`, and (except for `oom`) `limit_basis_points` in hundredths of a percent. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
+The pipe verb is `wait-for-ssh-health`. Send `pane`, `metric`, and (except for `oom`) `limit_basis_points` in hundredths of a percent. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
+
+To see which programs were busy during a spike, add `--processes` when saving a snapshot. Use `--process-io` for CPU, resident memory and storage rates together. For example, `w11term-cli wait-for-ssh-health --pane 4 --metric core --at-least 90 --timeout 120 --process-io --output-file hot-core.json` captures the processes running when a logical CPU reaches 90%.
+
+These options request process data on **every** probe, including the one before the hit. This adds work on the host and saves process names and IDs in the file. The pipe fields are `processes` and `process_io` (booleans). Both require an output path. A first-sample hit can show memory but has no earlier sample for rates. New processes, reused PIDs and unreadable counters can also leave rates unavailable.
 
 ## Check saved SSH Health snapshot budgets
 

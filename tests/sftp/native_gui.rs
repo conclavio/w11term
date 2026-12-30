@@ -625,8 +625,9 @@ async fn native_wait_for_ssh_health_keeps_the_exact_sample_and_focus() {
     drive_mixed_gui("wait-ssh-health-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
-    assert_eq!(trace.lines().filter(|l| l.starts_with("probe ")).count(), 4);
-    assert!(!trace.contains("process-probe "));
+    assert_eq!(trace.lines().filter(|l| l.starts_with("probe ")).count(), 5);
+    assert_eq!(trace.matches("process-probe ").count(), 1);
+    assert_eq!(trace.matches("process-io-probe ").count(), 2);
     server.abort();
 }
 
