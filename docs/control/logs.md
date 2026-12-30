@@ -124,7 +124,7 @@ $key = $pair.rows[0].message
 w11term-cli search-ssh-log pair.w11log --side after --exact-message --context 2 -- $key
 ```
 
-For a standalone snapshot or to override the saved rule, add `--group-regex PATTERN`. Use `--clear-grouping` to ignore a saved rule. The response records the applied rule in `exact_message.grouping_regex`, or `null` when grouping is off. Omit `--regex` and `--match-case` in this mode. `--original-timestamps` controls how returned lines look and leaves message matching unchanged.
+For a standalone snapshot or to override the saved rule, add `--group-regex PATTERN`. Use `--clear-grouping` to ignore a saved rule. The response records the applied rule in `exact_message.grouping_regex`, or `null` when grouping is off. Omit `--regex`, `--match-case` and `--whole-word` in this mode. `--original-timestamps` controls how returned lines look and leaves message matching unchanged.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -316,7 +316,7 @@ Use `w11term-cli compare-ssh-logs before.txt after.txt --first-difference` or `w
 
 The JSON report gives `matched_pairs` and `equal`. Each of `before` and `after` includes the source filename, dropped line count, original `previous_line` of the last matched pair if any, and the first mismatched `entry` with its original `line`, saved `text` and normalized `message`. A null entry means that side ran out of matching lines. Both are null for equal sequences. The result covers retained lines only. A line over 64 KiB encountered during the scan fails the comparison.
 
-Use `--filter TEXT` with optional `--regex` and `--match-case` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
+Use `--filter TEXT` with optional `--regex`, `--match-case` and `--whole-word` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
 
 ```powershell
 $file = 'incident.w11log'
@@ -348,11 +348,13 @@ Generate the same report without a running window using `w11term-cli compare-ssh
 w11term-cli compare-ssh-logs before.txt after.txt --filter 'request .* failed' --regex --category all --sort change --output-file report.json
 ```
 
-Use `--category all|new|missing|frequency|timing`, `--sort message|change|last`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+Use `--category all|new|missing|frequency|timing`, `--sort message|change|last`, and `--filter TEXT` with optional `--regex`, `--match-case` and `--whole-word` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
 
 Use `--sort last` to list changes from the bottom of the After file up. Messages absent from After follow in reverse order of their last Before line. Swapping the inputs reverses their roles. This order uses original line numbers even for grouped messages and ignores timestamps. The JSON view reports `order` as `last_occurrence`.
 
 Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
+
+Use `--filter 'job 2' --whole-word` to skip values such as `job 20`. Matching applies to the message after timestamp removal and any grouping. The same filter works with `--first-difference` and `check-ssh-logs`. The filter object includes `"whole_word": true` when enabled.
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` give the first original line numbers. `before_last_line` and `after_last_line` give the final occurrence in each snapshot, in file order. Both numbers on a side are the same for a single match and `null` for no match. Grouped rows use the first and last entries that matched the group. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 

@@ -28,7 +28,7 @@ pub(super) const VERB: &str = "compare-ssh-logs";
 pub(super) const HELP: &str = concat!(
     "w11term-cli compare-ssh-logs (BEFORE AFTER | ARCHIVE) ",
     "[--category all|new|missing|frequency|timing] [--sort message|change|last] ",
-    "[--filter TEXT [--regex] [--match-case]] ",
+    "[--filter TEXT [--regex] [--match-case] [--whole-word]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--output-file PATH]\n",
     "Writes JSON. With --output-file, writes a JSON receipt to stdout.\n",
     "Use --first-difference to compare elapsed steps and find the first mismatch in file order. Supports filters, grouping and --swap.\n",
@@ -40,7 +40,7 @@ pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-logs (BEFORE AFTER | ARCHIVE) ",
     "[--max-new N] [--max-increase N] [--max-missing N] [--max-decrease N] ",
     "[--max-delay-ms N] [--max-step-delay-ms N] [--require-same-order] ",
-    "[--filter TEXT [--regex] [--match-case]] ",
+    "[--filter TEXT [--regex] [--match-case] [--whole-word]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--allow-partial] [--output-file PATH]\n",
     "Specify at least one limit or --require-same-order. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
@@ -108,6 +108,7 @@ fn parse<'a>(
             "--filter" => filter.text = value()?.into(),
             "--regex" => filter.regex = true,
             "--match-case" => filter.match_case = true,
+            "--whole-word" => filter.whole_word = true,
             "--group-regex" => grouping = Some(value()?),
             "--clear-grouping" => clear_grouping = true,
             "--swap" => swapped = true,
@@ -119,8 +120,8 @@ fn parse<'a>(
         }
     }
     ensure!(
-        !filter.text.is_empty() || !(filter.regex || filter.match_case),
-        "--regex and --match-case require --filter"
+        !filter.text.is_empty() || !(filter.regex || filter.match_case || filter.whole_word),
+        "--regex, --match-case and --whole-word require --filter"
     );
     ensure!(
         !clear_grouping || (second.is_none() && grouping.is_none()),

@@ -188,11 +188,15 @@ fn view_metadata(rows: &JsonRows<'_>) -> Value {
 
 pub(super) fn filter_metadata(filter: &Query) -> Option<Value> {
     (!filter.text.is_empty()).then(|| {
-        json!({
+        let mut options = json!({
             "text": filter.text,
             "regex": filter.regex,
             "match_case": filter.match_case,
-        })
+        });
+        if filter.whole_word {
+            options["whole_word"] = true.into();
+        }
+        options
     })
 }
 
