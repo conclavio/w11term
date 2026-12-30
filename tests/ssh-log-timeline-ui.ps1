@@ -330,6 +330,41 @@ try {
     $null = Wait-Until 'the reference is the selected application entry' {
         (Find-Element $clock $button).Current.IsEnabled -and (Find-Element '0 s')
     }
+    Click-Timeline 'Edit SSH log search'
+    $query = Wait-Until 'edit the query stored by the CLI' {
+        Find-Element 'SSH log search text' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    if ($query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $expression) {
+        throw 'Missing saved search expression'
+    }
+    $whole = Wait-Until 'timeline whole word checkbox' { Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox) }
+    $whole.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Write-TimelineField 'SSH log search text' 'journal 1'
+    Click-Timeline 'Saved searches'
+    Click-Timeline ('Save current' + [char]0x2026)
+    Write-TimelineField 'Saved search name' 'Journal code'
+    Click-Timeline 'Save search'
+    $null = Wait-Until 'saved timeline query' { Find-Element 'Use saved search Journal code' $button }
+    Click-Timeline 'Close saved searches'
+    Write-TimelineField 'SSH log search text' 'absent'
+    $whole = Wait-Until 'clear whole words before loading' { Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox) }
+    $whole.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Click-Timeline 'Saved searches'
+    Click-Timeline 'Use saved search Journal code'
+    $null = Wait-Until 'the library loads all flags without launching a search' {
+        $option = Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox)
+        $option -and $option.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On -and
+            (Find-Element 'Search SSH logs' $button)
+    }
+    Click-Timeline 'Search SSH logs'
+    $null = Wait-Until 'fresh run skips journal 10 and 11 and starts at the beginning' {
+        (Find-Element "Entries 1$($dash)1") -and
+            (Find-Element "Regex $dot Whole word $dot Match case $dot journal 1")
+    }
+    Click-Timeline 'Return to saved SSH log timeline'
+    $null = Wait-Until 'the original page, selected hit and clock survived a new search' {
+        (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button) -and (Find-Element '0 s')
+    }
     Click-Timeline 'Continue SSH log search'
     $null = Wait-Until 'the continuation respects the saved filters and advances past the saved hits' {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and
