@@ -152,6 +152,8 @@ Choose **Pin counts as reference** to keep the complete snapshot in this window,
 
 **Show current counts** returns to the latest list. **Clear pinned counts** releases the reference. The pin stays in memory until cleared or the window closes, separately from a pane text reference.
 
+In the count view, **Export counted values** copies or saves all listed rows across every page, respecting your filter. Choose **Copy listed counts** or **Save listed counts…** for the count and value. In a comparison choose **Copy listed changes** or **Save listed changes…** for the before count, current count, signed change and value. Both formats are tab-separated plain text with headers. The text uses the full values even when the display shortens them. The clipboard limit is 1 MiB and the file limit is 32 MiB.
+
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.

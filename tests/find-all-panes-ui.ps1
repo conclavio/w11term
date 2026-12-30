@@ -450,6 +450,11 @@ try {
     $null = Wait-Until 'copy one capture without its count' {
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'south'
     }
+    Invoke-NativeFlyoutAction 'Export counted values' 'Copy listed counts' -Anchor 'Copy listed counts'
+    $null = Wait-Until 'only the filtered count and header reach the clipboard' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq ("Count`tValue" + $crlf + "1`tsouth")
+    }
+    $null = Find-Edit 'Filter counted values'
     Invoke-FindButton 'Pin counts as reference'
     $null = Wait-Until 'counts pinned' { Find-Element 'Clear pinned counts' $buttonType -Visible }
     $null = Find-Edit 'Filter counted values'
@@ -621,6 +626,20 @@ try {
         (Find-Element ('north' + $deltaDown) $buttonType -Visible) -and
         (Find-Element ('south' + $deltaDown) $buttonType -Visible)
     }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE,'save counts sentinel')
+    Invoke-NativeFlyoutAction 'Export counted values' ('Save listed changes' + [char]0x2026) -Anchor 'Copy listed changes'
+    $dialog = Wait-OwnedDialog 'Save matching text'
+    $compareName = "pane-$local-group-1-count-changes.txt"
+    Set-ExportFixtureName $dialog $compareName
+    $null = Wait-Until 'save the comparison' { [FixtureDialog]::ClickButton($dialog,1) }
+    $comparePath = Join-Path $State $compareName
+    $null = Wait-Until 'saved count comparison' { [IO.File]::Exists($comparePath) }
+    $expectedChanges = "Before`tNow`tChange`tValue","0`t1`t+1`teast","1`t0`t-1`tnorth","1`t0`t-1`tsouth" -join $crlf
+    if ([IO.File]::ReadAllText($comparePath) -cne $expectedChanges -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'save counts sentinel') {
+        throw 'Expected signed changes in display order with no clipboard writes'
+    }
+    $null = Find-Edit 'Filter counted values'
     Invoke-FindButton 'Show current counts'
     $null = Wait-Until 'return to current counts' { Find-Element ('1 ' + [char]0xb7 + ' east') $buttonType -Visible }
     Invoke-FindButton 'Clear pinned counts'
