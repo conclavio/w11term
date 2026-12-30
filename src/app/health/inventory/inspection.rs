@@ -13,6 +13,7 @@ pub(super) struct Inspection {
     pub visit: Arc<()>,
     requested: bool,
     details: Option<Details>,
+    changes: changes::History,
     // The allocation identifies this exact reading, even when a later refresh
     // returns the same values. It never holds edits made in the analysis tab.
     snapshot: std::sync::OnceLock<Option<Arc<str>>>,
@@ -52,6 +53,7 @@ impl Inspection {
             visit: Arc::new(()),
             requested: true,
             details: None,
+            changes: Default::default(),
             snapshot: Default::default(),
             error: None,
             usage: container_details::Usage::default(),
@@ -779,6 +781,7 @@ impl Inspection {
         }
         match (request, result) {
             (Request::Inspect(_), Ok(Data::Details(details))) => {
+                self.changes.record(self.details.as_ref(), &details);
                 self.details = Some(details);
                 self.error = None;
             }
@@ -934,6 +937,11 @@ impl Inspection {
                 error
             };
             fields.push(KeyedView::new("error", caption(&text)));
+        } else if !self.requested
+            && !matches!(pending, Some(Request::Inspect(_)))
+            && let Some(changes) = self.changes.view()
+        {
+            fields.push(changes);
         }
         match &self.details {
             Some(Details::Container(details)) => {
