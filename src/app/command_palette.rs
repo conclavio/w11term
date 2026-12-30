@@ -759,6 +759,7 @@ fn menu_shortcut(message: Message) -> Option<Shortcut> {
         Message::SplitPane(Axis::Columns, None) => Some(Shortcut::SplitRight),
         Message::SplitPane(Axis::Rows, None) => Some(Shortcut::SplitBelow),
         Message::ZoomPane => Some(Shortcut::ZoomPane),
+        Message::Health(health::Action::Open) => Some(Shortcut::SshHealth),
         Message::ClosePane => Some(Shortcut::ClosePane),
         Message::MovePaneToTab => Some(Shortcut::MovePane),
         Message::Workspace(workspace_view::WorkspaceAction::Show) => Some(Shortcut::Workspaces),
@@ -2815,6 +2816,7 @@ impl TerminalApp {
             CommandId::MovePaneToNewWindow(pane) => Message::MovePaneToNewWindow(pane),
             CommandId::BroadcastTyping(action) => Message::BroadcastTyping(action),
             CommandId::Recording(choice) => recordings::invoke(choice),
+            CommandId::Shortcut(Shortcut::SshHealth) => Message::Health(health::Action::Open),
             CommandId::Shortcut(shortcut) => Message::Shortcut(shortcut),
         };
         let tab_switch = matches!(
@@ -5448,8 +5450,9 @@ mod tests {
     }
 
     #[test]
-    fn formatted_clipboard_menu_labels_resolve_with_and_without_chords() {
+    fn menu_labels_resolve_with_and_without_chords() {
         for action in [
+            KeyAction::SshHealth,
             KeyAction::CopyOneLine,
             KeyAction::CopySelectionMarkdown,
             KeyAction::PasteOneLine,
