@@ -8,7 +8,8 @@ pub(in crate::app::triage::compare) struct Editor {
     pub(super) text: String,
     target: Budget,
     previous: Option<Arc<Verdict>>,
-    readings: String,
+    readings: Option<String>,
+    observed: Option<Result<String, &'static str>>,
 }
 
 impl Comparison {
@@ -35,7 +36,25 @@ impl Comparison {
         )
     }
 
-    pub(super) fn start_edit(&mut self, page: &Arc<[usize]>, index: usize) {
+    pub(in crate::app::triage) fn set_measurement(
+        &mut self,
+        token: &Weak<()>,
+        value: Result<String, &'static str>,
+    ) {
+        if let Some(edit) = &mut self.editor
+            && token.ptr_eq(&Arc::downgrade(&edit.token))
+        {
+            // The user may have started typing while the worker was measuring.
+            edit.observed = Some(value);
+        }
+    }
+
+    pub(super) fn start_edit(
+        &mut self,
+        page: &Arc<[usize]>,
+        index: usize,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
         if self.inspecting_budget()
             || !Arc::ptr_eq(&self.page.rows, page)
             || self.selected != Some(index)
@@ -59,8 +78,33 @@ impl Comparison {
             .iter()
             .position(|rule| rule.same_target(&target))
             .unwrap_or(limits.len());
+        let token = Arc::default();
+        let observed = previous
+            .as_ref()
+            .and_then(|result| result.rows.get(index))
+            .map(|row| row.observed_limit.clone());
+        if observed.is_none() {
+            // A new rule can require parsing every row of a large process
+            // report. Keep the edit responsive and discard stale results.
+            let model = self.model.clone();
+            let measure = target.clone();
+            let owner = Arc::downgrade(&token);
+            let unavailable = message(Action::BudgetMeasurement(
+                owner.clone(),
+                Err("Measurement unavailable"),
+            ));
+            ctx.spawn_background_with_rejection(
+                move |_| {
+                    message(Action::BudgetMeasurement(
+                        owner,
+                        model.observed_limit(&measure),
+                    ))
+                },
+                unavailable,
+            );
+        }
         self.editor = Some(Editor {
-            token: Arc::default(),
+            token,
             index,
             text: limits
                 .get(index)
@@ -68,7 +112,8 @@ impl Comparison {
                 .unwrap_or_default(),
             target,
             previous,
-            readings,
+            readings: Some(readings),
+            observed,
         });
     }
 }
@@ -77,23 +122,23 @@ impl Editor {
     // An absent disk or process has no source row to select. Keep the
     // original typed target even when it has disappeared from both reports.
     pub(super) fn from_verdict(result: Arc<Verdict>, index: usize) -> Option<Self> {
-        let row = result.rows.get(index)?;
+        let observed = result.rows.get(index)?.observed_limit.clone();
         let target = result.limits.get(index)?.clone();
-        let readings = match row.observed {
-            Some(value) => format!("Observed change · {value:.2} {}", row.unit),
-            None => format!(
-                "Inconclusive · {}",
-                row.reason.unwrap_or("Evidence unavailable")
-            ),
-        };
         Some(Self {
             token: Arc::default(),
             index,
             text: target.maximum_text(),
             target,
             previous: Some(result),
-            readings,
+            readings: None,
+            observed: Some(observed),
         })
+    }
+
+    pub(super) fn use_observed(&mut self) {
+        if let Some(Ok(amount)) = &self.observed {
+            self.text.clone_from(amount);
+        }
     }
 
     fn existing(&self) -> Option<&Verdict> {
@@ -135,18 +180,58 @@ impl Editor {
     ) -> Vec<KeyedView> {
         let change = self.token.clone();
         let apply = self.token.clone();
-        let error = self.updated().err();
-        let help = if self.text.is_empty() {
-            "Enter a nonnegative limit with up to two decimal places.".to_owned()
-        } else if let Some(error) = &error {
-            error.to_string()
-        } else {
-            "Limits use hundredths, even when the readings above are rounded. Apply checks both reports."
-                .into()
+        let updated = self.updated();
+        let observed = match &self.observed {
+            None => "Checking evidence…".to_owned(),
+            Some(Err(reason)) => format!("Observed change unavailable · {reason}"),
+            Some(Ok(value)) => format!("Observed change · {value} {}", self.target.unit_label()),
         };
-        let mut fields = vec![
-            detail("limit-name", display_output(&self.target.label())),
-            detail("limit-readings", display_output(&self.readings)),
+        let threshold = self
+            .observed
+            .as_ref()
+            .and_then(|amount| amount.as_ref().ok())
+            .and_then(|amount| self.target.with_maximum(amount).ok());
+        let help = match (&updated, threshold) {
+            (Err(_), _) if self.text.is_empty() => {
+                "Enter a nonnegative limit with up to two decimal places.".to_owned()
+            }
+            (Err(error), _) => error.to_string(),
+            (Ok(limits), Some(minimum))
+                if limits[self.index].maximum_hundredths < minimum.maximum_hundredths =>
+            {
+                "This limit would be exceeded. Apply checks all limits against both reports.".into()
+            }
+            (Ok(_), Some(_)) => {
+                "This limit would pass. Apply checks all limits against both reports.".into()
+            }
+            (Ok(_), None) => "Apply checks all limits against both reports.".into(),
+        };
+        let use_observed = self.token.clone();
+        let mut fields = vec![detail("limit-name", display_output(&self.target.label()))];
+        if let Some(readings) = &self.readings {
+            fields.push(detail("limit-readings", display_output(readings)));
+        }
+        fields.extend([
+            KeyedView::new(
+                "limit-observed",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.)
+                    .children((
+                        TextBlock::new()
+                            .text(observed)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Button::new()
+                            .automation_name("Use observed change")
+                            .grid_column(1)
+                            .is_enabled(idle && matches!(self.observed, Some(Ok(_))))
+                            .on_click(ctx.callback(move |_| {
+                                send(Request::UseObserved(use_observed.clone()))
+                            }))
+                            .content("Use observed change"),
+                    )),
+            ),
             detail(
                 "limit-label",
                 format!("Maximum change ({})", self.target.unit_label()),
@@ -170,13 +255,13 @@ impl Editor {
                         Button::new()
                             .grid_column(1)
                             .automation_name("Apply limit")
-                            .is_enabled(idle && error.is_none())
+                            .is_enabled(idle && updated.is_ok())
                             .on_click(ctx.callback(move |_| send(Request::Apply(apply.clone()))))
                             .content("Apply limit"),
                     )),
             ),
             detail("limit-help", help),
-        ];
+        ]);
         if let Some(result) = self.existing() {
             let remove = self.token.clone();
             fields.push(KeyedView::new(

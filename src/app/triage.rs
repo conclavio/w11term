@@ -75,6 +75,7 @@ pub enum Action {
     CompareBatchReports(Arc<TriageBatchComparison>, usize),
     CheckBatchBudgets(Arc<TriageBatchComparison>),
     ComparisonBudget(compare::budget::Request),
+    BudgetMeasurement(Weak<()>, Result<String, &'static str>),
     SaveBatchVerdict(Arc<TriageBatchComparison>, Arc<batch_budget::Verdict>),
     BackToBatch,
     OpenBundle(PathBuf),
@@ -1943,6 +1944,11 @@ impl TerminalApp {
                     && matches!(&panel.content, Some(Content::BatchComparison { model, .. }) if Arc::ptr_eq(&comparison, model)) =>
             {
                 panel.compare_batch_reports(comparison, index, ctx);
+            }
+            Action::BudgetMeasurement(token, value) => {
+                if let Some(view) = &mut panel.comparison {
+                    view.set_measurement(&token, value);
+                }
             }
             Action::ComparisonBudget(request) if panel.pending.is_none() && panel.open => {
                 if let Some(owner) = self.keyboard.hwnd() {
