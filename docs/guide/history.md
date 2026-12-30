@@ -60,6 +60,10 @@ You can also work directly from the terminal. Choose **Use command output in vie
 
 The draft shows original line numbers and marks shortened or omitted content. It leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. After a reply, open **Cited evidence** to check the reference or selected line in its original capture. Nearby rows stay local. Choose **Back to command differences** to inspect the same comparison again.
 
+Choose **Compare earlier runs → Run history…** to see the selected command and its earlier runs in this pane and connection. The full command and reported working directory must match, including whitespace and case. Two runs with no reported directory also match. List filters and later runs do not affect the chart.
+
+The bars show elapsed time from oldest to newest. A dot marks a missing duration. The median uses earlier, timed runs that exited successfully. Failures remain visible in the table. Select **Compare** on an earlier row to compare its output with the selected run. A run whose output was dropped still contributes its timing. Go back once to revisit the chart and again to restore your search, selection and pinned reference.
+
 The **Elapsed** line compares the reference and selected run. It shows how much faster or slower the selected command was, even if both outputs match. Times come from the shell markers observed by w11term. A missing start marker leaves the elapsed time unavailable. Saved command comparisons and full difference reports include these times.
 
 Choose **Save both command outputs…** in the comparison toolbar to keep both sides in a `.w11diff` file. Reopen it with `w11term --open-file-comparison run.w11diff` after the sessions close. The archive contains the full output, including any sensitive text, and supports up to 256 KiB per side. For larger captures, use **Save full differences…** or save each output separately.

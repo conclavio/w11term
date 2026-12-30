@@ -430,6 +430,39 @@ try {
             (Find-Element $referenceHeading) -and (Find-Element "Selected, check result${dot}exit 0" $button)
         }
     }
+
+    Invoke-NativeMenuAction 'Compare earlier runs' "Run history$ellipsis"
+    $runHistory = {
+        (Find-Element 'Run history') -and (Find-Element "3 retained runs${dot}Oldest to newest") -and
+            ((Get-NativeTextLabels) -like "Earlier successful runs${dot}Median*1 timed*") -and
+            (Find-Element 'Compare capture 1 with capture 4' $button).Current.IsEnabled -and
+            (Find-Element 'Compare capture 2 with capture 4' $button).Current.IsEnabled -and
+            !(Find-Element 'Compare capture 3 with capture 4' $button)
+    }
+    Wait-ForHistoryText 'run history excludes the unrelated command and counts only the earlier success in the median' $runHistory
+    foreach ($run in @(
+        @{ Capture = $previous.before; Output = 'flaky'; Back = 'Back to run history' },
+        @{ Capture = $green.before; Output = 'healthy'; Back = 'Go back in active view' }
+    )) {
+        $id = $run.Capture.id
+        $rowHeading = "Reference${dot}History after${dot}Pane $after${dot}Capture $id${dot}exit $($run.Capture.exit_code)${dot}check result"
+        Click "Compare capture $id with capture $afterCommand"
+        Wait-ForHistoryText "capture $id is compared with the selected run instead of the pinned host" {
+            (Find-Element 'Command output differences') -and (Find-Element $rowHeading) -and
+                (Find-Element $selectedHeading) -and (Find-Element "Removed line 1$dot$($run.Output)") -and
+                (Find-Element $added) -and !(Find-Element $removed) -and
+                (Find-Element 'Back to run history' $button)
+        }
+        Click $run.Back
+        Wait-ForHistoryText "Back from capture $id restores the three retained runs" $runHistory
+    }
+    Click 'Back to command history'
+    Wait-ForHistoryText 'leaving run history restores the search, selected run and other host reference' {
+        $field = Find-Element 'Search command history' $edit
+        $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'CHECK result' -and
+            (Find-Element "Selected, check result${dot}exit 0" $button) -and (Find-Element $referenceHeading) -and
+            (Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'closing the source invalidates its reference' { Find-Element 'The reference capture is no longer retained.' }
     $offline = & $Cli check-file-comparison $guiPair | ConvertFrom-Json
