@@ -109,8 +109,11 @@ impl TerminalApp {
             .into_iter()
             .map(|item| command_menu_item(item.key, item.label, item.trigger != selected))
             .collect::<Vec<_>>();
-        if offer.matching.is_some() {
+        if let Some(watch) = offer.matching {
             label.push_str(" · Matching line");
+            if let Some(interval) = watch.repeat() {
+                label.push_str(&format!(" · {}s minimum", interval.seconds()));
+            }
             items.push(command_menu_item(
                 CANCEL_MATCH.key,
                 CANCEL_MATCH.label,
@@ -135,7 +138,7 @@ impl TerminalApp {
         // by the session worker. The other watch may fire while the menu is open.
         let command = if choice == CANCEL_MATCH {
             let Some(watch) = offer.matching else { return };
-            Command::WatchFind(watch)
+            Command::WatchFind(watch, None)
         } else {
             Command::WatchOutput(offer.watch, choice.trigger)
         };

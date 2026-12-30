@@ -107,7 +107,10 @@ pub enum Command {
     },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
-    WatchFind(crate::events::MatchWatch),
+    WatchFind(
+        crate::events::MatchWatch,
+        Option<crate::events::MatchInterval>,
+    ),
     WatchOutput(
         crate::events::OutputWatch,
         Option<crate::events::OutputTrigger>,
@@ -1811,8 +1814,8 @@ async fn run(
                         events.set_output_watch(expected, trigger);
                         Ok(())
                     }
-                    Some(Command::WatchFind(expected)) => {
-                        search.toggle_watch(&mut terminal, &events, expected);
+                    Some(Command::WatchFind(expected, repeat)) => {
+                        search.toggle_watch(&mut terminal, &events, expected, repeat);
                         Ok(())
                     }
                     Some(Command::WatchRunningCommand(target, armed)) => {

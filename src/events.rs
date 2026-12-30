@@ -43,8 +43,8 @@ pub use inbox::{
     Inbox, InboxWake, Notice, NoticeCategory, NoticeSource, NoticeTarget, SshLoginResult,
 };
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
-pub use output_watch::MatchWatch;
 pub use output_watch::{AutomaticAlerts, OutputTrigger, OutputWatch, PaneWatches};
+pub use output_watch::{MatchInterval, MatchWatch};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
@@ -393,6 +393,7 @@ impl CommandWatch {
             find: MatchWatch {
                 generation,
                 revision: 0,
+                repeat: None,
             },
             quiet_deadline: None,
             armed: None,

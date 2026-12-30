@@ -1,4 +1,4 @@
-//! One-shot observations of bytes received from a live shell. Only the
+//! Observations of bytes and completed lines from a live shell. Only the
 //! session loop changes the watch, in order with data and connection events.
 use super::Events;
 use std::time::Duration;
@@ -15,6 +15,7 @@ pub enum OutputTrigger {
 /// Recurring alerts are distinct from watches that fire once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AutomaticAlerts {
+    pub matching_line: Option<MatchInterval>,
     pub failed_commands: bool,
     pub long_commands: Option<crate::options::LongCommandSeconds>,
     pub ssh_disconnects: bool,
@@ -89,17 +90,39 @@ impl OutputWatch {
     }
 }
 
-/// Each successful arm, completion or cancellation advances the revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchInterval {
+    TenSeconds,
+    Minute,
+    FiveMinutes,
+}
+
+impl MatchInterval {
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::TenSeconds => 10,
+            Self::Minute => 60,
+            Self::FiveMinutes => 300,
+        }
+    }
+}
+
+/// Each successful arm, one-shot completion or cancellation advances the revision.
 /// A stale Find button cannot cancel a newer watch or follow a reconnect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatchWatch {
     pub(super) generation: u64,
     pub(super) revision: u64,
+    pub(super) repeat: Option<MatchInterval>,
 }
 
 impl MatchWatch {
     pub fn armed(self) -> bool {
         self.revision % 2 == 1
+    }
+
+    pub fn repeat(self) -> Option<MatchInterval> {
+        self.repeat
     }
 }
 
@@ -108,9 +131,10 @@ impl super::State {
         let shell = self.command_watch.as_ref();
         PaneWatches {
             output: shell.and_then(|s| s.output.trigger()),
-            matching_line: shell.is_some_and(|s| s.find.armed()),
+            matching_line: shell.is_some_and(|s| s.find.armed() && s.find.repeat.is_none()),
             command: shell.is_some_and(|s| s.armed.is_some()),
             automatic: AutomaticAlerts {
+                matching_line: shell.and_then(|s| s.find.repeat),
                 failed_commands: shell.is_some() && self.notify_failed_commands,
                 long_commands: (shell.is_some() && self.notify_long_commands)
                     .then_some(self.long_command_seconds),
@@ -134,13 +158,18 @@ impl Events {
             .map(|shell| shell.find)
     }
 
-    pub(crate) fn toggle_match_watch(&self, expected: MatchWatch) -> Option<MatchWatch> {
+    pub(crate) fn toggle_match_watch(
+        &self,
+        expected: MatchWatch,
+        repeat: Option<MatchInterval>,
+    ) -> Option<MatchWatch> {
         let mut state = self.state.lock().unwrap();
         let watch = &mut state.command_watch.as_mut()?.find;
         if *watch != expected {
             return None;
         }
         watch.revision += 1;
+        watch.repeat = if watch.armed() { repeat } else { None };
         let changed = *watch;
         if let Some((_, _, inbox)) = &state.inbox {
             inbox.watches_changed();
@@ -148,21 +177,24 @@ impl Events {
         Some(changed)
     }
 
+    /// Return true only while the same recurring observer should continue.
     pub(crate) fn matched_line(
         &self,
         expected: MatchWatch,
         location: crate::search::MatchLocation,
-    ) {
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(shell) = state.command_watch.as_mut() else {
-            return;
+            return false;
         };
         if !expected.armed() || shell.find != expected {
-            return;
+            return false;
         }
-        shell.find.revision += 1;
-        if let Some((_, _, inbox)) = &state.inbox {
-            inbox.watches_changed();
+        if expected.repeat.is_none() {
+            shell.find.revision += 1;
+            if let Some((_, _, inbox)) = &state.inbox {
+                inbox.watches_changed();
+            }
         }
         Self::append_locked(
             &mut state,
@@ -175,6 +207,7 @@ impl Events {
         );
         drop(state);
         self.changed.notify_waiters();
+        expected.repeat.is_some()
     }
 
     pub fn output_watch(&self) -> Option<OutputWatch> {
@@ -275,6 +308,7 @@ mod tests {
         assert_eq!(
             watches.automatic,
             AutomaticAlerts {
+                matching_line: None,
                 failed_commands: true,
                 long_commands: Some(Default::default()),
                 ssh_disconnects: true,
@@ -303,7 +337,7 @@ mod tests {
         let (events, inbox) = make();
         inbox.acknowledge_wake();
         events.set_command_watch(true);
-        events.toggle_match_watch(events.match_watch().unwrap());
+        events.toggle_match_watch(events.match_watch().unwrap(), None);
         events.set_output_watch(events.output_watch().unwrap(), Some(NextOutput));
         assert!(inbox.acknowledge_wake().watches_changed);
         assert!(!inbox.acknowledge_wake().watches_changed);

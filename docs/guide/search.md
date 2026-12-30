@@ -38,6 +38,8 @@ Use `is:watched` to list panes waiting for a matching line, output, silence or c
 
 Use `notify:any` in **Find pane** or **Move pane** to see panes with [automatic alerts](alerts.md#watch-output-commands-and-disconnections). Use `notify:failed` for failed commands, `notify:long` for long commands or `notify:disconnect` for SSH disconnects and recoveries. Each result shows the enabled rules and the minimum duration in seconds where applicable. The list follows live overrides across windows. Command rules apply only while the shell is connected. The disconnect rule stays visible during a reconnect.
 
+Use `notify:match` for panes with [repeating line notifications](alerts.md#watch-output-commands-and-disconnections) and their minimum alert intervals. The search text stays private. One-shot line watches appear under `is:watched`.
+
 Combine rules to require all of them. Try `ssh:here notify:failed notify:long` or `notify:disconnect ssh:offline`. Use `'notify:long` to search for that literal text.
 
 Start **Find pane** or **Move pane** with `has:status` to see live program reports across windows. Use `is:waiting` for requests for input, `is:working` for running jobs, `is:paused` for paused progress, `is:error` for errors or `is:done` for completed work. Try `is:waiting approval`, `is:error Tab 2` or `ssh:here is:working`. Results follow the status shown for each pane and update while the picker is open. These filters use reported states, so an ordinary shell prompt or a pane named “Error” does not count. Start with an apostrophe to search for a literal filter name.

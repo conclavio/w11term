@@ -59,6 +59,7 @@ Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activ
 ```
 
 - `automatic` reports enabled [recurring rules](../guide/alerts.md#watch-output-commands-and-disconnections). The presence of `long_command_seconds` means the rule is enabled at that cutoff. Command rules require a live shell. The SSH disconnect rule can remain armed between connections.
+- `automatic.matching_line_seconds` gives the minimum interval between recurring line alerts (10, 60 or 300 seconds). The rule ends on cancellation or disconnect and omits the query.
 - `one_shot` reports pending command, matching-line and output watches. The optional `output` field is `next-output`, `program-input`, `program-finish` or `quiet`. Only `quiet` includes `quiet_seconds`. The object excludes search terms, commands and terminal output. Each watch disappears after it fires or is canceled.
 
 ```powershell
