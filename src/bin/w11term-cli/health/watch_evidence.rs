@@ -22,7 +22,7 @@ pub(crate) const CHECK_VERB: &str = "check-ssh-group-health-watch";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health-watch (EVIDENCE | COMPARISON_ARCHIVE --side before|after) ",
     "[--policy PATH | LIMITS] [--output-file PATH]\n",
-    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N. ",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N, --max-root-inode-drop N. ",
     "Without overrides, use the saved policy. Exit 0 passes, 2 records a breach, and 1 is inconclusive or an error."
 );
 pub(crate) const EXTRACT_VERB: &str = "extract-ssh-group-health-watch-round";

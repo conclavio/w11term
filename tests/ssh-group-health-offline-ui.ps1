@@ -73,8 +73,8 @@ $currentHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 6GB; availa
 $currentHost.reading.root_inodes = @{ total = 1000; free = 50 }
 Write-GroupReport $before 'Baseline fleet' @($baselineHost, $unavailable)
 Write-GroupReport $after 'Current fleet' @($currentHost)
-$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-root-space-drop-mib 1024 --output-file $policy | ConvertFrom-Json
-$webVerdict = "CPU 15.00 pp, limit 10.00 pp (Exceeded) $dot Root (/) space drop 2.0 GiB, limit 1.0 GiB (Exceeded)"
+$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-root-space-drop-mib 1024 --max-root-inode-drop 250 --output-file $policy | ConvertFrom-Json
+$webVerdict = "CPU 15.00 pp, limit 10.00 pp (Exceeded) $dot Root (/) space drop 2.0 GiB, limit 1.0 GiB (Exceeded) $dot Root (/) inode drop 350, limit 250 (Exceeded)"
 if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'The policy fixture could not be saved' }
 
 $launch = @('--open-group-health-report', ('"' + $before + '"'))
@@ -110,6 +110,12 @@ try {
     $rootValue = $rootField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     if ($rootValue.Current.Value -cne '1024') { throw 'Root space limit was rounded or lost' }
     $rootValue.SetValue('0')
+    $inodeField = Wait-Until 'read the exact free inode limit' {
+        Find-Element 'Maximum drop in free inodes on /' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $inodeValue = $inodeField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($inodeValue.Current.Value -cne '250') { throw 'Inode count limit was lost' }
+    $inodeValue.SetValue('0')
     Click 'Cancel policy edit'
     $null = Wait-Until 'cancel keeps the applied disk limit' { Find-Element $webVerdict $text }
     Click "Save check report$ellipsis"
@@ -123,6 +129,8 @@ try {
     if ($result.kind -cne 'w11term-ssh-group-health-check' -or $result.outcome -cne 'exceeded' -or
         $result.limits.cpu_increase_hundredths_pp -ne 1000 -or
         $result.limits.root_available_drop_bytes -ne 1GB -or
+        $result.limits.root_free_drop_inodes -ne 250 -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_free_drop_inodes.observed -ne 350 -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_available_drop_bytes.observed -ne 2GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_available_delta_bytes -ne -2GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_free_delta_inodes -ne -350 -or
@@ -161,7 +169,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Saved SSH group Health check report') -and
             ($labels -contains "Overall result $dot Exceeded") -and
-            ($labels -contains "Limits $dot CPU 10.00 pp $dot Root (/) space drop 1.0 GiB") -and
+            ($labels -contains "Limits $dot CPU 10.00 pp $dot Root (/) space drop 1.0 GiB $dot Root (/) inode drop 250") -and
             ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp") -and
             ($labels -contains "Current $dot Current fleet $dot $localStamp") -and
             ($labels -contains $webVerdict) -and
