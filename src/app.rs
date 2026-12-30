@@ -2263,7 +2263,7 @@ pub enum Message {
         u64,
         Result<w11term::copy_mode::CopyMode, &'static str>,
     ),
-    CopyWordResult(TabId, u64, Option<Point>),
+    CopyWordResult(TabId, u64, Option<w11term::copy_mode::WordTarget>),
     CopyMatchResult(TabId, u64, Option<w11term::search::LineTarget>),
     CopyMarkResult(TabId, u64, bool),
     Pointer(TabId, PointerEventInfo, MouseEventKind),
@@ -9724,8 +9724,8 @@ impl Component for TerminalApp {
             Message::SelectAllResult(pane, request, result) => {
                 self.finish_select_all(pane, request, result, context)
             }
-            Message::CopyWordResult(pane, request, point) => {
-                self.finish_copy_word(pane, request, point, context)
+            Message::CopyWordResult(pane, request, target) => {
+                self.finish_copy_word(pane, request, target, context)
             }
             Message::CopyMatchResult(pane, request, hit) => {
                 self.finish_copy_match(pane, request, hit, context)

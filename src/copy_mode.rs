@@ -8,8 +8,9 @@ use crate::{
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
 
 mod words;
-pub(crate) use words::counted_word_target;
-pub use words::{WordMotion, word_target};
+#[cfg(test)]
+use words::counted_word_target;
+pub use words::{WordAction, WordMotion, WordTarget, word_target};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Mark {
@@ -70,6 +71,7 @@ pub enum CopyKey {
     Last,
     Word(WordMotion),
     Field(WordMotion),
+    SelectWord { field: bool },
     FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
@@ -132,6 +134,7 @@ impl CopyKey {
                 };
                 if shift { Field(motion) } else { Word(motion) }
             }
+            0x49 => SelectWord { field: shift },
             0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -170,6 +173,7 @@ impl CopyKey {
                 | Self::Block
                 | Self::SwapEnds
                 | Self::SelectOutput
+                | Self::SelectWord { .. }
                 | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
@@ -478,6 +482,7 @@ impl CopyMode {
             | Backspace
             | Word(_)
             | Field(_)
+            | SelectWord { .. }
             | FindMatch { .. }
             | SelectOutput
             | ToggleBookmark
@@ -1442,6 +1447,84 @@ mod tests {
         }
         assert_eq!(CopyKey::from_vk(0x34, Mods::SHIFT), Some(End));
         assert_eq!(CopyKey::from_vk(0x08, Mods::NONE), Some(Backspace));
+    }
+
+    #[test]
+    fn current_word_uses_the_cursor_grapheme_and_can_cross_retained_soft_wraps() {
+        for (content, cursor, count, delimiters, expected) in [
+            ("one twoABCDEFGHI\r\nJK", (1, 2), 1, "/", "twoABCDEFGHI"),
+            (
+                "one twoABCDEFGHI\r\nJK",
+                (0, 4),
+                2,
+                "",
+                "twoABCDEFGHI\r\nJK",
+            ),
+            ("a//界e\u{301} z", (0, 1), 1, "/", "//"),
+            ("a//界e\u{301} z", (0, 4), 1, "/", "界e\u{301}"),
+            ("a//界e\u{301} z", (0, 4), 1, "", "a//界e\u{301}"),
+            ("a//界e\u{301} z", (0, 0), 3, "/", "a//界e\u{301}"),
+            ("ab 界 x", (0, 4), 1, "", "界"),
+            ("ab 界 x", (0, 0), 99, "", "ab 界 x"),
+            ("aa\x1b[8mx/y\x1b[28mbb", (0, 5), 1, "", "bb"),
+        ] {
+            let t = terminal(content);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::Select
+                .resolve(
+                    &t,
+                    0,
+                    mode.screen,
+                    Point {
+                        row: cursor.0,
+                        col: cursor.1,
+                    },
+                    count,
+                    delimiters,
+                )
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let selection = mode.selection().unwrap();
+            if expected == "界" {
+                assert_eq!((selection.anchor.col, selection.end.col), (3, 4));
+            }
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, selection, true).unwrap(),
+                expected,
+                "{content:?} {cursor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn current_word_clears_stale_selections_on_gaps_and_rejects_changing_screens() {
+        let mut t = terminal("a \x1b[8mxy\x1b[28mb");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        let id = mode.screen;
+        let select = |t: &TerminalState, generation, col| {
+            WordAction::Select.resolve(t, generation, id, Point { row: 0, col }, 1, "")
+        };
+        for col in [1, 2, 3, 7] {
+            mode.navigate(Block, &frame);
+            let blank = select(&t, 0, col).unwrap();
+            assert_eq!(blank, WordTarget::Blank);
+            mode.apply_word_target(blank, &frame);
+            assert!(mode.selection().is_none());
+        }
+        assert_eq!(select(&t, 1, 0), None);
+        assert_eq!(select(&t, 0, 8), None);
+        t.advance_bytes(b"\x1b[?2026h");
+        assert_eq!(select(&t, 0, 0), None);
+        t.advance_bytes(b"\x1b[?2026l\x1b[?1049h");
+        assert_eq!(select(&t, 0, 0), None);
+        for (mods, field) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x49, mods).unwrap();
+            assert_eq!(key, SelectWord { field });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x49, Mods::CTRL), None);
     }
 
     #[test]
